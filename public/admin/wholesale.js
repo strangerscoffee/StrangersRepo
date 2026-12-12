@@ -525,29 +525,6 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     return () => controller.abort();
   }
 
-  async function accountPaymentSummary(read, id, branch = "all") {
-    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id || "")) return html``;
-    if (branch !== "all") return html`<p class="hint">Review account credit in
-      <a class="btn sm soft" href="${hubHref("invoices", {tool:"account",customer:id,branch:"all"})}">Whole account</a></p>`;
-    const params = new URLSearchParams({env:"production",accountId:id});
-    const result = await read("/api/admin/wholesale/quickbooks/receipts?" + params).catch(() => null);
-    const {accountEvidence, company, sync, summary} = result || {};
-    const verified = company?.status === "connected" && accountEvidence?.verified;
-    const covered = verified && sync?.coveredThrough && !sync.stale && !sync.pending && !sync.lastError && !summary.reviewCount;
-    const credit = pence => verified && Number.isSafeInteger(pence) && (pence > 0 || covered)
-      ? new Intl.NumberFormat("en-GB",{style:"currency",currency:company.currency}).format(pence / 100) : "Unconfirmed";
-    const scope = company?.realmId ? {env:company.environment,realmId:company.realmId,accountId:id} : {env:"production",accountId:id};
-    const checked = accountEvidence?.lastCheckedAt || (covered ? sync.lastSuccessAt : null);
-    const note = !result || company?.status !== "connected" ? "QuickBooks Live receipt evidence is unavailable."
-      : !verified ? "QuickBooks Live customer ownership is unconfirmed."
-      : checked ? "QuickBooks Live · Last receipt checked " + date(checked) : "QuickBooks Live · Receipt coverage pending.";
-    return html`<section class="group glass iw-panel" aria-labelledby="phAccountPaymentsTitle"><header>
-      <div><h3 id="phAccountPaymentsTitle">Account payments</h3><p class="hint">${note}</p></div>
-      <a class="btn sm soft" href="${hubHref("payments", scope)}">View account payments</a></header>
-      <dl class="iw-pairs"><div><dt>Reserved for orders</dt><dd class="num">${credit(summary?.reservedPence)}</dd></div>
-      <div><dt>Available credit</dt><dd class="num">${credit(summary?.availablePence)}</dd></div>
-      ${verified && summary.heldPence > 0 ? html`<div><dt>Held for payment review</dt><dd class="num">${money(summary.heldPence)}</dd></div>` : ""}</dl></section>`;
-  }
   function toolPane(title, body, back, backLabel) {
     return html`<section class="group glass iw-panel ph-record-detail ph-tool-pane" aria-labelledby="phToolTitle">
       <header><a class="btn soft sm ph-tool-pane-back" href="${back}" aria-label="${backLabel}">${svg("chev")}Back</a><h3 id="phToolTitle">${title}</h3></header>
@@ -663,7 +640,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       } else content = await reconciliationTools(read, tool, toolTitle, body, company);
     } else if (route.view === "invoices" && tool === "account") {
       title = "Billing account";
-      content = html`${await accountPaymentSummary(read, params.get("customer"), params.get("branch") || "all")}
+      content = html`${await invoiceUI.accountPaymentSummary(read, params.get("customer"), params.get("branch") || "all")}
         <div id="paymentHubAccount" class="admin-crm crm-account-page"></div>`;
     } else if (route.view === "invoices" && tool === "accounts") {
       title = "Billing accounts";
@@ -679,7 +656,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       title = "Billing account";
       const id = params.get("customer") || "";
       content = /^[A-Za-z0-9_-]{1,100}$/.test(id)
-        ? html`${await accountPaymentSummary(read, id)}<div class="wi-workflow-actions"><button class="btn soft" type="button" data-act="wh-billing-account" data-id="${id}">Open account statement and schedule</button>
+        ? html`${await invoiceUI.accountPaymentSummary(read, id)}<div class="wi-workflow-actions"><button class="btn soft" type="button" data-act="wh-billing-account" data-id="${id}">Open account statement and schedule</button>
           <a class="btn soft" href="${hubHref("invoices", {tool:"policy",customer:id})}">Edit billing policy</a></div>`
         : html`<p class="hint">Choose a customer account.</p>`;
     } else if (route.view === "invoices" && tool === "account-emails") {
@@ -692,7 +669,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         else invoiceUI.selectRoute(route);
       }
       const nav = route.view === "today" ? read(navigationPath).catch(() => null) : null;
-      const payments = route.view === "invoices" && params.get("customer") ? accountPaymentSummary(read, params.get("customer"), params.get("branch") || "all") : null;
+      const payments = route.view === "invoices" && params.get("customer") ? invoiceUI.accountPaymentSummary(read, params.get("customer"), params.get("branch") || "all", false) : null;
       const [markup, meta, paymentSummary] = await Promise.all([invoiceUI.view(read), nav, payments]);
       content = markup;
       if (meta && Number.isSafeInteger(meta.pendingAccounts) && meta.pendingAccounts >= 0) {
@@ -3099,7 +3076,15 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       const disposeMast = mountHubSync(host);
       const disposeReceipts = invoiceUI?.mountReceiptCoverage(host);
       const disposeBilling = invoiceUI?.mountBillingAccountDetails?.(host);
-      return () => { disposeNavigation?.(); disposeMast?.(); disposeReceipts?.(); disposeBilling?.(); };
+      const header = host.querySelector(".ph-shell-head"), scrim = document.getElementById("scrim");
+      const mastSize = header && scrim ? new ResizeObserver(() => {
+        if (header.isConnected) scrim.style.setProperty("--ph-mast-height", header.getBoundingClientRect().height + "px");
+      }) : null;
+      mastSize?.observe(header, {box:"border-box"});
+      return () => {
+        disposeNavigation?.(); disposeMast?.(); disposeReceipts?.(); disposeBilling?.();
+        mastSize?.disconnect(); scrim?.style.removeProperty("--ph-mast-height");
+      };
     },
     saveBillingPolicy,
     paymentHubState: () => ({invoice: invoiceUI?.state(), insights: insightsUI?.state()}),

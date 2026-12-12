@@ -326,12 +326,12 @@ export async function discoverInvoiceAliases(env:Env,runId:string):Promise<numbe
         AND ((h.entity='Invoice' AND h.remote_id=p.invoice) OR (h.entity='Customer' AND h.remote_id=p.ref)))
       AND NOT (${historyPointContradiction("'Invoice'",'p.invoice','p.ref')})
       AND NOT (${historyUnverifiedMerge("'Invoice'",'p.invoice','p.ref','p.day')})
-    GROUP BY p.ref,p.business ORDER BY p.ref LIMIT 30`)
+    GROUP BY p.ref,p.business ORDER BY p.ref LIMIT 30 RETURNING remote_id`)
     .bind(...args);
   // A complete, unchanged capture is checked once. A full batch leaves the cursor open for another pass.
   const finished=env.DB.prepare(`INSERT OR IGNORE INTO qb_history_alias_checks(run_id) SELECT r.id FROM qb_history_runs r
     JOIN qb_history_settings app ON app.id=1 AND app.active_run=r.id
     WHERE r.id=?1 AND changes()<30 AND ${HISTORY_SCOPE_VALID} AND ${canLearn}`).bind(...args);
   const [affected]=await env.DB.batch([write,finished,...updateSnapshots(env,s,token)]);
-  return affected.meta.changes;
+  return affected.results.length;
 }

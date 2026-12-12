@@ -1,3 +1,4 @@
+import { reservationIntegrityIssue } from './paymentIntegrity';
 import type { StaffWritePermission } from '../access';
 import type { User } from '../auth';
 import { type Env, invalid } from '../http';
@@ -179,7 +180,8 @@ async function splitPlan(req: Request, env: Env, company: Connection, reviewed: 
     WHERE p.environment=? AND p.realm_id=? AND p.payment_id=? AND p.version=?
       AND p.connection_generation=? AND p.connection_version=? AND ${availableReceipt}
       AND EXISTS(SELECT 1 FROM json_each(m.data,'$.customerLinks') u WHERE u.key=v.local_id AND u.value=p.customer_id)
-      AND ${freshSync} AND ${freeReceipt} AND NOT ${receiptEvidenceHeld('p')} AND NOT ${splitReceiptBusy('p')} AND NOT ${newerPaymentEvidence}`)
+      AND ${freshSync} AND ${freeReceipt} AND NOT ${receiptEvidenceHeld('p')} AND NOT ${splitReceiptBusy('p')} AND NOT ${newerPaymentEvidence}
+      AND NOT ${reservationIntegrityIssue}`)
     .bind(...ownerBindings(company, [receipt.customer_id]), ...scope(company, receipt.payment_id), receipt.version, company.generation,
       company.version, Date.now() - RECEIPT_STALE_AFTER).first<{ local_id: string; total_pence: number }>();
   if (!eligible || !qboId.test(receipt.customer_id) || !qboId.test(payment.SyncToken ?? '') || !Number.isSafeInteger(eligible.total_pence) ||
@@ -305,7 +307,7 @@ async function sendSplit(req: Request, env: Env, company: Connection, plan: Plan
   const id = crypto.randomUUID(), at = Date.now(), targets = JSON.stringify(invoices);
   const fence = `p.environment=? AND p.realm_id=? AND p.payment_id=? AND p.version=?
     AND p.connection_generation=? AND p.connection_version=? AND ${availableReceipt} AND ${owner} AND ${mappedOwner}
-    AND p.unapplied_pence=? AND p.read_started_at>=? AND ${freshSync} AND NOT ${newerPaymentEvidence}
+    AND p.unapplied_pence=? AND p.read_started_at>=? AND ${freshSync} AND NOT ${newerPaymentEvidence} AND NOT ${reservationIntegrityIssue}
     AND ${freeReceipt} AND NOT ${receiptEvidenceHeld('p')}
     AND ${targetFence('?', 'p.environment', 'p.realm_id')}`;
   const fenceArgs = [...scope(company, receipt.payment_id), receipt.version, company.generation, company.version,

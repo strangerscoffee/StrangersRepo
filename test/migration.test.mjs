@@ -97,8 +97,8 @@ test("rota tables from before day-by-day hours, amended shifts and contract rang
 test("migrations run once each, in order, and are recorded; the list indexes are used", async () => {
   await post("/api/auth/login", { username: "nobody", password: "x" }); // any API call sets the schema up
   const done = srv.sql("SELECT id, name FROM schema_migrations ORDER BY id");
-  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 107 }, (_, index) => index + 1));
-  assert.deepEqual(done.slice(-14), [
+  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 109 }, (_, index) => index + 1));
+  assert.deepEqual(done.slice(-16), [
     { id: 94, name: "Bike courier collection hours" },
     { id: 95, name: "Staff rota routines and prepared week approvals" },
     { id: 96, name: "Index staff rota routines by shift template" },
@@ -113,6 +113,8 @@ test("migrations run once each, in order, and are recorded; the list indexes are
     { id: 105, name: "Prioritize recent QuickBooks receipts and reuse verified snapshot reads" },
     { id: 106, name: "Release reviewed payment holds on ineligible orders" },
     { id: 107, name: "Receipt evidence holds and reviewed invoice splits" },
+    { id: 108, name: "Project QuickBooks payment register reads" },
+    { id: 109, name: "QuickBooks financial health checks" },
   ]);
   assert.deepEqual(srv.sql("SELECT id FROM rota_routines"), [], "upgrades do not infer any recurring assignments");
   assert.deepEqual(srv.sql("SELECT v FROM meta WHERE k='rotaPlanning'"), [{ v: 0 }]);

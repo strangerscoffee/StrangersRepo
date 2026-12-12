@@ -664,6 +664,115 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     }
   }
 
+  const positionPath = id => "/api/admin/wholesale/quickbooks/receipts/account-position/" + encodeURIComponent(id);
+  const positionEventNames = {
+    invoice: "Invoice issued", "manual-paid": "Invoice marked paid", "invoice-voided": "Invoice void confirmed", payment: "Payment recorded",
+    "payment-voided": "Payment void confirmed", "payment-deleted": "Payment deletion confirmed",
+    "credit": "Credit note", "credit-applied": "Credit applied", refund: "Refund receipt", sale: "Sales receipt",
+    adjustment: "Adjustment needs review", allocation: "Invoice allocation recorded", "allocation-reversed": "Allocation reversal confirmed",
+    "reservation-reserved": "Payment reserved", "reservation-review": "Reservation under review",
+    "reservation-released": "Reservation released", "reservation-applied": "Reservation settled",
+  };
+
+  function accountPosition(result, showActivity = true, expandActivity = false) {
+    const {accountId, company, status, invoices, credit, creditComplete, coverageThrough, illustrativeNetPence, events, next} = result || {};
+    const positionPanel = body => html`<section class="glass group iw-panel" aria-label="Financial position">
+      <header><h3>Financial position</h3></header>${body}
+    </section>`;
+    if (status !== "verified") return positionPanel(html`<div class="iw-panel-body">${note(
+      status === "ownership-unconfirmed" ? "Confirm this business’s QuickBooks Live customer before viewing its financial position."
+        : "QuickBooks Live evidence is unavailable."
+    )}</div>`);
+    const currency = (value, complete = true) => Number.isSafeInteger(value) && (complete || value > 0)
+      ? privateValue(money(value)) : "Unconfirmed";
+    const figures = [
+      [invoices.unconfirmed ? "Confirmed tracked outstanding" : "Tracked outstanding", currency(invoices.outstandingPence, !invoices.unconfirmed)],
+      ["Confirmed unapplied receipts", currency(credit.unappliedPence, creditComplete)],
+      ["Reserved for orders", currency(credit.reservedPence, creditComplete)],
+      ["Held for review", currency(credit.heldPence, creditComplete)],
+      ["Available credit", currency(credit.availablePence, creditComplete)],
+      ["Illustrative outstanding after credit", currency(illustrativeNetPence)],
+    ];
+    const coverage = creditComplete ? "Receipts checked through " + checked(Date.parse(coverageThrough))
+      : "Receipt coverage is incomplete. Figures shown are confirmed amounts or recorded holds.";
+    const scope = {env: company.environment, realmId: company.realmId};
+    const paymentLink = link("payments", {...scope, accountId});
+    const position = positionPanel(html`<div class="iw-panel-body ph-position-body">
+      <p class="hint">QuickBooks Live · ${coverage}</p>
+      ${balances(figures, value => value)}
+      ${invoices.unconfirmed ? note("Some invoice balances need a current check. They are excluded from tracked outstanding.") : ""}
+      <p class="hint">Available credit is unapplied cash after reservations and review holds. The illustrative figure leaves invoice balances as recorded.</p>
+      <a class="btn soft sm" href="${paymentLink}">View account payments</a>
+    </div>`);
+    if (!showActivity) return position;
+    const body = html`<div class="iw-panel-body ph-position-body"
+      data-ph-position-account="${accountId}" data-ph-position-realm="${company.realmId}">
+      <p class="hint">Invoice, receipt and reservation events can refer to the same funds.</p>
+      ${events.length ? html`<ol class="iw-list ph-position-timeline">${positionEventRows(events, accountId, scope)}</ol>`
+        : note("No confirmed financial activity recorded for this account.")}
+      ${next ? html`<button type="button" class="btn soft sm" data-act="wh-invoice-position-more" data-sheet="position-more"
+        data-before="${next}">Load earlier activity</button><p class="hint" role="status" data-ph-position-feedback></p>` : ""}
+    </div>`;
+    const activity = expandActivity ? panel("Financial activity", body)
+      : html`<details class="glass group iw-panel ph-position-activity"><summary>Financial activity</summary>${body}</details>`;
+    return html`${position}${activity}`;
+  }
+
+  function positionEventRows(events, accountId, scope) {
+    return html`${events.map(event => {
+      const dateLabel = ["payment-voided", "payment-deleted", "invoice-voided", "allocation-reversed"].includes(event.kind)
+        || event.kind.startsWith("reservation-") ? checked(event.at) : date(new Date(event.at).toISOString().slice(0, 10));
+      const paymentHref = event.paymentId ? link("payments", {...scope, payment:event.paymentId}) : "";
+      const invoiceHref = event.invoiceId ? link("invoices", {customer:accountId, branch:"all", invoice:event.invoiceId}) : "";
+      return html`<li tabindex="-1" data-ph-event="${event.eventKey}">${item(positionEventNames[event.kind] || "Financial event",
+        html`${dateLabel} · ${event.source}${event.reference ? html` · ${privateValue(event.reference)}` : ""}`,
+        event.kind === "reservation-reserved" ? "lock" : event.kind === "payment" ? "dl" : "doc", "mut",
+        html`${Number.isSafeInteger(event.amountPence) ? html`<strong class="num">${privateValue(money(event.amountPence))}</strong>` : ""}
+          ${paymentHref ? html`<a class="btn soft sm" href="${paymentHref}">Receipt</a>` : invoiceHref ? html`<a class="btn soft sm" href="${invoiceHref}">Invoice</a>` : ""}`)}
+      </li>`;
+    })}`;
+  }
+
+  async function earlierPositionEvents(button) {
+    if (!button || button.getAttribute("aria-disabled") === "true") return;
+    const section = button.closest("[data-ph-position-account]");
+    const {phPositionAccount:accountId, phPositionRealm:realmId} = section.dataset;
+    const list = section.querySelector(".ph-position-timeline"), feedback = section.querySelector("[data-ph-position-feedback]");
+    const route = location.hash;
+    button.setAttribute("aria-disabled", "true");
+    feedback.textContent = "Loading earlier activity…";
+    const query = new URLSearchParams({realmId, before:button.dataset.before});
+    const result = await api("GET", positionPath(accountId) + "?" + query).catch(() => null);
+    if (!section.isConnected || location.hash !== route) return;
+    button.removeAttribute("aria-disabled");
+    if (result?.status !== "verified" || result.accountId !== accountId || result.company.realmId !== realmId) {
+      feedback.textContent = "Earlier activity could not load. Reopen the account if the company or ownership changed.";
+      return;
+    }
+    const knownEvents = new Set(Array.from(list.children, row => row.dataset.phEvent));
+    const added = result.events.filter(event => !knownEvents.has(event.eventKey));
+    if (added.length) {
+      const rows = document.createElement("ol");
+      put(rows, positionEventRows(added, accountId, {env:result.company.environment, realmId}));
+      if (document.activeElement === button) {
+        const first = rows.firstElementChild;
+        list.append(...rows.children);
+        first.focus();
+      } else list.append(...rows.children);
+    }
+    if (result.next) button.dataset.before = result.next;
+    else button.remove();
+    feedback.textContent = result.next ? "Earlier activity loaded." : "All recorded activity is shown.";
+  }
+
+  async function accountPaymentSummary(read, id, branch = "all", showActivity = true) {
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id || "")) return html``;
+    if (branch !== "all") return html`<p class="hint">Review the financial position in
+      <a class="btn sm soft" href="${crmBillingPath(id)}">Whole account</a></p>`;
+    const result = await read(positionPath(id) + (showActivity ? "" : "?summary=1")).catch(() => null);
+    return accountPosition(result?.accountId === id ? result : null, showActivity);
+  }
+
   function ledgerRows(lines, sheet) {
     return lines.length ? html`<div class="iw-list">${lines.map(line => {
       const detail = [date(line.invoiceDate), line.dueDate && line.balancePence > 0 ? "Due " + date(line.dueDate) : "", line.source].filter(Boolean).join(" · ");
@@ -676,7 +785,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     })}</div>` : note("No invoices issued for this account.");
   }
 
-  function accountContent(account, sheet = false) {
+  function accountContent(account, sheet = false, position = null) {
     const statement = sheet ? inSheet("Preview statement", "account-statement", account.id, true) : action("Preview statement", "statement", account.id, true);
     const schedule = sheet ? inSheet("Billing schedule", "account-schedule", account.id) : action("Edit schedule", "schedule", account.id);
     const open = id => sheet ? inSheet("Review billing", "account-invoice", id) : action("Review billing", "open", id);
@@ -686,7 +795,8 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     return html`
       <div class="ph-account-body">
         <div class="ph-billing-identity"><h3>${privateValue(account.business)}</h3><p class="hint">Wholesale account</p></div>
-        ${balances([["Outstanding", money(balance?.balancePence || 0)], ["Overdue", money(balance?.overduePence || 0)], ["Available credit", "Unconfirmed"]])}
+        ${position?.status === "verified" ? "" : balances([["Invoice balance", balance?.unconfirmed ? "Unconfirmed" : money(balance?.balancePence || 0)], ["Overdue", balance?.unconfirmed ? "Unconfirmed" : money(balance?.overduePence || 0)]])}
+        ${accountPosition(position, !sheet)}
         ${keyValues([["Bill to", address ? privateValue(address) : "Add a billing address"],
           ["Recipient", account.recipient ? privateValue(account.recipient) : "Add an accounts email"],
           ["Payment terms", account.terms.label], ["Invoice schedule", scheduleLabel(account.schedule.cadence)]])}
@@ -744,9 +854,11 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     const controller = new AbortController();
     const current = () => !controller.signal.aborted && pane.isConnected && search === accountSearch && id === accountId;
     async function load() {
-      const account = await api("GET", accountEndpoint(id), undefined, controller.signal).catch(() => null);
+      const read = path => api("GET", path, undefined, controller.signal).catch(() => null);
+      const [account, result] = await Promise.all([read(accountEndpoint(id)), read(positionPath(id))]);
+      const position = result?.accountId === id ? result : null;
       if (!current()) return;
-      put(pane, account ? panel("Billing details", accountContent(account), "") : panel("Billing details unavailable", html`<div class="iw-panel-body">
+      put(pane, account ? panel("Billing details", accountContent(account, false, position), "") : panel("Billing details unavailable", html`<div class="iw-panel-body">
           <p class="hint" role="alert">The selected billing account could not be loaded.</p>
           <button type="button" class="btn sm soft" data-iw-account-retry>Retry billing details</button>
         </div>`));
@@ -786,29 +898,34 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       location.hash = crmBillingPath(account.id);
       return;
     }
+    const result = await api("GET", positionPath(id)).catch(() => null);
+    if (!current()) return;
+    const position = result?.accountId === id ? result : null;
     const reopen = () => openAccount(id, back, undefined, { opener });
     show(html`<div class="wi-sheet wi-workflow iw-account-sheet ph-billing-sheet">${title("Billing account")}<div class="wi-body">
       <button type="button" class="btn soft ph-reveal-figures" data-sheet="account-reveal">Reveal figures</button>
-      <h3 class="sc-sr-only">Billing details</h3>${accountContent(account, true)}</div>${footer(null, "Back")}</div>`,
+      <h3 class="sc-sr-only">Billing details</h3>${accountContent(account, true, position)}</div>${footer(null, "Back")}</div>`,
       async (name, element, form) => {
         if (name === "account-reveal") { revealFigures(); return; }
         await busy(form, async () => {
           if (name === "account-invoice") await openInvoice(element.dataset.id, reopen);
-          if (name === "account-activity") accountActivity(account, reopen);
+          if (name === "account-activity") accountActivity(account, reopen, position);
           if (name === "account-statement") await openStatement(id, reopen, () => form.isConnected);
           if (name === "account-schedule") await editSchedule(id, reopen);
         });
       }, back, opener);
   }
 
-  function accountActivity(account, back = closeSheet) {
+  function accountActivity(account, back = closeSheet, position = null) {
     show(html`<div class="wi-sheet wi-workflow ph-billing-sheet iw-account-sheet">${title("Account activity")}
       <div class="wi-body"><div class="ph-billing-identity"><h3>${privateValue(account.business)}</h3><p class="hint">Wholesale account</p></div>
-        ${panel("Recent invoices", ledgerRows(account.invoices, true))}
+        ${accountPosition(position, true, true)}
+        ${position?.status === "verified" ? "" : panel("Recent invoices", ledgerRows(account.invoices, true))}
         <div class="ph-record-actions"><a class="btn soft sm" href="${link("payments", { accountId: account.id, env: "production" })}">View account payments</a>
           <a class="btn soft sm" href="${link("invoices", { customer: account.id, branch: "all" })}">View invoice register</a></div>
       </div>${footer(null, "Back")}</div>`, async (name, target, form) => {
-      if (name === "account-invoice") await busy(form, () => openInvoice(target.dataset.id, () => accountActivity(account, back)));
+      if (name === "position-more") await earlierPositionEvents(target);
+      if (name === "account-invoice") await busy(form, () => openInvoice(target.dataset.id, () => accountActivity(account, back, position)));
     }, back);
   }
 
@@ -1107,10 +1224,67 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     ]);
     return { invoice, receipt };
   }
+  const healthPath = company => "/api/admin/wholesale/quickbooks/receipts/health" + (company?.realmId
+    ? "?" + new URLSearchParams({ env: company.environment, realmId: company.realmId }) : "");
+  const healthFigure = (value, masked) => html`<span class="ph-private"><span class="ph-private-value">${value}</span><span class="ph-private-mask">${masked}</span></span>`;
+  function healthContents(result, expectedCompany) {
+    const { company, sync, health } = result || {};
+    if (!company || expectedCompany && (company.environment !== expectedCompany.environment || company.realmId !== expectedCompany.realmId)) {
+      return note("Financial health is unavailable. Refresh the checks to try again.");
+    }
+    const mode = company.environment === "sandbox" ? "Sandbox" : "Live";
+    if (company.status !== "connected") {
+      return html`<div class="ph-health-empty">${note(mode + " QuickBooks is disconnected. Checks are unavailable.")}
+        ${workButtonLink("#settings/quickbooks", "Connection settings")}</div>`;
+    }
+    if (!health || !sync) return note("Financial health is unavailable. Refresh the checks to try again.");
+    const scope = { env: company.environment, realmId: company.realmId };
+    const receiptLink = (id, queue) => link("payments", id ? { payment: id, ...scope } : { queue, ...scope });
+    const invoiceLink = id => company.environment === "production" ? link("invoices", { invoice: id }) : reconciliationLink("quickbooks");
+    const findings = (issue, sample) => !sample ? "Awaiting evidence" : issue.count
+      ? healthFigure(issue.count.toLocaleString("en-GB") + " to review", "Review needed") : "None found in sample";
+    const finding = (issue, sample, label, href) => [
+      label, findings(issue, sample), !!issue.count, issue.firstId != null ? href(issue.firstId) : null,
+    ];
+    const invoice = health.invoiceSync, oldest = health.oldestPayment;
+    const receiptsNeedCheck = sync.stale || sync.pending || sync.lastError || !sync.historyComplete || Boolean(oldest);
+    const invoiceNeedsCheck = invoice.stale || invoice.retrying || Boolean(invoice.oldest) || invoice.unconfirmed.count > 0;
+    const checks = [
+      ["QuickBooks connection", mode + " connected", false, "#settings/quickbooks"],
+      ["Receipt processing", sync.lastError || sync.activity === "attention" ? "Needs attention"
+        : sync.pending || oldest ? "Checks outstanding" : sync.stale || !sync.historyComplete ? "Coverage unconfirmed" : "Coverage current",
+      receiptsNeedCheck, link("payments", { tool:"receipt-sync", ...scope }), sync.lastSuccessAt],
+      ["Invoice synchronisation", invoice.retrying ? "Waiting to retry" : invoice.oldest || invoice.unconfirmed.count ? "Checks outstanding"
+        : invoice.stale ? "Coverage unconfirmed" : "Sync current", invoiceNeedsCheck,
+      invoice.unconfirmed.firstId ? invoiceLink(invoice.unconfirmed.firstId) : reconciliationLink("quickbooks"), invoice.checkedAt],
+      finding(health.allocation, health.receiptVerified, "Allocation integrity", id => receiptLink(id)),
+      finding(health.duplicate, health.receiptVerified, "Possible duplicate payments", id => receiptLink(id)),
+      finding(health.ownership, health.receiptVerified, "Unverified customer ownership", id => receiptLink(id)),
+      finding(health.difference, health.invoiceSample - invoice.unconfirmed.count + health.difference.count, "Invoice balance differences", invoiceLink),
+      ["Oldest pending payment check", oldest ? checked(oldest.at) : "No queued or blocked checks", Boolean(oldest),
+        oldest ? receiptLink(oldest.receiptSaved ? oldest.id : null, "refresh") : null],
+    ];
+    return html`<dl class="ph-health-checks">${checks.map(([label, value, warning, href, lastSync]) => html`<div>
+      <dt>${href ? html`<a href="${href}">${label}</a>` : label}</dt>
+      <dd data-warning="${String(warning)}">${value}${lastSync ? html`<small>Last verified ${checked(lastSync)}</small>` : ""}</dd>
+    </div>`)}</dl>
+    <p class="hint ph-health-caption">Checked ${checked(health.checkedAt)} · ${healthFigure(
+      `Up to ${health.sampleLimit} recent receipts and linked invoices. ${health.receiptVerified} of ${health.receiptSample} sampled receipts have current cash evidence.`,
+      "Recent receipts and linked invoices sampled.")}</p>`;
+  }
+  function healthPanel(result, expectedCompany) {
+    return html`<section class="glass group iw-panel ph-financial-health" aria-labelledby="phHealthTitle">
+      <div class="ph-work-head"><h3 id="phHealthTitle">Financial health</h3>
+        ${action("Refresh checks", "health-refresh")}</div>
+      <div class="iw-panel-body" data-ph-health-results aria-live="polite">${healthContents(result, expectedCompany)}</div>
+    </section>`;
+  }
   async function reconciliationView(read, search = "") {
     const request = ++reviewRequest, route = location.hash;
     const period = reviewMonth || defaultMonth();
-    const [data, receiptReview] = await Promise.all([read(reviewPath(period)).catch(() => null), receipts.review(read, search)]);
+    const [data, receiptReview, health] = await Promise.all([
+      read(reviewPath(period)).catch(() => null), receipts.review(read, search), read(healthPath()).catch(() => null),
+    ]);
     if (request !== reviewRequest) return html``;
     const sameRoute = reviewPresentation?.route === route ? reviewPresentation : null;
     const previous = sameRoute?.period === period ? sameRoute : null;
@@ -1121,7 +1295,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     if (model.data) model.recordData = await readCloseRecord(model, read);
     if (request !== reviewRequest || route !== location.hash) return html``;
     reviewPresentation = model;
-    return html`<div class="ph-reconciliation">${closeWorkspace(model)}</div>`;
+    return html`<div class="ph-reconciliation">${healthPanel(health, receiptReview?.company)}${closeWorkspace(model)}</div>`;
   }
   function drawClose(model, host, focus) {
     const register = host.querySelector(".ph-register");
@@ -1504,6 +1678,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     }
   }
   async function act(name, id, trigger) {
+    if (name === "position-more") { await earlierPositionEvents(trigger); return true; }
     if (name.startsWith("recovery-")) { await recoveryAct(name.slice("recovery-".length), id, trigger); return true; }
     if (name === "view") { location.hash = id === "collections" ? link("invoices", { queue: "overdue" }) : link(id); return true; }
     if (name === "today-filter") { todayFilter = todayFilters.some(([key]) => key === id) ? id : "all"; hideDetail(); await reload(); return true; }
@@ -1536,7 +1711,14 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       else await reload();
       return true;
     }
-    if (name === "account-activity") { accountActivity(await api("GET", accountEndpoint(id))); return true; }
+    if (name === "account-activity") {
+      const request = ++accountSheetRequest, route = location.hash;
+      const [account, result] = await Promise.all([api("GET", accountEndpoint(id)), api("GET", positionPath(id)).catch(() => null)]);
+      if (request === accountSheetRequest && route === location.hash && accountId === id) {
+        accountActivity(account, closeSheet, result?.accountId === id ? result : null);
+      }
+      return true;
+    }
     if (name === "account-sheet") { await openAccount(id, done, undefined, { handoff: true }); return true; }
     if (name === "accounts-more" && directory?.next) {
       const previous = directory, search = accountSearch;
@@ -1551,6 +1733,22 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     if (name === "reminder") { await openReminder(id); return true; }
     if (name === "review-billing") { await openBillingReview(id); return true; }
     if (name === "batch") { await openBatch(id || undefined); return true; }
+    if (name === "health-refresh") {
+      const results = trigger.closest(".ph-financial-health")?.querySelector("[data-ph-health-results]");
+      if (!results || trigger.getAttribute("aria-disabled") === "true") return true;
+      const company = reviewPresentation?.receiptReview?.company;
+      trigger.setAttribute("aria-disabled", "true");
+      results.setAttribute("aria-busy", "true");
+      put(results, note("Checking financial health…"));
+      try {
+        const result = await api("GET", healthPath(company)).catch(() => null);
+        if (results.isConnected) put(results, healthContents(result, company));
+      } finally {
+        results.removeAttribute("aria-busy");
+        trigger.removeAttribute("aria-disabled");
+      }
+      return true;
+    }
     if (name === "close-refresh") { await reload(); return true; }
     if (name === "close-select") { await selectClose(id, trigger); return true; }
     if (name === "close-check") { await checkDifference(id, trigger); return true; }
@@ -1569,7 +1767,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   }
 
   return {
-    nav, heading, ui, todayView, accountsView, mountAccountDetails, reconciliationView, reconciliationReports, submitClose, openAccount, openStatement, filterPending, change, act, searchAccounts, select, resetToday, selectToday, hideDetail,
+    nav, heading, ui, todayView, accountsView, accountPaymentSummary, mountAccountDetails, reconciliationView, reconciliationReports, submitClose, openAccount, openStatement, filterPending, change, act, searchAccounts, select, resetToday, selectToday, hideDetail,
     registerReceipts(value) { receipts = value; },
     receiptStatus() {
       if (active === "today" && todayData?.route === location.hash) return todayData.receipts;

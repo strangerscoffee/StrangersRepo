@@ -17,6 +17,7 @@ const bundle = await build({stdin:{resolveDir:process.cwd(),contents:`
   export {migrateInternalShopPayments} from './src/quickbooks/internalShopPayments';
   export {maybeAutoReservePayment,savedPaymentReceipt} from './src/quickbooks/paymentReservations';
   export {runPaymentReceiptSync} from './src/quickbooks/paymentReceiptSync';
+  export {queuePaymentIntegrityRechecks} from './src/quickbooks/paymentHealth';
   export {runQuickBooksReceiptSlice} from './src/quickbooks/paymentReceiptBackground';
 `}, bundle:true, platform:'node', format:'esm', write:false});
 const app = await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
@@ -1401,7 +1402,8 @@ test('receipt detail reads its balance, invoice allocations and holds from the s
   });
   const detail = (await (await read('/88')).json()).receipt;
   assert.equal(switched,true);
-  assert.equal(detail.status,'applied');
+  assert.equal(detail.status,'review');
+  assert.match(detail.reason,/allocation check found a difference/);
   assert.equal(detail.availablePence,0);
   assert.equal(detail.reservedPence,1200);
   assert.equal(detail.version,originalDetail.version+1);
@@ -1557,4 +1559,398 @@ test('tokenless CDC still needs a verified point-read timestamp before advancing
   await process(keys);
   await until(() => status().covered_through > checkpoint);
   assert.equal((await (await read('/88')).json()).receipt.availablePence,13200);
+});
+
+test('receipt slices share the turn between urgent notices and the current batch and stop at a provider delay', async t => {
+  const {env,sqlite,provider,req} = await fixture(t);
+  const slice = () => app.runQuickBooksReceiptSlice(env,'production',req);
+  const date = snapshotAt(10), now = Date.now();
+  const received = sqlite.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
+    VALUES(?,'production',?,'Payment',?,?,?,?)`);
+  const state = sqlite.prepare('SELECT state FROM quickbooks_events WHERE event_key=?');
+  const payments = provider.state.payments.production;
+  for (let id=91;id<=97;id++) {
+    payments.set(String(id),cash(String(id),{TxnDate:date.slice(0,10),MetaData:{CreateTime:date,LastUpdatedTime:date}}));
+  }
+  await slice();
+  await slice();
+  for (let id=80;id<=82;id++) {
+    payments.set(String(id),cash(String(id),{MetaData:{CreateTime:date,LastUpdatedTime:new Date(now).toISOString()}}));
+    received.run('ordinary:'+id,realm,String(id),id===82?'check':'update',now,now);
+  }
+  const pointReads = () => provider.state.calls.filter(call => /\/payment\/\d+$/.test(call.path))
+    .map(call => call.path.split('/').at(-1));
+  provider.state.fail = {path:'/payment/82',status:429,retryAfter:'120'};
+  assert.ok(await slice() >= Date.now()+60_000);
+  assert.deepEqual(pointReads(),['82']);
+  assert.equal(state.get('ordinary:82').state,'queued');
+  assert.equal(await slice(),sqlite.prepare('SELECT retry_at FROM qb_payment_sync').get().retry_at);
+  assert.deepEqual(pointReads(),['82']);
+
+  provider.state.fail = null;
+  sqlite.exec('UPDATE quickbooks_events SET retry_at=0; UPDATE qb_payment_sync SET retry_at=0');
+  await slice();
+  assert.equal(pointReads()[1],'82');
+  assert.equal(state.get('ordinary:80').state,'queued');
+  assert.equal(state.get('ordinary:81').state,'queued');
+  const pendingHistory = sqlite.prepare("SELECT COUNT(*) AS count FROM quickbooks_events WHERE state<>'done' AND operation='snapshot'");
+  const pending = pendingHistory.get().count;
+  // Even while ordinary jobs are ready, an older page gets its own D1 budget.
+  sqlite.prepare("UPDATE quickbooks_events SET created_at=? WHERE operation='snapshot'").run(Date.now()-21_000);
+  await slice();
+  assert.ok(pendingHistory.get().count < pending);
+  assert.equal(state.get('ordinary:80').state,'queued');
+});
+
+test('a successful read combines covered queued changes and retains in-flight arrivals and higher CDC tokens', async t => {
+  const {env,sqlite,provider,req} = await fixture(t);
+  const now = Date.now()-10_000;
+  const time = new Date(now).toISOString();
+  const id = '88';
+  const put = (token, amount) => provider.state.payments.production.set(id,
+    cash(id,{SyncToken:token,TotalAmt:amount,UnappliedAmt:amount,MetaData:{CreateTime:snapshotAt(10),LastUpdatedTime:time}}));
+  put('2',132);
+  const receive = (key, created = now) => sqlite.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
+    VALUES(?,'production',?,'Payment',?,'update',?,?)`).run(key,realm,id,now,created);
+  const keys = ['notice-a','notice-b',`receipt-sync:x:cdc:Payment:${id}:${now}:update:2`,`receipt-sync:x:cdc:Payment:${id}:${now}:update:3`];
+  keys.forEach(key => receive(key));
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  provider.state.readGate = {path:'/payment/88',wait,once:true};
+  const read = app.processEvents(req,env,1,[keys[0]]);
+  const paymentReads = () => provider.state.calls.filter(call => call.path.endsWith('/payment/88')).length;
+  try {
+    for (let turn=0;turn<100 && !paymentReads();turn++) await new Promise(resolve => setTimeout(resolve,5));
+    assert.equal(paymentReads(),1);
+    receive('notice-arrived-after-start',Date.now());
+  } finally {
+    release();
+  }
+  await read;
+  const states = () => sqlite.prepare('SELECT event_key,state FROM quickbooks_events ORDER BY event_key').all()
+    .map(({event_key,state}) => [event_key,state]);
+  assert.deepEqual(states(),[
+    [keys[0],'done'],['notice-arrived-after-start','queued'],[keys[1],'done'],[keys[2],'done'],[keys[3],'queued'],
+  ]);
+  put('3',99);
+  await app.processEvents(req,env,1,[keys[3]]);
+  assert.equal(paymentReads(),2);
+  assert.ok(states().every(([,state]) => state === 'done'));
+  assert.deepEqual({...sqlite.prepare('SELECT total_pence,sync_token FROM qb_payment_receipts').get()},
+    {total_pence:9900,sync_token:3});
+});
+
+test('account financial position uses verified Live evidence with nonadditive receipt totals and stable history', async t => {
+  const {env, sqlite, read} = await fixture(t);
+  const live = await app.connection(env, 'production');
+  const now = Date.now();
+  sqlite.prepare(`INSERT INTO qb_payment_sync(environment,realm_id,connection_generation,connection_version,
+    phase,scan_started_at,covered_through,covered_from) VALUES('production',?,?,?,'cdc',?,?,'2024-01-01')`)
+    .run(realm, live.generation, live.version, now - 1000, now);
+  sqlite.prepare(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+    VALUES('LEDGER-326','ledger-order','maple','ledger-order',?,?,'Fixture Admin')`)
+    .run(JSON.stringify({invoiceDate:'2024-02-01',totals:{grossPence:32650}}), now);
+  await app.projectPayment(env, live, '900', cash('900',{TotalAmt:150,UnappliedAmt:150}), now);
+  sqlite.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,currency,
+    amount_pence,requested_pence,status,allocation_baseline,created_at,updated_at,updated_by)
+    VALUES('hold-1','production',?,'900','WS-EXAMPLE','maple','23','GBP',5000,5000,'reserved','[]',?,?,'Fixture Admin')`)
+    .run(realm, now, now);
+  await app.projectPayment(env, live, '901', cash('901',{TotalAmt:999,UnappliedAmt:999,
+    CustomerRef:{value:'999',name:'Maple & Rye'}}), now);
+  const suffix = '/account-position/maple';
+  let position = await (await read(suffix)).json();
+  assert.equal(position.status,'verified');
+  assert.equal(position.creditComplete,true);
+  assert.equal(position.invoices.outstandingPence,32650);
+  assert.deepEqual(position.credit,{unappliedPence:15000,reservedPence:5000,heldPence:0,availablePence:10000,reviewCount:0});
+  assert.equal(position.illustrativeNetPence,22650);
+  assert.deepEqual(position.events.map(event => event.kind), ['reservation-reserved','invoice','payment']);
+  assert.equal(position.events.some(event => event.paymentId === '901'),false);
+  assert.equal((await (await read('/account-position/unverified')).json()).status,'ownership-unconfirmed');
+  await assert.rejects(read(suffix,{role:'staff',id:'staff-fixture'}), {status:403});
+  await assert.rejects(read(suffix+'?env=sandbox'), {status:400});
+
+  const copies = sqlite.prepare(`INSERT INTO qb_payment_receipts
+    SELECT environment,realm_id,?,connection_generation,connection_version,customer_id,customer_name,reference,txn_date,
+      currency,0,0,'credit','applied',reason,sync_token,provider_updated_at,read_started_at,observed_at,evidence_key,write_key,version
+    FROM qb_payment_receipts WHERE payment_id='900'`);
+  for (let i=0;i<35;i++) copies.run(String(1000+i));
+  position = await (await read(suffix)).json();
+  assert.equal(position.events.length,30);
+  const later = await (await read(suffix+'?before='+encodeURIComponent(position.next))).json();
+  assert.equal(later.events.length,8);
+  assert.equal(later.next,null);
+  assert.equal(new Set([...position.events,...later.events].map(event => event.eventKey)).size,38);
+  await assert.rejects(read('/account-position/unverified?before='+encodeURIComponent(position.next)), {status:400});
+
+  sqlite.exec("UPDATE qb_payment_sync SET last_error='Synthetic sync delay' WHERE environment='production'");
+  position = await (await read(suffix)).json();
+  assert.equal(position.creditComplete,false);
+  assert.equal(position.illustrativeNetPence,null);
+  assert.equal(position.invoices.outstandingPence,32650);
+});
+
+test('financial health reports scoped evidence, pauses overdrawn credit and queues a recovery read', async t => {
+  const { env, sqlite, read, provider, req, connect } = await fixture(t);
+  const company = await app.connection(env, 'production');
+  const now = Date.now(), orderId = 'WS-' + '6'.repeat(32);
+  const project = async (receipt, scope = company) => {
+    await app.projectPayment(env, scope, receipt.Id, receipt, Date.now());
+    provider.state.payments[scope.environment].set(receipt.Id, receipt);
+  };
+  await project(cash('720'));
+  await project(cash('721'));
+  await project(cash('722', { CustomerRef:{ value:'77',name:'Fixture owner' } }));
+  await connect('sandbox', '55555', 'current-sandbox');
+  await project(cash('990'), await app.connection(env, 'sandbox'));
+  sqlite.prepare(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order',?,?,1,1)`)
+    .run(orderId, JSON.stringify({ customerId:'maple', reference:'FIXTURE-ORDER', preview:false, totalPence:25000 }));
+  sqlite.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,
+    currency,amount_pence,requested_pence,status,allocation_baseline,created_at,updated_at,updated_by)
+    VALUES('overdraw','production',?,'720',?,'maple','23','GBP',15000,15000,'reserved','[]',?,?,'fixture')`)
+    .run(realm, orderId, now, now);
+  sqlite.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at,state)
+    VALUES('old-fixture','production',?,'Payment','722','check',?,?,'paused')`).run(realm, now - day, now - day);
+  sqlite.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
+    VALUES('other-fixture','sandbox','55555','Payment','990','check',?,?)`).run(now - day * 2, now - day * 2);
+  sqlite.prepare('INSERT INTO quickbooks_reconciliation(environment,realm_id,checkpoint) VALUES(?,?,?)')
+    .run('production', realm, new Date(now).toISOString());
+  const invoiceId = Number(sqlite.prepare(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+    VALUES('HEALTH-20',?,'maple','invoice-health','{}',?,'fixture')`).run(orderId, now).lastInsertRowid);
+  const exportId = Number(sqlite.prepare(`INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,request_id,
+    fingerprint,payload,payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,remote_id,created_at,updated_at)
+    VALUES('production',?,'Fixture QuickBooks','',?,'health','health','{}','hash','source','fixture','{}','[]',?,1,'linked','64',?,?)`)
+    .run(realm, invoiceId, company.generation, now, now).lastInsertRowid);
+  sqlite.prepare(`INSERT INTO quickbooks_observations(export_id,status,reason,read_started_at,observed_at)
+    VALUES(?,'review','The saved invoice totals differ from QuickBooks.',?,?)`).run(exportId, now, now);
+  const get = async () => {
+    const response = await read('/health?env=production&realmId=' + realm);
+    assert.equal(response.status, 200);
+    return (await response.json()).health;
+  };
+  const beforeProvider = provider.state.calls.length;
+  const data = await get();
+  assert.equal(data.receiptSample, 3);
+  assert.equal(data.receiptVerified, 3);
+  assert.deepEqual(data.allocation, { count:1, firstId:'720' });
+  assert.equal(data.duplicate.count, 2);
+  assert.deepEqual(data.ownership, { count:1, firstId:'722' });
+  assert.equal(data.oldestPayment.id, '722');
+  assert.equal(data.oldestPayment.at, now - day);
+  assert.equal(data.oldestPayment.state, 'paused');
+  assert.equal(data.oldestPayment.receiptSaved, 1);
+  assert.equal(data.invoiceSync.stale, false);
+  assert.deepEqual(data.invoiceSync.unconfirmed, { count:1, firstId:invoiceId });
+  assert.deepEqual(data.difference, { count:1, firstId:invoiceId });
+  assert.equal(provider.state.calls.length, beforeProvider, 'readout does not contact QuickBooks');
+  await assert.rejects(() => read('/health?env=production&realmId=55555'), { status:409 });
+  await assert.rejects(() => read('/health', { role:'staff' }), { status:403 });
+  const receipt = (await (await read('/720')).json()).receipt;
+  assert.equal(receipt.availablePence, 0);
+  assert.equal(receipt.status, 'review');
+  assert.match(receipt.reason, /allocation check found a difference/);
+
+  await Promise.all([app.queuePaymentIntegrityRechecks(env, company), app.queuePaymentIntegrityRechecks(env, company)]);
+  const alarms = sqlite.prepare("SELECT event_key,entity_id FROM quickbooks_events WHERE event_key GLOB 'payment-integrity:*'").all();
+  assert.deepEqual(alarms.map(row => row.entity_id), ['720']);
+  await app.processEvents(req, env, 1, alarms.map(row => row.event_key));
+  assert.equal(sqlite.prepare("SELECT state FROM quickbooks_events WHERE event_key=?").get(alarms[0].event_key).state, 'done');
+  const after = await get();
+  assert.deepEqual(after.allocation, { count:0,firstId:null });
+  assert.equal(after.duplicate.count, 2, 'suspected duplicates require human review');
+  assert.equal(after.oldestPayment.id, '722', 'recovery leaves other queued work intact');
+  assert.deepEqual(sqlite.prepare("SELECT amount_pence FROM qb_payment_reservation_audit WHERE reservation_id='overdraw' ORDER BY version")
+    .all().map(row => row.amount_pence), [15000,13200]);
+  assert.equal(provider.state.calls.filter(call => call.method==='POST' && call.path.includes('/v3/company/')).length, 0);
+});
+
+test('financial health detects overlapping allocation claims and missing reservation audit evidence', async t => {
+  const { env, sqlite, read } = await fixture(t);
+  const company = await app.connection(env, 'production');
+  const purchase = cash('730', { UnappliedAmt:67, Line:[line(65,'Invoice','61')] });
+  await app.projectPayment(env, company, purchase.Id, purchase, Date.now());
+  const addClaim = sqlite.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,
+    currency,amount_pence,requested_pence,applied_pence,status,provider_invoice_id,allocation_baseline,allocation_claims,created_at,updated_at,updated_by)
+    VALUES(?,'production',?,'730',?,'maple','23','GBP',0,2000,2000,'released','61','[]',?,1,1,'fixture')`);
+  addClaim.run('first-claim',realm,'WS-' + '1'.repeat(32),'[[0,2000]]');
+  addClaim.run('second-claim',realm,'WS-' + '2'.repeat(32),'[[2000,4000]]');
+  const issues = async () => (await (await read('/health')).json()).health.allocation.count;
+  assert.equal(await issues(), 0);
+  sqlite.exec("UPDATE qb_payment_reservations SET allocation_claims='[[1999,3999]]',version=2 WHERE id='second-claim'");
+  assert.equal(await issues(), 1);
+  sqlite.exec("UPDATE qb_payment_reservations SET allocation_claims='[[2000,4000]]',version=3 WHERE id='second-claim'");
+  assert.equal(await issues(), 0);
+  sqlite.exec("DELETE FROM qb_payment_reservation_audit WHERE reservation_id='second-claim' AND version=3");
+  assert.equal(await issues(), 1);
+});
+
+test('ownership groups are company scoped across pages and one guarded confirmation respects invoice evidence', async t => {
+  const {env,live,read,sqlite,provider,connect,beforeBatch} = await norfolkFixture(t);
+  const tradingName = norfolkName + ' Limited trading as Riverside Rides';
+  const identity = {Id:'253',DisplayName:tradingName,FullyQualifiedName:tradingName,Active:true,CurrencyRef:{value:'GBP'}};
+  provider.state.customers.push(identity);
+  sqlite.prepare("UPDATE qb_history_identities SET display_name=?,qualified_name=? WHERE remote_id='253'").run(tradingName,tradingName);
+  sqlite.prepare("UPDATE wholesale_preview SET data=json_set(data,'$.quickbooksName',?) WHERE id=?").run(norfolkName + ' Ltd',norfolkId);
+  sqlite.prepare("UPDATE qb_payment_receipts SET customer_name=? WHERE payment_id='2530'").run(tradingName);
+  sqlite.prepare(`WITH RECURSIVE n(id) AS (VALUES(3000) UNION ALL SELECT id+1 FROM n WHERE id<3098)
+    INSERT INTO qb_payment_receipts SELECT environment,realm_id,CAST(n.id AS TEXT),connection_generation,connection_version,customer_id,customer_name,
+      'RIDE-'||n.id,txn_date,currency,total_pence,0,effect,status,reason,sync_token,provider_updated_at,read_started_at,observed_at,
+      evidence_key,write_key,version FROM qb_payment_receipts CROSS JOIN n WHERE payment_id='2530'`).run();
+  const competitor = cash('4200',{CustomerRef:{value:'254',name:'Norfolk Cycling Event Limited'}});
+  await app.projectPayment(env,live,competitor.Id,competitor,Date.now());
+  await connect('sandbox','76543','sandbox-fixture');
+  const sandbox = await app.connection(env,'sandbox');
+  const sandboxPayment = cash('3098',{CustomerRef:{value:'253',name:tradingName}});
+  await app.projectPayment(env,sandbox,sandboxPayment.Id,sandboxPayment,Date.now());
+
+  const queue = await (await read('?status=decision')).json();
+  assert.equal(queue.count,101);
+  assert.equal(queue.displayCount,2);
+  assert.equal(queue.receipts.find(row => row.customerId==='253').ownershipReceiptCount,100);
+  assert.equal(queue.receipts.find(row => row.customerId==='254').ownershipReceiptCount,1);
+  let offset = null;
+  const affected = new Map();
+  do {
+    const group = await (await read('/3098/ownership'+(offset ? '?offset='+offset : ''))).json();
+    assert.equal(group.count,100);
+    assert.equal(group.confirmationId,'3098');
+    for (const row of group.receipts) {
+      assert.equal(affected.has(row.paymentId),false);
+      assert.equal(row.customerId,'253');
+      assert.equal(row.totalPence,10800);
+      assert.equal(row.availablePence,0);
+      affected.set(row.paymentId,row);
+    }
+    offset = group.nextOffset;
+  } while (offset !== null);
+  assert.equal(affected.size,100);
+  assert.equal((await (await read('/3098/ownership?env=sandbox&realmId=76543')).json()).count,1);
+  await assert.rejects(()=>read('/3098/ownership?env=sandbox&realmId='+realm),{status:409});
+
+  const detail = async () => (await (await read('/3098')).json()).receipt;
+  assert.deepEqual((await detail()).ownerCandidates,[{ id:norfolkId,business:norfolkName,postcode:null,evidence:'trading' }]);
+  sqlite.prepare(`INSERT INTO qb_history_aliases VALUES(?,?,'253',?,1,'reviewed',?,'',1,'fixture-reviewed')`)
+    .run(realm,live.generation,norfolkId,tradingName);
+  assert.deepEqual((await detail()).ownerCandidates,[{ id:norfolkId,business:norfolkName,postcode:null,evidence:'alias' }]);
+  assert.equal((await detail()).accountId,null);
+  assert.equal((await detail()).availablePence,0);
+  sqlite.prepare("UPDATE qb_history_aliases SET enabled=0 WHERE remote_id='253'").run();
+  assert.deepEqual((await detail()).ownerCandidates,[]);
+  sqlite.prepare("UPDATE qb_history_aliases SET enabled=1 WHERE remote_id='253'").run();
+
+  sqlite.prepare(`INSERT INTO users(id,name,name_key,role,pin_hash,pin_salt,created_at,updated_at)
+    VALUES(?,'Fixture Admin','fixture admin','admin','hash','salt',1,1)`).run(admin.id);
+  const confirm = () => app.handleQuickBooks(new Request(origin+root+'/history/customer-link?environment=production',{
+    method:'PUT',headers:{origin},body:JSON.stringify({localId:norfolkId,quickbooksId:'253',ifVersion:1,linkVersion:0,
+      connectionVersion:live.version,confirmed:true,realmId:realm,receiptId:'3098',receiptVersion:affected.get('3098').version,receiptOwnershipGroup:true}),
+  }),env,'quickbooks/history/customer-link',admin);
+  beforeBatch(batch => {
+    if (!batch.some(({sql}) => sql.includes('INSERT INTO qb_history_link_versions'))) return;
+    beforeBatch(undefined);
+    sqlite.prepare(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,
+      txn_date,total_pence,order_total_pence,actor,created_at)
+      VALUES('conflict','maple','production',?,'2531','INV-2531','2024-01-10',10800,10800,'fixture',1)`).run(realm);
+  });
+  await assert.rejects(confirm,{status:409,code:'quickbooks_receipt_owner_changed'});
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM qb_history_links').get().count,0);
+  sqlite.exec("DELETE FROM wholesale_invoiced_elsewhere WHERE order_id='conflict'");
+  assert.equal((await confirm()).status,200);
+  assert.equal((await detail()).accountId,norfolkId);
+  assert.equal((await (await read('/3098/ownership')).json()).count,0);
+  assert.equal((await (await read('/4200')).json()).receipt.accountId,null);
+  for (const [index,label] of [norfolkName,norfolkName+' Ltd',norfolkName+' Limited',norfolkName.toUpperCase()].entries()) {
+    const payment = cash(String(4500+index),{ CustomerRef:{ value:'253',name:label } });
+    await app.projectPayment(env,live,payment.Id,payment,Date.now());
+    const {receipt} = await (await read('/'+payment.Id)).json();
+    assert.equal(receipt.accountId,norfolkId);
+    assert.equal(receipt.availablePence,13200);
+  }
+});
+
+test('account financial position withholds the net for unpinned, pending or stale invoices', async t => {
+  const {env, sqlite, read} = await fixture(t);
+  const live = await app.connection(env,'production'), now = Date.now();
+  sqlite.prepare(`INSERT INTO qb_payment_sync(environment,realm_id,connection_generation,connection_version,
+    phase,scan_started_at,covered_through,covered_from) VALUES('production',?,?,?,'cdc',?,?,'2024-01-01')`)
+    .run(realm,live.generation,live.version,now - 1000,now);
+  sqlite.prepare(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,
+    txn_date,total_pence,order_total_pence,actor,created_at) VALUES('paired-order','maple','production',?,'123','PAIRED-123',
+      '2024-01-10',1000,1000,'fixture',?)`).run(realm,now);
+  sqlite.prepare(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,
+    txn_date,total_pence,order_total_pence,actor,created_at) VALUES('no-invoice-order','maple','production',?,'none:no-invoice-order',
+      'No invoice required','2024-01-10',0,1000,'fixture',?)`).run(realm,now);
+  const position = async () => (await read('/account-position/maple')).json();
+  let data = await position();
+  assert.equal(data.invoices.unconfirmed,1);
+  assert.equal(data.illustrativeNetPence,null);
+  assert.equal(data.events.some(event => event.reference === 'PAIRED-123'),false);
+  sqlite.exec("UPDATE wholesale_invoiced_elsewhere SET remote_customer_id='23' WHERE order_id='paired-order'");
+  sqlite.prepare(`INSERT INTO quickbooks_matched_observations(environment,realm_id,remote_id,status,outstanding_pence,read_started_at,
+    observed_at,observed_customer_id) VALUES('production',?,'123','unpaid',1000,?,?,'23')`).run(realm,now,now);
+
+  const invoiceId = Number(sqlite.prepare(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+    VALUES('AUTHORED-124','authored-order','maple','ledger-124',?,?,'fixture')`)
+    .run(JSON.stringify({invoiceDate:'2024-01-11',totals:{grossPence:2000}}),now).lastInsertRowid);
+  const exportId = Number(sqlite.prepare(`INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,request_id,
+    fingerprint,payload,payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,remote_id,created_at,updated_at)
+    VALUES('production',?,'Fixture QuickBooks','',?,'ledger-124','ledger-124',?,'hash','source','fixture','{}','[]',?,1,'linked','124',?,?)`)
+    .run(realm,invoiceId,JSON.stringify({CustomerRef:{value:'23'}}),live.generation,now,now).lastInsertRowid);
+  sqlite.prepare(`INSERT INTO quickbooks_observations(export_id,status,outstanding_pence,paid_pence,read_started_at,observed_at)
+    VALUES(?,'unpaid',2000,0,?,?)`).run(exportId,now,now);
+  data = await position();
+  assert.equal(data.invoices.unconfirmed,0);
+  assert.equal(data.illustrativeNetPence,3000);
+  await app.projectPayment(env,live,'990',cash('990',{TotalAmt:10,UnappliedAmt:0,Line:[line(10,'Invoice','124')]}),now);
+  data = await position();
+  assert.equal(data.events.find(event => event.kind === 'allocation')?.amountPence,1000);
+
+  const pending = sqlite.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
+    VALUES(?,'production',?,'Invoice',?,'update',?,?)`);
+  pending.run('invoice-123',realm,'123',now,now);
+  pending.run('invoice-124',realm,'124',now,now);
+  data = await position();
+  assert.equal(data.invoices.unconfirmed,2);
+  assert.equal(data.invoices.outstandingPence,0);
+  assert.equal(data.illustrativeNetPence,null);
+  sqlite.exec("UPDATE quickbooks_events SET state='done' WHERE entity='Invoice'; UPDATE quickbooks_observations SET read_started_at=1");
+  data = await position();
+  assert.equal(data.invoices.unconfirmed,1);
+  assert.equal(data.invoices.outstandingPence,1000);
+  assert.equal(data.illustrativeNetPence,null);
+});
+
+test('account financial position withholds a published credit when QuickBooks subsequently changes the source', async t => {
+  const {env, sqlite, read} = await fixture(t);
+  const live = await app.connection(env,'production'), now = Date.now();
+  sqlite.prepare(`INSERT INTO qb_history_runs(id,realm,generation,connection_version,mapping_version,from_day,to_day,created_at,state,published_at)
+    VALUES('ledger-history',?,?,?,1,'2024-01-01','2024-12-31',?,'published',?)`).run(realm,live.generation,live.version,now,now);
+  sqlite.prepare("INSERT INTO qb_history_links VALUES(?,?,'maple','23',?)").run(realm,live.generation,now);
+  sqlite.exec("UPDATE qb_history_settings SET active_run='ledger-history'");
+  sqlite.prepare(`INSERT INTO qb_payment_sync(environment,realm_id,connection_generation,connection_version,
+    phase,scan_started_at,covered_through,covered_from) VALUES('production',?,?,?,'cdc',?,?,'2024-01-01')`)
+    .run(realm,live.generation,live.version,now - 1000,now);
+  sqlite.exec(`INSERT INTO qb_history_docs(run_id,kind,remote_id,day,customer_ref,doc_number,net,gross,issue,lines,approved_owner)
+    VALUES('ledger-history','CreditMemo','6600','2024-02-05','23','CREDIT-6600',-2000,-2400,'','[]','maple')`);
+  const position = async () => (await read('/account-position/maple')).json();
+  let data = await position();
+  assert.equal(data.events.find(event => event.kind === 'credit')?.amountPence,-2400);
+  assert.equal(data.credit.availablePence,0);
+  sqlite.exec(`INSERT INTO qb_history_docs(run_id,kind,remote_id,day,customer_ref,doc_number,net,gross,balance,issue,lines,approved_owner)
+    VALUES('ledger-history','Invoice','6601','2024-02-06','23','PAID-6601',2000,2400,0,'','[]','maple')`);
+  assert.equal((await position()).illustrativeNetPence,0);
+  sqlite.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
+    VALUES('ledger-pending','production',?,'Invoice','6601','update',?,?)`).run(realm,now,now);
+  data = await position();
+  assert.equal(data.invoices.unconfirmed,1);
+  assert.equal(data.illustrativeNetPence,null);
+  sqlite.prepare(`INSERT INTO qb_history_delta_holds(realm,generation,entity,remote_id,observed_at)
+    VALUES(?,?,'CreditMemo','6600',?)`).run(realm,live.generation,now);
+  data = await position();
+  assert.equal(data.events.some(event => event.reference === 'CREDIT-6600'),false);
+  sqlite.exec("DELETE FROM qb_history_delta_holds WHERE remote_id='6600'");
+  sqlite.prepare(`INSERT INTO qb_history_delta_mirror(realm,generation,entity,remote_id,facts,customer_ref,owner,present,source_at,seen_at,pending,
+    provider_at,provider_present,provider_ref) VALUES(?,?,'CreditMemo','6600','','23','maple',1,?,?,0,?,1,'24')`)
+    .run(realm,live.generation,now,now,now);
+  data = await position();
+  assert.equal(data.events.some(event => event.reference === 'CREDIT-6600'),false);
 });

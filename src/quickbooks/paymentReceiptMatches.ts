@@ -1,8 +1,17 @@
 import { HISTORY_FROZEN_CUSTOMER_REF, historyNameKey, historySpecificName, historyUsableEmail } from './historyRouting';
 import { PAYMENT_CUSTOMER_NAME_LIMIT } from './paymentReceipts';
 
+// Only split a trading label when the source explicitly declares the relationship.
+// The resulting labels are for comparison in review. Keep the original payment label.
+const tradingPart = (key: string, side: 'before' | 'after') => {
+  const label = `replace(replace(${key},' trading as ',' t/a '),' t/as ',' t/a ')`;
+  const marker = `instr(${label},' t/a ')`;
+  return `CASE WHEN ${marker}>1 AND instr(substr(${label},${marker}+5),' t/a ')=0
+    THEN trim(${side === 'before' ? `substr(${label},1,${marker}-1)` : `substr(${label},${marker}+5)`}) ELSE '' END`;
+};
+
 // The Admin register can recognize a business by name. Financial ownership uses verifiedOwnerQuery.
-export const receiptNameMatches = (localFilter: string, ambiguousCustomer = '') => `receipt_scoped_directories AS MATERIALIZED (
+export const receiptNameMatches = (localFilter: string, ambiguousCustomer = '', tradingReview = false) => `receipt_scoped_directories AS MATERIALIZED (
   SELECT r.id,r.connection_version,d.complete,d.captured_at FROM scope s
   JOIN qb_history_runs r ON s.mode='production' AND r.realm=s.realm AND r.generation=s.generation
   JOIN qb_history_directory d ON d.run_id=r.id
@@ -46,18 +55,24 @@ export const receiptNameMatches = (localFilter: string, ambiguousCustomer = '') 
     ${historyNameKey('i.qualified_name')} AS qualified_key,i.email,i.child,i.eligible
   FROM receipt_directory d JOIN receipt_scoped_directories s ON s.connection_version=?5 AND s.captured_at>d.captured_at
   JOIN qb_history_identities i ON i.run_id=s.id
-), receipt_local_names AS MATERIALIZED (
+), ${tradingReview ? 'receipt_local_labels' : 'receipt_local_names'} AS MATERIALIZED (
   SELECT c.id,${historyNameKey("c.data->>'$.business'")} AS name
     FROM receipt_directory CROSS JOIN wholesale_preview c WHERE c.kind='customer'
   UNION SELECT c.id,${historyNameKey("c.data->>'$.quickbooksName'")}
     FROM receipt_directory CROSS JOIN wholesale_preview c WHERE c.kind='customer'
-), receipt_remote_names AS MATERIALIZED (
+), ${tradingReview ? 'receipt_remote_labels' : 'receipt_remote_names'} AS MATERIALIZED (
   SELECT i.remote_id,k.value AS name FROM receipt_identities i
     CROSS JOIN json_each(json_array(i.display_key,i.company_key,i.qualified_key)) k
   UNION SELECT remote_id,name FROM receipt_observed_names
   UNION SELECT i.remote_id,k.value FROM receipt_draft_identities i
     CROSS JOIN json_each(json_array(i.display_key,i.company_key,i.qualified_key)) k
-), receipt_current_emails AS (
+)${tradingReview ? `, receipt_local_names AS MATERIALIZED (
+  SELECT * FROM receipt_local_labels UNION SELECT id,${tradingPart('name','before')} FROM receipt_local_labels
+    UNION SELECT id,${tradingPart('name','after')} FROM receipt_local_labels
+), receipt_remote_names AS MATERIALIZED (
+  SELECT * FROM receipt_remote_labels UNION SELECT remote_id,${tradingPart('name','before')} FROM receipt_remote_labels
+    UNION SELECT remote_id,${tradingPart('name','after')} FROM receipt_remote_labels
+)` : ''}, receipt_current_emails AS (
   SELECT c.id,lower(trim(COALESCE(c.data->>'$.email',''))) AS email,a.id IS NULL AS admin_only
     FROM receipt_directory CROSS JOIN wholesale_preview c LEFT JOIN wholesale_accounts a ON a.customer_id=c.id
     WHERE c.kind='customer' AND (a.id IS NULL OR a.approval_status='approved')
@@ -103,7 +118,7 @@ export const receiptNameMatches = (localFilter: string, ambiguousCustomer = '') 
   CROSS JOIN receipt_directory d
   JOIN wholesale_preview c ON c.kind='customer' AND c.id=l.id
   JOIN receipt_identities i ON i.remote_id=r.remote_id
-  WHERE ${ambiguousCustomer ? `r.remote_id=${ambiguousCustomer} AND r.first_id<>r.last_id` : 'r.first_id=r.last_id'}
+  WHERE ${ambiguousCustomer ? `r.remote_id=${ambiguousCustomer} ${tradingReview ? '' : 'AND r.first_id<>r.last_id'}` : 'r.first_id=r.last_id'}
     AND l.first_id=l.last_id AND i.eligible=1 AND i.child=0
     ${localFilter ? `AND l.id=${localFilter}` : ''}
     AND NOT EXISTS(SELECT 1 FROM wholesale_accounts a WHERE a.customer_id=l.id AND a.approval_status<>'approved')
@@ -159,7 +174,7 @@ export const receiptInvoices = `FROM qb_payment_allocations a INDEXED BY sqlite_
   AND a.payment_id=p.payment_id AND a.txn_type='Invoice' AND a.reversed=0`;
 
 // A directly linked invoice can contradict the candidate even if its frozen CustomerRef is absent.
-const receiptInvoiceOwnerConflict = `EXISTS(SELECT 1 ${receiptInvoices} AND (EXISTS(
+export const receiptInvoiceOwnerConflict = `EXISTS(SELECT 1 ${receiptInvoices} AND (EXISTS(
     SELECT 1 FROM quickbooks_exports e LEFT JOIN wholesale_invoices i ON i.seq=e.invoice_id
     WHERE e.environment=a.environment AND e.realm_id=a.realm_id AND e.remote_id=a.txn_id AND e.remote_id<>'' AND e.state='linked'
       AND (i.customer_id IS NOT m.local_id OR COALESCE(${HISTORY_FROZEN_CUSTOMER_REF}<>p.customer_id,0))
@@ -170,6 +185,29 @@ const receiptInvoiceOwnerConflict = `EXISTS(SELECT 1 ${receiptInvoices} AND (EXI
 
 export const receiptNameCandidate = `m.remote_id=p.customer_id AND p.connection_generation=?3 AND p.connection_version=?5
   AND p.status IN ('available','applied') AND ${receiptNameAgrees} AND NOT ${receiptInvoiceOwnerConflict}`;
+
+export const receiptTradingCandidate = `m.remote_id=p.customer_id AND p.connection_generation=?3 AND p.connection_version=?5
+  AND p.status IN ('available','applied') AND length(CAST(p.customer_name AS BLOB))<${PAYMENT_CUSTOMER_NAME_LIMIT}
+  AND ${receiptNameKey} IN (m.display_key,m.company_key,m.qualified_key)
+  AND NOT ${receiptInvoiceOwnerConflict}`;
+
+export const receiptReviewedAliasCandidate = `p.connection_generation=?3 AND p.connection_version=?5
+  AND p.status IN ('available','applied') AND NOT ${receiptInvoiceOwnerConflict}
+  AND NOT EXISTS(SELECT 1 FROM trusted t WHERE t.remote_id=p.customer_id AND t.local_id<>m.local_id)
+  AND NOT EXISTS(SELECT 1 FROM qb_history_auto_owners h WHERE h.realm=?2 AND h.generation=?3
+    AND h.remote_id=p.customer_id AND h.local_id<>m.local_id)
+  AND NOT EXISTS(SELECT 1 FROM wholesale_invoiced_elsewhere x WHERE x.environment=?1 AND x.realm_id=?2
+    AND x.remote_customer_id=p.customer_id AND x.customer_id<>m.local_id)
+  AND NOT EXISTS(SELECT 1 FROM quickbooks_exports e INDEXED BY qb_payment_export_customer
+    CROSS JOIN wholesale_invoices i ON i.seq=e.invoice_id WHERE e.environment=?1 AND e.realm_id=?2
+    AND e.state='linked' AND e.remote_id<>'' AND ${HISTORY_FROZEN_CUSTOMER_REF}=+p.customer_id AND i.customer_id<>m.local_id)
+  AND NOT EXISTS(SELECT 1 FROM wholesale_accounts a WHERE a.customer_id=m.local_id AND a.approval_status<>'approved')
+  AND NOT EXISTS(SELECT 1 FROM qb_history_delta_holds h WHERE h.realm=?2 AND h.generation=?3
+    AND h.entity='Customer' AND h.remote_id=p.customer_id)
+  AND NOT EXISTS(SELECT 1 FROM qb_history_delta_mirror h WHERE h.realm=?2 AND h.generation=?3 AND h.entity='Customer'
+    AND h.remote_id=p.customer_id AND (h.pending=1 OR (h.provider_at>0
+      AND (h.provider_conflict=1 OR h.provider_present=0 OR h.provider_void=1))))
+  AND NOT EXISTS(SELECT 1 FROM receipt_dirty_customers d WHERE d.remote_id=p.customer_id)`;
 
 export const receiptApplicationIssue = `EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.environment=p.environment AND a.realm_id=p.realm_id
   AND a.payment_id=p.payment_id AND a.status IN ('sending','uncertain'))`;

@@ -1094,7 +1094,7 @@ body:has(#main>.w-invoicing .ph-register) #scrim>#sheet>.wi-sheet:is(.wi-choice,
   }
   body:has(#main>.w-invoicing .ph-register):has(#scrim:not([hidden])>#sheet>.wi-sheet:is(.wi-choice,.wi-workflow,.ph-billing-sheet):not(.wi-register-document)) .ph-sync-strip{display:none}
   body:has(#main>.w-invoicing .ph-register) #scrim:has(>#sheet>.wi-sheet:is(.wi-choice,.wi-workflow,.ph-billing-sheet):not(.wi-register-document)){
-    --ph-dialog-top:calc(2 * var(--ph-control-min) + 21px + env(safe-area-inset-top,0px));
+    --ph-dialog-top:var(--ph-mast-height,calc(2 * var(--ph-control-min) + 21px + env(safe-area-inset-top,0px)));
     --ph-dialog-bottom:0px;
     padding:var(--ph-dialog-top) 0 0;
     background:transparent;
@@ -1108,7 +1108,7 @@ body:has(#main>.w-invoicing .ph-register) #scrim>#sheet>.wi-sheet:is(.wi-choice,
   }
 }
 @media(max-width:775px){
-  body:has(#main>.w-invoicing .ph-register) #scrim:has(>#sheet>.wi-sheet:is(.wi-choice,.wi-workflow,.ph-billing-sheet):not(.wi-register-document)){--ph-dialog-top:calc(2 * var(--ph-control-min) + 14px + env(safe-area-inset-top,0px))}
+  body:has(#main>.w-invoicing .ph-register) #scrim:has(>#sheet>.wi-sheet:is(.wi-choice,.wi-workflow,.ph-billing-sheet):not(.wi-register-document)){--ph-dialog-top:var(--ph-mast-height,calc(2 * var(--ph-control-min) + 14px + env(safe-area-inset-top,0px)))}
 }
 
 /* Payment Hub · pay */
@@ -1186,6 +1186,7 @@ body:has(#main>.w-invoicing .ph-register) #scrim>#sheet>.wi-sheet:is(.wi-choice,
 .w-invoicing .ph-receipt-main .ph-balances>div{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
 .w-invoicing .ph-receipt-main .ph-balances dd{font-size:14px;margin:0;text-align:end}
 .w-invoicing .ph-receipt-main .ph-receipt-actions>.btn{min-height:46px}
+.w-invoicing .ph-receipt-detail .ph-ownership-subhead,.w-invoicing .ph-ownership-subhead .ph-back{display:flex}
 html[data-hide-figures] .w-invoicing [data-act="wh-invoice-payment-export"]{display:none}
 html[data-hide-figures] .w-invoicing .ph-private-mask>span[aria-hidden=true]{font-size:.875rem;font-weight:650;letter-spacing:.06em;white-space:nowrap}
 
@@ -1983,4 +1984,75 @@ body:has(#main>.w-invoicing) #sheet .wi-foot>.row>.btn:not(.soft){margin-inline-
   .w-invoicing :is(.ph-row:not(.wi-invoice-row),.ph-billing-queue .wi-invoice-row,.ph-report-menu .ph-row,.ph-today-queue .ph-row:has(>.ph-work-avatar)) {
     grid-template-columns:minmax(0,1fr) fit-content(var(--ph-row-trailing));
   }
+}
+
+.ph-position-body { display: grid; gap: 12px; }
+.ph-position-body > .hint { margin: 0; }
+.ph-position-body > a { justify-self: start; }
+.ph-position-timeline { list-style: none; padding: 0; margin: 0; }
+.ph-position-timeline .iw-item { min-width: 0; }
+html[data-hide-figures] .ph-position-body .ph-private-value { display: none !important; }
+html[data-hide-figures] .ph-position-body .ph-private-mask { display: inline; }
+
+.w-invoicing .ph-financial-health > .ph-work-head {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:8px 16px;
+}
+.w-invoicing .ph-financial-health > .ph-work-head h3 { margin:0; }
+.w-invoicing .ph-health-checks {
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:10px 16px;
+  margin:0;
+}
+.w-invoicing .ph-health-checks > div {
+  border-top:1px solid var(--line);
+  min-width:0;
+  padding-top:8px;
+  overflow-wrap:anywhere;
+}
+.w-invoicing .ph-health-checks dt { font-weight:650; }
+.w-invoicing .ph-health-checks dt a { color:var(--accent); text-decoration:underline; text-underline-offset:2px; }
+.w-invoicing .ph-health-checks dd { margin:3px 0 0; color:var(--mut); }
+.w-invoicing .ph-health-checks dd[data-warning="true"] { color:var(--warn); }
+.w-invoicing .ph-health-caption { margin:12px 0 0; }
+.w-invoicing .ph-health-empty { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; }
+@media(max-width:800px) {
+  .w-invoicing .ph-health-checks { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+.w-invoicing .ph-health-checks dd small { display:block; color:var(--mut); margin-top:2px; }
+.ph-position-activity > summary { padding: 14px 16px; cursor: pointer; font-weight: 700; }
+/* The panel exposes generic statuses and masks each financial count in its own markup. */
+html[data-hide-figures] .w-invoicing .ph-financial-health :is(dt a, dd, small, .ph-private-mask) {
+  filter:none !important;
+}
+
+:is(.w-invoicing,.wi-sheet) .ph-position-body .ph-balances {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+:is(.w-invoicing,.wi-sheet) .ph-position-body .ph-balances > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+:is(.w-invoicing,.wi-sheet) .ph-position-body .ph-balances dd {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  text-align: end;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+:is(.w-invoicing,.wi-sheet) .ph-position-body .ph-balances > div:last-child {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ph-line);
 }

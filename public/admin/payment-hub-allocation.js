@@ -37,7 +37,49 @@ window.PaymentHubAllocation = function ({ api, html, raw, svg, put, busy, toast,
     });
   }).observe(document.documentElement, { attributeFilter: ["data-hide-figures"] });
 
+  const suggestionReasons = {
+    "reference-unverified": "The receipt reference does not identify a verified invoice for this customer.",
+    "duplicate-reference": "The reference identifies more than one invoice record. Check the original invoice numbers.",
+    "balance-unverified": "QuickBooks evidence is incomplete for one or more invoice balances.",
+    "invoice-held": "An invoice in the match has a reservation or allocation under review.",
+    "multiple-matches": "More than one set of open invoices matches these funds. Check the customer's remittance.",
+    "no-exact-match": "No set of verified open invoice balances matches these funds.",
+    "too-many-invoices": "There are too many invoice records to determine a unique match.",
+    "split-underdetermined": "The funds do not cover every referenced invoice. Check how the customer wants to split them.",
+    "already-allocated": "Some of this receipt has already been allocated. Check the remittance for the remaining funds.",
+  };
+
+  function suggestionPanel(data) {
+    const suggestion = data.receipt.allocationSuggestion;
+    if (!suggestion) return "";
+    if (suggestion.status === "review") return html`<section class="wi-workflow-note ph-split-proof" aria-label="Allocation suggestion">
+      <h4>Allocation needs review</h4><p>${suggestionReasons[suggestion.reason]}</p>
+    </section>`;
+    const byReference = suggestion.method === "reference";
+    const checkedAt = new Intl.DateTimeFormat("en-GB", { dateStyle:"medium", timeStyle:"short", timeZone:"Europe/London" })
+      .format(Math.min(...suggestion.lines.map(line => line.checkedAt)));
+    return html`<section class="ph-related" aria-label="Allocation suggestion">
+      <h4>Allocation suggestion</h4>
+      <p class="hint">${byReference ? "Exact invoice references for the verified QuickBooks customer."
+        : "No invoice reference. These open invoices are the only exact balance match in the checked records."}
+        Balances checked ${checkedAt} UK time.</p>
+      ${suggestion.lines.map(line => html`<div class="ph-related-line"><div>
+        ${data.company.environment === "sandbox" ? html`<span>Invoice ${ui.privateValue(line.number)} · QuickBooks Sandbox</span>`
+          : html`<a href="${ui.link("invoices", { invoice:line.invoiceId })}">Invoice ${ui.privateValue(line.number)}</a>`}
+        <small class="hint">Open balance ${figure(data, line.outstandingPence)}</small></div>
+        <strong>${figure(data, line.applyPence)}</strong>
+      </div>`)}
+      <div class="ph-related-line"><span>Available credit left</span><strong>${figure(data, suggestion.remainingPence)}</strong></div>
+      <p class="hint">${byReference ? "For review only. Check the invoice and customer remittance before using your usual payment workflow."
+        : "For review only. This could be a prepayment or relate to another invoice. Confirm the customer’s remittance before applying funds."}</p>
+    </section>`;
+  }
+
   function body(data) {
+    return html`${suggestionPanel(data)}${splitBody(data)}`;
+  }
+
+  function splitBody(data) {
     const { receipt, company } = data;
     if (receipt.splitStatus === "uncertain") return html`<section class="wi-workflow-note ph-split-proof">
       <h4>Checking allocation</h4><p>${receipt.splitReason}</p>${ui.action("Check QuickBooks", "payment-split-recheck", receipt.paymentId)}
@@ -50,7 +92,7 @@ window.PaymentHubAllocation = function ({ api, html, raw, svg, put, busy, toast,
       <button class="btn soft sm" type="button" data-act="wh-invoice-payment-hold-evidence" ${hidden() ? raw("disabled") : ""}>Hold for evidence</button>
     </section>`;
     const options = receipt.splitCandidates || [];
-    if (!options.length || !receipt.availablePence) return "";
+    if (!options.length || !receipt.availablePence || receipt.allocationSuggestion?.reason === "duplicate-reference") return "";
     const ccy = currency(receipt, company);
     const total = options.reduce((sum, option) => sum + option.outstandingPence, 0);
     const remaining = receipt.availablePence - total;

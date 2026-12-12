@@ -187,6 +187,10 @@ test("Payment Hub links to Customers and opens account billing in the correct wo
     schedule: { cadence: "dispatch", version: 0 }, orders: [], invoices: [{ number: "LEGACY-1", id: 1, source: "Strangers", balancePence: 100 }],
     exception: { number: "LEGACY-1", id: 1, reason: "Review billing address" },
   };
+  const accountsPath = "/api/admin/wholesale/invoicing/accounts";
+  const directoryPath = accountsPath + "?workspace=1&includeDirectory=1&q=";
+  const accountPath = id => accountsPath + "/" + id;
+  const positionPath = id => "/api/admin/wholesale/quickbooks/receipts/account-position/" + id;
   let page = { customerDirectory: true, legacyAccounts: false, accounts: [], next: null };
   const liveSheets = [];
   const calls = [];
@@ -194,8 +198,13 @@ test("Payment Hub links to Customers and opens account billing in the correct wo
   const workspace = window.WholesaleInvoiceWorkspace({
     api: async (method, path) => {
       calls.push([method, path]);
-      if (path.includes("/accounts?")) return page;
-      return path.includes("/" + customer + "?") ? { id: customer, crmBilling: true } : legacy;
+      if (path === directoryPath) return page;
+      if (path === accountPath(customer) + "?workspace=1") return { id: customer, crmBilling: true };
+      if (path === accountPath(unindexed) + "?workspace=1") return legacy;
+      if (path === accountPath(customer)) return { ...legacy, id: customer, business: "CRM Billing Business" };
+      if (path === positionPath(customer)) return { accountId: customer, status: "ownership-unconfirmed" };
+      if (path === positionPath(unindexed)) return { accountId: unindexed, status: "ownership-unconfirmed" };
+      assert.fail(`Unexpected billing request ${method} ${path}`);
     },
     html, raw: value => value, svg: () => "", date: value => value || "", money: value => String(value),
     title: (heading, name) => heading + " " + name, footer: () => "", show: (sheet, action, back) => liveSheets.push({sheet,back}),
@@ -214,17 +223,24 @@ test("Payment Hub links to Customers and opens account billing in the correct wo
   for (const action of ["Open invoice", "Review billing", "Billing schedule", "Preview statement"]) {
     assert.ok(liveSheets[0].sheet.includes(action));
   }
-  assert.ok(calls.every(([method, path]) => method === "GET" && path.includes("workspace=1")));
+  assert.deepEqual(calls.splice(0), [
+    ["GET", directoryPath],
+    ["GET", accountPath(customer) + "?workspace=1"],
+    ["GET", accountPath(unindexed) + "?workspace=1"],
+    ["GET", positionPath(unindexed)],
+  ]);
+  assert.match(liveSheets[0].sheet, /Financial position/);
   let returns = 0;
   await workspace.openAccount(customer, () => { returns++; });
-  assert.equal(calls.at(-1)[1], "/api/admin/wholesale/invoicing/accounts/" + customer);
   assert.equal(location.hash, hub);
   assert.equal(closes, 1);
   liveSheets.at(-1).back();
   assert.equal(returns, 1, "contextual billing keeps the originating order or invoice as Back");
+  assert.deepEqual(calls.splice(0), [["GET", accountPath(customer)], ["GET", positionPath(customer)]]);
   page = { customerDirectory: false, legacyAccounts: true, accounts: [], next: null };
   workspace.clear();
   const disabled = await workspace.accountsView();
   assert.doesNotMatch(disabled, /#crm\/customers/);
   assert.match(disabled, /Search billing accounts/);
+  assert.deepEqual(calls, [["GET", directoryPath]]);
 });

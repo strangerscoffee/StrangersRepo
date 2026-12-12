@@ -79,8 +79,13 @@ export async function requestPaymentReceiptSync(env: Env, company: Connection) {
     env.DB.prepare(`UPDATE qb_payment_sync SET next_at=0 WHERE environment=? AND realm_id=? AND ${activeCompany}`)
       .bind(company.environment, company.realm_id, ...companyScope(company)),
     env.DB.prepare(`UPDATE quickbooks_events SET state='queued',attempts=0,retry_at=0,last_error=''
-      WHERE event_key IN (SELECT event_key FROM quickbooks_events WHERE environment=? AND realm_id=? AND entity='Payment'
-        AND state IN ('review','paused') ORDER BY created_at LIMIT 1000) AND ${activeCompany}`)
+      WHERE event_key IN (SELECT e.event_key FROM quickbooks_events e WHERE e.environment=? AND e.realm_id=? AND e.entity='Payment'
+        AND e.state IN ('review','paused')
+        ORDER BY CASE
+          WHEN e.operation IN ('check','void','delete','create','update') THEN 0
+          WHEN EXISTS(SELECT 1 FROM qb_payment_receipts p WHERE p.environment=e.environment AND p.realm_id=e.realm_id
+            AND p.payment_id=e.entity_id AND p.status='available') THEN 1
+          ELSE 2 END, e.created_at,e.event_key LIMIT 1000) AND ${activeCompany}`)
       .bind(company.environment, company.realm_id, ...companyScope(company)),
   ]);
 }

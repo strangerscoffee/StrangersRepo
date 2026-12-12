@@ -518,10 +518,11 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
   }
 
   function editLink(state, back, selection = {}) {
-    const { local, remote, receipt, finish, suggestedLocalId, onSuggestionChanged, forCredit, privateValue = value => value } = selection;
+    const { local, remote, receipt, finish, suggestedLocalId, onSuggestionChanged, forCredit, ownershipGroup, privateValue = value => value } = selection;
     const suggestedByName = Boolean(receipt && local && local.id === suggestedLocalId);
     return show(html`<form id="qbHistoryCustomerLink" class="wi-sheet wi-choice w-sensitive">${title(forCredit ? "Verify ownership for credit" : "Confirm customer ownership", context(state))}
       <div class="wi-body wi-section"><p>${forCredit ? "Verify that the QuickBooks customer belongs to this wholesale business before using its unapplied credit."
+        : ownershipGroup ? `Check that this QuickBooks customer belongs to the selected wholesale business. The link applies to all ${formatCount(ownershipGroup.count)} affected receipts.`
         : receipt ? "Check that the QuickBooks customer from this receipt belongs to the selected wholesale business." : "Check these IDs belong to the same business. A matching preview is recalculated when you save."}</p>
       ${suggestedByName ? html`<p class="hint">The wholesale business was suggested by name. Check the customer IDs before confirming.</p>` : ""}
       ${state.active ? html`<p class="hint">Saving a new link pauses the current published history until a new snapshot is reviewed and enabled.</p>` : ""}
@@ -531,7 +532,7 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
           : html`<button class="item qb-reference-row" type="button" data-sheet="qh-choose-remote"><span class="tx"><b>${remote?.name || "Choose a Live QuickBooks customer"}</b>${remote ? html`<span>QuickBooks customer #${remote.id}</span>` : ""}</span>${svg("chev")}</button>`}
       </div>
       ${local && remote ? html`<label class="wi-check"><input id="qbHistoryLinkReview" type="checkbox" required><span>I confirm these records belong to the same business.</span></label>` : ""}
-      </div>${footer(local && remote ? forCredit ? "Verify ownership" : "Save confirmed link" : null, receipt ? "Back to receipt" : "Back to preview")}</form>`, async (pressed, element, form) => {
+      </div>${footer(local && remote ? forCredit ? "Verify ownership" : "Save confirmed link" : null, ownershipGroup ? "Back to affected receipts" : receipt ? "Back to receipt" : "Back to preview")}</form>`, async (pressed, element, form) => {
       await busy(form, async () => {
         if (pressed === "qh-choose-local") await pickLink(state, back, selection, "local");
         if (pressed === "qh-choose-remote") await pickLink(state, back, selection, "remote");
@@ -540,7 +541,8 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
           try {
             result = await history("PUT", "/customer-link", { localId: local.id, quickbooksId: remote.id,
               ifVersion: state.mappingVersion, connectionVersion: state.connectionVersion, linkVersion: state.linkVersion,
-              confirmed: true, ...(receipt || {}), ...(suggestedByName ? { suggestedByName: true } : {}) });
+              confirmed: true, ...(receipt || {}), ...(suggestedByName ? { suggestedByName: true } : {}),
+              ...(ownershipGroup ? { receiptOwnershipGroup: true } : {}) });
           } catch (problem) {
             if (!suggestedByName || problem.status !== 409 || problem.code !== "quickbooks_receipt_suggestion_changed") throw problem;
             onSuggestionChanged();
@@ -606,7 +608,7 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
     return window.WholesaleQuickBooksHistoryChecks({ api, html, raw, svg, show, title, footer, field, busy, money, stamp, day,
       company: context(state), state, returnToHistory: back, chooseBusiness, notice: denied => historyNotice(back, denied) }).openLinks();
   }
-  async function openReceiptLink({ receipt, company }, back, finish, { privateValue, forCredit, ignoreSuggestion, onSuggestionChanged }) {
+  async function openReceiptLink({ receipt, company, ownershipGroup }, back, finish, { privateValue, forCredit, ignoreSuggestion, onSuggestionChanged }) {
     const origin = document.querySelector("#sheet .wi-sheet");
     const state = await history("GET");
     if (origin && !origin.isConnected) return;
@@ -614,12 +616,12 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
       throw new Error("Reopen this receipt in the confirmed Live QuickBooks company.");
     }
     return editLink(state, back, {
-      ...(!ignoreSuggestion && receipt.matchedAccountId && receipt.matchedAccountName ? {
+      ...(!ownershipGroup && !ignoreSuggestion && receipt.matchedAccountId && receipt.matchedAccountName ? {
         local: { id: receipt.matchedAccountId, name: receipt.matchedAccountName }, suggestedLocalId: receipt.matchedAccountId,
       } : {}),
       remote: { id: receipt.customerId, name: receipt.customerName || "QuickBooks customer" },
       receipt: { realmId: company.realmId, receiptId: receipt.paymentId, receiptVersion: receipt.version },
-      finish, privateValue, forCredit, onSuggestionChanged,
+      finish, privateValue, forCredit, ownershipGroup, onSuggestionChanged,
     });
   }
   return { open, openLinks, openReceiptLink };
