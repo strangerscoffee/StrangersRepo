@@ -1261,8 +1261,13 @@ html[data-sc-staff] .sheet:has(.w-section-list){width:min(480px,100%);padding:7p
   #main>.activity-tools>.activity-dates{grid-template-columns:repeat(2,minmax(125px,165px)) auto}
 }
 @media(max-width:550px){
-  .activity-type-rail{display:grid;grid-template-columns:repeat(5,minmax(max-content,1fr))}
-  .activity-type-rail>button{padding-inline:2px}
+  .activity-type-rail{
+    display:grid;
+    --activity-filter-min:var(--workspace-control-min);
+    grid-template-columns:minmax(var(--activity-filter-min),1.33fr) repeat(2,minmax(var(--activity-filter-min),1fr))
+      minmax(var(--activity-filter-min),1.45fr) minmax(var(--activity-filter-min),1fr);
+  }
+  .activity-type-rail>button{padding-inline:0;white-space:normal;overflow-wrap:anywhere}
 }
 @media(forced-colors:active){.activity-type-rail>button[aria-pressed="true"]{border-bottom-color:Highlight;color:Highlight}}
 .site>summary h2 { display:flex; align-items:center; gap:8px; font-size:19px; }

@@ -146,7 +146,7 @@
     a:is(.btn, .linkbtn, .ac-button, .hbtn, .rp-btn, .call, .staff-orders-initials), summary.btn,
     .addbtn, .drop .pick, .alg label, .access-status > a
   ):not(:where(
-    .activity-type-rail > button,
+    .activity-type-rail > button, .lp-rows > button.lp-row,
     .iw-tabs > a, .settings-tabs > a, .rgrid > .offcell,
     .item:not(.btn), .lrow:not(.btn), .ph-row:not(.btn), .ov-row, .ov-metric,
     .order-row:not(.btn), .w-order:not(.btn), .more-link, .as-setting, .link

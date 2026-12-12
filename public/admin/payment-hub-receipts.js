@@ -201,7 +201,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
       labelMast(status.dataset.syncActivity, renderedPage?.sync);
       mast?.setAttribute("aria-expanded", String(utility === "sync"));
       if (renderedPage?.restoreFocus) {
-        const replacement = host.querySelector(`[data-receipt-current] ${renderedPage.restoreFocus}`);
+        const replacement = host.querySelector(renderedPage.restoreFocus);
         if (replacement?.getClientRects().length) replacement.focus({ preventScroll:true });
       }
       const search = host.querySelector(".ph-payments-view #wiSearch");
@@ -702,8 +702,15 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
     if (token !== registerOpening) return html``;
     const { detail, detailError } = currentEvidence;
     const activeElement = document.activeElement;
-    const restoreFocus = activeElement?.closest(".ph-payments-view [data-receipt-current]")
-      ? activeElement.matches(".ph-back") ? ".ph-back" : activeElement.matches("#phDetailTitle") ? "#phDetailTitle" : "" : "";
+    let restoreFocus = "";
+    const sameCompany = model?.company?.environment === page.company?.environment &&
+      model?.company?.realmId === page.company?.realmId;
+    if (sameCompany && activeElement?.matches(".ph-payments-view .ph-receipt-row[data-id]")) {
+      restoreFocus = `.ph-payments-view .ph-receipt-row[data-id="${CSS.escape(activeElement.dataset.id)}"]`;
+    } else if (activeElement?.closest(".ph-payments-view [data-receipt-current]")) {
+      if (activeElement.matches(".ph-back")) restoreFocus = "[data-receipt-current] .ph-back";
+      if (activeElement.matches("#phDetailTitle")) restoreFocus = "[data-receipt-current] #phDetailTitle";
+    }
     filter = pageFilter;
     selectedId = selected;
     model = { ...page, detail, selectionId: selectedId, readiness, capabilities, restoreFocus,
