@@ -21,6 +21,69 @@ async function screenshot(page, name) {
   await mkdir(process.env.WHOLESALE_SCREENSHOT_DIR, { recursive: true });
   await page.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/${name}.png` });
 }
+async function assertWorkStageLayout(page, { width, height }, searchLabel) {
+  await page.setViewportSize({ width, height });
+  const stages = page.getByRole("group", { name: "Work stage", exact: true });
+  const buttons = stages.getByRole("button");
+  await buttons.last().waitFor();
+  assert.deepEqual(await buttons.allTextContents(), ["All work", "Packing", "Dispatch", "Attention", "History"]);
+  await page.getByRole("searchbox", { name: searchLabel, exact: true }).waitFor();
+  const layout = await buttons.evaluateAll(async (controls, searchLabel) => {
+    const group = controls[0].parentElement;
+    const search = document.querySelector(`input[aria-label="${CSS.escape(searchLabel)}"]`).closest(".search");
+    await document.fonts.ready;
+    const movingElements = new Set(controls);
+    for (const element of [group, search]) {
+      for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) movingElements.add(ancestor);
+    }
+    await Promise.allSettled([...movingElements].flatMap(element => element.getAnimations())
+      .filter(animation => animation.id === "sc-reveal").map(animation => animation.finished));
+    function bounds(element) {
+      const { left, right, top, bottom, width, height } = element.getBoundingClientRect();
+      return { left, right, top, bottom, width, height };
+    }
+    return {
+      frame: bounds(group),
+      search: bounds(search),
+      viewport: innerWidth,
+      scrollWidth: group.scrollWidth,
+      clientWidth: group.clientWidth,
+      buttons: controls.map(button => {
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        return {
+          box: bounds(button),
+          text: [...range.getClientRects()].map(({ left, right, top, bottom }) => ({ left, right, top, bottom })),
+          fontSize: parseFloat(getComputedStyle(button).fontSize),
+        };
+      }),
+    };
+  }, searchLabel);
+  const { frame, search, viewport, scrollWidth, clientWidth } = layout;
+  assert.ok(frame.left >= 0 && frame.right <= viewport, "the stage group fits the viewport");
+  assert.ok(scrollWidth <= clientWidth + 1, "the stage group needs no horizontal scrolling");
+  assert.ok(frame.bottom <= search.top, "the whole stage group appears above search");
+
+  assert.equal(viewport, width);
+  const rows = width <= 460 ? [layout.buttons.slice(0, 3), layout.buttons.slice(3)] : [layout.buttons];
+  if (rows.length === 2) {
+    assert.ok(Math.max(...rows[0].map(({ box }) => box.bottom)) < Math.min(...rows[1].map(({ box }) => box.top)),
+      `${width}px: All work, Packing and Dispatch sit above Attention and History`);
+  }
+  for (const row of rows) {
+    for (const [index, { box, text, fontSize }] of row.entries()) {
+      assert.ok(Math.abs(box.top - row[0].box.top) <= 1, "stages in each row align");
+      assert.ok(index === 0 || row[index - 1].box.right <= box.left, "stages follow reading order without overlap");
+      assert.ok(box.left >= frame.left && box.right <= frame.right && box.top >= frame.top && box.bottom <= frame.bottom,
+        "every stage is contained within the group");
+      assert.ok(box.width >= 44 && box.height >= 44 && fontSize >= 14, `${width}px: every stage keeps a legible label and touch target`);
+      assert.equal(text.length, 1, `${width}px: each stage label fits on one line`);
+      assert.ok(text[0].left >= box.left && text[0].right <= box.right && text[0].top >= box.top && text[0].bottom <= box.bottom,
+        `${width}px: stage labels are fully visible`);
+    }
+  }
+}
+
 before(async () => {
   srv = await startServer({ writeLimit: 3000 });
   ADMIN = (await api("POST", "/api/auth/setup", { name: "Packing Admin", username: "owner", password: "packing-owner-password", code: SETUP_CODE }, null)).cookie;
@@ -61,9 +124,18 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       const quick = page.locator(`[data-act="wh-next"][data-id="${order.id}"]`);
       await detail.waitFor();
       if (device === "phone") {
-        const queueTops = await page.locator('.fulfil-stages [data-act="wh-queue"]').evaluateAll(buttons =>
-          buttons.map(button => Math.round(button.getBoundingClientRect().top)));
-        assert.equal(new Set(queueTops).size, 1, "phone order queues stay together above search");
+        const staffOrders = await context.newPage();
+        try {
+          await staffOrders.goto(srv.base + "/orders#orders/all");
+          for (const width of [320, viewport.width, 421, 460, 461]) {
+            const dimensions = { width, height: viewport.height };
+            await assertWorkStageLayout(page, dimensions, "Search wholesale orders");
+            await assertWorkStageLayout(staffOrders, dimensions, "Search wholesale orders by business, reference or location");
+          }
+        } finally {
+          await staffOrders.close();
+          await page.setViewportSize(viewport);
+        }
       }
       assert.equal(await page.locator(`[data-act="wh-order"][data-id="${preview.id}"]`).count(), 0, "the active work queue only contains live orders");
       const allStatuses = page.locator('#wOrderStatus');

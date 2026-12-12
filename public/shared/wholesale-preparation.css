@@ -107,7 +107,7 @@
   .fulfil-strip-link { display: none; }
   .fulfil-handover { border-radius: 15px; padding: 11px 13px; }
 }
-@media (max-width: 420px) {
+@media (max-width: 460px) {
   .fulfil-stages { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); overflow: visible; }
   .fulfil-stages > button { grid-column: span 2; min-width: 0; overflow-wrap: anywhere; white-space: normal; }
   .fulfil-stages > button:nth-child(n+4) { grid-column: span 3; }
