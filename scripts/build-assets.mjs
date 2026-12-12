@@ -104,6 +104,18 @@ async function archivedRelease(commit) {
   }
 }
 
+function versionForSource(source) {
+  // CI preflight can build a synthetic checkout with a separate release source SHA.
+  const commit = spawnSync('git', ['show', '--no-show-signature', '-s', '--format=%H%n%cI', 'HEAD'], { encoding: 'utf8' });
+  if (commit.status !== 0) return;
+  const [sha, timestamp] = commit.stdout.trim().split('\n');
+  if (sha !== source || !/^[a-f0-9]{40}$/.test(sha)) return;
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return;
+  const utc = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(date.toISOString());
+  if (utc) return `${utc[1]}.${utc[2]}.${utc[3]}.${utc[4]}${utc[5]}`;
+}
+
 try {
   const source = process.env.WORKERS_CI_COMMIT_SHA || execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const current = await release(root);
@@ -130,7 +142,7 @@ try {
     }
   }
   await writeFile(join(staged, 'manifest.json'), JSON.stringify({
-    source, current: current.id, files: current.files, byContent: current.byContent, previous, retained: [...retained],
+    source, version: versionForSource(source), current: current.id, files: current.files, byContent: current.byContent, previous, retained: [...retained],
   }));
   await rm(output, { recursive: true, force: true });
   await rename(staged, output);

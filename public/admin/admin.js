@@ -245,6 +245,7 @@
     ["System", [
       ["security", "Security", "lock", "orange", "Sign-ins, account lockouts and sessions", "reset pins sign everyone out protections"],
       ["data", "Backups & exports", "db", "blue", "Backups and operating records", "csv shifts records archive export database"],
+      ["about", "About Strangers", "coffee", "indigo", "Admin version and build information", "release software version number build id Strangers Coffee"],
     ]],
   ];
   const destinations = [
