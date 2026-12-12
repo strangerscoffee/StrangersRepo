@@ -114,6 +114,63 @@ const searchResults = [
     amountPence: 12600, score: 70, route: "#payment-hub/payments?payment=63811", details: [{ label: "Invoice", value: "10483" }] },
 ];
 
+test("Admin search finds a wholesale branch and its order by phone on mobile and desktop", async () => {
+  const now = Date.now();
+  const customerId = "phone-search-fixture";
+  const branchId = "12345678-1234-4123-8123-123456789000";
+  const phoneOrderId = "WS-" + "B".repeat(32);
+  const business = "Alder Coffee";
+  const branch = { id: branchId, name: "Station kiosk", phone: "020 7946 0186" };
+  const customer = { business, status: "Active", locations: [branch] };
+  const order = {
+    business, customerId, reference: "ALDER-4816", preview: false, status: "Ready", createdAt: now,
+    locationSnapshot: { ...branch, phone: "+44 (0)20 7946-0186" },
+  };
+  await server.sqlAsync(`INSERT INTO crm_features VALUES
+    ('workspace',1,${now},1),('customers',1,${now},1),('sources.wholesale',1,${now},1),
+    ('account.access',1,${now},1),('account.people',1,${now},1),('account.billing',1,${now},1)
+    ON CONFLICT(id) DO UPDATE SET enabled=1;
+    INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES
+    ('customer',${quoted(customerId)},${quoted(JSON.stringify(customer))},1,${now}),
+    ('order',${quoted(phoneOrderId)},${quoted(JSON.stringify(order))},1,${now})`);
+
+  for (const [width, height, phoneQuery] of [[390, 844, "+44 20 7946 0186"], [1440, 900, "020 7946 0186"]]) {
+    const mobile = width < 700;
+    const context = await browser.newContext({ viewport: { width, height }, isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce" });
+    try {
+      await context.addCookies([auth]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(8000);
+      await page.goto(server.base + "/admin#activity");
+      await page.getByRole("heading", { name: "Activity", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Search Admin", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Search Admin" });
+      await dialog.getByRole("status").filter({ hasText: "wholesale phone number" }).waitFor();
+      const query = dialog.getByRole("searchbox", { name: "Search Admin" });
+      await query.fill(phoneQuery);
+      const customerResult = dialog.getByRole("button", { name: /^Alder Coffee/ });
+      const orderResult = dialog.getByRole("button", { name: /^Order ALDER-4816/ });
+      await customerResult.waitFor();
+      await orderResult.waitFor();
+      const preview = dialog.locator(".admin-search-preview");
+      await customerResult.click();
+      const customerLink = preview.getByRole("link", { name: "Open customer" });
+      await customerLink.waitFor();
+      assert.equal(await customerLink.getAttribute("href"), `#crm/customers/wholesale%3A${customerId}?branch=${branchId}`);
+      if (mobile) await preview.getByRole("button", { name: /Back to results/ }).click();
+      await orderResult.click();
+      const orderLink = preview.getByRole("link", { name: "Open wholesale order" });
+      await orderLink.waitFor();
+      assert.equal(await orderLink.getAttribute("href"), `#wholesale/orders?order=${phoneOrderId}`);
+      if (mobile) await preview.getByRole("button", { name: /Back to results/ }).click();
+      await query.fill("+44 20 7946 0187");
+      await dialog.getByRole("status").filter({ hasText: "No matching Admin pages or records." }).waitFor();
+      assert.equal(await customerResult.count(), 0);
+      assert.equal(await orderResult.count(), 0);
+    } finally { await context.close(); }
+  }
+});
+
 for (const [width, height, colorScheme] of [[320, 700, "dark"], [390, 844, "dark"], [1440, 900, "light"]]) {
   test(`Admin record search previews and restores the keyboard selection at ${width}px`, async () => {
     const phone = width < 700;

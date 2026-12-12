@@ -481,12 +481,14 @@
       rows = pagesFirst ? [...pageRows,...recordRows] : [...recordRows,...pageRows];
       if ((!waitingForSelection || !pending) && !rows.some(row => row.key === active)) active = rows[0]?.key || "";
       const query = input.value.trim();
-      const prompt = !query || hidden() && amountQuery(query) ? "Search by reference, name or page." :
-        shortcutPrompt() || "No matching Admin pages or records.";
+      const phoneScope = ["all","orders","customers"].includes(scope);
+      const searchHint = phoneScope ? "Search by reference, name, wholesale phone number or page." : "Search by reference, name or page.";
+      const prompt = !query || hidden() && amountQuery(query) ? searchHint : shortcutPrompt() || "No matching Admin pages or records.";
       const pages = rowsUnder(query ? "Pages" : "Go to",pageRows);
       put(results, html`${pagesFirst ? pages : ""}${rowsUnder("Best match",leading)}${groupsToShow.map(group => rowsUnder(group,grouped.filter(row => row.group === group)))}${pagesFirst ? "" : pages}
         ${!rows.length ? html`<p class="admin-search-empty">${pending ? "Searching records…" : prompt}</p>` : ""}`);
-      footer.textContent = (pending ? "Searching records…" : rows.length ? "Showing " + plural(rows.length,"result") : query ? prompt : "") +
+      footer.textContent = (pending ? "Searching records…" : !query && phoneScope && rows.length ? searchHint :
+        rows.length ? "Showing " + plural(rows.length,"result") : query ? prompt : "") +
         (site ? " Site filter includes records with a known matching site." : "");
       put(warning, html`${unavailable.length ? html`<span role="status">Some results are unavailable.</span>${unavailable.map(source => html`<button type="button" data-retry="${source}">Retry ${source}</button>`)}` : ""}`);
       renderDetail();
