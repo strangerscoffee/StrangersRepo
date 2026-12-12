@@ -47,7 +47,11 @@ for(const [device,viewport] of [['smallphone',{width:320,height:640}],['phone',{
   assert.equal(await p.locator('.leave-request-body .sfoot').evaluate(n=>getComputedStyle(n).backgroundColor.includes('rgba')&&!getComputedStyle(n).backgroundColor.endsWith(', 1)')),false,'solid action bar');
   const insets=await p.locator('#sheet').evaluate(s=>{const r=s.getBoundingClientRect(),h=s.querySelector('.shead').getBoundingClientRect(),body=s.querySelector('.sbody').getBoundingClientRect();return [h.left-r.left,r.right-h.right,body.left-r.left,r.right-body.right];});assert.ok(insets.every(n=>n>=16),JSON.stringify(insets));
   const action=await p.getByRole('button',{name:'Review request',exact:true}).boundingBox(),sheet=await p.locator('#sheet').boundingBox();assert.ok(action.y+action.height<=sheet.y+sheet.height-12,'the full action stays inside the short sheet');
-  assert.ok(await request.getByRole('button',{name:'Cancel',exact:true}).evaluate(button=>button.offsetHeight)>=44);await screenshot(p,`leave-request-${device}-${scheme}`);
+  assert.ok(await request.getByRole('button',{name:'Cancel',exact:true}).evaluate(button=>{
+   const label=new Range();label.selectNodeContents(button);
+   const text=label.getBoundingClientRect(),bounds=button.getBoundingClientRect();
+   return bounds.height>=44&&label.getClientRects().length===1&&text.right<=bounds.right+1;
+  }),'Cancel fits on one line inside its touch target');await screenshot(p,`leave-request-${device}-${scheme}`);
   await p.locator('#leave_portion').selectOption('0.5');assert.equal(await p.locator('#leave_to').isVisible(),false);await p.locator('#leave_from').fill(add(day,10));await p.locator('#leave_from_time').fill('09:00');await p.locator('#leave_to_time').fill('13:00');assert.equal(await p.locator('#leave_to').inputValue(),add(day,10));await fits(p);
   await p.getByRole('button',{name:'Review request',exact:true}).click();await p.getByRole('button',{name:'Submit request',exact:true}).waitFor();assert.match(await p.locator('#sheet').innerText(),/0.5 days/);assert.ok((await p.getByRole('button',{name:'Submit request',exact:true}).boundingBox()).width>=viewport.width*0.6||viewport.width>600);
   await p.locator('#leave_reason').fill('Edited after review');assert.equal(await p.getByRole('button',{name:'Submit request',exact:true}).isVisible(),false);await request.getByRole('button',{name:'Cancel',exact:true}).click();

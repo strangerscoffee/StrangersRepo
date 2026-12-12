@@ -51,12 +51,13 @@
 .person-identity p{font-size:14px;overflow-wrap:anywhere;color:var(--muted);margin-top:4px}
 .person-badges{display:flex;flex-wrap:wrap;gap:6px}
 .person-summary .dbar{padding-top:12px;border-top:1px solid var(--line)}
-.person-summary .dbar .btn{flex:0 1 auto;min-height:42px;white-space:normal}
+.person-summary .dbar .btn{flex:0 1 auto;min-height:44px;white-space:normal}
 .person-account-actions{min-width:0}
 .person-workspace .cards{align-items:start}
 .person-workspace .card{border-radius:20px;padding:13px 16px;background:var(--glass)}
 .person-workspace .card .chead{margin-bottom:7px;flex-wrap:wrap}
-.person-workspace .card .btn{white-space:normal;min-height:42px;text-align:center}
+.person-workspace .card .btn{white-space:normal;min-height:44px;text-align:center}
+.person-workspace .chead .link{min-width:44px;justify-content:center}
 .person-workspace .card .kv{align-items:flex-start}
 .person-workspace .card .kv>span:first-child{flex:0 1 auto}
 
@@ -90,7 +91,7 @@
 .activity-event>.tx{align-self:center}
 .activity-event>.time{padding-top:3px;font-variant-numeric:tabular-nums}
 .activity-event>.errdetail{grid-column:2 / -1;min-width:0}
-.activity-event>.errdetail summary{width:fit-content;min-height:38px}
+.activity-event>.errdetail summary{width:fit-content;min-height:44px}
 .activity-event>.errdetail summary:hover,.activity-event>.errdetail summary:focus-visible{color:var(--fg)}
 .activity-event .errdetail pre{overflow-wrap:anywhere}
 .activity-detail,.activity-event>.activity-view{display:none}
@@ -98,7 +99,7 @@
 .activity-event>.activity-open{display:inline-flex;align-self:center}
 .activity-detail-body{padding:14px 17px}
 #sheet > .activity-detail-body{padding:0}
-#sheet > .activity-detail-body > .btn{min-height:44px}
+.activity-detail-body>.btn,.activity-event .errfoot>.btn{min-height:44px}
 .activity-detail-title{display:flex;gap:10px;align-items:center;margin-bottom:13px}
 .activity-detail-title h3{font-size:16px;line-height:1.35;overflow-wrap:anywhere}
 .activity-detail .kv{font-size:14px}
@@ -112,12 +113,12 @@
 .backup-latest{background:var(--sunk)}
 .backup-exports{container:exports / inline-size}
 .backup-exports .item .tx .inline{margin-top:8px}
-.backup-exports .seg button,.backup-exports .inline select{min-height:42px}
+.backup-exports .seg button,.backup-exports .inline select{min-height:44px}
 .backup-exports .inline[id$="Pick"]{min-width:0;max-width:100%}
 .backup-exports .inline[id$="Pick"] select{max-width:100%;min-width:0}
 .backup-exports .export-dates{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:8px;margin-top:8px}
 .export-dates label{display:grid;gap:4px;min-width:0}
-.export-dates input{box-sizing:border-box;width:100%;min-width:0;min-height:42px;border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:0 6px;color:var(--fg);font:inherit}
+.export-dates input{box-sizing:border-box;width:100%;min-width:0;min-height:44px;border:1px solid var(--line);border-radius:var(--workspace-radius-control);background:var(--surface);padding:0 6px;color:var(--fg);font:inherit}
 /* On desktop this panel can share its space with both the Settings rail and backup history. */
 @container exports (max-width:32rem){
   .backup-exports .item.has-action{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:8px 12px}
@@ -172,7 +173,6 @@
   .team-toolbar{padding:10px;gap:8px}
   .team-toolbar :is(.search,.seg){width:100%}
   .team-toolbar .admin-filters>button{flex:1 1 calc((100% - 8px)/3);padding-inline:5px}
-  .person-summary .dbar .btn,.person-workspace .card .btn{min-height:44px}
   .person-summary .dbar,.person-account-actions .row{display:grid;grid-template-columns:minmax(0,1fr)}
   .person-summary .dbar .btn{width:100%;justify-content:flex-start;gap:10px;text-align:start}
   .person-account-actions summary>.i:last-child{margin-inline-start:auto}
@@ -189,7 +189,6 @@
   .activity-event>.time{grid-column:2;grid-row:2;padding-top:0}
   .activity-event>.activity-open{grid-column:3;grid-row:1 / span 2}
   .activity-events .activity-event>.errdetail{grid-column:1/-1;margin-inline-start:48px}
-  .activity-event>.errdetail summary{min-height:44px}
   .system-actions .item.has-action>.end{justify-content:flex-start}
   .backup-exports .item.has-action>.end{justify-content:flex-start}
   .backup-exports .inline[id$="Pick"]:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr);width:100%}

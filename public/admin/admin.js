@@ -118,7 +118,16 @@
     sheet.replaceChildren();
     sheetDone = null;
     for (const root of sheetBackground) root.inert = false;
-    const opener = lastFocus?.id === "wSection" ? $("#wSection") : lastFocus;
+    let opener = lastFocus?.id === "wSection" ? $("#wSection") : lastFocus;
+    if (["meBtn", "whoBtn"].includes(opener?.id) && !opener.getClientRects().length) {
+      opener = $(opener.id === "meBtn" ? "#whoBtn" : "#meBtn");
+    }
+    if (opener?.matches(".activity-open") && S.page === "activity" && !opener.getClientRects().length) {
+      const id = CSS.escape(opener.dataset.id);
+      const controls = document.querySelectorAll(`.activity-event :is(.activity-open,.activity-view)[data-id="${id}"]`);
+      opener = [...controls].find(control => control.getClientRects().length) || $("#fq");
+      if (opener?.matches(".activity-view")) selectActivity(opener);
+    }
     lastFocus = null;
     if (S.me) (opener?.isConnected && opener.getClientRects().length ? opener : $("#main")).focus({ preventScroll: true });
   }
@@ -1162,6 +1171,16 @@
         ${code ? html`<button class="btn sm soft" type="button" ${compact ? raw('data-sheet="copyerr"') : raw('data-act="copyerr"')} data-id="${code}">${svg("copy")}Copy report</button>` : ""}
       </div>`;
   }
+  function selectActivity(control) {
+    const row = control.closest(".activity-event"), detail = $("#activityDetail");
+    const selected = $(".activity-view[aria-pressed=true]");
+    if (!row || !detail || selected === control) return;
+    selected?.setAttribute("aria-pressed", "false");
+    control.setAttribute("aria-pressed", "true");
+    put(detail, activityDetail(row.dataset));
+    SC.reveal(detail.querySelector(".activity-detail-body"), { offset: 3 });
+  }
+
   VIEWS.activity = async read => {
     const invalidRange = S.activityFrom && S.activityTo && S.activityFrom > S.activityTo;
     const params = new URLSearchParams({ kind: S.feed });
@@ -1194,7 +1213,7 @@
             return html`<div class="item activity-event${i.report ? " haserr" : ""}" data-kind="${i.kind}" data-at="${i.at}" data-text="${i.text}" data-where="${i.where}" data-at-line="${i.at_line}" data-code="${i.code}">
               <span class="ic ${tone}">${svg(icon)}</span><span class="tx"><b class="plain">${i.text}</b><span>${i.where}</span>${i.at_line ? html`<span class="errat">${i.at_line}</span>` : ""}</span><span class="end time">${hm(i.at)}</span>
               <button class="btn soft activity-view" type="button" data-act="activity-view" data-id="${activityIdentity(i)}" aria-label="Inspect event: ${i.text}" aria-pressed="${i === selected}" aria-controls="activityDetail">${svg("chev")}</button>
-              <button class="btn soft activity-open" type="button" data-act="activity-open" aria-label="Inspect event: ${i.text}" aria-haspopup="dialog">${svg("chev")}</button>
+              <button class="btn soft activity-open" type="button" data-act="activity-open" data-id="${activityIdentity(i)}" aria-label="Inspect event: ${i.text}" aria-haspopup="dialog">${svg("chev")}</button>
               ${i.report ? html`<details class="errdetail" data-preserve-open="report-${i.code}"><summary>Report</summary><pre>${i.report}</pre><div class="errfoot"><button class="btn sm soft" type="button" data-act="copyerr" data-id="${i.code}">Copy report</button></div></details>` : ""}
             </div>`;
           })}</div></section>`)
@@ -1709,16 +1728,9 @@
         }, el);
         return;
       }
-      case "activity-view": {
-        const row = el.closest(".activity-event"), detail = $("#activityDetail");
-        const selected = $(".activity-view[aria-pressed=true]");
-        if (!row || !detail || selected === el) return;
-        selected?.setAttribute("aria-pressed", "false");
-        el.setAttribute("aria-pressed", "true");
-        put(detail, activityDetail(row.dataset));
-        SC.reveal(detail.querySelector(".activity-detail-body"), { offset: 3 });
+      case "activity-view":
+        selectActivity(el);
         return;
-      }
       case "copyerr": {
         const row = el.closest(".activity-event") || $(`.activity-event[data-code="${CSS.escape(id)}"]`);
         await copyActivityReport(id, activityReportText(row));

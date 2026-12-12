@@ -423,9 +423,11 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
         }
         if (action === "submit" && (!form.reportValidity() || !Number.isSafeInteger(Number(draft.weightGrams)) || Number(draft.weightGrams) < 1)) return;
         if (action === "submit" && !reviewing) {
+          const submit = form.querySelector('button[type="submit"]');
+          if (!submit) return;
+          const label = submit.textContent;
           await saveForm(form, async () => {
-            const submit = form.querySelector('button[type="submit"]');
-            if (submit) submit.textContent = "Checking booking details…";
+            submit.textContent = "Checking booking details…";
             const request = bookingBody();
             const sent = JSON.stringify(request);
             const result = SCWholesaleBoxes.checkReview(await api("POST", path + "/preflight", request));
@@ -438,7 +440,14 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
             if (!result.ready && result.issues.some(issue=>issue.field.startsWith("billing."))) billing = {...(billing || result.billingDraft || recipientForLabel())};
             reviewReadyAt = performance.now() + 450;
             draw(); ($("#wShippingReviewTitle") || $("#wBillingIssues [role=alert]"))?.focus();
-          }); return;
+          });
+          if (submit.isConnected) {
+            submit.textContent = label;
+            requestAnimationFrame(() => {
+              if (submit.isConnected && document.activeElement === document.body) submit.focus({ preventScroll: true });
+            });
+          }
+          return;
         }
         if (action === "submit" && (!reviewedBooking || !preflight?.ready || performance.now() < reviewReadyAt)) return;
         await saveForm(form, async () => {

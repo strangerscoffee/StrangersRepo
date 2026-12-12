@@ -5,6 +5,38 @@
     --diary-gap: clamp(12px, 1.6vw, 22px);
   }
 
+  #main :is(.btn, .closex, .back, .backtoday, .addbtn, .fchip, .seg > button, .closeday > summary),
+  #acctMenu .m {
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: var(--workspace-radius-control);
+  }
+
+  #main :is(.doc-table .rowact button, .chk-row .grip, .iconbtn, .call, .signin .minus) {
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: var(--workspace-radius-control);
+  }
+
+  #main .chk-row .grip { margin: 0; }
+  #main :is(.doc-table .rowact, .methods) { gap: 8px; }
+  #pubPreview summary {
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 12px 8px;
+    border-radius: var(--workspace-radius-control);
+    cursor: pointer;
+  }
+  #main .cd { min-height: 44px; border-radius: var(--workspace-radius-control); }
+  @media (max-width: 540px) {
+    #main .cal { padding-inline: 8px; }
+  }
+  #acctMenu:not([hidden]) { display: grid; gap: 8px; align-content: start; }
+  #acctMenu .who { margin-bottom: 0; }
+  :is(#siteSheet, #peopleSheet, #notifSheet) :is(.sheet-close, button.lrow) {
+    border-radius: var(--workspace-radius-control);
+  }
+
   .staff-app:has(> #siteSheet) #main.wrap {
     max-width: 1120px;
     gap: var(--diary-gap);
@@ -413,8 +445,9 @@
   }
 
   @media (min-width: 1024px) {
+    .staff-app:has(> #siteSheet) .snav { gap: 8px; }
     .staff-app:has(> #siteSheet) .snav a {
-      min-height: 40px;
+      min-height: 44px;
       font-size: .9375rem;
     }
 

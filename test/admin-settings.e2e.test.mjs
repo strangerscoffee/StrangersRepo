@@ -142,7 +142,11 @@ test("Desktop deep links open the same editors and only the selected function is
   await page.setViewportSize({width:1440,height:960});
   await capture(page,"settings-desktop");
   await directory.getByRole("link",{name:"Staff access",exact:true}).click();
-  await page.getByRole("button",{name:"Wholesale access",exact:true}).first().click();
+  const access = page.getByRole("button",{name:"Wholesale access",exact:true}).first();
+  await access.waitFor();
+  assert.ok((await access.boundingBox()).height >= 44, "Desktop Settings actions support touch");
+  assert.equal(await access.evaluate(button => getComputedStyle(button).borderTopLeftRadius), "10px");
+  await access.click();
   await page.getByRole("dialog",{name:"Wholesale orders access"}).waitFor();
   await page.getByRole("button",{name:"Cancel",exact:true}).click();
   const teamPath = "/api/admin/settings/team";

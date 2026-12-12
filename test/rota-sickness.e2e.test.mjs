@@ -146,3 +146,50 @@ test("Admin → Sickness: Bradford Factor by trigger point, a form's answers, an
     assert.deepEqual(errors, []);
   } finally { await c.close(); }
 });
+
+test("Admin sickness Back returns to the same row and retains an unsaved absence decision", async () => {
+  const u = await staff();
+  const result = await call("POST", "/api/rota/sickness", {
+    userId: u.id, requestKey: crypto.randomUUID(), kind: "off", from: london(-5), to: london(-5),
+    category: "Cold or flu", details: "Fixture answers", vomiting: false, doctor: false, workAccident: false, declared: true,
+  });
+  assert.equal(result.status, 200, result.text);
+  for (const viewport of [{ width: 320, height: 740 }, { width: 1440, height: 900 }]) {
+    const { c, page: p, errors } = await context(viewport, "light", ADMIN);
+    try {
+      await p.goto(srv.base + "/admin#sickness");
+      const row = p.locator(".sk-person", { hasText: u.name });
+      await row.click();
+      const sheet = p.getByRole("dialog");
+      const absence = sheet.locator('[data-sheet="sk-absence"]');
+      const form = sheet.locator('[data-sheet="sk-open"]');
+      const seeForm = sheet.getByRole("button", { name: "See the sickness form" });
+      const back = sheet.getByRole("button", { name: "Back", exact: true });
+      const reason = sheet.getByRole("textbox", { name: "Reason", exact: true });
+      await form.click();
+      await back.click();
+      assert.equal(await form.evaluate(node => node === document.activeElement), true);
+      await absence.click();
+      await sheet.locator("#skExclude").selectOption("Other");
+      await reason.fill("Keep this fixture draft");
+      await sheet.locator("#skContinues").check();
+      await seeForm.click();
+      const close = sheet.getByRole("button", { name: "Close", exact: true });
+      const [header, hit] = await Promise.all([sheet.locator("#sheetTitle").boundingBox(), close.boundingBox()]);
+      assert.ok(hit.width >= 44 && hit.height >= 44 && hit.x >= header.x + header.width, "Close has a 44px target beside the title");
+      await back.click();
+      assert.equal(await reason.inputValue(), "Keep this fixture draft");
+      assert.equal(await sheet.locator("#skContinues").isChecked(), true);
+      assert.equal(await seeForm.evaluate(node => node === document.activeElement), true);
+      await back.click();
+      assert.equal(await absence.evaluate(node => node === document.activeElement), true);
+      await p.keyboard.press("Escape");
+      assert.equal(await row.evaluate(node => node === document.activeElement), true);
+      const search = p.getByRole("searchbox", { name: "Search sickness records" });
+      await search.fill("A person without matching forms");
+      await p.getByText("No forms match this search.").waitFor();
+      assert.equal(await noSideways(p), true);
+      assert.deepEqual(errors, []);
+    } finally { await c.close(); }
+  }
+});

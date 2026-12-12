@@ -232,3 +232,24 @@ for (const [width, height] of [[390, 844], [1440, 900]]) {
     } finally { release.resolve(); await context.close(); }
   });
 }
+
+test("the account dialog restores focus to the visible account button after a viewport change", async () => {
+  const context = await openLocalBrowser(fixture, browser, { width: 390, height: 740 }, true);
+  try {
+    const page = await context.newPage();
+    await page.goto(admin + "/#overview");
+    const dialog = page.getByRole("dialog");
+    for (const [id, width, nextId] of [["meBtn", 1440, "whoBtn"], ["whoBtn", 390, "meBtn"]]) {
+      const opener = page.locator("#" + id);
+      await opener.waitFor();
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      await dialog.waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.id), "sheetTitle");
+      await page.setViewportSize({ width, height: 740 });
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal(await page.evaluate(() => document.activeElement.id), nextId);
+    }
+  } finally { await context.close(); }
+});

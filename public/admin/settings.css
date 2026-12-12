@@ -21,8 +21,10 @@
 .as-content{display:grid;gap:1rem}.as-content>*{min-width:0}.as-card>h3{padding:.85rem .45rem .13rem}
 .as-row{display:flex;flex-wrap:wrap;gap:.6rem 1rem;align-items:center;padding:.8rem 1rem;min-width:0}
 .as-row+.as-row{border-top:1px solid var(--line)}.as-row-label{display:grid;gap:.18rem;flex:1 1 13rem;min-width:0;overflow-wrap:anywhere}
-.as-row-label>span{font-size:.9rem;color:var(--muted)}.as-row-actions{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;max-width:100%}
+.as-row-label>span{font-size:.9rem;color:var(--muted)}.as-row-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;max-width:100%}
 .as-content .btn{max-width:100%}
+.as-content .btn.sm{min-height:44px}
+.as-row-actions .btn{white-space:normal}
 .as-back{display:none}.as-content .admin-crm{max-width:100%}.as-content .crm-feature-groups{grid-template-columns:minmax(0,1fr)}.as-content .pagehead{margin:0}
 .as-content .team-columns,.as-content .w-rm-setup-grid,.as-content .w-bike-layout,.as-content .consumer-collection-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr))}
 .as-empty{display:grid;justify-items:start;gap:.6rem;padding:.8rem .5rem}.as-setting[hidden],.as-group[hidden]{display:none}
@@ -32,5 +34,5 @@
   .admin-settings[data-detail=open] .as-index,.admin-settings[data-detail=closed] .as-detail{display:none}
   .as-detail{padding:0}.as-back{display:inline-flex;gap:.25rem;align-items:center;min-height:44px;color:var(--accent);font-weight:600;margin:0 0 .35rem -.18rem}.as-back svg.i{transform:rotate(180deg)}
   .as-detail-head{margin-bottom:1rem}.as-setting{min-height:49px}.as-index-head h1{margin-bottom:.65rem}
-  .as-row-actions .btn{min-height:44px}.as-row{padding:.75rem .9rem}
+  .as-row{padding:.75rem .9rem}
 }

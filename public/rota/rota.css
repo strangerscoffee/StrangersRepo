@@ -30,16 +30,15 @@ body:not([data-page="week"]):not([data-page="mine"]) .wrap.rwrap{max-width:760px
 @media (min-width:1024px){body:not([data-page="week"]):not([data-page="mine"]) .wrap.rwrap{max-width:860px}}
 
 .rseg{display:inline-flex;max-width:100%}
-.rseg button{min-height:36px}
+.rseg button{min-height:44px}
+:is(.rwrap,.rsheet) .btn,.rwrap .back{box-sizing:border-box;min-height:44px}
+.rwrap .iconbtn{min-width:44px;min-height:44px}
+.rwrap .headctl{gap:8px}
 .rwrap,.rsheet,#acctMenu{overflow-wrap:anywhere}
 .rwrap #tabbar .tab{min-inline-size:44px;overflow-wrap:normal}
 @media (max-width:420px){
   .rwrap #tabbar{gap:4px;padding-inline:3px}
   .rwrap #tabbar .tab{padding-inline:2px;font-size:clamp(11px,3.55vw,12px);text-wrap:balance}
-}
-@media (pointer:coarse){
-  .rwrap .iconbtn{width:44px;height:44px}
-  :is(.rwrap,.rsheet) .btn.sm,.rwrap .rseg button{min-height:44px}
 }
 /* WebKit can paint a long selected label past the native control's measured width. */
 :is(.rwrap,.rsheet) select{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
@@ -57,7 +56,6 @@ body:not([data-page="week"]):not([data-page="mine"]) .wrap.rwrap{max-width:760px
   }
 }
 @media (max-width:600px){
-  .rseg button{min-height:44px}
   body[data-page="day"] .rseg[aria-label="Site"]{flex-wrap:wrap;justify-self:start;border-radius:20px}
 }
 .btn.warnbtn{background:var(--warn);color:#fff}
@@ -157,7 +155,7 @@ button.shc:hover{border-color:var(--accent)}
 #acctMenu{max-width:calc(100% - 24px);overflow:auto;overscroll-behavior:contain}
 .shead{display:grid;grid-template-columns:minmax(58px,1fr) minmax(0,3fr) minmax(58px,1fr);align-items:center;gap:8px;margin:0}
 .rsheet .shead h2{margin:0;text-align:center;font-size:20px;line-height:1.25;overflow-wrap:anywhere}
-.shead .linkbtn{justify-self:start;font-size:16px;min-height:44px;padding:0}
+.shead .linkbtn{justify-self:start;font-size:16px;min-width:44px;min-height:44px;padding:0;white-space:nowrap}
 .shead>:last-child{justify-self:end}
 .sbody{display:grid;gap:16px;margin:0;min-width:0}
 .rsheet .sbody>.note{margin:0}
@@ -192,7 +190,7 @@ button.shc:hover{border-color:var(--accent)}
 .cand[aria-checked="true"] .radio{border:0;background:var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center/16px no-repeat}
 .smsg{margin:0;color:var(--bad);font-weight:600}
 .smsg:empty{display:none}
-.sfoot{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:10px}
+.sfoot{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px}
 .sfoot .btn{min-width:0;min-height:50px;font-size:16px;white-space:normal}
 .stools{flex-wrap:wrap;gap:8px}
 
@@ -249,7 +247,7 @@ button.shc:hover{border-color:var(--accent)}
 .avwrap+.avwrap{border-top:1px solid var(--line)}
 .avrow{min-height:60px}
 .avrow .dn{width:44px;flex:none}
-.tchip{border:0;border-radius:12px;min-height:36px;padding:0 12px;font:inherit;font-weight:650;background:var(--tint);color:var(--accent);cursor:pointer}
+.tchip{border:0;border-radius:12px;min-height:44px;padding:0 12px;font:inherit;font-weight:650;background:var(--tint);color:var(--accent);cursor:pointer}
 .tchip.any{background:none;color:var(--fg);font-weight:500;padding:0 4px}
 .rswitch{display:flex;flex:none;align-items:center;min-height:44px;cursor:pointer}
 .rswitch input:focus-visible{outline:var(--focus-ring-width) solid var(--focus-ink);outline-offset:2px}
@@ -260,7 +258,7 @@ button.shc:hover{border-color:var(--accent)}
   .avtimes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding-inline:14px}
   .avtimes label{display:grid}
   .avtimes input{min-width:0;min-height:44px}
-  .avtimes .btn,.tchip{min-height:44px}
+  .avtimes .btn{min-height:44px}
 }
 .fchips{display:flex;flex-wrap:wrap;gap:8px}
 .fchip[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);border-color:transparent}
@@ -285,6 +283,12 @@ button.shc:hover{border-color:var(--accent)}
 .htable .n{text-align:right;font-variant-numeric:tabular-nums}
 .htable td.over{color:var(--bad);font-weight:700}
 .htable tfoot th,.htable tfoot td{font-weight:750;border-bottom:0}
+@media (max-width:480px){
+  .htable:not(.mtable) :is(th,td){padding-inline:4px}
+  .htable:not(.mtable) :is(th,td):first-child{padding-inline-start:8px}
+  .htable:not(.mtable) :is(th,td):last-child{padding-inline-end:8px}
+  .htable:not(.mtable) thead th{font-size:11.5px;letter-spacing:.035em;white-space:nowrap}
+}
 .setrow{display:grid!important;gap:10px}
 .setf{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 88px auto;gap:10px;align-items:end;min-width:0}
 .setf label{display:grid;gap:4px;font-size:12px;color:var(--muted);font-weight:600;min-width:0;white-space:nowrap}
@@ -361,11 +365,11 @@ a.btn{text-decoration:none;display:inline-flex;align-items:center}
 
 /* ---------- The week planner (2026-11 redesign) ---------- */
 .btn.soft{background:var(--tint);color:var(--accent);box-shadow:none;border:0}
-.btn.sm{min-height:34px;padding:0 12px;font-size:14px}
+.btn.sm{padding:0 12px;font-size:14px}
 .wstatus{display:inline-block;vertical-align:middle;font-size:13px;font-weight:700;letter-spacing:0;border-radius:99px;padding:4px 11px;font-family:var(--body);background:var(--sunk);color:var(--muted)}
 .wstatus.pub{background:var(--ok-bg);color:var(--ok)}
 .wstatus.chg{background:var(--warn-bg);color:var(--warn)}
-button.wstatus{border:0;cursor:pointer;min-height:32px;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+button.wstatus{border:0;cursor:pointer;min-height:44px;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
 .chglist{margin:12px 0}
 .chglist .list{max-height:min(46vh,420px);overflow:auto}
 .week-review .chglist{margin:0}
@@ -412,7 +416,7 @@ button.wstatus{border:0;cursor:pointer;min-height:32px;text-decoration:underline
 @media (max-width:600px){
   .rwrap .days{gap:3px;padding:7px}
   .rwrap .wday{padding:8px 2px;min-height:44px}
-  .rsheet .shead{grid-template-columns:minmax(44px,1fr) minmax(0,4fr) minmax(44px,1fr);gap:5px}
+  .rsheet .shead{grid-template-columns:minmax(max-content,1fr) minmax(0,4fr) minmax(44px,1fr)}
 }
 
 /* The grid, with the people panel beside it on very wide screens */
@@ -438,6 +442,9 @@ button.wstatus{border:0;cursor:pointer;min-height:32px;text-decoration:underline
 .cover{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;color:var(--muted);min-height:26px}
 .cover .num{font-variant-numeric:tabular-nums;white-space:nowrap}
 .cover .cb{flex:1;height:5px;border-radius:99px;background:var(--sunk);overflow:hidden;min-width:16px}
+.sgrid .cover{gap:4px}
+.sgrid .cover .num{white-space:normal}
+.sgrid .cover .cb{min-width:0}
 .cover .cb i{display:block;height:100%;border-radius:99px;background:var(--ok)}
 .cover.short{color:var(--warn)}.cover.short .cb i{background:var(--warn)}
 .cover .gadd{width:26px;height:26px;border-radius:8px;opacity:1;flex:none}

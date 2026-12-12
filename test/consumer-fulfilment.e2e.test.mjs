@@ -17,6 +17,7 @@ for (const [device, viewport, colorScheme] of [['desktop', { width: 1440, height
   const context = await browser.newContext({ viewport, colorScheme });
   const [name, value] = cookie.split('='); await context.addCookies([{ name, value, url: srv.base }]);
   const page = await context.newPage(), errors = [], writes = [];
+  page.setDefaultTimeout(12000);
   const isPhone = device === "phone";
   async function openSection(section) {
     if (isPhone) await page.locator("#consumerSection").selectOption(section);
@@ -43,6 +44,7 @@ for (const [device, viewport, colorScheme] of [['desktop', { width: 1440, height
     const request = route.request(), url = new URL(request.url()), path = url.pathname.replace('/api/admin/consumer', '');
     const respond = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (!path) return respond({ connected: true, previewUrl: 'https://preview.example.test/', orders, orderCount: orders.length, orderSummary: summary(), orderCursor: null, customers: [{ name: 'Jamie Reed', phone: '01603 123456' }], products: [{ id: 'brazil', name: 'Brazil Bom Jesus', available: true }], readiness: [], settings: { acceptOrders: true } });
+    if (path === '/navigation') return respond({ customerDirectory: false });
     if (path === '/orders') {
       const filter = url.searchParams.get('status'), q = (url.searchParams.get('q') || '').toLowerCase();
       if (holdBrowse) {
@@ -81,6 +83,14 @@ for (const [device, viewport, colorScheme] of [['desktop', { width: 1440, height
   });
   try {
     await page.goto(srv.base + '/admin#consumer');
+    const overview = page.locator('#consumerWorkspace');
+    await overview.getByRole('link', { name: /Checkout settings.*Accepting orders/ }).waitFor();
+    assert.equal(await overview.getByRole('link', { name: 'Open storefront' }).getAttribute('href'), 'https://preview.example.test/');
+    await openSection('customers');
+    const customerSearch = page.getByRole('searchbox', { name: 'Search consumer customers' });
+    await page.getByText('Jamie Reed', { exact: true }).waitFor();
+    await customerSearch.fill('unknown');
+    await page.getByText('No customers match your search.').waitFor();
     await openSection("orders");
     if (isPhone) {
       assert.equal(await page.locator("#consumerOrderDetail").isVisible(), false);
@@ -129,8 +139,15 @@ for (const [device, viewport, colorScheme] of [['desktop', { width: 1440, height
     await page.waitForFunction(() => document.querySelector('#consumerPackedCount')?.textContent === '2 of 2 lines');
     assert.deepEqual(writes[4].packedLines, [0, 1], 'retry applies the tick to the newly loaded packing');
 
+    const cancel = page.locator('#consumerOrderDetail [data-act="consumer-cancel"]');
+    await cancel.click();
+    await page.getByRole('heading', { name: 'Cancel order SC-11111111?' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#scrim').waitFor({ state: 'hidden' });
+    assert.equal(await cancel.evaluate(button => button === document.activeElement), true);
+    assert.equal(writes.length, 5, 'Escape leaves the order unchanged');
+
     if (!isPhone) {
-      const cancel = page.locator('#consumerOrderDetail [data-act="consumer-cancel"]');
       await cancel.click();
       await page.getByRole('heading', { name: 'Cancel order SC-11111111?' }).waitFor();
       await page.locator('[data-act="consumer-order"][data-id="SC-22222222"]').evaluate(button => button.click());
@@ -149,6 +166,8 @@ for (const [device, viewport, colorScheme] of [['desktop', { width: 1440, height
     }
     await page.getByRole('button', { name: 'Mark packed', exact: true }).click();
     await page.locator('#consumerDispatchForm').waitFor();
+    assert.equal(await page.locator('#consumerDetailTitle').evaluate(title => title === document.activeElement), true,
+      'after the packing action is replaced, keyboard focus stays with the updated order');
     assert.match(await page.locator('#consumerOrderDetail').textContent(), /10 Coffee Street.*NR1 1AA/);
     await page.locator('#consumerTrackingNumber').fill('AB123456789GB');
     await page.locator('#consumerDispatchForm button[type="submit"]').click();

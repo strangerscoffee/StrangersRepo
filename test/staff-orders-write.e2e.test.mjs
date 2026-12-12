@@ -565,6 +565,15 @@ test("Staff Wholesale dialogs keep their controls and keyboard focus on a small 
     assert.equal(await page.locator("#orderDialog[open]").count(), 0, "background refresh does not reopen dismissed details");
     await page.unroute(ordersRequest);
 
+    await row.press("Enter");
+    await details.waitFor();
+    const original = await row.elementHandle();
+    await page.evaluate(() => { window.refreshOrders(); });
+    await page.waitForFunction(element => !element.isConnected, original);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.activeElement.matches("#orderList [data-order-id]"), null, { timeout: 3000 });
+    assert.ok(await row.evaluate(element => element === document.activeElement), "the replacement queue row regains keyboard focus");
+
     const newOrder = page.locator("#newOrder");
     await newOrder.press("Enter");
     const cancel = page.locator("#newOrderFoot").getByRole("button", { name: "Cancel", exact: true });
@@ -590,6 +599,19 @@ test("Staff Wholesale dialogs keep their controls and keyboard focus on a small 
     await page.keyboard.press("Escape");
     await page.locator("#sectionNewOrder").press("Enter");
     assert.equal((await page.locator("#newOrderDialog[open]").boundingBox()).width, tabWidth, "phone dialogs use the same side gutters");
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(srv.base + "/orders/#orders");
+    const deskOpener = page.getByRole("button", { name: "Open order", exact: true });
+    await deskOpener.press("Enter");
+    await details.waitFor();
+    const deskOriginal = await deskOpener.elementHandle();
+    await page.evaluate(() => { window.refreshOrders(); });
+    await page.waitForFunction(element => !element.isConnected, deskOriginal);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.activeElement.matches("[data-desk-order-detail]"), null, { timeout: 3000 });
+    assert.ok(await deskOpener.evaluate(element => element === document.activeElement), "the replacement desk button regains keyboard focus");
+
   } finally {
     finishRefresh?.();
     await context.close();

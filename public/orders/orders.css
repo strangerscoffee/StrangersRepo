@@ -98,7 +98,7 @@ a { color: var(--accent); text-decoration: none; }
   font-size: 13px;
   font-weight: 650;
   padding: 7px 12px;
-  min-height: 36px;
+  min-height: 44px;
   white-space: nowrap;
 }
 .filters button:hover { color: var(--fg); background: var(--surface); }
@@ -148,14 +148,10 @@ button.order-row:hover { background: var(--sunk); }
 #signedIn { padding: 0; border: 0; background: transparent; font: inherit; color: inherit; text-align: end; cursor: pointer; min-height: 44px; }
 #signedIn:hover { text-decoration: underline; }
 
-@media (pointer: coarse) {
-  .filters button,.print-bar .btn,.batch-bar .btn { min-height: 44px; }
-}
-
 dialog { --dialog-width: 760px; --dialog-gap: 48px; width: min(var(--dialog-width), calc(100vw - 32px)); max-width: calc(100% - 16px - 2 * max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px))); max-height: calc(100dvh - var(--dialog-gap) - 2 * max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px))); border: 1px solid var(--glass-edge); border-radius: var(--r-lg); background: var(--glass-thick); box-shadow: var(--float); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); color: var(--fg); padding: 0; }
 dialog[open] { display: flex; flex-direction: column; }
 dialog::backdrop { background: #0007; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
-.dialog-head,.dialog-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 22px; flex: none; }
+.dialog-head,.dialog-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 22px; flex: none; }
 .dialog-head { border-bottom: 1px solid var(--line); }
 .dialog-foot { border-top: 1px solid var(--line); }
 .dialog-foot > * { min-width: 0; }
@@ -204,11 +200,11 @@ dialog::backdrop { background: #0007; -webkit-backdrop-filter: blur(8px); backdr
 .pick.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}.pick .i{width:16px;height:16px}
 .row-note{font-style:italic;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:60ch}
 .btn.soft{background:var(--tint);color:var(--accent)}
-.btn.sm{min-height:40px;padding:8px 15px;font-size:13px}
+.btn.sm{min-height:44px;padding:8px 15px;font-size:13px}
 .btn .i{width:18px;height:18px;margin-right:7px}
 .btn:disabled{opacity:.5;cursor:default}
 .orders-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
-.print-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.print-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .print-bar.picking,.batch-bar { padding: 7px; border-radius: var(--r); background: var(--sunk); }
 .orders-bar:has(.picking)>#printBar { flex: 1 1 100%; }
 .picked-count,.batch-label { margin-right: auto; padding-inline-start: 5px; font-size: 13px; font-weight: 650; }
@@ -550,8 +546,8 @@ button.cleared-row:hover{background:var(--sunk)}
   .staff-wholesale .toast { bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
 }
 @media (max-width: 400px) {
-  .view-tabs { grid-template-columns: minmax(100px, 1.6fr) repeat(2, minmax(44px, 1fr)); }
-  .view-tabs button { padding-inline: 3px; }
+  .view-tabs { grid-template-columns: minmax(0, 1.65fr) minmax(44px, .75fr) minmax(max-content, 1fr); }
+  .view-tabs button { padding-inline: 8px; overflow-wrap: normal; }
 }
 @media (max-width: 360px) {
   .workspace-heading-main { column-gap: 8px; }

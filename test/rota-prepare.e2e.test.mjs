@@ -98,6 +98,13 @@ test("the packaged week review lets an admin compare cover, keep existing work a
     assert.equal(await needsCoverCount(review).innerText(), "0 of 1");
     const [rail, board] = await Promise.all([review.boundingBox(), desktop.page.locator(".prep-board").boundingBox()]);
     assert.ok(board.x + board.width <= rail.x, "desktop keeps the live week visible beside the preparation review");
+    const addButtons = desktop.page.locator(".prep-board .sgrid .cover .gadd");
+    assert.ok(await addButtons.count() > 0, "the weekly planner has Add shift buttons");
+    assert.ok(await addButtons.evaluateAll(buttons => buttons.every(button => {
+      const bounds = button.getBoundingClientRect();
+      const cell = button.closest(".gcell").getBoundingClientRect();
+      return bounds.right <= cell.right + 1;
+    })), "Add shift stays in its own cell beside the Prepare week rail");
     await capture(desktop.page, "prepare-week-desktop");
     await review.getByText("Change cover", { exact: true }).click();
     const signals = review.getByText("Planned and recorded hours", { exact: true });

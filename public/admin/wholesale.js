@@ -365,7 +365,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     if (!form?.isConnected || form.dataset.whBusy) return;
     form.dataset.whBusy = "1";
     form.setAttribute("aria-busy", "true");
-    const controls = [...form.querySelectorAll("button")];
+    const controls = [...form.querySelectorAll("button:enabled")];
     controls.forEach((button) => { button.disabled = true; });
     const error = form.querySelector("#wErr");
     if (error) error.textContent = "";
@@ -1193,7 +1193,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const method = html`<label class="w-dispatch-scope"><span>Delivery method</span><select id="wDeliveryMethod" aria-label="Delivery method">${preparation.deliveryMethods.map(([value,label])=>html`<option value="${value}" ${value===deliveryMethod?raw("selected"):""}>${label}</option>`)}</select></label>`;
     const requests = data.standingRequests || [];
     const requestPanel = requests.length ? html`<div class="w-order-feedback w-standing-request" id="wStandingRequests" role="status"><b>${requests[0].count} standing order ${requests[0].count === 1 ? "request" : "requests"} to review</b><p>Customers asked for these orders to repeat. Open one to choose its dispatch day and set it up, or decline it.</p><div class="toolbar">${requests.slice(0, 5).map(request => html`<button class="btn sm soft" type="button" data-act="wh-standing-review" data-id="${request.id}">${request.business || "Customer"}, ${everyText(request.every)}</button>`)}</div></div>` : "";
-    const tools = html`${queueControls}${requestPanel}${data.standingIssues?.length ? html`<div class="w-order-feedback" id="wStandingIssues" role="status"><b>${data.standingIssues[0].count} standing ${data.standingIssues[0].count === 1 ? "delivery needs" : "deliveries need"} review</b><p>The next delivery is paused. Check the business account, saved delivery location and available coffee, size and grind before retrying.</p><div class="toolbar">${data.standingIssues.slice(0, 5).map(issue => html`<button class="btn sm soft" type="button" data-act="wh-standing-review" data-id="${issue.id}">Review ${issue.business || "standing order"}</button>`)}</div></div>` : ""}<div class="w-order-toolbar"><div class="toolbar">${search("Search wholesale orders", "Search customer, order or location")}${dispatch}${method}</div>
+    const tools = html`${queueControls}${requestPanel}${data.standingIssues?.length ? html`<div class="w-order-feedback" id="wStandingIssues" role="status"><b>${data.standingIssues[0].count} standing ${data.standingIssues[0].count === 1 ? "delivery needs" : "deliveries need"} review</b><p>The next delivery is paused. Check the business account, saved delivery location and available coffee, size and grind before retrying.</p><div class="toolbar">${data.standingIssues.slice(0, 5).map(issue => html`<button class="btn sm soft" type="button" data-act="wh-standing-review" data-id="${issue.id}">Review ${issue.business || "standing order"}</button>`)}</div></div>` : ""}<div class="w-order-toolbar"><div class="toolbar">${search("Search wholesale orders", "Order, name or location")}${dispatch}${method}</div>
       <div class="segwrap w-filters"><div class="seg" role="group" aria-label="Order status">${statusChoices.map(value => html`<button type="button" data-act="wh-status" data-id="${value}" aria-pressed="${!orderQueue && status === value}">${statusLabel(value)}${dispatchScope === "all" && countStatus(value) > 0 ? html`<span class="w-status-count">${countStatus(value)}</span>` : ""}</button>`)}</div></div>
       <select class="w-status-select" id="wOrderStatus" aria-label="Order status">${orderQueue || ["history","attention"].includes(status) ? html`<option value="" selected disabled>Filter by status</option>` : ""}${statusChoices.map(value => html`<option value="${value}" ${!orderQueue && status === value ? raw("selected") : ""}>${statusLabel(value)}</option>`)}</select>
       ${picking ? html`<div class="w-print-bar w-picking" role="region" aria-label="Choose orders"><span class="w-picked-count" aria-live="polite">${picked.size ? `${picked.size} selected` : "Tap orders to select them"}</span><button class="btn sm soft" type="button" data-act="wh-pick-all">Select all shown</button><button class="btn sm soft" type="button" data-act="wh-totals" ${printUI && picked.size ? "" : raw("disabled")}>Bag totals</button><button class="btn sm" type="button" data-act="wh-print-picked" ${printUI && picked.size ? "" : raw("disabled")}>${svg("doc")}Print selected</button><button class="btn sm soft" type="button" data-act="wh-pick-done">Done</button><div class="w-batch" id="wBatch" role="group" aria-label="Change the selected orders">${batchControls()}</div></div>`
@@ -2780,6 +2780,11 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         const { scrollTop, focusLocationIndex, focusChoiceId, ...body } = draft;
         const saved = await api(id ? "PUT" : "POST", "/api/admin/wholesale/customers" + (id ? `/${id}` : ""), { ...body, ifVersion: row.version });
         const stillOpen = form.isConnected;
+        if (stillOpen && action === "account") {
+          editAccount(id, saved.customer);
+          await reload();
+          return;
+        }
         if (stillOpen) closeSheet();
         if (stillOpen && action === "submit" && customerTools && customerDirectory && saved?.customer?.id) {
           location.hash = "#crm/customers/" + encodeURIComponent("wholesale:"+saved.customer.id) + "?source=wholesale";
@@ -2787,8 +2792,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
           return;
         }
         await reload();
-        if (action === "account" && stillOpen) editAccount(id);
-        else if (action === "invite") { const result = await sendInvites([id]); await reload(); toast(result.sent.length ? `Invite sent to ${body.email}.` : inviteSummary(result)); }
+        if (action === "invite") { const result = await sendInvites([id]); await reload(); toast(result.sent.length ? `Invite sent to ${body.email}.` : inviteSummary(result)); }
         else toast("Customer saved.");
       });
     });
@@ -2862,24 +2866,40 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     openSheet(html`<h2 id="sheetTitle">Wholesale sign-in</h2><p>Give these details to ${row.business}. They will choose their own password on first sign-in. The temporary password is shown only once.</p><div class="secret"><span>Username</span><b>${result.account.username}</b></div><div class="secret"><span>Temporary password</span><b id="wTemporaryPassword">${result.temporaryPassword}</b></div><div class="row"><button class="btn soft" type="button" data-sheet="copy">${svg("copy")}Copy both</button><button class="btn" type="button" data-sheet="close">Done</button></div>`, async (action) => {
       if (action !== "copy") return;
       try { await navigator.clipboard.writeText(`Username: ${result.account.username}\nTemporary password: ${result.temporaryPassword}`); toast("Sign-in details copied."); }
-      catch { const selection = getSelection(), range = document.createRange(); range.selectNodeContents($("#wTemporaryPassword")); selection.removeAllRanges(); selection.addRange(range); toast("Select and copy the temporary password."); }
+      catch {
+        const password = $("#wTemporaryPassword");
+        if (!password || getSheetVersion() !== sheetVersion) return;
+        const selection = getSelection(), range = document.createRange();
+        range.selectNodeContents(password); selection.removeAllRanges(); selection.addRange(range);
+        toast("Select and copy the temporary password.");
+      }
     });
+    const sheetVersion = getSheetVersion();
   }
-  function editAccount(customerId) {
-    const row = customer(customerId), account = accountFor(customerId);
+  function editAccount(customerId, savedCustomer) {
+    const row = savedCustomer || customer(customerId), account = accountFor(customerId);
     if (!row) return;
     openSheet(html`<form class="w-sheet"><h2 id="sheetTitle">${account?.approvalStatus === "pending" ? "Review wholesale account" : account ? "Manage wholesale sign-in" : "Create wholesale sign-in"}</h2><p>${row.business}</p>
+      <fieldset class="w-account-fields">
       ${field("Username", html`<input id="wUsername" value="${account?.username || ""}" minlength="3" maxlength="32" autocapitalize="none" required>`)}
-      ${account ? html`${field("Account approval", html`<select id="wApproval"><option value="pending" ${account.approvalStatus === "pending" ? raw("selected") : ""}>Pending review</option><option value="approved" ${account.approvalStatus === "approved" ? raw("selected") : ""}>Approved</option><option value="rejected" ${account.approvalStatus === "rejected" ? raw("selected") : ""}>Declined</option></select>`)}<div class="checks"><label><input id="wAccountActive" type="checkbox" ${account.active || account.approvalStatus === "pending" ? raw("checked") : ""}>Allow sign-in when approved</label></div><p class="hint">Pending and declined accounts cannot access the catalogue or order. Disabling an account or changing its username signs it out on every device.</p><button class="btn soft" type="button" data-sheet="reset">Reset password and unlock</button>` : html`<p class="hint">A temporary password will be generated. This sign-in is approved immediately.</p>`}
+      ${account ? html`${field("Account approval", html`<select id="wApproval"><option value="pending" ${account.approvalStatus === "pending" ? raw("selected") : ""}>Pending review</option><option value="approved" ${account.approvalStatus === "approved" ? raw("selected") : ""}>Approved</option><option value="rejected" ${account.approvalStatus === "rejected" ? raw("selected") : ""}>Declined</option></select>`)}<div class="checks"><label><input id="wAccountActive" type="checkbox" ${account.active || account.approvalStatus === "pending" ? raw("checked") : ""}>Allow sign-in when approved</label></div><p class="hint">Pending and declined accounts cannot access the catalogue or order. Disabling an account or changing its username signs it out on every device.</p><button class="btn soft" type="button" data-sheet="reset">Reset password and unlock</button>` : html`<p class="hint">A temporary password will be generated. This sign-in is approved immediately.</p>`}</fieldset>
       ${buttons(account ? "Save account" : "Create sign-in")}</form>`, async (action, element) => {
       if (!["submit", "reset"].includes(action)) return;
       const form = element.closest("form");
+      const fields = form.querySelector("fieldset");
       await saveForm(form, async () => {
+        fields.disabled = true;
         const result = await api(action === "reset" || !account ? "POST" : "PUT", `/api/admin/wholesale/customers/${customerId}/account${action === "reset" ? "/reset-password" : ""}`, action === "reset" ? { ifVersion: account.version } : { username: $("#wUsername").value, ...(account ? { ifVersion: account.version, active: $("#wAccountActive").checked, approvalStatus: $("#wApproval").value } : {}) });
-        if (form.isConnected) closeSheet(); await reload();
-        if (result.temporaryPassword) showCredentials(row, result);
-        else toast("Wholesale account saved.");
-      });
+        if (result.temporaryPassword && form.isConnected) showCredentials(row, result);
+        else if (result.temporaryPassword) toast(action === "reset"
+          ? "Password reset. Reopen wholesale sign-in to generate a new temporary password."
+          : "Sign-in created. Reopen wholesale sign-in to generate a new temporary password.");
+        else {
+          if (form.isConnected) closeSheet();
+          toast("Wholesale account saved.");
+        }
+        await reload();
+      }).finally(() => { fields.disabled = false; });
     });
   }
   // copyOf: the coffee being duplicated. The copy opens as a new coffee with everything filled in from it (prices, sizes,

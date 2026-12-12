@@ -39,8 +39,8 @@ function renderWeek(){
       options=>patchWeek(wk,{items:back},options))});
   secCard($("#wkCard"),"weekly",all,all?badgeEl("done"):ringEl(n,list.length),"End-of-week checks",
     all?`${n} of ${n}${w.at?` · ${nameOf(w.by)}, ${when(w.at)}`:""}`:n?`${n} of ${list.length} ticked`:"Do these after the last shift of the week");
-  const nt=$("#wkNotes"),ntx=(w.notes&&w.notes.text)||"";if(document.activeElement!==nt)nt.value=ntx;
-  nt.disabled=R;$("#wkSaveNote").disabled=R;
+  const nt=$("#wkNotes"),ntx=(w.notes&&w.notes.text)||"";weeklyNote.render(ntx);
+  nt.disabled=R;
   $("#wkNoteBy").textContent=w.notes&&w.notes.at?`Saved ${when(w.notes.at)} by ${nameOf(w.notes.by)}`:"";
   secCard($("#wkNoteCard"),"wknotes",true,badgeEl("acc","pen"),"Notes for the week",ntx?ntx.split("\n")[0]+(w.notes.by?` · ${nameOf(w.notes.by)}`:""):"Optional · pests, maintenance, anything to follow up");
   const sc=$("#wkSignCard");sc.replaceChildren();

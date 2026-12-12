@@ -102,7 +102,8 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stro
 .more-link .ic{width:32px;height:32px;border-radius:var(--workspace-radius-control)}
 .more-link svg.i{width:17px;height:17px;color:var(--accent)}
 .more-link .badge{margin-inline-start:auto;flex:none}
-.more-section{display:grid;gap:7px}
+.more-section{display:grid;gap:8px}
+.more-account .btn.sm{min-height:44px}
 @media (max-width:600px){
   .more-grid{grid-template-columns:minmax(0,1fr);gap:0;overflow:hidden;border:1px solid var(--line);border-radius:var(--workspace-radius-panel);background:var(--surface)}
   .more-grid .more-link{--workspace-radius-panel:0px;min-height:50px;border:0;border-radius:0;padding:7px 14px;gap:12px;background:transparent;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}

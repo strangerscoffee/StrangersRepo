@@ -21,6 +21,11 @@
 .sk-person .tx{min-width:0}
 .sk-action{color:var(--fg);font-size:13px}
 .sk-h{margin:8px 0 0;font-size:18px}
+.sk-sheet-head{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:10px}
+.sk-sheet-head .hint{padding:0}
+.sk-sheet-head>.btn{inline-size:44px;padding:0}
+.sk-sheet :is(.w-actions>.btn,[data-sheet="sk-form"]){min-inline-size:44px;min-block-size:44px;border-radius:var(--workspace-radius-control)}
+.sk-sheet :is([data-sheet="sk-back"],[data-sheet="sk-record-back"])>.i{transform:rotate(180deg)}
 .sk-sheet h3{margin:16px 0 8px}
 .sk-score{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:14px 16px;border-radius:18px}
 .sk-score .sk-sum{font-size:15px}.sk-score>b{font-size:32px;line-height:1;font-variant-numeric:tabular-nums}
@@ -44,6 +49,6 @@
 .sk-review{border-radius:20px;padding:14px 16px}
 .sk-review .sk-h{margin-top:0}
 .sk-sheet .field{display:grid;gap:6px;margin:14px 0 0}
-.sk-sheet .field select,.sk-sheet .field input{min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--sunk);color:var(--fg);padding:8px 12px;font:inherit;max-width:100%}
-.sk-sheet .check{display:flex;gap:10px;align-items:flex-start;margin:14px 0 0;font-size:14px}
+.sk-sheet .field select,.sk-sheet .field input{min-height:44px;border-radius:var(--workspace-radius-control);border:1px solid var(--line);background:var(--sunk);color:var(--fg);padding:8px 12px;font:inherit;max-width:100%}
+.sk-sheet .check{display:flex;gap:10px;align-items:flex-start;margin:14px 0 0;font-size:14px;min-height:44px;cursor:pointer}
 .sk-sheet .check input{width:20px;height:20px;flex:none;margin-top:1px;accent-color:var(--accent)}

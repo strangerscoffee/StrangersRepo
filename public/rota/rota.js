@@ -451,7 +451,7 @@
   }
 
   function handleOverlayKeys(event) {
-    if (!activeOverlay) return;
+    if (!activeOverlay || event.defaultPrevented) return;
     if (event.key === "Escape") { event.preventDefault(); closeSheets(); return; }
     const menu = activeOverlay.matches("[role=menu]");
     if (menu && event.key === "Tab") { closeSheets(); return; }
@@ -1472,6 +1472,11 @@
     const lastPage = SCStaffNavigation.read("rota", R.auth.user.id);
     if (!location.hash && typeof lastPage === "string" && allowed(lastPage)) history.replaceState(null, "", "#" + lastPage);
     $("#avatarBtn").addEventListener("click", (e) => openAcctMenu(e.currentTarget));
+    $("#avatarBtn").addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown") return;
+      e.preventDefault();
+      openAcctMenu(e.currentTarget);
+    });
     $("#sheetVeil").addEventListener("click", closeSheets);
     $("#closePeopleSheet").addEventListener("click", closeSheets);
     document.addEventListener("keydown", handleOverlayKeys);

@@ -384,3 +384,45 @@ test("wholesale locations phone: reverting a phone edit supersedes a late accoun
     await context.close();
   }
 });
+
+test("a delayed wholesale password reset leaves the next customer editor in place", async () => {
+  const first = (await api("POST", "/api/admin/wholesale/customers", { business: "Sign-in Fixture Coffee", status: "Active" })).body.customer;
+  const second = (await api("POST", "/api/admin/wholesale/customers", { business: "Draft Fixture Coffee", status: "Active" })).body.customer;
+  await api("POST", `/api/admin/wholesale/customers/${first.id}/account`, { username: "fixture-reset" });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  const [name, value] = ADMIN.split("=");
+  await context.addCookies([{ name, value, url: srv.base }]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(9000);
+  const resetPath = `/api/admin/wholesale/customers/${first.id}/account/reset-password`;
+  const received = Promise.withResolvers(), release = Promise.withResolvers();
+  try {
+    await page.route(url => url.pathname === resetPath, async route => {
+      const response = await route.fetch();
+      received.resolve(response.status());
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    await page.goto(srv.base + "/admin#wholesale");
+    await selectWholesaleSection(page, "customers");
+    await page.locator(`[data-act="wh-customer"][data-id="${first.id}"]`).click();
+    await page.getByRole("button", { name: "Save and manage sign-in" }).click();
+    await page.getByRole("button", { name: "Reset password and unlock" }).click();
+    assert.equal(await received.promise, 200);
+    assert.ok(await page.getByLabel("Username", { exact: true }).isDisabled());
+    await page.keyboard.press("Escape");
+    await page.locator("#scrim").waitFor({ state: "hidden" });
+    await page.locator(`[data-act="wh-customer"][data-id="${second.id}"]`).click();
+    await page.locator("#wContact").fill("Unsaved draft");
+    release.resolve();
+    const feedback = page.getByText("Password reset. Reopen wholesale sign-in to generate a new temporary password.", { exact: true });
+    await feedback.or(page.locator("#wTemporaryPassword")).waitFor();
+    assert.equal(await page.locator("#wTemporaryPassword").count(), 0, "the response belongs to the closed editor");
+    assert.equal(await page.locator("#wContact").inputValue(), "Unsaved draft");
+    assert.ok(await page.locator("#wContact").evaluate(input => input === document.activeElement));
+    await screenshot(page, "admin-wholesale-account-delayed-reset");
+  } finally {
+    release.resolve();
+    await context.close();
+  }
+});

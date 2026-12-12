@@ -134,13 +134,15 @@ test("the Rota account menu stays inside the viewport when switching from deskto
     await page.locator("body[data-page=leave] #page[aria-busy=false]").waitFor();
     const account = page.getByRole("button", { name: "Account", exact: true });
     const menu = page.getByRole("menu", { name: "Account" });
-    await account.press("Enter");
-    await menu.waitFor();
+    await account.press("ArrowDown");
+    await menu.waitFor({ timeout: 3000 });
+    assert.ok(await menu.getByRole("menuitem").first().evaluate(node => node === document.activeElement));
     await page.setViewportSize({ width: 320, height: 568 });
     await page.waitForFunction(() => {
       const box = document.querySelector("#acctMenu").getBoundingClientRect();
       return box.width > 0 && box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
     }, null, { timeout: 3000 });
+    if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + "/rota-account-phone.png" });
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden" });
     assert.equal(await account.evaluate(node => node === document.activeElement), true);
@@ -171,6 +173,7 @@ test("the day planner keeps short site names on one line on a narrow phone", asy
     const group = page.getByRole("group", { name: "Site", exact: true });
     await group.waitFor();
     await page.evaluate(() => document.fonts.ready);
+    if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + "/rota-day-320.png", animations: "disabled" });
     const shortNames = await group.locator("button").evaluateAll(buttons => buttons
       .filter(button => ["Roastery", "Factory", "Office"].includes(button.textContent))
       .map(button => {
@@ -931,6 +934,23 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     await m.page.emulateMedia({ colorScheme: scheme });
     await m.page.goto(srv.base + "/rota/#hours");
     await m.page.locator(".htable").waitFor();
+    if (label === "phone") {
+      await m.page.setViewportSize({ width: 320, height: 640 });
+      await m.page.evaluate(() => document.fonts.ready);
+      const weekly = m.page.getByRole("region", { name: "Weekly hours by person" });
+      const bounds = await weekly.evaluate(panel => ({
+        overflow: panel.scrollWidth - panel.clientWidth,
+        headings: [...panel.querySelectorAll("thead th")].map(heading => {
+          const range = new Range();
+          range.selectNodeContents(heading);
+          return { label: heading.textContent, lines: range.getClientRects().length };
+        }),
+      }));
+      assert.ok(bounds.overflow <= 1 && bounds.headings.every(heading => heading.lines === 1),
+        "weekly hours headings fit and stay on one line at 320px: " + JSON.stringify(bounds));
+      if (process.env.SHOT_DIR) await m.page.screenshot({ path: `${process.env.SHOT_DIR}/rota-hours-320-${scheme}.png` });
+      await m.page.setViewportSize(viewport);
+    }
     await m.page.locator(".hmode").getByRole("button", { name: "Month", exact: true }).click();
     await m.page.locator(".mtable").waitFor();
     const dayLabel = (d) => new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });

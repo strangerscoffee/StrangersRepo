@@ -49,7 +49,7 @@ test('editor toolbar text and controls stay separate across screen sizes', {time
   const {context, page} = await editor({width:320,height:852}, true);
   try {
     await page.evaluate(() => document.fonts.ready);
-    for (const width of [320, 375, 440, 800, 1440]) {
+    for (const width of [320, 375, 440, 768, 800, 1440]) {
       await page.setViewportSize({width,height:852});
       for (const [label, control] of [
         ['.ce-bar > .ce-field > span', '.ce-status'],
@@ -69,7 +69,39 @@ test('editor toolbar text and controls stay separate across screen sizes', {time
         }, [label, control]);
         assert.ok(gap >= 3, `At ${width}px ${label} and ${control} need separation (gap ${gap})`);
       }
+      const actions = await page.locator('.ce-actions .btn').evaluateAll(buttons => buttons.map(button => ({
+        label: button.textContent, height: button.getBoundingClientRect().height,
+        radius: parseFloat(getComputedStyle(button).borderTopLeftRadius),
+        gap: parseFloat(getComputedStyle(button.parentElement).columnGap),
+      })));
+      for (const action of actions) {
+        assert.ok(action.height >= 44 && action.gap >= 8 && action.radius === 10,
+          `At ${width}px ${action.label} needs a 44px target, 8px spacing and 10px corners (${JSON.stringify(action)})`);
+      }
+      const previewActions = await page.locator('.consumer-editor :is(.ce-mobile-action, .ce-expand):visible')
+        .evaluateAll(buttons => buttons.map(button => [button.textContent, button.getBoundingClientRect().height]));
+      assert.deepEqual(previewActions.map(([label]) => label),
+        width <= 880 ? ['Edit page', 'View page preview'] : ['Expand preview']);
+      for (const [label, height] of previewActions) {
+        assert.ok(height >= 44, `At ${width}px ${label} needs a 44px target (height ${height})`);
+      }
+      if (process.env.CONSUMER_SCREENSHOT_DIR && [375, 1440].includes(width)) {
+        await mkdir(process.env.CONSUMER_SCREENSHOT_DIR, { recursive: true });
+        await page.screenshot({ path: `${process.env.CONSUMER_SCREENSHOT_DIR}/editor-toolbar-${width}.png`, animations: 'disabled' });
+      }
     }
+    await page.getByRole('button', { name: 'Expand preview', exact: true }).click();
+    const showInspector = page.getByRole('button', { name: 'Show inspector', exact: true });
+    assert.ok(await showInspector.evaluate(button => button.getBoundingClientRect().height >= 44));
+    assert.equal(await page.getByRole('region', { name: 'Page inspector', exact: true }).isVisible(), false);
+    await showInspector.click();
+    await page.getByRole('region', { name: 'Page inspector', exact: true }).waitFor();
+    await page.setViewportSize({ width: 768, height: 852 });
+    await page.getByRole('button', { name: 'Jump to page inspector', exact: true }).click();
+    assert.equal(await page.locator('.ce-inspector-tabs [aria-pressed=true]').evaluate(button => button === document.activeElement), true);
+    await page.getByRole('button', { name: 'View page preview', exact: true }).click();
+    assert.equal(await page.getByRole('group', { name: 'Preview size', exact: true }).locator('[aria-pressed=true]')
+      .evaluate(button => button === document.activeElement), true);
   } finally { await context.close(); }
 });
 

@@ -150,6 +150,8 @@ test("Admin Activity mobile detail keeps its report when a pending search replac
     await page.waitForFunction(() => document.querySelector("#main[aria-busy=false]")?.textContent.includes("No matching activity."));
     await dialog.getByRole("button", { name: "Copy report" }).click();
     assert.equal(await page.evaluate(() => window.fixtureCopiedReport), report);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.getByRole("searchbox", { name: "Search activity" }).evaluate(input => input === document.activeElement), true);
   } finally { release.resolve(); await context.close(); }
 });
 
@@ -185,4 +187,39 @@ test("Activity shows an invalid date range in place and resumes the filtered lis
     await page.waitForFunction(() => !document.querySelector("[data-act=activity-clear]"));
     assert.equal(await from.evaluate(input => input === document.activeElement), true);
   } finally { await context.close(); }
+});
+
+test("Activity restores focus to the inspected event after a pending refresh and a wider viewport", async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 800 } });
+  const held = Promise.withResolvers(), release = Promise.withResolvers();
+  try {
+    await context.addCookies([auth]);
+    const page = await context.newPage();
+    const event = { kind: "error", at: Date.now(), text: incident, code: "E-FIXTURE", report };
+    const newer = { kind: "account", at: event.at + 1000, text: "Another fixture event", where: "People" };
+    await page.route(url => url.pathname === "/api/admin/activity", async route => {
+      const query = new URL(route.request().url()).searchParams.get("q");
+      if (query) {
+        held.resolve();
+        await release.promise;
+      }
+      await route.fulfill({ json: { items: query ? [newer, event] : [event] } });
+    });
+    await page.goto(server.base + "/admin#activity");
+    await page.getByRole("searchbox", { name: "Search activity" }).fill("fixture");
+    await held.promise;
+    const opener = page.getByRole("button", { name: `Inspect event: ${incident}`, exact: true });
+    await opener.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Event details" });
+    await dialog.waitFor();
+    release.resolve();
+    await page.getByRole("button", { name: "Inspect event: Another fixture event", exact: true }).waitFor();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await opener.evaluate(node => node === document.activeElement), true);
+    assert.equal(await opener.getAttribute("aria-pressed"), "true");
+    await page.locator("#activityDetail").getByRole("heading", { name: incident, exact: true }).waitFor();
+  } finally { release.resolve(); await context.close(); }
 });

@@ -216,6 +216,21 @@ for(const viewport of [{width:320,height:650},{width:1512,height:900}]){
      return label.left<box.left-1||label.right>box.right+1||box.height<44;
     }).map(button=>button.textContent));
     assert.deepEqual(clipped,[],'Every wholesale tab label fits inside its touch target');
+    const tabLines=await page.getByRole('button',{name:'Customers',exact:true}).evaluate(button=>{
+     const range=new Range();range.selectNodeContents(button);
+     return range.getClientRects().length;
+    });
+    assert.equal(tabLines,1,'Customers fits on one line in the narrow tab bar');
+    assert.ok(await page.locator('#workStages').evaluate(group=>{
+     const bounds=group.getBoundingClientRect();
+     return [...group.querySelectorAll('button')].every(button=>{
+      const rect=button.getBoundingClientRect();
+      return rect.left>=bounds.left&&rect.right<=bounds.right&&rect.bottom<=bounds.bottom&&rect.height>=44;
+     });
+    }),'Every work stage, including History, is fully available without horizontal scrolling');
+    if(process.env.STAFF_ORDERS_SCREENSHOT_DIR){
+     await page.screenshot({path:`${process.env.STAFF_ORDERS_SCREENSHOT_DIR}/staff-orders-320.png`,animations:'disabled'});
+    }
    }
    await page.getByRole('button',{name:'Order tools',exact:true}).click();
    if (viewport.width === 320) {
