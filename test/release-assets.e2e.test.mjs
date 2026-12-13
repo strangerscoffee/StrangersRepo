@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import ts from 'typescript';
@@ -75,6 +76,41 @@ test('asset builds reuse independent files and retain earlier release graphs', a
     }
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('CI asset builds fetch shallow history only when the retention walk needs it', async t => {
+  const fixture = await mkdtemp(join(tmpdir(), 'strangers-asset-clone-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const origin = join(fixture, 'origin');
+  await mkdir(join(origin, 'public'), { recursive: true });
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git(origin, 'init', '-q');
+  for (let version = 1; version <= 34; version++) {
+    await writeFile(join(origin, 'public', 'theme.css'), `/* v${version} */`);
+    git(origin, 'add', 'public');
+    git(origin, '-c', 'user.name=Test', '-c', 'user.email=assets@example.test', 'commit', '-qm', `Release ${version}`);
+  }
+
+  for (const depth of [1, 33]) {
+    const checkout = join(fixture, 'build-' + depth);
+    git(fixture, 'clone', '-q', `--depth=${depth}`, pathToFileURL(origin).href, checkout);
+    if (depth === 33) git(checkout, 'remote', 'set-url', 'origin', pathToFileURL(join(fixture, 'unavailable')).href);
+    assert.equal(git(checkout, 'rev-parse', '--is-shallow-repository'), 'true');
+    const sha = git(checkout, 'rev-parse', 'HEAD');
+    const assets = join(checkout, 'public');
+    execFileSync(process.execPath, [join(ROOT, 'scripts/build-assets.mjs')], { cwd: checkout, env: {
+      ...process.env, STRANGERS_ASSETS_DIRECTORY: assets, STRANGERS_PRIOR_ASSETS_REF: 'HEAD^',
+      WORKERS_CI: '1', WORKERS_CI_BRANCH: 'review/example', WORKERS_CI_COMMIT_SHA: sha,
+    } });
+    const releases = join(assets, '_releases');
+    const { source, previous, retained } = JSON.parse(await readFile(join(releases, 'manifest.json'), 'utf8'));
+    assert.equal(source, sha);
+    assert.equal(retained.length, 16);
+    assert.equal(previous, retained[1]);
+    for (const [index, graph] of retained.entries()) {
+      assert.equal(await readFile(join(releases, graph, 'theme.css'), 'utf8'), `/* v${34 - index} */`);
+    }
   }
 });
 

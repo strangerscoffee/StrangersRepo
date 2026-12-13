@@ -608,3 +608,93 @@
   .coffee-shelf #products .product-bag-size { font-size: .74rem; }
   .coffee-shelf #products :is(.product-open, .product-quick-view) { padding-inline: 2px; font-size: .73rem; }
 }
+
+.shelf-comparison {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-block: 0 10px;
+  padding: 5px 9px 5px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.shelf-comparison.has-selection {
+  position: sticky;
+  top: calc(var(--header, 64px) + 1px);
+  z-index: 3;
+  border-color: var(--accent);
+  box-shadow: 0 2px 8px light-dark(#17283914, #0004);
+}
+
+.shelf-comparison p {
+  flex: 1 1 180px;
+  color: var(--muted);
+  font-size: .85rem;
+  line-height: 1.3;
+}
+
+.shelf-comparison-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 9px;
+}
+
+.shelf-comparison-actions :is(.button, .text-button) {
+  min-height: 44px;
+  font-size: .82rem;
+}
+
+.shelf-comparison-actions .button:disabled {
+  opacity: .72;
+  cursor: default;
+}
+
+.coffee-shelf #products .product-compare {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 5px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: .82rem;
+  font-weight: 740;
+}
+
+.coffee-shelf #products .product-compare:is(:hover, [aria-pressed=true]) {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.product-compare span {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+}
+
+.product-compare[aria-pressed=true] span::after {
+  content: "";
+  width: 7px;
+  height: 4px;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+
+@media (max-width: 550px) {
+  .shelf-comparison-actions { margin-inline-start: auto; }
+}

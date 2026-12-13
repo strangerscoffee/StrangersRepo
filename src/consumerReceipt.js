@@ -61,7 +61,8 @@ function document(title, body, protect = false) {
   <meta name="color-scheme" content="light">
   <title>${html(title)} | Strangers Coffee Company</title>
   <link rel="icon" type="image/svg+xml" href="/consumer-preview/assets/mark.svg">
-  <link rel="preload" href="/consumer-preview/assets/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/consumer-preview/assets/nunito-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/consumer-preview/assets/norwich.css">
   <link rel="stylesheet" href="/consumer-preview/assets/style.css">
   <link rel="stylesheet" href="/consumer-preview/assets/receipt.css">
   ${protect ? '<script type="module" src="/consumer-preview/assets/receipt.js"></script>' : ''}

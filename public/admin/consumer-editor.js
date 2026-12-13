@@ -15,7 +15,7 @@ import { responsiveFields } from './consumer-editor-responsive.js';
 const previewStates = {
   finder: [['brew','Brew method'], ['taste','Taste'], ['match','Coffee match']],
   cart: [['items','Cart with coffee'], ['empty','Empty cart']],
-  checkout: [['delivery','Delivery details'], ['collection','Collection details'], ['review','Review order'], ['processing','Processing'], ['confirmation','Confirmation'], ['empty','Empty cart']],
+  checkout: [['delivery','Delivery details'], ['collection','Collection details'], ['express','Express checkout'], ['review','Review order'], ['processing','Processing'], ['recovery','Recover test order'], ['confirmation','Confirmation'], ['empty','Empty cart']],
   account: [['login','Sign in'], ['register','Create account'], ['forgot','Request password reset'], ['reset','Choose password'], ['setup','Finish registration'], ['orders','Order history'], ['details','Account details']],
 };
 const endpoint = '/api/admin/consumer/editor';

@@ -44,7 +44,7 @@ function leaf(x,y,a,s,col='branch',light='grass'){
 function fruit(x,y,s){
  return `<g transform="translate(${x} ${y}) rotate(-22) scale(${s})"><ellipse rx="14" ry="16" fill="@lowtile"/><ellipse cx="1" cy="-2" rx="13" ry="14" fill="@cherry"/><ellipse cx="-4" cy="-9" rx="4.3" ry="2" fill="#ffb077"/></g>`;
 }
-function scene(){
+function scene(cupPath){
  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 590" class="norwich" role="img" aria-label="A steaming cup of Strangers coffee by the River Wensum, with Norwich Cathedral and the castle beyond" preserveAspectRatio="xMaxYMax meet">
  <defs>
  <path id="skyline" d="M80 511Q5 383 104 287C229 166 207 34 407 60C597 85 644-10 754 47Q830 80 896 235V611H78Z"/>
@@ -135,7 +135,7 @@ function scene(){
  ${leaf(763,492,-2,1.65,'fore')}${leaf(780,476,14,2.3)}${leaf(807,505,44,1.8,'teal','sky')}
  <ellipse class="saucer-shadow" cx="515" cy="539" rx="243" ry="40" fill="#0d2636" opacity=".5"/>
  <g class="latte">
- <image href="/consumer-preview/assets/cup.webp" x="261" y="246" width="492" height="328"/>
+ <image href="${cupPath}" x="261" y="246" width="492" height="328"/>
  <image href="/consumer-preview/assets/mark.svg" x="453" y="419" width="82" height="79" opacity=".955"/>
  </g>
  <g class="vapour" transform="translate(36 6) scale(.89 .806)" stroke="@steam" fill="none" stroke-linecap="round">
@@ -153,11 +153,11 @@ function scene(){
  </g></g>
  </g></svg>`
 }
-const city=scene().replaceAll(/(fill|stroke)="@(\w+)"/g,(_,prop,key)=>`${prop}="var(--sc-${key})"`);
 const palette=Object.entries(inks).map(([k,[day,night]])=>`--sc-${k}:${day}`).join(';');
 const dusk=Object.entries(inks).map(([k,[day,night]])=>`--sc-${k}:${night}`).join(';');
 
-export function showNorwichCover(figure, fallback) {
+export function showNorwichCover(figure, fallback, cupPath) {
+  const city = scene(cupPath).replaceAll(/(fill|stroke)="@(\w+)"/g, (_, prop, key) => `${prop}="var(--sc-${key})"`);
   const colours = document.createElement('style');
   colours.textContent = `.norwich-home .norwich{${palette}} html[data-scheme="dark"] .norwich-home .norwich{${dusk}}`;
   document.head.append(colours);

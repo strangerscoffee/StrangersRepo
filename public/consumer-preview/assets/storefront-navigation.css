@@ -1,6 +1,6 @@
 @media (prefers-reduced-motion: no-preference) {
   html:active-view-transition {
-    --page-turn: 300ms;
+    --page-turn: 260ms;
     --page-travel: 24px;
     --page-exit: -12px;
   }
@@ -42,7 +42,7 @@
     html:active-view-transition {
       --page-travel: 15px;
       --page-exit: -8px;
-      --page-turn: 260ms;
+      --page-turn: 210ms;
     }
     html:active-view-transition-type(backward) {
       --page-travel: -15px;

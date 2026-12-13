@@ -12,7 +12,8 @@ function checked(condition, message) {
 
 function storageId(binding, type) {
   if (binding?.type !== type) return undefined;
-  return type === 'd1' ? (binding.database_id ?? binding.id) : binding.namespace_id;
+  const id = type === 'd1' ? (binding.database_id ?? binding.id) : binding.namespace_id;
+  return typeof id === 'string' && id ? id.toLowerCase() : undefined;
 }
 
 // Compare against all live bindings. IDs are compared before any preview is uploaded.
@@ -122,21 +123,32 @@ function wranglerJson(args) {
 }
 
 function buildIdentity() {
-  const branch = process.env.WORKERS_CI_BRANCH || execFileSync('git', ['branch', '--show-current'], { encoding: 'utf8' }).trim();
-  const sha = process.env.WORKERS_CI_COMMIT_SHA || execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const { WORKERS_CI: ci, WORKERS_CI_BRANCH: ciBranch, WORKERS_CI_COMMIT_SHA: ciSha } = process.env;
+  checked(!ci || (ciBranch && ciSha), 'Workers Builds did not provide the branch and commit SHA. Check the connected Git repository and its branch settings.');
+  const branch = ciBranch || execFileSync('git', ['branch', '--show-current'], { encoding: 'utf8' }).trim();
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const sha = ciSha || head;
   checked(branch && branch !== 'main' && /^[0-9a-f]{40}$/.test(sha), 'Worker Previews require a feature branch and its full commit SHA.');
+  checked(sha === head, 'The Worker Preview commit does not match the checked-out Git revision. Check the Workers Builds checkout.');
   return { branch, sha };
 }
 
 function accountReader(account, token) {
   checked(/^[0-9a-f]{32}$/i.test(account ?? '') && token, 'Select the Cloudflare account with CLOUDFLARE_ACCOUNT_ID and authenticate Wrangler with access to the build Worker.');
-  return async (path, optional = false) => {
-    const response = await fetch('https://api.cloudflare.com/client/v4/accounts/' + account + '/workers/' + path,
-      { headers: { authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(15000) });
-    const data = await response.json();
-    if (optional && data.success === false && (response.status === 404 || data.errors?.some(error => [10025, 10222].includes(error.code)))) return null;
-    checked(response.ok && data.success === true, 'Cloudflare could not read Worker Preview settings (HTTP ' + response.status + '). Check the build Worker name and token permissions.');
-    checked(!Array.isArray(data.result) || !(data.result_info?.total_count > data.result.length), 'Cloudflare returned a partial list of Worker Preview domains.');
+  return async (path, description, optional = false) => {
+    let response;
+    try {
+      response = await fetch('https://api.cloudflare.com/client/v4/accounts/' + account + '/workers/' + path,
+        { headers: { authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(15000) });
+    } catch (error) {
+      throw new Error(`Could not contact Cloudflare to read ${description}.`, { cause: error });
+    }
+    const data = await response.json().catch(() => null);
+    const codes = Array.isArray(data?.errors) ? data.errors.map(error => error?.code).filter(Number.isInteger) : [];
+    if (optional && data?.success === false && (response.status === 404 || codes.some(code => [10025, 10222].includes(code)))) return null;
+    const detail = 'HTTP ' + response.status + (codes.length ? ', API codes ' + codes.join(', ') : '');
+    checked(response.ok && data?.success === true, `Cloudflare could not read ${description} (${detail}). Check the build Worker name, account and token permissions.`);
+    checked(!Array.isArray(data.result) || !(data.result_info?.total_count > data.result.length), `Cloudflare returned a partial result for ${description}.`);
     return data.result;
   };
 }
@@ -147,10 +159,15 @@ async function main() {
   const { branch, sha } = buildIdentity();
   const { config, error } = ts.parseConfigFileTextToJson('wrangler.jsonc', readFileSync('wrangler.jsonc', 'utf8'));
   checked(!error, 'Could not read the Worker configuration.');
+  const username = process.env.STRANGERS_PREVIEW_FIXTURE_USERNAME;
+  const password = process.env.STRANGERS_PREVIEW_FIXTURE_PASSWORD;
+  const id = process.env.STRANGERS_PREVIEW_ACCESS_CLIENT_ID;
+  const secret = process.env.STRANGERS_PREVIEW_ACCESS_CLIENT_SECRET;
+  checked(!!username === !!password && !!id === !!secret, 'Configure both values for each selected Preview test credential.');
   const workerName = process.env.WRANGLER_CI_OVERRIDE_NAME || process.env.STRANGERS_PREVIEW_WORKER_NAME || config.name;
   const name = encodeURIComponent(workerName);
   const token = process.env.CLOUDFLARE_API_TOKEN || wranglerJson(['auth', 'token']).token;
-  let account = process.env.CLOUDFLARE_ACCOUNT_ID;
+  let account = process.env.CLOUDFLARE_ACCOUNT_ID || config.account_id;
   if (!account) {
     const { accounts } = wranglerJson(['whoami']);
     if (accounts?.length === 1) account = accounts[0].id;
@@ -159,20 +176,23 @@ async function main() {
   const worker = 'workers/' + name;
   const preview = worker + '/previews/' + encodeURIComponent(branch);
   const [settings, previous, domains, subdomain, staffDomains] = await Promise.all([
-    api(worker), api(preview + '/deployments/latest', true),
-    api('domains?previews_enabled=true&service=' + name), api('scripts/' + name + '/subdomain', true),
-    api('domains?enabled=true&hostname=' + staffDomain),
+    api(worker, 'the Preview base configuration for ' + workerName),
+    api(preview + '/deployments/latest', 'the previous branch deployment', true),
+    api('domains?previews_enabled=true&service=' + name, 'the custom Preview domains for ' + workerName),
+    api('scripts/' + name + '/subdomain', 'the workers.dev settings for ' + workerName, true),
+    api('domains?enabled=true&hostname=' + staffDomain, 'the live staff custom domain'),
   ]);
   const suffix = process.env.STRANGERS_PREVIEW_HOST_SUFFIX;
   checkPreviewHosts(domains, subdomain, suffix);
   checked(!settings.previews_base_config?.tail_consumers?.length, 'Remove tail consumers from the review base configuration.');
   verifyPreviouslySetSecrets(previous);
-  const live = await api('scripts/' + encodeURIComponent(liveWorkerForStaff(staffDomains)) + '/settings');
+  const live = await api('scripts/' + encodeURIComponent(liveWorkerForStaff(staffDomains)) + '/settings', 'the live Worker storage bindings');
   Object.assign(config.previews, previewStorage(live.bindings, settings.previews_base_config?.env));
   if (flags[0] === '--check') {
-    console.log('Cloudflare confirms separate review storage and an enabled review host.');
+    console.log(`Cloudflare confirms separate review storage and an enabled review host for ${workerName}.`);
     return;
   }
+  config.account_id = account;
   config.previews.define.STRANGERS_BRANCH_PREVIEW_VERIFIED = 'true';
   delete config.build;
   execFileSync(process.execPath, ['scripts/build-assets.mjs'], { stdio: 'inherit' });
@@ -183,17 +203,14 @@ async function main() {
   } finally {
     rmSync(file, { force: true });
   }
-  const [reported, deployment] = await Promise.all([api(preview), api(preview + '/deployments/latest')]);
+  const [reported, deployment] = await Promise.all([
+    api(preview, 'the branch Preview URL'), api(preview + '/deployments/latest', 'the uploaded branch deployment'),
+  ]);
   checked(!reported.tail_consumers?.length, 'The reported Worker Preview has unexpected tail consumers.');
   checked(deployment.annotations?.['workers/tag'] === sha, 'The reported Worker Preview does not match this branch commit.');
   checked(reported.urls?.length && deployment.urls?.length, 'Cloudflare returned no active branch or deployment URL. Enable a dedicated review host in the Worker Domains settings.');
   const branchOrigins = reported.urls.map(url => reviewOrigin(url, suffix));
   const origins = deployment.urls.map(url => reviewOrigin(url, suffix));
-  const username = process.env.STRANGERS_PREVIEW_FIXTURE_USERNAME;
-  const password = process.env.STRANGERS_PREVIEW_FIXTURE_PASSWORD;
-  const id = process.env.STRANGERS_PREVIEW_ACCESS_CLIENT_ID;
-  const secret = process.env.STRANGERS_PREVIEW_ACCESS_CLIENT_SECRET;
-  checked(!!username === !!password && !!id === !!secret, 'Configure both values for each selected Preview test credential.');
   const access = id && { id, secret };
   const canSetUp = deployment.env?.SETUP_CODE?.type === 'secret_text';
   if (branchOrigins[0] !== origins[0]) await verifyReviewOrigin(branchOrigins[0], { access, canSetUp });

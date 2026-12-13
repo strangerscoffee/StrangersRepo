@@ -35,6 +35,54 @@ export function fulfilmentEstimate(method) {
   return method === 'collection' ? 'Collect from your chosen location once it’s ready' : 'Estimated delivery 2–3 working days from dispatch';
 }
 
+const dispatchEstimate = 'Orders placed before 6am GMT on a working day usually dispatch that day. Dispatch runs Monday to Friday, excluding bank holidays.';
+
+// England and Wales bank holidays from https://www.gov.uk/bank-holidays.json, retrieved 13 December 2026.
+const bankHolidays = new Set([
+  '2026-01-01', '2026-04-03', '2026-04-06', '2026-05-04', '2026-05-25', '2026-08-31', '2026-12-25', '2026-12-28',
+  '2027-01-01', '2027-03-26', '2027-03-29', '2027-05-03', '2027-05-31', '2027-08-30', '2027-12-27', '2027-12-28',
+  '2028-01-03', '2028-04-14', '2028-04-17', '2028-05-01', '2028-05-29', '2028-08-28', '2028-12-25', '2028-12-26',
+  '2029-01-01', '2029-03-30', '2029-04-02', '2029-05-07', '2029-05-28', '2029-08-27', '2029-12-25', '2029-12-26',
+]);
+const dispatchDayFormat = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const dateKey = date => date.toISOString().slice(0, 10);
+
+function workingDay(date, lastWeekday) {
+  return date.getUTCDay() > 0 && date.getUTCDay() <= lastWeekday && !bankHolidays.has(dateKey(date));
+}
+
+function nextWorkingDay(date, lastWeekday) {
+  const next = new Date(date);
+  do { next.setUTCDate(next.getUTCDate() + 1); } while (!workingDay(next, lastWeekday));
+  return next;
+}
+
+export function deliveryWindow(now = new Date()) {
+  const today = new Date(now);
+  if (!Number.isFinite(today.getTime())) return null;
+  today.setUTCHours(0, 0, 0, 0);
+  if (today.getUTCFullYear() < 2026 || today.getUTCFullYear() > 2029) return null;
+  const dispatch = now.getUTCHours() < 6 && workingDay(today, 5) ? today : nextWorkingDay(today, 5);
+  // The shipping policy lists Saturday deliveries and weekday dispatch.
+  const earliest = nextWorkingDay(nextWorkingDay(dispatch, 6), 6);
+  const latest = nextWorkingDay(earliest, 6);
+  return latest.getUTCFullYear() <= 2029 ? { dispatch, earliest, latest } : null;
+}
+
+function dateMarkup(date) {
+  return `<time datetime="${dateKey(date)}">${dispatchDayFormat.format(date)}</time>`;
+}
+
+export function fulfilmentTiming(method, now) {
+  const estimate = method === 'delivery' ? deliveryWindow(now) : null;
+  return `${estimate ? `<dl class="retail-checkout-delivery-dates">
+    <div><dt>Estimated dispatch</dt><dd>${dateMarkup(estimate.dispatch)}</dd></div>
+    <div><dt>Estimated delivery</dt><dd>${dateMarkup(estimate.earliest)} – ${dateMarkup(estimate.latest)}</dd></div>
+  </dl>` : ''}
+  <p class="retail-checkout-delivery-note fulfilment-estimate" data-method="${method}">${estimate ? 'Usually 2–3 working days from dispatch' : fulfilmentEstimate(method)}</p>
+  ${method === 'delivery' && !estimate ? `<p class="retail-checkout-dispatch-note">${dispatchEstimate}</p>` : ''}`;
+}
+
 export function progress(step) {
   const names = ['Details', 'Review', 'Confirmation'];
   return `<ol class="retail-checkout-progress" aria-label="Checkout progress">
@@ -83,7 +131,7 @@ export function methodChoice(value, method, name, deliveryCharge) {
   </label>`;
 }
 
-export function detailsForm({ cafes, method, cafe, collectionDate, contact, signedIn, deliveryCharge }) {
+export function detailsForm({ cafes, method, cafe, collectionDate, contact, signedIn, deliveryCharge, savedAddress }) {
   const collecting = method === 'collection';
   return `<form id="retail-checkout-form" class="retail-checkout-fields">
     <fieldset class="retail-checkout-card">
@@ -92,27 +140,32 @@ export function detailsForm({ cafes, method, cafe, collectionDate, contact, sign
         ${methodChoice('delivery', method, 'method', deliveryCharge)}
         ${methodChoice('collection', method, 'method', deliveryCharge)}
       </div>
-      <p class="retail-checkout-delivery-note fulfilment-estimate" data-method="${method}" aria-live="polite">${fulfilmentEstimate(method)}</p>
+      <div class="retail-checkout-timing" aria-live="polite">${fulfilmentTiming(method)}</div>
     </fieldset>
     <fieldset class="retail-checkout-card" id="retail-checkout-collection"${collecting ? '' : ' hidden disabled'}>
       <legend>Collection location</legend>
       ${collectionPickerMarkup(cafes, cafe, collectionDate)}
     </fieldset>
-    <fieldset class="retail-checkout-card">
+    <fieldset class="retail-checkout-card" id="retail-checkout-contact">
       <legend>Contact details</legend>
-      ${signedIn ? '<p class="retail-checkout-hint" data-saved-details>Checking your saved details…</p>' : `<div class="retail-checkout-guest"><p>Continue as a guest.</p><a class="text-button" href="/account/?return_to=%2Fcheckout%2F" data-checkout-signin>Sign in</a></div>`}
+      ${signedIn ? `<p class="retail-checkout-hint" data-saved-details>${savedAddress ? 'Your saved details are filled in. You can change them for this order.' : 'Checking your saved details…'}</p>` : `<div class="retail-checkout-guest"><p>Continue as a guest.</p><a class="text-button" href="/account/?return_to=%2Fcheckout%2F" data-checkout-signin>Sign in</a></div>`}
       <div class="retail-checkout-field-grid">
-        ${field('name', 'Full name', contact.name, 'required maxlength="120" autocomplete="name"')}
-        ${field('email', 'Email address', contact.email, 'required type="email" inputmode="email" maxlength="254" autocomplete="email" autocapitalize="none"')}
-        ${field('phone', '<span>Phone</span> <small>Optional</small>', contact.phone, 'type="tel" inputmode="tel" maxlength="32" autocomplete="tel"', 'retail-checkout-span')}
+        ${field('name', 'Full name', contact.name, 'required maxlength="120" autocomplete="shipping name"')}
+        ${field('email', 'Email address', contact.email, 'required type="email" inputmode="email" maxlength="254" autocomplete="shipping email" autocapitalize="none"')}
+        ${field('phone', '<span>Phone</span> <small>Optional</small>', contact.phone, 'type="tel" inputmode="tel" maxlength="32" autocomplete="shipping tel"', 'retail-checkout-span')}
       </div>
     </fieldset>
     <fieldset class="retail-checkout-card" id="retail-checkout-delivery"${collecting ? ' hidden disabled' : ''}>
       <legend>Delivery address</legend>
       <div class="retail-checkout-field-grid">
-        ${field('address', 'Street address', contact.address, 'required maxlength="160" autocomplete="address-line1"', 'retail-checkout-span')}
-        ${field('town', 'Town or city', contact.town, 'required maxlength="80" autocomplete="address-level2"')}
-        ${field('postcode', 'UK postcode', contact.postcode, 'required maxlength="8" autocapitalize="characters" autocomplete="postal-code" pattern="(?:[Gg][Ii][Rr]|[A-Za-z]{1,2}[0-9][0-9A-Za-z]?)[ ]?[0-9][A-Za-z]{2}"')}
+        ${field('address', 'Street address', contact.address, 'required maxlength="160" autocomplete="shipping address-line1"', 'retail-checkout-span')}
+        <button type="button" class="retail-checkout-address-option retail-checkout-span" data-checkout-address${savedAddress ? '' : ' hidden'}>
+          <strong>Use saved address</strong>
+          <span>${html(savedAddress ?? '')}</span>
+        </button>
+        <p class="sr-only" role="status" data-checkout-address-status></p>
+        ${field('town', 'Town or city', contact.town, 'required maxlength="80" autocomplete="shipping address-level2"')}
+        ${field('postcode', 'UK postcode', contact.postcode, 'required maxlength="8" autocapitalize="characters" autocomplete="shipping postal-code" pattern="(?:[Gg][Ii][Rr]|[A-Za-z]{1,2}[0-9][0-9A-Za-z]?)[ ]?[0-9][A-Za-z]{2}"')}
       </div>
     </fieldset>
   </form>`;
@@ -124,6 +177,7 @@ export function reviewDetails({ contact, method, cafe, collection }) {
     <section class="retail-checkout-card retail-review-card">
       <h2 data-review-method="${method}">${method === 'collection' ? 'Norwich collection' : 'UK delivery'}</h2>
       <address>${destination.map(html).join('<br>')}</address>
+      ${method === 'delivery' ? `<div class="retail-checkout-timing">${fulfilmentTiming(method)}</div>` : ''}
       ${collection && cafe ? `<p class="retail-checkout-hint">${html(collectionDateLabel(collection.date))} · ${html(collectionHoursLabel(collection))}</p>
       <a class="text-button" href="${html(cafe.map)}" target="_blank" rel="noopener noreferrer">Directions <span aria-hidden="true">↗</span></a>` : ''}
     </section>
@@ -144,6 +198,28 @@ export function processingMarkup() {
     <h2 tabindex="-1">Preparing your receipt</h2>
     <p>We’re saving your test order.</p>
   </div>`;
+}
+
+export function recoveryStage({ message, signIn = false, blocked = false, expired = false, count, method, total, guest }) {
+  const order = count ? `<dl class="retail-checkout-recovery-order">
+    <div><dt>Items in this attempt</dt><dd>${count}</dd></div>
+    ${method ? `<div><dt>Fulfilment</dt><dd>${method === 'collection' ? 'Norwich collection' : 'UK delivery'}</dd></div>` : ''}
+    ${Number.isSafeInteger(total) && total >= 0 ? `<div><dt>Reviewed total</dt><dd>${money(total)}</dd></div>` : ''}
+  </dl>` : '';
+  return `${progress(1)}<section class="retail-checkout-message retail-checkout-recovery" aria-labelledby="retail-recover-heading">
+    <div class="retail-checkout-recovery-copy">
+      <h2 id="retail-recover-heading" tabindex="-1">${blocked ? 'Check for your test order' : 'Confirm your test order'}</h2>
+      <p role="status">${html(message)}</p>
+      <p>No payment was taken.</p>
+    </div>
+    ${order}
+    <div class="retail-checkout-receipt-actions">
+      ${signIn ? '<a class="button" href="/account/?mode=login&amp;return_to=%2Fcheckout%2F">Sign in to continue</a> <button type="button" class="button outline" data-checkout-recheck>Check again</button>'
+        : blocked ? (guest ? '<a class="button" href="/contact/">Get order help</a>' : '<a class="button" href="/account/#orders">Check order history</a>')
+        : '<button type="button" class="button" data-retry-retail-order>Confirm order</button>'}
+      ${expired && guest ? '<button class="button outline" type="button" data-checkout-reset-attempt>Start a new checkout</button>' : ''}
+    </div>
+  </section>`;
 }
 
 export const emptyCheckoutMarkup = `<div class="retail-checkout-message" data-checkout-empty><h2 tabindex="-1">Your cart is empty</h2>
@@ -168,6 +244,13 @@ export function detailsStage(options, failure = '', summaryMarkup = '') {
         <p><strong>Preview checkout</strong><span>No payment will be taken.</span></p>
         <button type="button" class="button outline" data-checkout-sample>Fill sample details</button>
       </div>
+      <section class="retail-checkout-express" aria-labelledby="retail-checkout-express-title"${options.express ? '' : ' hidden'}>
+        <div>
+          <h3 id="retail-checkout-express-title">Express checkout</h3>
+          <p id="retail-checkout-express-hint">Review the details filled in below.</p>
+        </div>
+        <button type="button" class="button" data-checkout-express aria-describedby="retail-checkout-express-hint">Express review</button>
+      </section>
       <p class="retail-checkout-error" role="alert"${failure ? '' : ' hidden'}>${html(failure)}</p>
       <p class="retail-checkout-error" data-cart-message hidden>A coffee in your cart is unavailable. Remove it before continuing.</p>
       <div class="retail-checkout-layout">

@@ -7,9 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
 
 const workersBuild = process.argv.includes('--workers-ci');
-if (workersBuild && process.env.WORKERS_CI && process.env.WORKERS_CI_BRANCH && process.env.WORKERS_CI_BRANCH !== 'main') {
-  // The native preview command compiles these assets before invoking Wrangler with verified review bindings.
-  throw new Error('Set the Workers Builds Preview command to npm run preview:worker. This branch build has not verified its storage or review URL.');
+if (workersBuild && process.env.WORKERS_CI) {
+  const branch = process.env.WORKERS_CI_BRANCH;
+  if (!branch) throw new Error('Workers Builds did not provide WORKERS_CI_BRANCH. Check the connected Git repository and its branch settings before deploying.');
+  if (branch !== 'main') {
+    // The native preview command compiles these assets before invoking Wrangler with verified review bindings.
+    throw new Error('Set the Workers Builds Preview command to npm run preview:worker. This branch build has not verified its storage or review URL.');
+  }
 }
 const root = resolve(process.env.STRANGERS_ASSETS_DIRECTORY || 'public');
 if (workersBuild || root === fileURLToPath(new URL('../public', import.meta.url))) {
@@ -122,7 +126,16 @@ try {
   const ref = process.env.STRANGERS_PRIOR_ASSETS_REF || 'HEAD^';
   const resolveParent = () => spawnSync('git', ['rev-parse', '--verify', ref + '^{commit}'], { encoding: 'utf8' });
   if (process.env.WORKERS_CI && ref === 'HEAD^' && execFileSync('git', ['rev-parse', '--is-shallow-repository'], { encoding: 'utf8' }).trim() === 'true') {
-    execFileSync('git', ['fetch', '--no-tags', `--depth=${historyLimit + 1}`, 'origin', source], { stdio: 'inherit' });
+    const depth = historyLimit + 1;
+    const available = Number(execFileSync('git', ['rev-list', '--first-parent', `--max-count=${depth}`, '--count', 'HEAD'], { encoding: 'utf8' }));
+    // A shallow checkout can already contain every commit the asset retention walk will consider.
+    if (available < depth) {
+      try {
+        execFileSync('git', ['fetch', '--no-tags', `--depth=${depth}`, 'origin', source], { stdio: 'inherit' });
+      } catch (error) {
+        throw new Error(`Could not fetch release asset history for ${source}. Check that the build can read this revision and its parents from origin.`, { cause: error });
+      }
+    }
   }
   const parent = resolveParent();
   if (parent.status !== 0 && process.env.WORKERS_CI) {

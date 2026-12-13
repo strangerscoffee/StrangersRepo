@@ -1,7 +1,7 @@
 import { productPath } from './product-paths.js';
 import { escapeHtml as html } from './html.js';
 import { money } from './store.js';
-import { fulfilmentEstimate, lineOptions, methodChoice, orderTotals, shippingProgress, sizeNames } from './checkout.js';
+import { fulfilmentEstimate, grindLabel, lineOptions, methodChoice, orderTotals, shippingProgress, sizeNames } from './checkout.js';
 
 export function shelfProducts(shown, known, filters = new URLSearchParams()) {
   const query = filters.size ? `?${filters}` : '';
@@ -20,9 +20,49 @@ export function shelfProducts(shown, known, filters = new URLSearchParams()) {
           <a class="product-open" href="${html(productPath(product) + query)}" aria-label="View ${html(product.name)}"><span class="product-open-full">View coffee</span><span class="product-open-short">View</span><span aria-hidden="true"></span></a>
           ${known && !unavailable ? `<button class="product-quick-view" type="button" data-product="${html(product.id)}" aria-label="Quick view ${html(product.name)}">Quick view</button>` : ''}
         </div>
+        ${known ? `<button class="product-compare" type="button" data-compare-coffee="${html(product.id)}" aria-pressed="false" aria-label="Compare ${html(product.name)}"><span aria-hidden="true"></span>Compare</button>` : ''}
       </div>
     </article>`;
   }).join('');
+}
+
+export function coffeeComparison(coffees, { filters, brew, forFinder } = {}) {
+  if (coffees.length < 2) {
+    return `<p class="comparison-empty" data-panel-focus tabindex="-1">A selected coffee is no longer in the range. Choose two current coffees to compare.</p>`;
+  }
+  const rows = [
+    ['Tasting notes', coffee => coffee.notes.length ? html(coffee.notes.join(', ')) : 'Unlisted'],
+    ['Origin', coffee => [coffee.country, coffee.region].filter(Boolean).map(html).join(' · ') || 'Unlisted'],
+    ['Process', coffee => coffee.process ? html(coffee.process) : 'Unlisted'],
+    ['Weight and price', coffee => {
+      if (coffee.available === false) return 'Currently unavailable';
+      const sizes = Object.entries(coffee.prices);
+      return sizes.length ? `<ul>${sizes.map(([size, price]) => `<li>${html(sizeNames[size] ?? size)} · ${money(price)}</li>`).join('')}</ul>` : 'No bag options available';
+    }],
+    [brew ? 'Grind for your brew' : 'Grind options', coffee => {
+      if (brew) return coffee.grinds.includes(brew) ? html(grindLabel(brew)) : 'Your preferred grind is unavailable';
+      return coffee.grinds.length ? html(coffee.grinds.map(grindLabel).join(', ')) : 'No grind options available';
+    }],
+  ];
+  const link = coffee => {
+    const params = new URLSearchParams(filters);
+    if (brew && coffee.grinds.includes(brew)) params.set('grind', brew);
+    const query = params.size ? '?' + params : '';
+    return productPath(coffee) + query;
+  };
+  return `<div class="coffee-comparison">
+    <h3 class="sr-only" data-panel-focus tabindex="-1">Coffee comparison</h3>
+    <table aria-label="Selected coffees">
+      <thead><tr>${coffees.map(coffee => `<th scope="col">
+        <div class="comparison-photo" data-catalogue-id="${html(coffee.id)}"><img src="${html(coffee.image)}" width="160" height="160" alt=""></div>
+        <span>${html(coffee.name)}</span>${coffee.available === false ? '<small>Unavailable</small>' : ''}
+      </th>`).join('')}</tr></thead>
+      ${rows.map(([label, value]) => `<tbody><tr><th scope="rowgroup" colspan="2">${label}</th></tr>
+        <tr>${coffees.map(coffee => `<td>${value(coffee)}</td>`).join('')}</tr></tbody>`).join('')}
+      <tbody><tr>${coffees.map(coffee => `<td><a class="button outline" data-comparison-product="${html(coffee.id)}" aria-label="View ${html(coffee.name)}" href="${html(link(coffee))}">View coffee</a></td>`).join('')}</tr></tbody>
+    </table>
+    ${forFinder ? '<button type="button" class="button outline" data-finder-back="match">Back to my match</button>' : ''}
+  </div>`;
 }
 
 export function quantityMarkup(qty, label, key) {
@@ -32,10 +72,12 @@ export function quantityMarkup(qty, label, key) {
     <output aria-live="polite">${qty}</output><button type="button" data-qty="1"${line} aria-label="Increase quantity for ${html(label)}" ${qty === 99 ? 'disabled' : ''}>+</button></div>`;
 }
 
-export function cartView(store, retailCheckout, message, method = 'delivery') {
+export function cartView(store, retailCheckout, message, method = 'delivery', stock = '') {
   const cart = store.cart();
-  const notice = [message, store.notice].filter(Boolean).map(text => `<p role="status" class="cart-notice">${html(text)}</p>`).join('');
-  if (!cart.length) {
+  const awaiting = store.selectionCount() - cart.reduce((count, line) => count + line.qty, 0);
+  const storageNotice = store.savedAcrossVisits ? '' : 'Your changes are available here. This browser couldn’t save them for a later visit.';
+  const notice = [message, store.notice, storageNotice].filter(Boolean).map(text => `<p role="status" class="cart-notice">${html(text)}</p>`).join('');
+  if (!cart.length && !awaiting) {
     return {
       content: `<div class="empty-bag">
         <div class="drawer-state-icon" aria-hidden="true"><svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M7 10h18l2 17H5l2-17Z"/><path d="M12 12V8a4 4 0 0 1 8 0v4" stroke-linecap="round"/></svg></div>
@@ -51,14 +93,20 @@ export function cartView(store, retailCheckout, message, method = 'delivery') {
   const totals = store.totals(method);
   const { shipping } = store.totals('delivery');
   const checkoutPath = '/checkout/?fulfilment=' + method;
+  const stockNotice = stock ? `<div class="cart-notice">
+    <p role="status">${stock === 'failed' ? 'We couldn’t check coffee availability.' : 'Checking current prices and availability…'}</p>
+    ${stock === 'checking' ? '' : `<button type="button" class="text-button" data-retry-cart-stock${stock === 'retrying' ? ' aria-disabled="true"' : ''}>Try again</button>`}
+  </div>` : '';
   return {
     content: `<div class="drawer-content">
       ${notice}
-      <ul class="cart-lines" aria-label="Cart items">${cart.map(line => `<li class="cart-line" data-catalogue-id="${html(line.id)}"><img src="${html(line.product.image)}" alt="" width="76" height="76">
-        <div><div class="cart-line-head"><div><h3>${html(line.product.name)}</h3><p>${html(lineOptions(line))}</p></div><strong class="line-price">${money(line.unitPrice * line.qty)}</strong></div>
-        ${line.product.available === false ? '<p class="cart-line-unavailable">Currently unavailable</p>' : ''}
-        <div class="cart-controls">${quantityMarkup(line.qty, [line.product.name, lineOptions(line)].join(', '), line.key)}<button type="button" class="remove" data-remove="${html(line.key)}"><span data-cart-remove-label>Remove</span><span class="sr-only"> ${html(line.product.name)}, ${html(lineOptions(line))}</span></button></div></div></li>`).join('')}</ul>
-      <section class="cart-summary" aria-labelledby="cart-summary-title">
+      ${stockNotice}
+      ${awaiting ? `<p role="status">${awaiting} saved ${awaiting === 1 ? 'item' : 'items'} will appear after we check the current catalogue.</p>` : ''}
+      ${cart.length ? `<ul class="cart-lines" aria-label="Cart items">${cart.map(line => `<li class="cart-line" data-catalogue-id="${html(line.id)}"><img src="${html(line.product.image)}" alt="" width="76" height="76" loading="lazy" decoding="async">
+        <div><div class="cart-line-head"><div><h3>${html(line.product.name)}</h3><p>${html(lineOptions(line))}</p></div>${stock ? '' : `<strong class="line-price">${money(line.unitPrice * line.qty)}</strong>`}</div>
+        ${!stock && line.product.available === false ? '<p class="cart-line-unavailable">Currently unavailable</p>' : ''}
+        <div class="cart-controls">${quantityMarkup(line.qty, [line.product.name, lineOptions(line)].join(', '), line.key)}<button type="button" class="remove" data-remove="${html(line.key)}"><span data-cart-remove-label>Remove</span><span class="sr-only"> ${html(line.product.name)}, ${html(lineOptions(line))}</span></button></div></div></li>`).join('')}</ul>` : ''}
+      ${stock ? '' : `<section class="cart-summary" aria-labelledby="cart-summary-title">
         <h3 id="cart-summary-title">Order summary</h3>
         <fieldset class="fulfilment-options">
           <legend class="sr-only">Fulfilment method</legend>
@@ -68,9 +116,9 @@ export function cartView(store, retailCheckout, message, method = 'delivery') {
         <p class="fulfilment-estimate">${fulfilmentEstimate(method)}</p>
         <div aria-live="polite">${orderTotals(totals, method)}</div>
         ${method === 'delivery' ? shippingProgress(totals) : ''}
-      </section>
+      </section>`}
     </div>`,
-    actions: `<div class="cart-dock-total" aria-hidden="true"><span>Total</span><strong>${money(totals.total)}</strong></div>
+    actions: stock ? '' : `<div class="cart-dock-total" aria-hidden="true"><span>Total</span><strong>${money(totals.total)}</strong></div>
       <div class="drawer-actions">${retailCheckout ? '<button class="button" type="button" data-checkout data-return-checkout>Resume checkout</button>' : `<a class="button" href="${checkoutPath}" data-checkout>Checkout</a>`}
         <button class="button outline" type="button" data-keep-shopping>Keep shopping</button></div>`,
   };

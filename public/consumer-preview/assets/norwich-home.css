@@ -165,7 +165,7 @@ main.norwich-home {
 
 .norwich-home .home-hero-image:not([data-norwich-photo-layout]) .norwich-hero-fallback,
 .norwich-home .home-hero-image[data-norwich-cover="loading"]:not([data-norwich-photo-layout]) > img {
-  visibility: hidden;
+  display: none;
 }
 
 .norwich-home .home-hero-image .norwich {
@@ -569,7 +569,7 @@ main.norwich-home {
   }
 
   .norwich-home .home-hero-image[data-norwich-cover="loading"]:not([data-norwich-photo-layout]) {
-    aspect-ratio: 860 / 590;
+    aspect-ratio: 860 / 625.4;
   }
 
   .norwich-home .home-hero-image .norwich {
@@ -669,7 +669,7 @@ html:not([data-storefront-arrival]) .norwich .saucer-shadow{animation:norwich-gr
 .norwich .left-sprig{transform-origin:218px 593px}
 .norwich .right-sprig{transform-origin:817px 615px;--sway:-1.4deg}
 .norwich .rays{transform-origin:549px 192px}
-@keyframes norwich-reveal-city{from{opacity:.05;translate:0 16px}}
+@keyframes norwich-reveal-city{from{opacity:.65;translate:0 10px}}
 @keyframes norwich-land{from{opacity:0;transform:translateY(-21px)}75%{opacity:1;transform:translateY(1px)}}
 @keyframes norwich-ground{from{opacity:0;transform:scale(.82)}}
 @keyframes norwich-swash{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 -2% 0 -2%)}}
@@ -732,7 +732,7 @@ html:not([data-storefront-arrival]) .norwich .saucer-shadow{animation:norwich-gr
   }
 
   html:not([data-motion="paused"], [data-storefront-arrival]) .norwich-home .home-hero-image .norwich {
-    animation: norwich-reveal-city .8s var(--ease) backwards;
+    animation: norwich-reveal-city .48s var(--ease) backwards;
   }
 
   html:not([data-motion="paused"]) .norwich-home .norwich-print-steam {
@@ -753,7 +753,8 @@ html:not([data-storefront-arrival]) .norwich .saucer-shadow{animation:norwich-gr
 }
 
 .norwich-home .norwich-city-offscreen .norwich,
-.norwich-home .norwich-city-offscreen .norwich * {
+.norwich-home .norwich-city-offscreen .norwich *,
+.norwich-home .norwich-motion-offscreen * {
   animation-play-state: paused !important;
 }
 

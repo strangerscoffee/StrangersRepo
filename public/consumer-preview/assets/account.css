@@ -1192,3 +1192,15 @@ details[open] > summary > .account-order-chevron::after {
 @media (prefers-reduced-motion: reduce) {
   .account-login-espresso * { animation: none !important; }
 }
+
+.account-reorder-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  align-items: center;
+  padding: 8px clamp(10px, 2vw, 18px);
+  border-top: 1px solid var(--account-rule);
+}
+.account-order-latest .account-reorder-quick { padding-inline: clamp(15px, 3vw, 25px); }
+.account-reorder-quick .button { min-height: 44px; }
+.account-reorder-quick p { color: var(--soft); font-size: .82rem; }

@@ -83,10 +83,15 @@ function orderActivity(order, status, open) {
 }
 
 function hasVariant(product, line) {
-  return product && product.available !== false && Object.hasOwn(product.prices, line.size) && product.grinds.includes(line.grind);
+  return product && product.available !== false && Object.hasOwn(product.prices, line.size) && product.grinds.includes(line.grind)
+    && Number.isSafeInteger(product.prices[line.size]) && product.prices[line.size] >= 0
+    && Number.isInteger(line.qty) && line.qty > 0 && line.qty <= 99;
 }
 
-function reorderOptions(lines) {
+function reorderOptions(order) {
+  const { lines } = order;
+  if (orderStatus(order) === 'cancelled') return { available: 0, unavailable: [] };
+  if (!availability.known) return { available: lines.length, unavailable: [] };
   const unavailable = lines.filter(line => !hasVariant(currentProduct(line.id), line));
   return {
     available: lines.length - unavailable.length,
@@ -115,18 +120,18 @@ function reorderButton(reference, available, unavailable) {
 function updateOrderAvailability(history, orders) {
   const current = new Map(orders.map(order => [order.reference, order]));
   const template = document.createElement('template');
-  // Only stock-dependent controls can change; keep the receipt/help links,
-  // order disclosures and their keyboard focus on the original elements.
-  for (const record of history.querySelectorAll('[data-order-reference]')) {
-    const order = current.get(record.dataset.orderReference);
-    const actions = record.querySelector('.account-order-actions');
-    if (!order || !actions) continue;
-    const { available, unavailable } = reorderOptions(order.lines);
+  // Refresh only the stock-dependent content so open records and links keep their focus.
+  for (const entry of history.querySelectorAll('[data-order-reference]')) {
+    const order = current.get(entry.dataset.orderReference);
+    const actions = entry.querySelector('.account-order-actions');
+    const quick = entry.parentElement.querySelector('[data-account-quick]');
+    if (!order || !actions || !quick) continue;
+    const { available, unavailable } = reorderOptions(order);
     template.innerHTML = reorderAlternatives(unavailable) + reorderButton(order.reference, available, unavailable);
     const nextOptions = template.content.querySelector('.account-reorder-options');
-    const previousOptions = record.querySelector('.account-reorder-options');
+    const previousOptions = entry.querySelector('.account-reorder-options');
     const nextButton = template.content.querySelector('[data-account-reorder]');
-    const previousButton = actions.querySelector('[data-account-reorder]');
+    const previousButton = quick.querySelector('[data-account-reorder]');
     const focused = document.activeElement;
     let needsFocus = false;
 
@@ -139,12 +144,13 @@ function updateOrderAvailability(history, orders) {
       previousButton.textContent = nextButton.textContent;
       previousButton.setAttribute('aria-label', nextButton.getAttribute('aria-label'));
     } else if (nextButton) {
-      actions.prepend(nextButton);
+      quick.prepend(nextButton);
     } else if (previousButton) {
       needsFocus ||= previousButton === focused;
       previousButton.remove();
     }
-    if (needsFocus) record.querySelector('.account-order-summary')?.focus();
+    quick.hidden = !nextButton;
+    if (needsFocus) entry.querySelector('.account-order-summary')?.focus();
   }
 }
 
@@ -158,7 +164,7 @@ function orderMarkup(order, { latest, open, activityOpen }) {
   const contactAddress = method === 'delivery' && order.contact?.address
     ? [order.contact.address, order.contact.town, order.contact.postcode].filter(Boolean) : [];
   const destination = collection ? [cafe?.name, cafe?.address].filter(Boolean) : contactAddress;
-  const { available, unavailable } = reorderOptions(lines);
+  const { available, unavailable } = reorderOptions(order);
   const testOrder = isTestOrder(order);
   const tracking = trackingLink(order, status);
   const orderHelp = orderReference.test(reference) ? `/contact/?order=${encodeURIComponent(reference)}` : '';
@@ -175,8 +181,12 @@ function orderMarkup(order, { latest, open, activityOpen }) {
       ${primary}
     </div>
     <div class="account-featured-meta">${orderCopy}<span class="account-order-total"><small>Order total</small><strong>${money(pricing.total)}</strong></span></div>`;
+  const reorderQuick = `<div class="account-reorder-quick" data-account-quick ${available ? '' : 'hidden'}>
+    ${reorderButton(reference, available, unavailable)}
+    ${latest ? '<p>Review your cart at today’s prices.</p>' : ''}
+  </div>`;
   return `<li class="account-order${latest ? ' account-order-latest' : ''}">
-    ${latest ? latestSummary : ''}
+    ${latest ? latestSummary + reorderQuick : ''}
     <details class="account-order-record" data-order-reference="${html(reference)}"${open ? ' open' : ''}>
       <summary class="account-order-summary">
         ${latest ? '<span>Order details</span>' : `${orderCopy}<span class="account-order-price">
@@ -204,14 +214,13 @@ function orderMarkup(order, { latest, open, activityOpen }) {
         ${orderActivity(order, status, activityOpen)}
         ${reorderAlternatives(unavailable)}
         <div class="account-order-actions">
-          ${reorderButton(reference, available, unavailable)}
           ${orderHelp ? `<a class="text-button" href="${receiptPath(reference)}" aria-label="View receipt ${html(reference)}">View receipt</a>` : ''}
           ${status === 'completed' ? track : ''}
           ${orderHelp && status !== 'cancelled' ? `<a class="text-button" href="${orderHelp}" aria-label="Get order help for ${html(reference)}">Get order help</a>` : ''}
         </div>
-        <p class="account-notice" role="status"></p>
       </div>
     </details>
+    ${latest ? '' : reorderQuick}
   </li>`;
 }
 
@@ -794,9 +803,7 @@ export function setupAccount(root, reorder) {
       if (retryFocused) (details.hidden ? ordersTitle : detailsTitle).focus({ preventScroll: true });
       else restoreProfileFocus(suspendedFocus);
       suspendedFocus = null;
-      if (currentOrders.length && !availability.known) void availability.refresh().then(ok => {
-        if (ok && sequence === loadSequence && accountVisible) updateOrderAvailability(orderHistory, currentOrders);
-      });
+      if (currentOrders.length && !availability.known) void availability.refresh();
     } catch (error) {
       if (sequence !== loadSequence) return;
       showAccessStatus(error.message, true);
@@ -973,15 +980,18 @@ export function setupAccount(root, reorder) {
     image.src = current && image.getAttribute('src') !== current ? current : fallbackImage;
   }, true);
 
+  document.addEventListener('retail-catalogue-updated', () => {
+    if (accountVisible) updateOrderAvailability(orderHistory, currentOrders);
+  });
+
   orderHistory.addEventListener('click', event => {
     const button = event.target.closest('[data-account-reorder]');
     if (!button || !accountVisible) return;
     const order = currentOrders.find(record => record.reference === button.dataset.accountReorder);
-    if (!order) return;
-    const lines = order.lines.filter(line => hasVariant(currentProduct(line.id), line));
-    const added = reorder({ ...order, lines }, button);
-    button.closest('.account-order-body').querySelector('.account-notice').textContent =
-      added === 0 ? 'These coffees or quantities are unavailable to add to your cart.' : '';
+    if (!order || orderStatus(order) === 'cancelled') return;
+    const sessionAtStart = currentSession;
+    const loadAtStart = loadSequence;
+    reorder(order, button, () => accountVisible && currentSession === sessionAtStart && loadSequence === loadAtStart);
   });
 
   if (Object.hasOwn(authModes, requestedMode)) {

@@ -15,6 +15,7 @@
   const root = document.documentElement;
   const deviceScheme = matchMedia('(prefers-color-scheme: dark)');
   const deviceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const connection = navigator.connection;
   let manualScheme = null;
   let manualPause = false;
   let scheme;
@@ -51,7 +52,7 @@
 
   function updatePreferences() {
     const dark = manualScheme ? manualScheme === 'dark' : deviceScheme.matches;
-    const paused = manualPause || deviceMotion.matches || root.hasAttribute('data-consumer-canvas');
+    const paused = manualPause || deviceMotion.matches || connection?.saveData || root.hasAttribute('data-consumer-canvas');
     root.dataset.scheme = dark ? 'dark' : 'light';
     root.dataset.motion = paused ? 'paused' : 'running';
     if (transitionSheet && transitionsEnabled !== !paused) {
@@ -67,7 +68,7 @@
     if (footerReady) {
       document.querySelector('[data-scheme-reset]').setAttribute('aria-disabled', String(!manualScheme));
       const motion = document.querySelector('[data-motion-toggle]');
-      motion.hidden = deviceMotion.matches;
+      motion.hidden = deviceMotion.matches || Boolean(connection?.saveData);
       motion.textContent = manualPause ? 'Resume motion' : 'Pause motion';
     }
     for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
@@ -213,6 +214,7 @@
     const figure = document.querySelector('.norwich-home #top .home-hero-image');
     const fallback = figure?.querySelector('img');
     if (!fallback) return false;
+    if (connection?.saveData) return true;
     const design = document.getElementById('consumer-design');
     const home = design ? JSON.parse(design.textContent)?.pages?.home : null;
     const fields = home?.fields ?? {};
@@ -225,28 +227,100 @@
     const sharedPhoto = Boolean(shared?.crop || shared?.stack);
     const mobilePhoto = Boolean(mobile.crop || mobile.stack);
     if (sharedPhoto && mobilePhoto) return true;
-    if (sharedPhoto !== mobilePhoto) {
+    if (sharedPhoto !== mobilePhoto && !figure.hasAttribute('data-norwich-responsive-cover')) {
       const mobileWidth = matchMedia('(max-width: 760px)');
       const syncPhotoLayout = () => {
         figure.toggleAttribute('data-norwich-photo-layout', mobileWidth.matches ? mobilePhoto : sharedPhoto);
+        if (!figure.hasAttribute('data-norwich-photo-layout') && !figure.querySelector('.norwich') &&
+            !figure.hasAttribute('data-norwich-cover')) prepareCover();
       };
-      syncPhotoLayout();
+      figure.setAttribute('data-norwich-responsive-cover', '');
+      figure.toggleAttribute('data-norwich-photo-layout', mobileWidth.matches ? mobilePhoto : sharedPhoto);
       mobileWidth.addEventListener('change', syncPhotoLayout);
     }
+    if (figure.hasAttribute('data-norwich-photo-layout')) return true;
 
     figure.dataset.norwichCover = 'loading';
     // Load the illustration independently of the catalogue, finder and cart.
+    const compactCup = matchMedia('(max-width: 760px), (max-resolution: 1.75dppx)').matches;
+    const cupPath = compactCup ? '/consumer-preview/assets/cup-850.webp' : '/consumer-preview/assets/cup.webp';
     const cup = new Image();
     cup.fetchPriority = 'high';
-    cup.src = '/consumer-preview/assets/cup.webp';
+    cup.src = cupPath;
     Promise.all([import('./norwich-city.js'), cup.decode()]).then(([{ showNorwichCover }]) => {
-      showNorwichCover(figure, fallback);
+      showNorwichCover(figure, fallback, cupPath);
     }).catch(() => {
       // The photo in the document remains available if the illustration fails.
     }).finally(() => {
       delete figure.dataset.norwichCover;
     });
     return true;
+  }
+
+  function preparePrefetch() {
+    if (!HTMLScriptElement.supports?.('speculationrules') || root.hasAttribute('data-consumer-canvas') ||
+        /^\/(?:account|checkout)\//.test(location.pathname) ||
+        document.body.hasAttribute('data-retail-signed-in')) return;
+    const publicPaths = new Set(['/coffee/', '/brewguides/', '/location/', '/about/']);
+    const eligible = () => navigator.onLine && !connection?.saveData &&
+      !['slow-2g', '2g', '3g'].includes(connection?.effectiveType);
+    const listeners = new AbortController();
+    let timer;
+
+    function warm(link) {
+      if (!eligible() || document.visibilityState !== 'visible' || !link?.isConnected ||
+          !publicPaths.has(link.getAttribute('href')) || link.pathname === location.pathname ||
+          link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
+      listeners.abort();
+      clearTimeout(timer);
+      link.setAttribute('data-storefront-prefetch', '');
+      const rules = document.createElement('script');
+      rules.type = 'speculationrules';
+      // The branded Worker's CSP permits only this exact rule.
+      rules.textContent = `{"prefetch":[{"where":{"selector_matches":"a[data-storefront-prefetch]:is([href='/coffee/'],[href='/brewguides/'],[href='/location/'],[href='/about/'])"},"eagerness":"immediate"}]}`;
+      document.head.append(rules);
+    }
+
+    function hint(event) {
+      const link = event.target.closest?.('a[href]');
+      if (!link || !publicPaths.has(link.getAttribute('href')) ||
+          (event.type === 'pointerover' && (event.pointerType === 'touch' || link.contains(event.relatedTarget)))) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => warm(link), 160);
+    }
+
+    function cancelHint(event) {
+      const link = event.target.closest?.('a[href]');
+      if (link && !link.contains(event.relatedTarget)) clearTimeout(timer);
+    }
+
+    const options = { signal: listeners.signal, passive: true };
+    document.addEventListener('pointerover', hint, options);
+    document.addEventListener('pointerout', cancelHint, options);
+    document.addEventListener('focusin', hint, options);
+    document.addEventListener('focusout', cancelHint, options);
+    document.addEventListener('pointerdown', event => {
+      if (event.isPrimary && event.button === 0 && !event.altKey && !event.metaKey && !event.shiftKey && !event.ctrlKey) {
+        warm(event.target.closest?.('a[href]'));
+      }
+    }, options);
+
+    // Warm the homepage's primary destination once the visible page has settled.
+    if (location.pathname === '/') {
+      const warmShop = () => {
+        if (listeners.signal.aborted) return;
+        const link = document.querySelector('.home-hero-shop');
+        const bounds = link?.getBoundingClientRect();
+        if (bounds && bounds.top >= 0 && bounds.bottom <= innerHeight) warm(link);
+      };
+      const afterLoad = () => setTimeout(() => {
+        if ('requestIdleCallback' in window) requestIdleCallback(warmShop);
+        else warmShop();
+      }, 500);
+      if (document.readyState === 'complete') afterLoad();
+      else window.addEventListener('load', afterLoad, { once: true, signal: listeners.signal });
+    }
+    window.addEventListener('pagehide', () => clearTimeout(timer), options);
   }
 
   function setTransitionDirection(transition, activation) {
@@ -265,6 +339,7 @@
   refreshPreferences();
   deviceScheme.addEventListener('change', updatePreferences);
   deviceMotion.addEventListener('change', updatePreferences);
+  connection?.addEventListener('change', updatePreferences);
   window.addEventListener('storage', event => {
     if (event.key === null || event.key === schemeKey || event.key === motionKey) refreshPreferences();
   });
@@ -307,5 +382,6 @@
   document.addEventListener('DOMContentLoaded', () => {
     prepareChrome();
     chrome.disconnect();
+    if (scheme) preparePrefetch();
   }, { once: true });
 })();

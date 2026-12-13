@@ -74,6 +74,14 @@ function enhanceHome(home) {
   const visit = home.querySelector('#visit');
   if (visit) visit.insertAdjacentHTML('beforebegin', finder + guideShelf);
   else home.insertAdjacentHTML('beforeend', finder + guideShelf);
+  if ('IntersectionObserver' in window) {
+    const print = home.querySelector('.norwich-finder-print');
+    print.classList.add('norwich-motion-offscreen');
+    const observer = new IntersectionObserver(([entry]) => {
+      print.classList.toggle('norwich-motion-offscreen', !entry.isIntersecting);
+    });
+    observer.observe(print);
+  }
 }
 
 const home = document.querySelector('main.retail-home');

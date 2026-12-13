@@ -3,10 +3,10 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkPreviewHosts, liveWorkerForStaff, previewStorage, reviewOrigin, verifyReviewOrigin } from '../scripts/worker-branch-preview.mjs';
-import { SETUP_CODE, startServer } from './harness.mjs';
+import { ROOT, SETUP_CODE, startServer } from './harness.mjs';
 
 const live = [{ type: 'd1', id: 'live-db' }, { type: 'kv_namespace', namespace_id: 'live-files' }];
 const base = { DB: { type: 'd1', database_id: 'test-db' }, FILES: { type: 'kv_namespace', namespace_id: 'test-files' } };
@@ -17,6 +17,81 @@ test('an unconfigured branch build cannot publish a version with live bindings o
   });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Set the Workers Builds Preview command to npm run preview:worker/);
+});
+
+test('a Workers Builds deploy with no branch identity stops before packaging assets', () => {
+  const result = spawnSync(process.execPath, ['scripts/build-assets.mjs', '--workers-ci'], {
+    cwd: ROOT, env: { ...process.env, WORKERS_CI: '1', WORKERS_CI_BRANCH: '' }, encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /did not provide WORKERS_CI_BRANCH/);
+});
+
+function runPreflight(responses, { args = ['--check'], vars = {} } = {}) {
+  const account = '0'.repeat(32);
+  const prefix = `https://api.cloudflare.com/client/v4/accounts/${account}/workers/`;
+  const fixture = new URL('data:text/javascript,' + encodeURIComponent(`
+    import assert from 'node:assert/strict';
+    const responses = ${JSON.stringify(responses)};
+    globalThis.fetch = async (url, options) => {
+      assert.ok(url.startsWith(${JSON.stringify(prefix)}));
+      assert.equal(options.method ?? 'GET', 'GET');
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.headers.authorization, 'Bearer fixture-token');
+      const path = url.slice(${prefix.length});
+      assert.ok(Object.hasOwn(responses, path), 'Unexpected Cloudflare request: ' + path);
+      const { status = 200, result, errors } = responses[path];
+      return Response.json({ success: status === 200, result, errors }, { status });
+    };
+  `));
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+  return spawnSync(process.execPath, ['--import', fixture.href, 'scripts/worker-branch-preview.mjs', ...args], {
+    cwd: ROOT, encoding: 'utf8', timeout: 15_000, env: {
+      ...process.env, WORKERS_CI: '1', WORKERS_CI_BRANCH: 'review/example', WORKERS_CI_COMMIT_SHA: sha,
+      CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: 'fixture-token', WRANGLER_CI_OVERRIDE_NAME: 'review-worker',
+      STRANGERS_PREVIEW_FIXTURE_USERNAME: '', STRANGERS_PREVIEW_FIXTURE_PASSWORD: '',
+      STRANGERS_PREVIEW_ACCESS_CLIENT_ID: '', STRANGERS_PREVIEW_ACCESS_CLIENT_SECRET: '', ...vars,
+    },
+  });
+}
+
+const reviewSettings = {
+  'workers/review-worker': { result: { previews_base_config: { env: base } } },
+  'workers/review-worker/previews/review%2Fexample/deployments/latest': { status: 404, errors: [{ code: 10222 }] },
+  'domains?previews_enabled=true&service=review-worker': { result: [] },
+  'scripts/review-worker/subdomain': { result: { enabled: false, previews_enabled: true } },
+  'domains?enabled=true&hostname=staffstrangerscoffee.com': { result: [{ enabled: true, hostname: 'staffstrangerscoffee.com', service: 'live-worker' }] },
+  'scripts/live-worker/settings': { result: { bindings: live } },
+};
+
+test('the branch command checks the named review Worker and the live bindings without uploading', () => {
+  const result = runPreflight(reviewSettings);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /separate review storage and an enabled review host for review-worker/);
+});
+
+test('the branch command reports the failing account check without printing the Cloudflare response', () => {
+  const denied = runPreflight({ ...reviewSettings, 'scripts/live-worker/settings': {
+    status: 403, errors: [{ code: 10000, message: 'fixture private response' }],
+  } });
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /could not read the live Worker storage bindings \(HTTP 403, API codes 10000\)/);
+  assert.doesNotMatch(denied.stderr, /fixture private response|fixture-token/);
+  const disabled = runPreflight({ ...reviewSettings, 'scripts/review-worker/subdomain': { result: { previews_enabled: false } } });
+  assert.equal(disabled.status, 1);
+  assert.match(disabled.stderr, /No Worker Preview host is enabled/);
+  const missing = runPreflight({ ...reviewSettings, 'workers/review-worker': { result: {} } });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /Bind a separate D1 database as DB and KV namespace as FILES/);
+});
+
+test('the branch command rejects checkout mismatches and incomplete credentials before uploading', () => {
+  const stale = runPreflight({}, { args: [], vars: { WORKERS_CI_COMMIT_SHA: '0'.repeat(40) } });
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /commit does not match the checked-out Git revision/);
+  const incomplete = runPreflight({}, { args: [], vars: { STRANGERS_PREVIEW_FIXTURE_USERNAME: 'review-admin' } });
+  assert.equal(incomplete.status, 1);
+  assert.match(incomplete.stderr, /Configure both values for each selected Preview test credential/);
 });
 
 test('only separate review storage can enter the native Preview configuration', () => {
@@ -36,7 +111,7 @@ test('only separate review storage can enter the native Preview configuration', 
   assert.throws(() => previewStorage(live, {}), /separate D1/);
   assert.throws(() => previewStorage([], base), /live storage IDs/);
   assert.throws(() => previewStorage(live, { ...base, DB: { type: 'd1', id: 'live-db' } }), /references live storage/);
-  assert.throws(() => previewStorage(live, { ...base, FILES: live[1] }), /references live storage/);
+  assert.throws(() => previewStorage(live, { ...base, FILES: { type: 'kv_namespace', namespace_id: 'LIVE-FILES' } }), /references live storage/);
   assert.throws(() => previewStorage(live, { ...base, CUSTOM_TOKEN: { type: 'secret_text' } }), /Only review DB/);
   assert.throws(() => previewStorage(live, { ...base, SETUP_CODE: { type: 'plain_text' } }), /separate optional SETUP_CODE/);
 });
