@@ -179,6 +179,8 @@ test("the mobile editor opens a preview after its iframe loads an initial blank 
     const heading = frame.contentFrame().locator("main h1").first();
     await heading.click({timeout:5000});
     assert.notEqual(await page.getByRole("combobox", {name:"Page content", exact:true}).inputValue(), "");
+    assert.equal(await heading.evaluate(node =>
+      getComputedStyle(node.closest(".editorial-masthead")).animationName), "none");
   } finally {
     await context.close();
   }

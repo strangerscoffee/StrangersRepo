@@ -17,7 +17,7 @@ after(async () => { await browser?.close(); await server?.stop(); });
 
 test('the mobile announcement fills the top safe area while the menu stays clear of the bottom inset', async () => {
   const context = await browser.newContext({
-    viewport: { width: 393, height: 400 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce',
+    viewport: { width: 393, height: 400 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce', colorScheme: 'light',
   });
   try {
     await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
@@ -28,15 +28,26 @@ test('the mobile announcement fills the top safe area while the menu stays clear
     });
     await page.goto(server.base + '/about/');
     assert.match(await page.locator('meta[name="viewport"]').getAttribute('content'), /viewport-fit=cover/);
-    assert.equal(await page.locator('meta[name="theme-color"][media="(pointer: coarse)"]').getAttribute('content'), '#103d2e');
+    assert.equal(await page.locator('meta[name="theme-color"][media="(pointer: coarse)"]').getAttribute('content'), '#dcecf5');
     const notice = page.locator('.notice');
-    const banner = await notice.evaluate(node => ({
-      top: node.getBoundingClientRect().top,
-      textTop: node.querySelector('a').getBoundingClientRect().top,
-      color: getComputedStyle(node).backgroundColor,
-      position: getComputedStyle(node).position,
-    }));
-    assert.deepEqual(banner, { top: 0, textTop: 66, color: 'rgb(16, 61, 46)', position: 'sticky' });
+    const banner = await notice.evaluate(node => {
+      const bounds = node.getBoundingClientRect();
+      const text = node.querySelector('a').getBoundingClientRect();
+      return {
+        top: bounds.top,
+        bottom: bounds.bottom,
+        textTop: text.top,
+        textBottom: text.bottom,
+        color: getComputedStyle(node).backgroundColor,
+        position: getComputedStyle(node).position,
+      };
+    });
+    assert.equal(banner.top, 0);
+    assert.ok(banner.textTop >= 59, 'the announcement text clears the safe-area inset');
+    assert.ok(Math.abs((banner.textTop - 59) - (banner.bottom - banner.textBottom)) < 1,
+      'the announcement is centered beneath the top inset');
+    assert.equal(banner.color, 'rgb(220, 236, 245)');
+    assert.equal(banner.position, 'sticky');
 
     await page.getByRole('button', { name: 'Menu', exact: true }).click();
     const menu = page.getByRole('navigation', { name: 'Mobile navigation' });
@@ -58,6 +69,44 @@ test('the mobile announcement fills the top safe area while the menu stays clear
     assert.ok(await close.evaluate(node => node.getBoundingClientRect().right <= innerWidth - 59));
   } finally { await context.close(); }
 });
+
+for (const [layout, options] of [
+  ['phone', { viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true }],
+  ['desktop', { viewport: { width: 1360, height: 880 } }],
+]) {
+  test(`storefront scheme and motion preferences persist across pages on ${layout}`, async () => {
+    const context = await browser.newContext({ ...options, colorScheme: 'light', reducedMotion: 'no-preference' });
+    try {
+      const page = await context.newPage();
+      await page.goto(server.base + '/about/');
+      const theme = page.getByRole('switch', { name: 'Dark mode' });
+      await theme.waitFor();
+      const root = page.locator('html');
+      assert.equal(await root.getAttribute('data-scheme'), 'light');
+      assert.equal(await theme.getAttribute('aria-checked'), 'false');
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await page.waitForFunction(() => document.documentElement.dataset.scheme === 'dark');
+      assert.equal(await theme.getAttribute('aria-checked'), 'true');
+
+      await theme.click();
+      await page.getByRole('button', { name: 'Pause motion', exact: true }).click();
+      await page.goto(server.base + '/shipping/');
+      await theme.waitFor();
+      assert.equal(await root.getAttribute('data-scheme'), 'light');
+      assert.equal(await root.getAttribute('data-motion'), 'paused');
+      assert.equal(await root.evaluate(html => getComputedStyle(html).scrollBehavior), 'auto');
+      assert.equal(await page.getByRole('button', { name: 'Resume motion', exact: true }).isVisible(), true);
+
+      await page.getByRole('button', { name: 'Use device appearance', exact: true }).click();
+      assert.equal(await root.getAttribute('data-scheme'), 'dark');
+      await page.getByRole('button', { name: 'Resume motion', exact: true }).click();
+      assert.equal(await root.getAttribute('data-motion'), 'running');
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.waitForFunction(() => document.documentElement.dataset.motion === 'paused');
+      assert.equal(await page.getByRole('button', { name: 'Pause motion', exact: true }).isVisible(), false);
+    } finally { await context.close(); }
+  });
+}
 
 test('the mobile menu puts shopping first and keeps the finder and page links accessible', async () => {
   const context = await browser.newContext({ viewport: { width: 320, height: 330 }, hasTouch: true, reducedMotion: 'reduce' });
@@ -2826,5 +2875,44 @@ test('closing the refreshed quick-view cart returns to the same coffee on the sh
       const target = soldOut ? page.getByRole('link', { name: /^View Ethiopia Rocko Mountain/ }) : quickView;
       assert.equal(await target.evaluate(node => node === document.activeElement), true);
     }
+  } finally { await ctx.close(); }
+});
+
+test('brew timer resumes after a persisted page restore and stays paused if paused before leaving', { timeout: 30000 }, async () => {
+  const ctx = await browser.newContext();
+  try {
+    const page = await ctx.newPage();
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+    await page.goto(server.base + '/brewguides/');
+    const timer = page.locator('#espresso .recipe-timer');
+    const remaining = timer.getByRole('timer');
+    const transition = type => page.evaluate(eventType => {
+      window.dispatchEvent(new PageTransitionEvent(eventType, { persisted: true }));
+    }, type);
+
+    await timer.getByRole('button', { name: 'Start timer' }).press('Enter');
+    await page.clock.runFor(5000);
+    assert.equal(await remaining.textContent(), '0:25');
+    await transition('pagehide');
+    await page.clock.fastForward(10000);
+    assert.equal(await remaining.textContent(), '0:25');
+    await transition('pageshow');
+    assert.equal(await remaining.textContent(), '0:15');
+    await page.clock.runFor(5000);
+    assert.equal(await remaining.textContent(), '0:10');
+    await page.clock.runFor(10000);
+    assert.equal(await remaining.textContent(), '0:00');
+    assert.equal(await timer.getByRole('status').textContent(), 'Brew complete.');
+
+    await timer.getByRole('button', { name: 'Brew again' }).press('Enter');
+    await page.clock.runFor(5000);
+    await timer.getByRole('button', { name: 'Pause' }).press('Enter');
+    await transition('pagehide');
+    await page.clock.fastForward(30000);
+    await transition('pageshow');
+    await page.clock.runFor(5000);
+    assert.equal(await remaining.textContent(), '0:25');
+    assert.equal(await timer.getByRole('button', { name: 'Resume' }).isVisible(), true);
   } finally { await ctx.close(); }
 });

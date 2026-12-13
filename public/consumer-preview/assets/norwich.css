@@ -1,0 +1,423 @@
+@import "./norwich-home.css";
+@import "./norwich-shop.css";
+@import "./norwich-pages.css";
+
+@font-face {
+  font-family: "Sansita";
+  src: url("/consumer-preview/assets/sansita-700-ext.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02CE-02CC,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+@font-face {
+  font-family: "Sansita";
+  src: url("/consumer-preview/assets/sansita-700.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: "Nunito Sans";
+  src: url("/consumer-preview/assets/nunito-sans-ext.woff2") format("woff2");
+  font-weight: 200 1000;
+  font-display: swap;
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02CE-02CC,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+@font-face {
+  font-family: "Nunito Sans";
+  src: url("/consumer-preview/assets/nunito-sans.woff2") format("woff2");
+  font-weight: 200 1000;
+  font-display: swap;
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
+html:root {
+  color-scheme: light dark;
+  --muted: light-dark(#47596a, #bcc9dc);
+  --rule: light-dark(#17283933, #e0efff3b);
+  --fill: light-dark(#edf2f8, #202b3b);
+  --hover: light-dark(#1822340c, #dceeff16);
+  --sky: light-dark(#dcecf5, #243954);
+  --accent: light-dark(#2d6382, #94cdef);
+  --berry: light-dark(#b21c47, #ff8dad);
+  --accent-bg: light-dark(#d7e9f1, #20384d);
+  --contrast: light-dark(#ffffff, #111622);
+  --cover: light-dark(#fcfdff, #111622);
+  --foot: light-dark(#121b2b, #090f1a);
+  --butter: #ffcb59;
+  --leaf: #213b53;
+  --edge: max(5.35vw, var(--side-inset));
+  --space: clamp(64px, 6vw, 124px);
+  --radius: 14px;
+  --body: "Nunito Sans", Arial, sans-serif;
+  --display: "Sansita", var(--body);
+  --retail-font: var(--body);
+  --ease: cubic-bezier(.2, .7, .15, 1);
+  --header: 88px;
+  --announcement-height: calc(35px + var(--safe-top));
+  scroll-padding-top: calc(var(--header) + 18px);
+}
+html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) {
+  --paper: var(--cover);
+  --base: light-dark(#fff, #192232);
+  --forest: light-dark(#213b53, #243954);
+  --deep: #152133;
+  --ink: light-dark(#151d2a, #f5f7fd);
+  --soft: var(--muted);
+  --border: var(--rule);
+  --acid: var(--butter);
+  --spruce: light-dark(#2d6382, #425780);
+}
+html:root[data-scheme="light"] { color-scheme: light; }
+html:root[data-scheme="dark"] { color-scheme: dark; }
+html:root:has(.storefront-header) body { font-weight: 700; }
+html:root:has(.storefront-header) :where(h1, h2, h3) { font-family: var(--display); }
+html:root:has(.storefront-header) :is(h1, h2) em { font-style: normal; }
+html:root:has(.storefront-header) :focus-visible { outline-color: var(--accent); }
+html:root:has(.storefront-header) ::selection { background: #b6e1ff; color: #152035; }
+html:root:has(.storefront-header) .container { --gap: var(--edge); }
+html body .skip:focus { z-index: 20; }
+html[data-scheme="dark"] body .button.outline {
+  background-color: transparent;
+  border-color: var(--rule);
+  color: var(--ink);
+}
+html[data-scheme="dark"] body .button.outline:hover:not(:disabled) {
+  background: var(--fill);
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+/* Preserve the editor's storefront hooks while matching the Norwich header. */
+html body .storefront-header {
+  position: sticky;
+  top: calc(-1 * var(--announcement-height));
+  z-index: 5;
+  background-color: var(--paper);
+}
+html body .storefront-header > .notice {
+  align-items: center;
+  justify-content: center;
+  height: var(--announcement-height);
+  padding: var(--safe-top) max(10px, var(--side-inset)) 0;
+  gap: 9px;
+  background: var(--sky);
+  color: var(--ink);
+  font-size: .822rem;
+  font-weight: 580;
+  line-height: 1.5;
+}
+@media (pointer: coarse) {
+  html body .storefront-header > .notice {
+    top: calc(-1 * var(--announcement-height));
+  }
+}
+html body .storefront-header > .notice a:focus-visible { outline-color: var(--accent); }
+.norwich-icon { display: block; inline-size: 23px; block-size: 23px; flex: none; }
+.notice .norwich-icon { inline-size: 19px; block-size: 19px; }
+
+html body .storefront-header .site-header {
+  background-color: var(--paper);
+  border-bottom: 1px solid var(--rule);
+}
+html body .site-header .nav-inner {
+  width: min(calc(100% - 2 * var(--edge)), 1660px);
+  min-height: var(--header);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+}
+html body .site-header .brand,
+html body .site-footer .footer-brand { gap: 10px; }
+html body .site-header .brand img,
+html body .site-footer .footer-brand img {
+  width: 43px;
+  height: 43px;
+  object-fit: contain;
+}
+html body .site-footer .footer-brand img { filter: none; }
+@media (prefers-color-scheme: dark) {
+  html:not([data-scheme]) body .site-header .brand img[src$="/mark.svg"] { filter: brightness(0) invert(1); }
+}
+html[data-scheme="dark"] body .site-header .brand img[src$="/mark.svg"],
+html body .site-footer .footer-brand img[src$="/mark.svg"] { filter: brightness(0) invert(1); }
+html body :is(.site-header .brand, .site-footer .footer-brand) { text-decoration: none; }
+.norwich-signature {
+  font-weight: 900;
+  letter-spacing: .013em;
+  font-size: 1.36rem;
+  line-height: 1.06;
+  color: inherit;
+}
+.brand:not(:has(img[src$="/mark.svg"])) > .norwich-signature { display: none; }
+.norwich-signature small {
+  display: block;
+  font-size: .485em;
+  font-weight: 700;
+  letter-spacing: .255em;
+  margin-top: 5px;
+  text-align: center;
+  padding-left: 2px;
+}
+
+html body .site-header .desktop-nav { gap: clamp(16px, 2.4vw, 52px); min-width: 0; }
+html body .site-header .desktop-nav > :is(a, button) {
+  position: relative;
+  padding: 14px 0;
+  border: 0;
+  background: transparent;
+  text-decoration: none;
+  color: var(--ink);
+  font-size: .97rem;
+  font-weight: 700;
+  min-width: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.site-header .desktop-nav > :is(a, button)::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 9px;
+  height: 1px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform .32s var(--ease);
+}
+.site-header .desktop-nav > :is([aria-current="page"], :hover, :focus-visible)::after { transform: scaleX(1); }
+html body .site-header .header-actions { gap: 4px; margin-inline-end: -5px; }
+html body .site-header :is(.account-link, .bag-button, .menu-button, .norwich-search) {
+  border: 0;
+  color: var(--ink);
+  background: transparent;
+  text-decoration: none;
+}
+html body .site-header :is(.account-link, .menu-button, .norwich-search) {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  min-height: 44px;
+  border-radius: 50%;
+  padding: 0;
+}
+html body .site-header :is(.account-link, .bag-button, .menu-button, .norwich-search):hover,
+html body .site-header :is(.account-link[aria-current="page"], .menu-button[aria-expanded="true"]) {
+  background: var(--hover);
+}
+html body .site-header :is(.account-link, .bag-button) svg { width: 23px; height: 23px; }
+html body .site-header .bag-button { gap: 8px; padding-inline: 8px; }
+html body .site-header .bag-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+html body .site-header .bag-count {
+  background: var(--ink);
+  color: var(--paper);
+  min-width: 22px;
+  height: 22px;
+  font-size: .8rem;
+  line-height: 1;
+  font-weight: 620;
+}
+.norwich-mobile-tools { display: none; }
+.norwich-scheme {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  position: relative;
+  isolation: isolate;
+  background: var(--fill);
+  border: 1px solid var(--rule);
+  padding: 0 9px;
+  gap: 13px;
+  border-radius: 50px;
+  min-height: 36px;
+  margin-inline-end: 10px;
+  flex-shrink: 0;
+}
+.norwich-scheme::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 3px auto 3px 3px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 5px #17284027;
+  transition: transform .46s var(--ease), background-color .35s;
+}
+.norwich-scheme::after { content: ""; position: absolute; inset: -5px 0; }
+.norwich-scheme[aria-checked="true"]::before { transform: translateX(29px); background: #425780; }
+.norwich-scheme .norwich-icon { width: 16px; height: 16px; stroke-width: 1.9; }
+.norwich-scheme .norwich-icon-night, .norwich-scheme[aria-checked="true"] .norwich-icon-daylight { opacity: .63; }
+.norwich-scheme[aria-checked="true"] .norwich-icon-night { opacity: 1; }
+
+html body .site-footer {
+  width: 100%;
+  margin: 0;
+  padding: 70px 0 max(32px, var(--safe-bottom));
+  background: var(--foot);
+  color: white;
+  border-radius: 0;
+}
+html[data-consumer-theme]:not([data-consumer-theme="heritage"]) body .site-footer,
+html body .site-footer[data-consumer-theme]:not([data-consumer-theme="heritage"]) {
+  background: var(--forest);
+}
+html body .site-footer > .container {
+  width: min(calc(100% - 2 * var(--edge)), 1660px);
+}
+html body .site-footer .footer-inner {
+  grid-template-columns: minmax(0, 1.35fr) repeat(3, minmax(0, 1fr));
+  gap: 40px;
+}
+html body .site-footer .footer-inner > :is(nav, .footer-identity) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: start;
+  gap: 11px;
+  padding: 0;
+  border: 0;
+}
+html body .site-footer .footer-brand {
+  color: white;
+  margin-block-end: 14px;
+}
+html body .site-footer .footer-nav-title {
+  margin: 0 0 10px;
+  color: white;
+  font: 700 1.05rem/1.24 var(--display);
+  letter-spacing: -.02em;
+  text-transform: none;
+}
+html body .site-footer .footer-inner :is(a:not(.footer-brand), .text-button, p) {
+  min-height: 0;
+  color: #dbe5f4;
+  font: 700 .95rem/1.55 var(--body);
+  letter-spacing: normal;
+}
+html body .site-footer :focus-visible { outline-color: var(--butter); }
+.norwich-footer-word {
+  font-size: min(15.1vw, 278px);
+  line-height: .95;
+  margin: 5vw 0 2.7vw -.042em;
+  white-space: nowrap;
+  overflow: hidden;
+  font-weight: 860;
+  letter-spacing: -.035em;
+  color: var(--butter);
+}
+.norwich-footer-small {
+  border-top: 1px solid #fff4;
+  padding-top: 25px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: .85rem;
+  color: #dbe5f4;
+}
+.norwich-footer-small button {
+  background: transparent;
+  border: 0;
+  min-height: 44px;
+  padding: 0;
+}
+.norwich-footer-small button:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 4px; }
+.norwich-footer-small span:last-child { margin-inline-start: auto; }
+
+@media (max-width: 1150px) {
+  html:root { --header: 76px; }
+  html body .site-header .nav-inner { gap: 14px; }
+  html body .site-header .desktop-nav { gap: 16px; }
+  html body .site-header .desktop-nav > :is(a, button) { font-size: .9rem; }
+  .norwich-scheme { margin-inline-end: 6px; }
+}
+
+@media (min-width: 961px) and (max-width: 1060px) {
+  html body .site-header .nav-inner { width: calc(100% - 2 * max(2.7vw, var(--side-inset))); }
+  html body .site-header .desktop-nav { gap: 12px; }
+  html body .site-header .header-actions { gap: 0; }
+  .norwich-scheme { margin-inline-end: 2px; }
+}
+@media (max-width: 960px) {
+  html body .site-header .nav-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: 0;
+  }
+  html body .site-header .nav-inner:not(:has(.norwich-mobile-tools)) { grid-template-columns: 1fr auto; }
+  html body .site-header .norwich-mobile-tools { display: flex; align-items: center; order: -1; }
+  html body .site-header .norwich-mobile-tools .norwich-search { order: 1; }
+  html body .site-header .header-actions { justify-self: end; }
+  html body .site-header .header-actions .account-link,
+  html body .site-header .header-actions .norwich-search { display: none; }
+  html body .site-header .mobile-menu {
+    max-block-size: calc(100dvh - var(--header) - var(--announcement-height) - var(--safe-bottom));
+  }
+  html body .site-header .mobile-links > [data-menu-link="shop"] { background: var(--butter); color: var(--deep); }
+  html body .site-header .mobile-links > [data-find] { background: var(--fill); color: var(--ink); }
+  html body .site-header .mobile-links > :is(a, button):hover { background: var(--accent-bg); color: var(--ink); }
+  html body .site-footer .footer-inner { grid-template-columns: 1.1fr 1fr; }
+}
+@media (min-width: 961px) {
+  html body .site-header .menu-button { display: none; }
+}
+@media (max-width: 760px) {
+  html:root { --header: 68px; }
+  html body .site-header .brand { gap: 6px; }
+}
+@media (max-width: 720px) {
+  html:root { --announcement-height: calc(32px + var(--safe-top)); }
+  html body .site-footer { padding-block-start: 40px; }
+  html body .site-footer .footer-inner { gap: 34px 18px; }
+  html body .site-footer .footer-inner > :is(.footer-identity, nav:last-child) { grid-column: 1 / -1; }
+  html body .site-footer .footer-inner > :is(nav, .footer-identity) { gap: 6px; }
+  html body .site-footer .footer-inner :is(a:not(.footer-brand), .text-button) { min-height: 32px; }
+}
+@media (max-width: 550px) {
+  .norwich-scheme {
+    width: 41px;
+    height: 44px;
+    justify-content: center;
+    padding: 0;
+    margin: 0;
+    background: none;
+    border: 0;
+  }
+  .norwich-scheme::before { display: none; }
+  .norwich-scheme .norwich-icon { width: 21px; height: 21px; stroke-width: 1.65; }
+  .norwich-scheme[aria-checked="false"] .norwich-icon-daylight,
+  .norwich-scheme[aria-checked="true"] .norwich-icon-night { display: none; }
+  .norwich-scheme[aria-checked="false"] .norwich-icon-night,
+  .norwich-scheme[aria-checked="true"] .norwich-icon-daylight { opacity: 1; }
+  html body .site-header .nav-inner { width: calc(100% - 2 * max(10px, var(--side-inset))); }
+  .site-header .norwich-signature { font-size: 1.02rem; }
+  html body .site-header .brand img { width: 32px; height: 32px; }
+  html body .site-header .norwich-mobile-tools :is(.norwich-search, .menu-button) { width: 40px; }
+  .norwich-mobile-tools .norwich-icon { width: 21px; height: 21px; }
+}
+@media (max-width: 380px) {
+  .site-header .norwich-signature { font-size: .88rem; }
+  html body .site-header .brand img { width: 27px; height: 27px; }
+  html body .site-header .brand { gap: 5px; }
+  html body .site-header .bag-button { gap: 4px; padding-inline: 3px; }
+  html body .site-header .norwich-mobile-tools :is(.norwich-search, .menu-button), .norwich-scheme { width: 35px; }
+}
+
+html[data-motion="paused"],
+html[data-motion="paused"] *,
+html[data-motion="paused"] *::before,
+html[data-motion="paused"] *::after {
+  scroll-behavior: auto !important;
+  animation-duration: .001ms !important;
+  transition-duration: .001ms !important;
+  animation-iteration-count: 1 !important;
+  animation-delay: 0s !important;
+  transition-delay: 0s !important;
+}

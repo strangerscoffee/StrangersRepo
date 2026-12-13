@@ -1,0 +1,633 @@
+main.norwich-home {
+  --home-width: 1660px;
+  --home-edge: max(5.35vw, var(--side-inset, 0px));
+  --home-hero-column: 42.2%;
+  padding-block: 0;
+  overflow: clip;
+}
+
+.norwich-home > .container:not(.home-hero),
+.norwich-home .norwich-home-wrap {
+  width: min(calc(100% - 2 * var(--home-edge)), var(--home-width));
+  max-width: var(--home-width);
+  margin-inline: auto;
+}
+
+.norwich-home .home-hero {
+  display: grid;
+  grid-template-columns: minmax(0, var(--home-hero-column)) minmax(0, 1fr);
+  min-height: clamp(492px, 42vw, 860px);
+  width: 100%;
+  max-width: none;
+  position: relative;
+  isolation: isolate;
+  background: var(--cover);
+  color: var(--ink);
+  border-radius: 0;
+  border-bottom: 1px solid var(--rule);
+  overflow: clip;
+}
+
+.norwich-home :where(.home-hero) .home-hero-copy {
+  position: relative;
+  z-index: 1;
+  padding: clamp(52px, 4.4vw, 104px) 16px clamp(52px, 4.4vw, 104px)
+    max(var(--home-edge), calc((100vw - var(--home-width)) / 2));
+}
+
+.norwich-home .home-hero-copy .eyebrow {
+  display: block;
+  color: var(--ink);
+  font-size: .76rem;
+  font-weight: 630;
+  letter-spacing: .15em;
+  margin: 0 0 clamp(17px, 1.6vw, 32px);
+}
+
+.norwich-home .norwich-sun {
+  display: inline-block;
+  width: 27px;
+  height: 27px;
+  margin-inline-end: 11px;
+  vertical-align: middle;
+  color: var(--accent);
+}
+
+.norwich-home .home-hero-copy h1 {
+  font: 700 min(6.28vw, 7.85rem)/1.025 var(--display);
+  max-width: none;
+  width: max-content;
+  max-inline-size: min(44vw, 800px);
+  letter-spacing: -.02em;
+  text-wrap: initial;
+  margin-inline-start: -.045em;
+}
+
+.norwich-home .home-hero-copy em {
+  display: block;
+  position: relative;
+  width: fit-content;
+  font-style: normal;
+  color: var(--accent);
+}
+
+.norwich-home .norwich-swash {
+  position: absolute;
+  top: 96%;
+  right: 0;
+  width: 57%;
+  height: .19em;
+  color: #f4b432;
+  pointer-events: none;
+}
+
+.norwich-home .home-hero-copy > p:not(.eyebrow) {
+  color: var(--muted);
+  font-size: clamp(1.08rem, 1.375vw, 1.48rem);
+  font-weight: 700;
+  line-height: 1.47;
+  max-width: min(40vw, 21em);
+  margin-block: clamp(28px, 2.4vw, 54px) clamp(24px, 2.12vw, 46px);
+}
+
+.norwich-home :where(.home-hero-copy) .home-hero-actions {
+  gap: 13px;
+  margin-top: 0;
+}
+
+.norwich-home .home-hero-actions .button,
+.norwich-home .norwich-finder .button,
+.norwich-home .home-roastery-actions .button {
+  min-height: 54px;
+  min-width: 168px;
+  padding-inline: 28px;
+  font: 400 1rem/1.2 var(--body);
+  text-decoration: none;
+}
+
+.norwich-home .home-hero-actions .home-hero-shop,
+.norwich-home .norwich-finder .button {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+
+.norwich-home .home-hero-actions .light-outline {
+  background: var(--cover);
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.norwich-home .home-hero-actions .button:hover,
+.norwich-home .norwich-finder .button:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--contrast);
+}
+
+.norwich-home .norwich-bean,
+.norwich-home .norwich-pin {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.norwich-home .home-hero-image {
+  min-width: 0;
+  background: var(--fill);
+  aspect-ratio: auto;
+  overflow: hidden;
+}
+
+.norwich-home .home-hero-image:has(.norwich) {
+  display: flex;
+  align-items: end;
+  background: transparent;
+}
+
+.norwich-home .home-hero-image img {
+  object-position: center;
+}
+
+.norwich-home .home-hero-image .norwich-hero-fallback {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.norwich-home .home-hero-image .norwich {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.norwich-home > .home-section {
+  padding-top: clamp(54px, 4.3vw, 88px);
+}
+
+.norwich-home > #coffee {
+  padding-top: clamp(44px, 4vw, 82px);
+  padding-bottom: var(--space);
+}
+
+.norwich-home .home-section-head {
+  align-items: end;
+  margin-bottom: clamp(25px, 2.15vw, 42px);
+}
+
+.norwich-home .home-section-head h2 {
+  font: 700 clamp(2rem, 3.72vw, 4.9rem)/1.12 var(--display);
+  letter-spacing: -.02em;
+}
+
+.norwich-home h2 em {
+  color: var(--accent);
+  font-style: normal;
+}
+
+.norwich-home .norwich-text-link,
+.norwich-home .home-section-head .button.outline,
+.norwich-home .home-roastery-actions > a:not(.button) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: 0;
+  text-decoration: underline;
+  text-underline-offset: .38em;
+  font: 650 .965rem/1.2 var(--body);
+}
+
+.norwich-home .home-section-head .button.outline:hover,
+.norwich-home .norwich-text-link:hover,
+.norwich-home .home-roastery-actions > a:not(.button):hover {
+  color: var(--accent);
+  background: transparent;
+}
+
+.norwich-home .home-roasting-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: clamp(14px, 1.6vw, 30px);
+}
+
+.norwich-home :where(.home-roasting-grid) .home-coffee:nth-child(3) {
+  display: flex;
+  grid-column: auto;
+}
+
+.norwich-home .home-roasting-grid .home-coffee figure {
+  aspect-ratio: 1;
+}
+
+.norwich-home .home-coffee-actions .button.outline {
+  color: var(--ink);
+  border-color: var(--rule);
+  background: transparent;
+}
+
+.norwich-home .home-coffee-actions .button.outline:hover {
+  color: var(--ink);
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.norwich-home #coffee:has(.home-coffee) .norwich-default-intro {
+  display: none;
+}
+
+.norwich-home .norwich-finder {
+  background: var(--accent-bg);
+  color: var(--ink);
+}
+
+.norwich-home .norwich-finder-inner {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4vw;
+  align-items: center;
+  min-height: 395px;
+  padding: clamp(38px, 4vw, 90px) 4vw;
+}
+
+.norwich-home .norwich-finder-print {
+  width: min(100%, 540px);
+  justify-self: center;
+}
+
+.norwich-home .norwich-finder h2,
+.norwich-home .home-roastery h2 {
+  font: 700 clamp(2.8rem, 5vw, 6.15rem)/1.12 var(--display);
+  letter-spacing: -.02em;
+  margin-block: 20px;
+}
+
+.norwich-home .norwich-finder p:not(.eyebrow),
+.norwich-home .home-roastery-copy > p:not(.eyebrow) {
+  max-width: 27em;
+  line-height: 1.56;
+  font-size: 1.125rem;
+  margin-bottom: 26px;
+}
+
+.norwich-home .norwich-guides {
+  padding-block: var(--space);
+}
+
+.norwich-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(12px, 1.6vw, 30px);
+}
+
+.norwich-guide-grid a {
+  display: block;
+  min-width: 0;
+  text-decoration: none;
+}
+
+.norwich-guide-grid img {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1.3;
+  object-fit: cover;
+  border-radius: var(--radius);
+  background: var(--fill);
+}
+
+.norwich-home .norwich-guide-grid h3 {
+  font: 700 clamp(1.35rem, 2.2vw, 3rem)/1.14 var(--display);
+  letter-spacing: -.02em;
+  margin-top: 15px;
+}
+
+.norwich-guide-grid a:hover h3 {
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+
+.norwich-home > #visit.home-section {
+  width: 100%;
+  max-width: none;
+  padding: 0;
+}
+
+.norwich-home .home-roastery {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background: var(--leaf);
+  color: white;
+  border-radius: 0;
+  min-height: clamp(415px, 39vw, 700px);
+}
+
+.norwich-home .home-roastery > img {
+  max-height: none;
+  height: 100%;
+  min-height: 0;
+  object-position: center;
+}
+
+.norwich-home .home-roastery-copy {
+  padding: 6vw;
+}
+
+.norwich-home .home-roastery-copy .eyebrow {
+  display: block;
+}
+
+.norwich-home .home-roastery-copy .norwich-pin {
+  display: inline-block;
+  margin-inline-end: 10px;
+  vertical-align: middle;
+}
+
+.norwich-home .home-roastery-copy .eyebrow,
+.norwich-home .home-roastery h2 em {
+  color: var(--butter);
+}
+
+.norwich-home .home-roastery-copy > p:not(.eyebrow) {
+  color: white;
+}
+
+.norwich-home .home-roastery-actions .button.outline {
+  background: var(--butter);
+  color: var(--deep);
+  border-color: var(--butter);
+}
+
+.norwich-home .home-roastery-actions .button.outline:hover {
+  background: white;
+  border-color: white;
+}
+
+.norwich-home > .home-social-section {
+  padding-block: var(--space);
+}
+
+@media (max-width: 1150px) {
+  .norwich-home .home-hero {
+    min-height: 455px;
+  }
+
+  .norwich-home .home-hero-actions .button {
+    min-width: 0;
+    min-height: 50px;
+    padding-inline: 23px;
+  }
+
+  .norwich-home :where(.home-hero-copy) .home-hero-actions {
+    gap: 10px;
+  }
+}
+
+@media (max-width: 1000px) {
+  .norwich-home .home-hero {
+    min-height: 414px;
+  }
+
+  .norwich-home :where(.home-hero) .home-hero-copy {
+    padding-block: 42px;
+  }
+
+  .norwich-home .home-hero-copy > p:not(.eyebrow) {
+    font-size: 1rem;
+    max-width: min(100%, 21em);
+    margin-block: 25px 23px;
+  }
+
+  .norwich-home .home-hero-actions .button {
+    min-height: 48px;
+    padding-inline: 16px;
+    font-size: .94rem;
+  }
+}
+
+@media (max-width: 860px) and (min-width: 761px) {
+  .norwich-home :where(.home-hero) .home-hero-copy {
+    padding-inline-end: 0;
+  }
+
+  .norwich-home :where(.home-hero-copy) .home-hero-actions {
+    gap: 7px;
+  }
+
+  .norwich-home .home-hero-actions .button {
+    padding-inline: 13px;
+    font-size: .9rem;
+  }
+}
+
+@media (max-width: 760px) {
+  .norwich-home .home-hero,
+  .norwich-home .home-roastery {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+  }
+
+  .norwich-home :where(.home-hero) .home-hero-copy {
+    padding: 36px 16px 0;
+    text-align: center;
+  }
+
+  .norwich-home .home-hero-copy .eyebrow {
+    margin-bottom: 16px;
+  }
+
+  .norwich-home .home-hero-copy h1 {
+    font-size: clamp(2.25rem, 13.1vw, 5.5rem);
+    max-inline-size: 100%;
+    margin-inline: auto;
+  }
+
+  .norwich-home .home-hero-copy em {
+    margin-inline: auto;
+  }
+
+  .norwich-home .home-hero-copy > p:not(.eyebrow) {
+    margin: 22px auto 19px;
+  }
+
+  .norwich-home :where(.home-hero-copy) .home-hero-actions {
+    justify-content: center;
+    margin-bottom: 15px;
+  }
+
+  .norwich-home .home-hero-image:not(:has(.norwich)) {
+    aspect-ratio: 1.65;
+  }
+
+  .norwich-home .home-hero-image .norwich {
+    width: 106%;
+    max-width: none;
+    transform: translateX(-6%);
+  }
+
+  .norwich-home > .home-section,
+  .norwich-home > #coffee {
+    padding-top: 34px;
+  }
+
+  .norwich-home .home-section-head {
+    align-items: center;
+  }
+
+  .norwich-home .home-roasting-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .norwich-home .norwich-finder-inner {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 25px;
+    min-height: 0;
+    padding: 44px 0 10px;
+  }
+
+  .norwich-home .norwich-finder-print {
+    width: min(82%, 400px);
+  }
+
+  .norwich-home .norwich-finder h2,
+  .norwich-home .home-roastery h2 {
+    font-size: clamp(2.2rem, 9.2vw, 3.3rem);
+    margin-block: 14px;
+  }
+
+  .norwich-guide-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .norwich-home .home-roastery > img {
+    height: auto;
+    aspect-ratio: 1.6;
+  }
+
+  .norwich-home .home-roastery-copy {
+    padding-block: 42px;
+  }
+}
+
+.norwich *{transition:fill .7s ease,stroke .7s ease}
+/* Daybreak and dusk. The sun moves behind the hills and the windows light in sequence. */
+.norwich .day-sun,.norwich .moon{transform-origin:549px 192px;transition:opacity .35s ease,transform .94s var(--ease)}
+.norwich .moon,html[data-scheme="dark"] .norwich .day-sun{opacity:0;transform:translate(-28px,135px) rotate(-14deg) scale(.86)}
+html[data-scheme="dark"] .norwich .moon{opacity:1;transform:none;transition-delay:.18s}
+.norwich .starlight{opacity:0;transition:opacity .45s}
+html[data-scheme="dark"] .norwich .starlight{opacity:1;transition-delay:.26s}
+.norwich .pane{transition:fill .52s ease}
+html[data-scheme="dark"] .norwich .pane{transition-delay:var(--light)}
+.norwich .meteor{opacity:0;stroke-dasharray:.22 1}
+html[data-scheme="dark"] .norwich .meteor{animation:norwich-shoot .84s .78s ease-in-out both}
+.norwich .latte{animation:norwich-land .84s .09s var(--ease) backwards;transform-origin:510px 547px}
+.norwich .latte image:first-of-type{transition:filter .5s}
+html[data-scheme="dark"] .norwich .latte image:first-of-type{filter:brightness(.89) saturate(.9)}
+.norwich .saucer-shadow{transform-origin:515px 539px;animation:norwich-ground .77s .12s var(--ease) backwards}
+.norwich .vapour path{stroke-dasharray:.55 1;opacity:.88}
+.norwich .left-sprig{transform-origin:218px 593px}
+.norwich .right-sprig{transform-origin:817px 615px;--sway:-1.4deg}
+.norwich .rays{transform-origin:549px 192px}
+@keyframes norwich-reveal-city{from{opacity:.05;translate:0 16px}}
+@keyframes norwich-land{from{opacity:0;transform:translateY(-21px)}75%{opacity:1;transform:translateY(1px)}}
+@keyframes norwich-ground{from{opacity:0;transform:scale(.82)}}
+@keyframes norwich-swash{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 -2% 0 -2%)}}
+@keyframes norwich-shoot{0%{stroke-dashoffset:.24;opacity:0}32%{opacity:1}100%{stroke-dashoffset:-1;opacity:0}}
+/* Leave a complete, still illustration when the user turns motion off. */
+@media(prefers-reduced-motion:no-preference){
+ .norwich .vapour path{animation:norwich-aroma 4.4s linear infinite}
+ .norwich .vapour path:nth-child(2){animation-duration:5.5s;animation-delay:-2.3s}
+ .norwich .vapour path:nth-child(3){animation-delay:-3.5s}
+ html:not([data-scheme="dark"]) .norwich .rays{animation:norwich-turn 100s linear infinite}
+ .norwich .swifts{animation:norwich-soar 14s ease-in-out infinite}
+ html[data-scheme="dark"] .norwich .night-sky use{animation:norwich-twinkle 4s ease-in-out infinite}
+ html[data-scheme="dark"] .norwich .night-sky use:nth-child(even){animation-delay:-2s}
+ .norwich .wisps{animation:norwich-drift 30s ease-in-out infinite alternate}
+ .norwich .reflections g{animation:norwich-ripple 5.8s var(--ripple) ease-in-out infinite}
+ .norwich .sprig{animation:norwich-breeze 7s ease-in-out infinite alternate}
+ .norwich .right-sprig{animation-delay:-4s}
+}
+@keyframes norwich-aroma{
+ 0%{stroke-dashoffset:.5;opacity:0;transform:translateX(-2px)}
+ 24%{opacity:.86}
+ 50%{opacity:.94;transform:translateX(3px)}
+ 100%{stroke-dashoffset:-.92;opacity:0;transform:translateX(-4px)}
+}
+@keyframes norwich-ripple{0%,100%{transform:translateX(-3px);opacity:.32}45%{transform:translateX(5px);opacity:.92}}
+@keyframes norwich-turn{to{transform:rotate(360deg)}}
+@keyframes norwich-breeze{to{transform:rotate(var(--sway,1.8deg))}}
+@keyframes norwich-drift{from{transform:translateX(-14px)}to{transform:translateX(38px)}}
+@keyframes norwich-soar{0%,100%{transform:translateY(0)}46%{transform:translate(21px,-13px)}75%{transform:translate(15px,-4px)}}
+@keyframes norwich-twinkle{50%{opacity:.28}}
+/* Only the distant layers move with the scroll. Foreground and cup stay anchored. */
+@supports (animation-timeline:view()){
+ @media(prefers-reduced-motion:no-preference){
+  .norwich-home .home-hero{view-timeline-name:--norwich-cover-exit}
+  .norwich .sky-depth,.norwich .landmarks{animation:norwich-distance linear both;animation-timeline:--norwich-cover-exit;animation-range:exit 0% exit 90%}
+  .norwich .landmarks{--depth:19px}
+ }
+}
+@keyframes norwich-distance{to{transform:translateY(var(--depth,60px))}}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="paused"]) .norwich-home .home-hero-copy > * {
+    animation: norwich-rise .57s var(--ease) backwards;
+  }
+
+  html:not([data-motion="paused"]) .norwich-home .home-hero-copy h1 {
+    animation-delay: .08s;
+  }
+
+  html:not([data-motion="paused"]) .norwich-home .home-hero-copy > p:not(.eyebrow) {
+    animation-delay: .17s;
+  }
+
+  html:not([data-motion="paused"]) .norwich-home .home-hero-actions {
+    animation-delay: .24s;
+  }
+
+  html:not([data-motion="paused"]) .norwich-home .norwich-swash {
+    animation: norwich-swash .62s .36s var(--ease) backwards;
+  }
+
+  html:not([data-motion="paused"]) .norwich-home .home-hero-image .norwich {
+    animation: norwich-reveal-city .8s var(--ease) backwards;
+  }
+
+  html:not([data-motion="paused"]) .norwich-home .norwich-print-steam {
+    animation: norwich-billow 3s ease-in-out infinite;
+  }
+
+  html:not([data-motion="paused"]) .norwich-home .norwich-print-glints {
+    animation: norwich-twinkle 4s ease-in-out infinite;
+  }
+}
+
+@keyframes norwich-rise {
+  from { opacity: 0; transform: translateY(16px); }
+}
+
+@keyframes norwich-billow {
+  50% { transform: translateY(-7px); }
+}
+
+.norwich-home .norwich-city-offscreen .norwich,
+.norwich-home .norwich-city-offscreen .norwich * {
+  animation-play-state: paused !important;
+}
+
+html[data-motion="paused"] .norwich-home *,
+html[data-motion="paused"] .norwich-home *::before,
+html[data-motion="paused"] .norwich-home *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .norwich-home *,
+  .norwich-home *::before,
+  .norwich-home *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

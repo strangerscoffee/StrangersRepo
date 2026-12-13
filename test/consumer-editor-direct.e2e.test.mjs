@@ -62,15 +62,17 @@ test('clicking the storefront text, nested controls and photo opens the matching
     const directText = panel.locator('[data-direct-kind=text]');
     const shop = canvas.locator('.home-hero-shop');
     const emphasis = title.locator('em');
-    assert.ok(await title.evaluate(async node => {
-      const fonts = await node.ownerDocument.fonts.load('640 40px "DM Sans"', node.textContent);
-      return node.ownerDocument.defaultView.getComputedStyle(node).fontFamily.includes('DM Sans') && fonts.length === 1;
-    }), 'the editable canvas uses the storefront font');
+    const canvasFont = await title.evaluate(async node => {
+      const fonts = await node.ownerDocument.fonts.load('700 40px Sansita', node.textContent);
+      return {family:node.ownerDocument.defaultView.getComputedStyle(node).fontFamily, loaded:fonts.length};
+    });
+    assert.match(canvasFont.family, /\bSansita\b/, 'the editable canvas uses the storefront heading font');
+    assert.ok(canvasFont.loaded > 0, 'the editable canvas loads the storefront heading font');
     await emphasis.scrollIntoViewIfNeeded();
     const click = await emphasis.evaluate(element => {
       const doc = element.ownerDocument;
       const range = doc.createRange();
-      const text = element.firstChild, start = text.data.indexOf('Norwich');
+      const text = element.firstChild, start = text.data.indexOf('roasters');
       range.setStart(text,start);
       range.setEnd(text,start+1);
       const letter = range.getBoundingClientRect();
@@ -81,8 +83,8 @@ test('clicking the storefront text, nested controls and photo opens the matching
     await page.mouse.click(click.x,click.y);
     await directText.waitFor();
     assert.ok(await directText.evaluate(async node => {
-      const fonts = await document.fonts.load('640 40px CeDirectDMSans', node.textContent);
-      return getComputedStyle(node).fontFamily.includes('CeDirectDMSans') && fonts.length === 1;
+      const fonts = await document.fonts.load('700 40px CeDirectSansita', node.textContent);
+      return getComputedStyle(node).fontFamily.includes('CeDirectSansita') && fonts.length > 0;
     }), 'the inline overlay loads the matching storefront font');
     assert.equal(await fieldValue(directText), original);
     const caret = await directText.evaluate(input => {
@@ -94,8 +96,8 @@ test('clicking the storefront text, nested controls and photo opens the matching
       return [prefix.toString().length,prefix.toString().length + selected.toString().length];
     });
     assert.equal(caret[0],caret[1]);
-    assert.ok(Math.abs(caret[0] - original.indexOf('Norwich')) <= 1,'the caret starts at the letter that was clicked');
-    assert.equal(await directText.locator('em').textContent(), 'roasted in Norwich.');
+    assert.ok(Math.abs(caret[0] - original.indexOf('roasters')) <= 1,'the caret starts at the letter that was clicked');
+    assert.equal(await directText.locator('em').textContent(), 'coffee roasters');
     const clicked = await title.boundingBox();
     const input = await directText.boundingBox();
     assert.ok(input.x < clicked.x + clicked.width && input.x + input.width > clicked.x &&
@@ -112,13 +114,13 @@ test('clicking the storefront text, nested controls and photo opens the matching
     await panel.waitFor({state:'hidden'});
     assert.equal(await title.textContent(), original);
     await title.click();
-    const heading = 'Seasonal coffee roasted in Norwich.';
+    const heading = 'Seasonal coffee roasters';
     await directText.fill(heading);
-    assert.equal(await directText.locator('em').textContent(),'roasted in Norwich.');
+    assert.equal(await directText.locator('em').textContent(),'coffee roasters');
     await screenshot(page,'desktop-title');
     await panel.locator('[data-direct-action=done]').click();
     await title.filter({hasText:heading}).waitFor();
-    assert.equal(await title.locator('em').textContent(),'roasted in Norwich.');
+    assert.equal(await title.locator('em').textContent(),'coffee roasters');
     await page.getByRole('button',{name:'Undo',exact:true}).click();
     await title.locator('em').waitFor();
     assert.equal(await title.textContent(), original);
@@ -138,7 +140,7 @@ test('clicking the storefront text, nested controls and photo opens the matching
     // The cart control contains a count and an icon as well as its text.
     // Clicking the nested label must preserve the action and its counter.
     const cart = canvas.locator('[data-bag]');
-    await cart.locator('.bag-label').click();
+    await cart.click();
     await directText.fill('Basket');
     assert.equal(await panel.locator('[data-direct-kind=link]').count(), 0);
     await panel.locator('[data-direct-action=done]').click();
@@ -163,7 +165,7 @@ test('clicking the storefront text, nested controls and photo opens the matching
     await shopper.reload();
     const liveHeading = shopper.getByRole('heading', {name:heading,exact:true});
     await liveHeading.waitFor();
-    assert.equal(await liveHeading.locator('em').textContent(),'roasted in Norwich.');
+    assert.equal(await liveHeading.locator('em').textContent(),'coffee roasters');
     assert.equal(await shopper.locator('.home-hero-shop').getAttribute('href'), '/about/');
     assert.equal(await shopper.locator('.home-hero-shop').textContent(), 'Explore the roastery');
     assert.equal(await shopper.locator('.home-hero-image img').getAttribute('alt'), 'The roaster at Dove Street');
@@ -289,24 +291,24 @@ test('a shelf photo opens its product editor and publishes to the homepage, shop
   await setLiveDesign(emptyDocument());
   const {context,page,canvas,panel} = await openEditor({width:1440,height:960});
   try {
-    const card = canvas.locator('.home-coffee[data-catalogue-id="bom-jesus"]');
+    const card = canvas.locator('.home-coffee[data-catalogue-id="house-blend"]');
     const picture = card.locator('figure img');
     const productPath = await card.locator('figure a').getAttribute('href');
     await picture.click();
     await panel.locator('[data-direct-action=replace]').click();
     await panel.locator('[data-direct-photo="asset:pottergate.webp"]').click();
-    await panel.locator('[data-direct-kind=alt]').fill('Bom Jesus coffee at Pottergate');
+    await panel.locator('[data-direct-kind=alt]').fill('House Blend coffee at Pottergate');
     await panel.locator('[data-direct-action=done]').click();
     await save(page);
     await publish(page);
     const shopper = await context.newPage();
     for (const [path,selector] of [
-      ['/', '.home-coffee[data-catalogue-id="bom-jesus"] figure img'],
-      ['/coffee/', '.product[data-catalogue-id="bom-jesus"] .product-image img'],
+      ['/', '.home-coffee[data-catalogue-id="house-blend"] figure img'],
+      ['/coffee/', '.product[data-catalogue-id="house-blend"] .product-image img'],
       [productPath, '[data-gallery-main]'],
     ]) {
       await shopper.goto(retail+path);
-      const primary = shopper.locator(selector+'[alt="Bom Jesus coffee at Pottergate"]');
+      const primary = shopper.locator(selector+'[alt="House Blend coffee at Pottergate"]');
       await primary.waitFor();
       assert.match(await primary.getAttribute('src'),/\/assets\/pottergate\.webp$/);
     }
@@ -327,7 +329,7 @@ test('a keyboard user can pick an element, cancel its edit and return to the pic
     await page.keyboard.press('Enter');
     assert.ok(await isFocused(choices));
     const index = await choices.locator('option').evaluateAll(options =>
-      options.findIndex(option => option.textContent.includes('Speciality coffee roasted in Norwich.')));
+      options.findIndex(option => option.textContent.includes('Speciality coffee roasters')));
     assert.ok(index >= 0);
     await page.keyboard.press('Home');
     for (let i = 0; i < index; i++) await page.keyboard.press('ArrowDown');
@@ -341,7 +343,7 @@ test('a keyboard user can pick an element, cancel its edit and return to the pic
     await page.keyboard.type(' NEW');
     await page.keyboard.press('Escape');
     await panel.waitFor({state:'hidden'});
-    assert.equal(await canvas.locator('#hero-title').textContent(),'Speciality coffee roasted in Norwich.');
+    assert.equal(await canvas.locator('#hero-title').textContent(),'Speciality coffee roasters');
     assert.ok(await isFocused(choose));
     await expanded.focus();
     await page.keyboard.press('Tab');

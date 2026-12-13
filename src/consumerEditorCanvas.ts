@@ -50,7 +50,8 @@ export async function handleConsumerEditorCanvas(req: Request, env: Env, route: 
     e.setAttribute("class","consumer-custom-page");
     e.setInnerContent('<h1 class="consumer-page-title"></h1>', {html:true});
   }});
-  const doc = clean.on("script,iframe,noscript", {element(e){e.remove();}})
+  const doc = clean.on("html", {element(e){e.setAttribute("data-motion", "paused");}})
+    .on("script,iframe,noscript", {element(e){e.remove();}})
     .on("img[src^='/consumer-product-media/']", {element(e){
       const src = e.getAttribute("src");
       if (src && /^\/consumer-product-media\/[a-f0-9]{64}$/.test(src)) e.setAttribute("src", src.replace("/consumer-product-media/", "/api/admin/consumer/product-photos/"));
