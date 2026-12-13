@@ -491,7 +491,8 @@ html[data-scheme="dark"] #main :is(.visit-card, .editorial-reading, .support-con
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  html:not([data-motion="paused"]) #main :is(.editorial-intro, .editorial-masthead, .recipe:target, .visit-card:target) {
+  html:not([data-motion="paused"], [data-storefront-arrival]) #main :is(.editorial-intro, .editorial-masthead),
+  html:not([data-motion="paused"]) #main :is(.recipe:target, .visit-card:target) {
     animation: norwich-page-in .48s var(--ease) both;
   }
 }
