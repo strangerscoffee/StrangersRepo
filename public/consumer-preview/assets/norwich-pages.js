@@ -37,7 +37,7 @@ function addTimer(recipe, config) {
     <div class="recipe-timer-controls">
       <span class="recipe-timer-time" role="timer" aria-label="Time remaining"></span>
       <button class="button" type="button" data-brew-toggle>Start timer</button>
-      <button class="text-button" type="button" data-brew-reset>Reset</button>
+      <button class="button outline" type="button" data-brew-reset>Reset</button>
     </div>
     <progress aria-label="Brew time elapsed" value="0"></progress>
     <p class="recipe-timer-status" role="status"></p>`;
@@ -68,6 +68,7 @@ function addTimer(recipe, config) {
     progress.value = time;
     panel.classList.toggle('is-complete', complete);
     toggle.textContent = complete ? 'Brew again' : started !== null ? 'Pause' : time ? 'Resume' : 'Start timer';
+    reset.setAttribute('aria-disabled', String(started === null && time === 0));
     const cue = !complete && (started !== null || time > 0)
       ? (config.steps ?? config.cues).findLast(([at]) => time >= at)?.[1]
       : undefined;
@@ -102,6 +103,7 @@ function addTimer(recipe, config) {
   });
 
   reset.addEventListener('click', () => {
+    if (reset.getAttribute('aria-disabled') === 'true') return;
     clearInterval(interval);
     started = null;
     offset = 0;
@@ -122,29 +124,72 @@ for (const [id, config] of Object.entries(timedRecipes)) {
   if (recipe) addTimer(recipe, config);
 }
 
-const brewShortcuts = document.querySelector('.brew-shortcuts');
-if (brewShortcuts) {
-  for (const link of brewShortcuts.querySelectorAll('a[href^="#"]')) {
+const reading = document.querySelector('.storefront-reading');
+if (reading) {
+  const makeReturnLink = (target, label, className = 'reading-return') => {
+    const link = document.createElement('a');
+    link.href = '#' + target;
+    link.textContent = label;
+    link.className = className;
+    return link;
+  };
+
+  for (const link of reading.querySelectorAll('.brew-shortcuts a[href^="#"]')) {
     const recipe = document.getElementById(link.hash.slice(1));
-    const source = recipe?.querySelector('.recipe-image img');
+    if (!recipe) continue;
+    const source = recipe.querySelector('.recipe-image img');
     const photo = document.createElement('img');
     photo.alt = '';
     photo.decoding = 'async';
+    photo.width = 88;
+    photo.height = 70;
     photo.src = source?.getAttribute('src') ?? '/consumer-preview/assets/extraction.webp';
     link.prepend(photo);
   }
-}
 
-const visitShortcuts = document.querySelector('.visit-shortcuts');
-if (visitShortcuts) {
-  const links = [...visitShortcuts.querySelectorAll('a[href^="#"]')];
-  function highlightLocation() {
-    const selected = links.find(link => link.hash === location.hash) ?? links[0];
+  for (const recipe of reading.querySelectorAll('.recipe-copy')) {
+    recipe.append(makeReturnLink('brew-page-title', 'All brew methods'));
+  }
+  reading.querySelector('.recipe-video a')?.classList.add('button', 'outline');
+
+  for (const card of reading.querySelectorAll('.visit-card-copy')) {
+    const directions = card.querySelector('.button');
+    if (!directions) continue;
+    const actions = document.createElement('div');
+    actions.className = 'visit-actions';
+    directions.before(actions);
+    actions.append(directions, makeReturnLink('visit-page-title', 'All locations', 'button outline'));
+  }
+
+  const topics = reading.querySelector('.support-quick-links, .support-index');
+  const policy = reading.querySelector('.support-policy-copy');
+  if (topics && policy) {
+    topics.id = 'policy-topics';
+    policy.append(makeReturnLink(topics.id, 'Back to topics'));
+  }
+
+  const links = [...reading.querySelectorAll(
+    ':is(.brew-shortcuts, .visit-shortcuts, .support-quick-links, .support-index) a[href^="#"]'
+  )];
+  function highlightTopic() {
     for (const link of links) {
-      if (link === selected) link.setAttribute('aria-current', 'location');
+      if (link.hash === location.hash) link.setAttribute('aria-current', 'location');
       else link.removeAttribute('aria-current');
     }
   }
-  window.addEventListener('hashchange', highlightLocation);
-  highlightLocation();
+
+  // Close the mobile contents list before the browser positions its destination.
+  reading.addEventListener('click', event => {
+    const link = event.target.closest('a[href^="#"]');
+    if (!link || event.defaultPrevented || event.button !== 0 ||
+        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const target = document.getElementById(link.hash.slice(1));
+    if (!target || !reading.contains(target)) return;
+    const index = link.closest('.support-index-small');
+    if (index) index.open = false;
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+  });
+  window.addEventListener('hashchange', highlightTopic);
+  highlightTopic();
 }

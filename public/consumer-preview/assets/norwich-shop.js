@@ -1,5 +1,6 @@
 import { originalProduct, products } from './products.js';
 import { productFromPath } from './product-paths.js';
+import { coffeeSortModes, readCoffeeSort } from './coffee-filters.js';
 
 const labelArt = {
   'house-blend': ['sage', 'house-blend'],
@@ -240,21 +241,9 @@ function installShopArt() {
 const shelf = document.querySelector('#products');
 const shelfSort = document.createElement('select');
 const sorter = new Intl.Collator('en-GB', { sensitivity: 'base', numeric: true });
-const sortModes = [
-  ['featured', 'Featured'],
-  ['price-asc', 'Price: low to high'],
-  ['price-desc', 'Price: high to low'],
-  ['name', 'Name'],
-];
 
-function sortMode() {
-  const mode = new URLSearchParams(location.search).get('sort');
-  return sortModes.some(([key]) => key === mode) ? mode : 'featured';
-}
-
-function addSortParam(link, mode, originalHref) {
-  if (!link) return;
-  const url = new URL(originalHref, location.href);
+function addSortParam(link, mode) {
+  const url = new URL(link.href, location.href);
   if (url.origin !== location.origin) return;
   if (mode === 'featured') url.searchParams.delete('sort');
   else url.searchParams.set('sort', mode);
@@ -264,7 +253,7 @@ function addSortParam(link, mode, originalHref) {
 
 function sortShelf() {
   if (!shelf) return;
-  const mode = sortMode();
+  const mode = readCoffeeSort(new URLSearchParams(location.search));
   shelfSort.value = mode;
   const catalogue = new Map(products.map((product, rank) => [product.id, { product, rank }]));
   const current = [...shelf.querySelectorAll(':scope > [data-catalogue-id]')];
@@ -289,26 +278,25 @@ function sortShelf() {
   for (const [index, { card }] of cards.entries()) {
     if (shelf.children[index] !== card) shelf.insertBefore(card, shelf.children[index]);
     const link = card.querySelector('.product-open');
-    if (link) addSortParam(link, mode, link.href);
+    if (link) addSortParam(link, mode);
   }
   if (focused && document.activeElement !== focused) focused.focus({ preventScroll: true });
 }
 
-const crumb = document.querySelector('[data-retail-product]');
-function restoreSortLink() {
-  const mode = sortMode();
-  const back = crumb?.querySelector('.retail-product-crumb a[href*="#coffee"]');
-  if (back && mode !== 'featured') addSortParam(back, mode, back.href);
-}
-
 if (shelf) {
-  const results = document.querySelector('.shelf-results');
+  const tools = document.querySelector('.shelf-tools');
+  const search = tools.querySelector('#search');
+  tools.querySelector('.shelf-search-clear')?.addEventListener('click', () => {
+    search.value = '';
+    search.focus();
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
   const sortLabel = document.createElement('label');
   sortLabel.className = 'norwich-sort';
-  sortLabel.append('Sort by', shelfSort);
+  sortLabel.append(shelfSort);
   shelfSort.setAttribute('aria-label', 'Sort products');
-  for (const [value, label] of sortModes) shelfSort.add(new Option(label, value));
-  results.append(sortLabel);
+  for (const [value, label] of coffeeSortModes) shelfSort.add(new Option(label, value));
+  tools.append(sortLabel);
   shelfSort.addEventListener('change', () => {
     const url = new URL(location.href);
     if (shelfSort.value === 'featured') url.searchParams.delete('sort');
@@ -329,12 +317,11 @@ function allowsMotion() {
 }
 
 function refresh() {
-  sortShelf();
-  restoreSortLink();
   document.querySelectorAll(imageSelectors).forEach(paint);
 }
 
 const observer = new MutationObserver(records => {
+  if (shelf && records.some(record => record.target === shelf)) sortShelf();
   if (records.some(record => record.type === 'attributes' || [...record.addedNodes, ...record.removedNodes].some(node => {
     return node.nodeType === Node.ELEMENT_NODE && !node.classList.contains('norwich-pack');
   }))) refresh();
@@ -352,4 +339,5 @@ observer.observe(document.body, {
   attributeFilter: ['src', 'srcset', 'data-gallery-current', 'data-consumer-image-hidden'],
 });
 observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-consumer-canvas'] });
+sortShelf();
 refresh();

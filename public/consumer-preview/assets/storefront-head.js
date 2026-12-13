@@ -19,6 +19,7 @@
   let manualPause = false;
   let scheme;
   let footerReady = false;
+  let coverReady = false;
   let transitionSheet;
   let transitionsEnabled;
   let activeTransition;
@@ -64,7 +65,7 @@
       scheme.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
     }
     if (footerReady) {
-      document.querySelector('[data-scheme-reset]').disabled = !manualScheme;
+      document.querySelector('[data-scheme-reset]').setAttribute('aria-disabled', String(!manualScheme));
       const motion = document.querySelector('[data-motion-toggle]');
       motion.hidden = deviceMotion.matches;
       motion.textContent = manualPause ? 'Resume motion' : 'Pause motion';
@@ -99,46 +100,56 @@
     search.className = 'norwich-search';
     search.href = '/coffee/#search';
     search.setAttribute('aria-label', 'Search for coffee');
+    search.title = 'Search for coffee';
     search.innerHTML = norwichIcon('search');
 
     const mobileActions = document.createElement('div');
     mobileActions.className = 'norwich-mobile-tools';
     mobileActions.append(menu, menuPanel);
-    nav.append(mobileActions);
-    const desktop = nav.querySelector('.desktop-nav');
-    const shopLink = desktop.querySelector('[data-menu-link="shop"]');
-    const locationsLink = desktop.querySelector('[data-menu-link="locations"]');
-    const aboutLink = desktop.querySelector('[data-menu-link="about"]');
-    const guidesLink = desktop.querySelector('[data-menu-link="guides"]');
-    shopLink.after(desktop.querySelector('[data-find]'), guidesLink, aboutLink, locationsLink);
-    for (const [link, defaultLabel, label] of [
-      [shopLink, 'Online shop', 'Shop coffee'],
-      [aboutLink, 'About', 'Our story'],
-      [locationsLink, 'Locations', 'Visit us'],
-    ]) {
-      if (link.textContent === defaultLabel) link.textContent = label;
+    nav.prepend(mobileActions);
+    for (const links of [nav.querySelector('.desktop-nav'), menuPanel.querySelector('.mobile-links')]) {
+      const shopLink = links.querySelector('[data-menu-link="shop"]');
+      const locationsLink = links.querySelector('[data-menu-link="locations"]');
+      const aboutLink = links.querySelector('[data-menu-link="about"]');
+      const guidesLink = links.querySelector('[data-menu-link="guides"]');
+      shopLink.after(links.querySelector('[data-find]'), guidesLink, aboutLink, locationsLink);
+      for (const [link, defaultLabel, label] of [
+        [shopLink, 'Online shop', 'Shop coffee'],
+        [aboutLink, 'About', 'Our story'],
+        [locationsLink, 'Locations', 'Visit us'],
+      ]) {
+        if (link.textContent === defaultLabel) link.textContent = label;
+      }
     }
     const wideLayout = matchMedia('(min-width: 961px)');
     function moveSearch() {
+      const hadFocus = document.activeElement === search;
       if (wideLayout.matches) actions.prepend(search);
-      else mobileActions.prepend(search);
+      else mobileActions.append(search);
+      if (hadFocus) search.focus({ preventScroll: true });
     }
     moveSearch();
     wideLayout.addEventListener('change', moveSearch);
 
     const notice = document.querySelector('.storefront-header > .notice');
+    notice.setAttribute('role', 'region');
+    notice.setAttribute('aria-label', 'Delivery announcement');
     const noticeLink = notice.querySelector('a');
     if (noticeLink.textContent === 'Free shipping on orders over £45') {
       noticeLink.textContent = 'Free UK delivery on orders over £45';
     }
-    notice.insertAdjacentHTML('afterbegin', norwichIcon('truck'));
+    noticeLink.insertAdjacentHTML('afterbegin', norwichIcon('truck'));
     const scheme = document.createElement('button');
     scheme.type = 'button';
     scheme.className = 'norwich-scheme';
     scheme.setAttribute('role', 'switch');
     scheme.setAttribute('aria-label', 'Dark mode');
     scheme.innerHTML = norwichIcon('daylight') + norwichIcon('night');
-    actions.prepend(scheme);
+    const account = actions.querySelector('.account-link');
+    account.title = account.getAttribute('aria-label') || 'My account';
+    const bag = actions.querySelector('.bag-button');
+    bag.title = 'Cart';
+    actions.insertBefore(scheme, bag);
     scheme.addEventListener('click', () => {
       manualScheme = root.dataset.scheme === 'dark' ? 'light' : 'dark';
       savePreference(schemeKey, manualScheme);
@@ -172,16 +183,19 @@
         <a href="/location/#pottergate">Pottergate</a><a href="/location/#dove-street">Dove Street</a><a href="/location/#all-saints-green">All Saints Green</a>
       </nav>`);
     footer.insertAdjacentHTML('afterend', `
+      <div class="container norwich-footer-word" aria-hidden="true">STRANGERS</div>
       <div class="container norwich-footer-bottom">
-        <div class="norwich-footer-word" aria-hidden="true">STRANGERS</div>
-        <div class="norwich-footer-small">
+        <div class="norwich-footer-settings" role="group" aria-label="Display preferences">
           <button type="button" data-motion-toggle></button>
           <button type="button" data-scheme-reset>Use device appearance</button>
+        </div>
+        <div class="norwich-footer-small">
           <span>© ${new Date().getFullYear()} Strangers Coffee Company</span>
           <span>Consumer preview · Demo orders only</span>
         </div>
       </div>`);
     document.querySelector('[data-scheme-reset]').addEventListener('click', () => {
+      if (!manualScheme) return;
       manualScheme = null;
       savePreference(schemeKey, null);
       updatePreferences();
@@ -192,6 +206,46 @@
       updatePreferences();
     });
 
+    return true;
+  }
+
+  function prepareCover() {
+    const figure = document.querySelector('.norwich-home #top .home-hero-image');
+    const fallback = figure?.querySelector('img');
+    if (!fallback) return false;
+    const design = document.getElementById('consumer-design');
+    const home = design ? JSON.parse(design.textContent)?.pages?.home : null;
+    const fields = home?.fields ?? {};
+    if (fallback.getAttribute('src') !== '/consumer-preview/assets/hero.webp' ||
+        Object.hasOwn(fields, 'image-fcb27f5726b1') || Object.hasOwn(fields, 'alt-fcb27f5726b1')) return true;
+
+    // Photo composition uses the same asset shown in the editor.
+    const shared = home?.sectionStyles?.hero;
+    const mobile = { ...shared, ...home?.mobile?.sectionStyles?.hero };
+    const sharedPhoto = Boolean(shared?.crop || shared?.stack);
+    const mobilePhoto = Boolean(mobile.crop || mobile.stack);
+    if (sharedPhoto && mobilePhoto) return true;
+    if (sharedPhoto !== mobilePhoto) {
+      const mobileWidth = matchMedia('(max-width: 760px)');
+      const syncPhotoLayout = () => {
+        figure.toggleAttribute('data-norwich-photo-layout', mobileWidth.matches ? mobilePhoto : sharedPhoto);
+      };
+      syncPhotoLayout();
+      mobileWidth.addEventListener('change', syncPhotoLayout);
+    }
+
+    figure.dataset.norwichCover = 'loading';
+    // Load the illustration independently of the catalogue, finder and cart.
+    const cup = new Image();
+    cup.fetchPriority = 'high';
+    cup.src = '/consumer-preview/assets/cup.webp';
+    Promise.all([import('./norwich-city.js'), cup.decode()]).then(([{ showNorwichCover }]) => {
+      showNorwichCover(figure, fallback);
+    }).catch(() => {
+      // The photo in the document remains available if the illustration fails.
+    }).finally(() => {
+      delete figure.dataset.norwichCover;
+    });
     return true;
   }
 
@@ -243,6 +297,7 @@
     const hadScheme = !!scheme;
     const hadFooter = footerReady;
     if (!scheme) scheme = prepareHeader();
+    if (!coverReady) coverReady = prepareCover();
     if (!footerReady) footerReady = prepareFooter();
     if (hadScheme !== !!scheme || hadFooter !== footerReady) updatePreferences();
     if (scheme && footerReady) chrome.disconnect();

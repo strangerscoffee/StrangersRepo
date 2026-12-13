@@ -55,8 +55,13 @@ test("a retail visitor sees only the published design, and the checkout and prod
     await page.getByRole("heading", {name:"Tasting at Dove Street"}).waitFor();
     await page.goto(retail);
     await page.locator("[data-find]:visible").first().click();
-    await page.locator("#finder-form").waitFor();
-    assert.equal(await page.locator("#finder-form button[type=submit]").isDisabled(), true);
+    const finder = page.getByRole("dialog", {name:"Find my coffee", exact:true});
+    const continueToTaste = finder.getByRole("button", {name:"Continue to taste", exact:true});
+    assert.equal(await continueToTaste.isDisabled(), true);
+    await finder.getByRole("radio", {name:/^Espresso/}).check();
+    assert.equal(await continueToTaste.isEnabled(), true);
+    await continueToTaste.click();
+    await finder.getByRole("heading", {name:"What flavours do you enjoy?", exact:true}).waitFor();
     await page.goto(retail + "/coffee/p/brazil-fazenda-bom-jesus-natural/");
     await page.locator("main h1").filter({hasText: "Bom Jesus"}).waitFor();
     assert.equal(await feature.count(), 0);

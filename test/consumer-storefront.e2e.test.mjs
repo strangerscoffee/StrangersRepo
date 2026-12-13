@@ -196,12 +196,24 @@ test('the mobile menu puts shopping first and keeps the finder and page links ac
     await page.goto(server.base + '/');
     const toggle = page.getByRole('button', { name: 'Menu', exact: true });
     const menu = page.getByRole('navigation', { name: 'Mobile navigation' });
+    for (const control of [
+      page.getByRole('link', { name: 'Skip to content' }),
+      page.getByRole('link', { name: /Free (UK delivery|shipping) on orders/ }),
+      toggle,
+      page.getByRole('link', { name: 'Search for coffee' }),
+      page.getByRole('banner').getByRole('link', { name: 'Strangers Coffee home' }),
+      page.getByRole('switch', { name: 'Dark mode' }),
+      page.getByRole('button', { name: /^Cart\b/ }),
+    ]) {
+      await page.keyboard.press('Tab');
+      assert.equal(await control.evaluate(node => node === document.activeElement), true);
+    }
     await toggle.press('Enter');
     assert.deepEqual(await menu.locator('a, button').allTextContents(), [
-      'Online shop', 'Find my coffee', 'Locations', 'Brew guides', 'About', 'My account',
+      'Shop coffee', 'Find my coffee', 'Brew guides', 'Our story', 'Visit us', 'My account',
     ]);
     await page.keyboard.press('Tab');
-    assert.equal(await menu.getByRole('link', { name: 'Online shop' }).evaluate(node => node === document.activeElement), true);
+    assert.equal(await menu.getByRole('link', { name: 'Shop coffee', exact: true }).evaluate(node => node === document.activeElement), true);
     await page.keyboard.press('Tab');
     const finder = menu.getByRole('button', { name: 'Find my coffee' });
     assert.equal(await finder.evaluate(node => node === document.activeElement), true);
@@ -225,6 +237,36 @@ test('the mobile menu puts shopping first and keeps the finder and page links ac
     await menu.waitFor({ state: 'hidden' });
     assert.equal(await toggle.evaluate(node => node === document.activeElement), true);
   } finally { await context.close(); }
+});
+
+test('the homepage reserves the illustration space and shows its photo if artwork fails', { timeout: 15000 }, async () => {
+  const context = await browser.newContext({ reducedMotion: 'reduce' });
+  const artworkRequested = Promise.withResolvers();
+  const failArtwork = Promise.withResolvers();
+  try {
+    await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+    await context.route('**/norwich-city.js*', async route => {
+      artworkRequested.resolve();
+      await failArtwork.promise;
+      await route.abort();
+    });
+    const page = await context.newPage();
+    await page.goto(server.base + '/', { waitUntil: 'commit' });
+    await artworkRequested.promise;
+    const hero = page.locator('.home-hero-image');
+    const photo = hero.getByAltText('A Strangers flat white in the Norwich sunshine');
+    await hero.waitFor();
+    const pending = await hero.boundingBox();
+    assert.ok(pending?.height > 0);
+    assert.equal(await photo.isVisible(), false, 'the photo does not flash while the illustration loads');
+
+    failArtwork.resolve();
+    await photo.waitFor();
+    await photo.evaluate(node => node.decode());
+  } finally {
+    failArtwork.resolve();
+    await context.close();
+  }
 });
 
 test('cart shipping at £45 and the chosen collection method carry through to checkout', async () => {
@@ -257,6 +299,24 @@ test('cart shipping at £45 and the chosen collection method carry through to ch
     assert.match(await checkout.locator('.fulfilment-estimate').textContent(), /2–3 working days from dispatch/);
     assert.equal(await checkout.locator('.grand-total dd').textContent(), '£48.50');
     assert.equal(await checkout.getByLabel('Street address').isVisible(), true);
+  } finally { await context.close(); }
+});
+
+test('the empty cart opens the finder and Escape returns to the cart button', async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 740 }, hasTouch: true, reducedMotion: 'reduce' });
+  try {
+    await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+    const page = await context.newPage();
+    await page.goto(server.base + '/about/');
+    const openCart = page.getByRole('button', { name: /^Cart\b/ });
+    await openCart.press('Enter');
+    const cart = page.getByRole('dialog', { name: 'Your cart' });
+    await cart.getByRole('button', { name: 'Find my coffee' }).press('Enter', { timeout: 4000 });
+    const finder = page.getByRole('dialog', { name: 'Find my coffee' });
+    await finder.waitFor();
+    await page.keyboard.press('Escape');
+    await finder.waitFor({ state: 'hidden' });
+    assert.equal(await openCart.evaluate(node => node === document.activeElement), true);
   } finally { await context.close(); }
 });
 
@@ -305,8 +365,14 @@ test('mobile checkout keeps the collection date, order summary and review inside
     await summary.click();
     assert.equal(await summary.getAttribute('aria-expanded'), 'true');
     await page.locator('#retail-checkout-summary-body').waitFor();
+    const summaryRegion = page.getByRole('region', { name: 'Order summary', exact: true });
+    assert.equal(await summaryRegion.getByText('House Blend', { exact: true }).isVisible(), true);
 
     await page.getByRole('button', { name: 'Fill sample details' }).click();
+    assert.equal(await page.getByLabel('Full name').evaluate(node => {
+      const bounds = node.getBoundingClientRect();
+      return node === document.activeElement && bounds.top >= 0 && bounds.bottom <= innerHeight;
+    }), true);
     const partiallyScrolled = () => page.evaluate(() => scrollTo({ top: 90, behavior: 'instant' }));
     await partiallyScrolled();
     assert.equal(await page.evaluate(() => scrollY), 90);
@@ -804,13 +870,13 @@ test('retail finder stock retry stays cancellable and ignores duplicate activati
   } finally { settle(); await context.close(); }
 });
 
-test('the mobile coffee catalogue prices the cheapest bag and restores search and stock filters after viewing coffee', { timeout: 60000 }, async () => {
+test('the mobile coffee catalogue sorts by the cheapest bag and restores filters after viewing coffee', { timeout: 60000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 320, height: 700 }, hasTouch: true, reducedMotion: 'no-preference' });
   try {
     await observeStorefrontNavigation(context);
     const coffee = id => products.find(product => product.id === id);
     const rows = [
-      { ...coffee('rocko'), notes: ['Café', 'Blueberry'], prices: { '250g': 1200, '500g': 1100, '1kg': 3000 }, available: true },
+      { ...coffee('rocko'), notes: ['Café', 'Blueberry'], prices: { '250g': 1600, '500g': 1100, '1kg': 3000 }, available: true },
       { ...coffee('anserma'), available: false },
       { ...coffee('bom-jesus'), available: true },
     ];
@@ -828,16 +894,29 @@ test('the mobile coffee catalogue prices the cheapest bag and restores search an
     const status = shelf.locator('#shelf-status');
     const search = shelf.getByRole('searchbox', { name: 'Search coffees' });
     const stock = shelf.getByRole('checkbox', { name: 'In stock only' });
+    const sort = shelf.getByRole('combobox', { name: 'Sort products' });
     const fruity = shelf.getByRole('button', { name: 'Fruity', exact: true });
     const rocko = shelf.locator('[data-catalogue-id="rocko"]');
     await status.getByText('3 coffees').waitFor();
     assert.match(await rocko.locator('.product-from').textContent(), /From £11\.00 · 500 g/);
+
+    await sort.selectOption('price-asc');
+    assert.deepEqual(await shelf.locator('[data-catalogue-id]').evaluateAll(cards => cards.map(card => card.dataset.catalogueId)),
+      ['bom-jesus', 'rocko', 'anserma']);
 
     await fruity.click();
     assert.equal(await status.textContent(), '2 coffees');
     await shelf.getByText('Unavailable', { exact: true }).waitFor();
     await stock.check();
     await search.fill('blueberry cafe');
+    assert.equal(await status.textContent(), '1 coffee');
+    await shelf.getByRole('button', { name: 'Clear search', exact: true }).press('Enter', { timeout: 4000 });
+    assert.equal(await search.inputValue(), '');
+    assert.equal(await search.evaluate(node => node === document.activeElement), true);
+    assert.equal(await fruity.getAttribute('aria-pressed'), 'true');
+    assert.equal(await stock.isChecked(), true);
+    assert.equal(await sort.inputValue(), 'price-asc');
+    await search.fill('blueberry, café');
     assert.equal(await status.textContent(), '1 coffee');
     await rocko.getByRole('link').click();
     const product = page.locator('[data-retail-product]');
@@ -849,6 +928,22 @@ test('the mobile coffee catalogue prices the cheapest bag and restores search an
     await form.getByLabel('Grind').selectOption('Filter / Medium');
     assert.equal(await form.locator('[data-product-total]').textContent(), '£11.00');
     assert.equal(await form.locator('[data-product-selection]').textContent(), '500 g · Filter / Medium');
+    const quantity = form.getByRole('spinbutton', { name: 'Quantity' });
+    const increase = form.getByRole('button', { name: 'Increase item count' });
+    const decrease = form.getByRole('button', { name: 'Decrease item count' });
+    assert.equal(await decrease.isDisabled(), true);
+    await increase.press('Enter', { timeout: 4000 });
+    assert.equal(await quantity.inputValue(), '2');
+    assert.equal(await form.locator('[data-product-total]').textContent(), '£22.00');
+    await quantity.fill('98');
+    await increase.press('Enter');
+    assert.equal(await quantity.inputValue(), '99');
+    assert.equal(await increase.isDisabled(), true);
+    assert.equal(await increase.evaluate(node => node === document.activeElement), true);
+    await quantity.fill('2');
+    await decrease.press('Enter');
+    assert.equal(await quantity.inputValue(), '1');
+    assert.equal(await decrease.isDisabled(), true);
     await form.getByRole('button', { name: 'Add to cart' }).click();
     const cart = page.getByRole('dialog', { name: 'Your cart' });
     await cart.getByText('500 g · Filter / Medium', { exact: true }).waitFor();
@@ -858,7 +953,8 @@ test('the mobile coffee catalogue prices the cheapest bag and restores search an
     await rocko.waitFor();
     const back = await storefrontNavigation(page);
     if (back) assert.ok(back.types?.includes('backward'), JSON.stringify(back));
-    assert.equal(await search.inputValue(), 'blueberry cafe');
+    assert.equal(await search.inputValue(), 'blueberry, café');
+    assert.equal(await sort.inputValue(), 'price-asc');
     assert.equal(await fruity.getAttribute('aria-pressed'), 'true');
     assert.equal(await stock.isChecked(), true);
     assert.equal(await status.textContent(), '1 coffee');
@@ -2567,7 +2663,8 @@ test('the storefront menu dismisses when leaving it by keyboard, pointer or desk
     await menu.getByRole('link', { name: 'My account' }).focus();
     await page.keyboard.press('Tab');
     await menu.waitFor({ state: 'hidden' });
-    assert.equal(await page.locator('main').evaluate(node => node.contains(document.activeElement)), true);
+    const search = page.getByRole('link', { name: 'Search for coffee' });
+    assert.equal(await search.evaluate(node => node === document.activeElement), true);
 
     await toggle.click();
     // Hit non-focusable page content outside the dropdown.
@@ -2575,10 +2672,16 @@ test('the storefront menu dismisses when leaving it by keyboard, pointer or desk
     await page.mouse.click(4, Math.ceil(bounds.y + bounds.height) + 6);
     await menu.waitFor({ state: 'hidden' });
 
-    await toggle.click();
+    await toggle.press('Enter');
+    await page.keyboard.press('Tab');
+    const mobileShop = menu.getByRole('link', { name: 'Shop coffee', exact: true });
+    assert.equal(await mobileShop.evaluate(node => node === document.activeElement), true);
     await page.setViewportSize({ width: 1280, height: 844 });
     await page.waitForFunction(() => document.querySelector('#menu-button').getAttribute('aria-expanded') === 'false');
+    const desktopShop = page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Shop coffee', exact: true });
+    assert.equal(await desktopShop.evaluate(node => node === document.activeElement), true);
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => document.activeElement === document.querySelector('#menu-button'), null, { timeout: 4000 });
     assert.equal(await menu.isVisible(), false);
   } finally { await page.close(); }
 });
@@ -3128,6 +3231,22 @@ test('closing the refreshed quick-view cart returns to the same coffee on the sh
       assert.equal(await target.evaluate(node => node === document.activeElement), true);
     }
   } finally { await ctx.close(); }
+});
+
+test('a mobile shipping contents link closes the index and focuses the clause', async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 740 }, reducedMotion: 'reduce' });
+  try {
+    await page.goto(server.base + '/shipping/');
+    const contents = page.locator('.support-index-small');
+    await contents.locator('summary').press('Enter', { timeout: 4000 });
+    await contents.getByRole('link', { name: 'Lost or Missing Parcels' }).press('Enter');
+    await page.waitForURL('**/shipping/#lost-or-missing-parcels');
+    assert.equal(await contents.evaluate(node => node.open), false);
+    const clause = page.getByRole('heading', { name: /^Lost or Missing Parcels/ });
+    assert.equal(await clause.evaluate(node => node === document.activeElement), true);
+    assert.ok(await clause.evaluate(node =>
+      node.getBoundingClientRect().top >= document.querySelector('.site-header').getBoundingClientRect().bottom));
+  } finally { await page.close(); }
 });
 
 test('brew timer resumes after a persisted page restore and stays paused if paused before leaving', { timeout: 30000 }, async () => {

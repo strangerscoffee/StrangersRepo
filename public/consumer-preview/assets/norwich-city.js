@@ -1,5 +1,5 @@
 // Norwich in two inks. Each pair is daylight, then night.
-export const inks = {
+const inks = {
  sky:['#c4e1f0','#24396c'], skyEdge:['#85aecc','#455b90'],
  sun:['#ffb929','#fff2c4'], cloud:['#f7fbfe','#50679b'], bird:['#202934','#fff5d6'],
  far:['#859eac','#304273'], hill:['#a4b79a','#324e63'], darkHill:['#688f86','#234156'],
@@ -153,6 +153,23 @@ function scene(){
  </g></g>
  </g></svg>`
 }
-export const city=scene().replaceAll(/(fill|stroke)="@(\w+)"/g,(_,prop,key)=>`${prop}="var(--sc-${key})"`);
-export const palette=Object.entries(inks).map(([k,[day,night]])=>`--sc-${k}:${day}`).join(';');
-export const dusk=Object.entries(inks).map(([k,[day,night]])=>`--sc-${k}:${night}`).join(';');
+const city=scene().replaceAll(/(fill|stroke)="@(\w+)"/g,(_,prop,key)=>`${prop}="var(--sc-${key})"`);
+const palette=Object.entries(inks).map(([k,[day,night]])=>`--sc-${k}:${day}`).join(';');
+const dusk=Object.entries(inks).map(([k,[day,night]])=>`--sc-${k}:${night}`).join(';');
+
+export function showNorwichCover(figure, fallback) {
+  const colours = document.createElement('style');
+  colours.textContent = `.norwich-home .norwich{${palette}} html[data-scheme="dark"] .norwich-home .norwich{${dusk}}`;
+  document.head.append(colours);
+  figure.insertAdjacentHTML('beforeend', city);
+  fallback.classList.add('norwich-hero-fallback');
+
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
+        target.classList.toggle('norwich-city-offscreen', !isIntersecting);
+      }
+    }, { rootMargin: '48px' });
+    observer.observe(figure);
+  }
+}

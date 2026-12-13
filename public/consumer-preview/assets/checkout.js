@@ -52,7 +52,7 @@ function lineItems(lines) {
 
 export function summary(lines, pricing, method, action = '', { showEstimate = true, showProgress = false, deliveryLabel } = {}) {
   const count = lines.reduce((sum, line) => sum + line.qty, 0);
-  return `<aside class="retail-checkout-summary" aria-labelledby="retail-summary-heading">
+  return `<section class="retail-checkout-summary" aria-labelledby="retail-summary-heading">
     <div class="retail-checkout-summary-title"><h2 id="retail-summary-heading" tabindex="-1">Order summary</h2><span>${count} ${count === 1 ? 'item' : 'items'}</span></div>
     <button type="button" class="retail-checkout-summary-mobile" data-toggle-summary aria-controls="retail-checkout-summary-body" aria-expanded="false">
       <span>Order summary</span><strong>${money(pricing.total)}<svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg></strong>
@@ -64,7 +64,7 @@ export function summary(lines, pricing, method, action = '', { showEstimate = tr
       ${showProgress && method === 'delivery' ? shippingProgress(pricing) : ''}
     </div>
     ${action}
-  </aside>`;
+  </section>`;
 }
 
 function field(name, label, value, attributes, className = '') {
@@ -87,7 +87,7 @@ export function detailsForm({ cafes, method, cafe, collectionDate, contact, sign
   const collecting = method === 'collection';
   return `<form id="retail-checkout-form" class="retail-checkout-fields">
     <fieldset class="retail-checkout-card">
-      <legend>Fulfilment method</legend>
+      <legend>Delivery or collection</legend>
       <div class="retail-checkout-options">
         ${methodChoice('delivery', method, 'method', deliveryCharge)}
         ${methodChoice('collection', method, 'method', deliveryCharge)}
@@ -135,7 +135,6 @@ export function reviewDetails({ contact, method, cafe, collection }) {
       <div class="retail-test-card" aria-hidden="true"><span></span><b>••••</b></div>
       <div><h2>Test payment</h2><p>No card details are needed. No payment will be taken.</p></div>
     </section>
-    <button type="button" class="text-button" data-checkout-edit>Edit details</button>
   </div>`;
 }
 
@@ -163,8 +162,11 @@ export function priceAction(kind, price, unready = false) {
 export function detailsStage(options, failure = '', summaryMarkup = '') {
   return `${progress(0)}<section class="retail-checkout-stage" aria-labelledby="retail-checkout-stage-title">
       <div class="retail-checkout-stage-head">
-        <div><h2 id="retail-checkout-stage-title" data-checkout-focus tabindex="-1">Delivery and contact</h2><p>Preview checkout. No payment will be taken.</p></div>
-        <button type="button" class="text-button" data-checkout-sample>Fill sample details</button>
+        <h2 id="retail-checkout-stage-title" data-checkout-focus tabindex="-1">Delivery and contact</h2>
+      </div>
+      <div class="retail-checkout-preview">
+        <p><strong>Preview checkout</strong><span>No payment will be taken.</span></p>
+        <button type="button" class="button outline" data-checkout-sample>Fill sample details</button>
       </div>
       <p class="retail-checkout-error" role="alert"${failure ? '' : ' hidden'}>${html(failure)}</p>
       <p class="retail-checkout-error" data-cart-message hidden>A coffee in your cart is unavailable. Remove it before continuing.</p>
@@ -178,7 +180,11 @@ export function detailsStage(options, failure = '', summaryMarkup = '') {
 
 export function reviewStage(options, summaryMarkup = '') {
   return `${progress(1)}<section class="retail-checkout-stage" aria-labelledby="retail-review-title">
-      <div class="retail-checkout-stage-head"><div><h2 id="retail-review-title" tabindex="-1" data-checkout-focus>Review your order</h2><p>Check your details before placing the test order.</p></div></div>
+      <div class="retail-checkout-stage-head">
+        <h2 id="retail-review-title" tabindex="-1" data-checkout-focus>Review your order</h2>
+        <button type="button" class="button outline" data-checkout-edit>Edit details</button>
+        <p>Check your details before placing the test order.</p>
+      </div>
       <div class="retail-checkout-layout">${reviewDetails(options)}<div data-checkout-summary>${summaryMarkup}</div></div>
     </section>`;
 }

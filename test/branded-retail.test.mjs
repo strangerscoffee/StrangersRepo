@@ -41,7 +41,7 @@ describe("branded retail routes on the Worker", () => {
   after(async () => { await fixture?.stop(); });
 
   test("the branded hostname serves the new retail pages and their same-origin assets", async () => {
-    const fontPath = "/consumer-preview/assets/dm-sans.woff2";
+    const fontPaths = ["nunito-sans.woff2", "sansita-700.woff2"].map(name => `/consumer-preview/assets/${name}`);
     let appPath;
     for (const path of ["/", "/account/", "/coffee/", "/coffee/p/ethiopia-rocko-mountain-natural/", "/checkout/", "/location/", "/about/", "/brewguides/", "/contact/", "/shipping/", "/privacy-policy/", "/terms-conditions/"]) {
       const page = await request(branded.base, path);
@@ -54,7 +54,10 @@ describe("branded retail routes on the Worker", () => {
       const text = await page.text();
       assert.match(text, /Strangers Coffee/i, path);
       assert.match(text, /\/consumer-preview\/assets\//, path);
-      assert.ok(text.includes(`<link rel="preload" href="${fontPath}" as="font" type="font/woff2" crossorigin>`), path);
+      for (const fontPath of fontPaths) {
+        assert.ok(text.includes(`<link rel="preload" href="${fontPath}" as="font" type="font/woff2" crossorigin>`), `${path} preloads ${fontPath}`);
+      }
+      assert.doesNotMatch(text, /<link rel="preload" href="\/consumer-preview\/assets\/dm-sans\.woff2"/, path);
       if (path === "/account/") {
         assert.match(text, /My account/i);
         assert.doesNotMatch(text, /<body[^>]*\bdata-retail-signed-in/);
@@ -74,12 +77,14 @@ describe("branded retail routes on the Worker", () => {
       assert.equal((await request(wholesale.base, path)).status, 404, path);
       assert.equal((await request(diary.base, path)).status, 404, path);
     }
-    const font = await request(branded.base, fontPath);
-    assert.equal(font.status, 200);
-    assert.match(font.headers.get("content-type"), /font\/woff2/);
-    assert.equal(Buffer.from(await font.arrayBuffer()).subarray(0, 4).toString(), "wOF2");
-    assert.equal((await request(wholesale.base, fontPath)).status, 404);
-    assert.equal((await request(diary.base, fontPath)).status, 404);
+    for (const fontPath of fontPaths) {
+      const font = await request(branded.base, fontPath);
+      assert.equal(font.status, 200, fontPath);
+      assert.match(font.headers.get("content-type"), /font\/woff2/, fontPath);
+      assert.equal(Buffer.from(await font.arrayBuffer()).subarray(0, 4).toString(), "wOF2", fontPath);
+      assert.equal((await request(wholesale.base, fontPath)).status, 404, fontPath);
+      assert.equal((await request(diary.base, fontPath)).status, 404, fontPath);
+    }
   });
 
   test("wholesale delivery issues stay off the consumer and trade hosts", async () => {

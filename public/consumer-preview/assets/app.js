@@ -3,7 +3,7 @@ import { cartView, quantityMarkup, shelfProducts, giftProducts } from './storefr
 import { products, cafes, availability } from './products.js';
 import { productPath } from './product-paths.js';
 import { escapeHtml as html } from './html.js';
-import { availableTastingFlight, finderMarkup, finderOptions, finderVariant, tastingFlightId, updateFinderAnswers } from './finder.js';
+import { availableTastingFlight, finderActions, finderMarkup, finderOptions, finderVariant, tastingFlightId, updateFinderAnswers } from './finder.js';
 import { createStore, money, CART_KEY } from './store.js';
 import { fulfilmentMethod, grindLabel, sizeNames } from './checkout.js';
 import { coffeeFilterParams, coffeeSearchLength, matchingCoffees, readCoffeeFilters } from './coffee-filters.js';
@@ -31,6 +31,7 @@ let shelfUrlTimer;
 let activeCafe = 'pottergate';
 let returnFocus;
 let menuCloseSequence = 0;
+let navigationFocus;
 let dialogCloseSequence = 0;
 let productQty = 1;
 const finder = { brew: '', taste: '', caffeine: 'regular' };
@@ -127,6 +128,11 @@ function menuOpen(open, restoreFocus = false) {
   if (restoreFocus) menuButton.focus();
 }
 
+function setPanelActions(actions) {
+  dock.innerHTML = actions;
+  dock.hidden = !actions;
+}
+
 function showPanel(view, label, markup, opener, actions = '') {
   dialogCloseSequence += 1;
   dialog.classList.remove('is-closing');
@@ -138,8 +144,7 @@ function showPanel(view, label, markup, opener, actions = '') {
   dialog.dataset.view = view;
   title.textContent = label;
   body.innerHTML = markup;
-  dock.innerHTML = actions;
-  dock.hidden = !actions;
+  setPanelActions(actions);
   body.scrollTop = 0;
   if (!dialog.open) dialog.showModal();
   const focusTarget = body.querySelector('[data-panel-focus], .finder-heading') ?? closeButton;
@@ -148,11 +153,13 @@ function showPanel(view, label, markup, opener, actions = '') {
 
 function panelReturnTarget() {
   if (returnFocus?.isConnected && returnFocus.getClientRects().length) return returnFocus;
+  if (returnFocus === menuButton) return document.querySelector('.desktop-nav [data-find]');
+  if (returnFocus?.closest('.desktop-nav') && returnFocus.dataset.find !== undefined) return menuButton;
   // A stock check can replace the opener while the shopper is in the dialog.
   const retry = stockNotice?.isConnected ? stockNotice.querySelector('button:not([hidden])') : null;
   if (returnFocus?.closest('#retail-product-options')) {
-    return productPage.querySelector('#retail-product-options [type=submit], .retail-product-config a')
-      ?? retry ?? productPage.querySelector('a[href="/coffee/"]');
+    return productPage.querySelector('#retail-product-options [type=submit], .retail-product-config a, .retail-product-missing a')
+      ?? retry;
   }
   if (returnFocus?.dataset.product && shelf) {
     const card = shelf.querySelector(`[data-catalogue-id="${CSS.escape(returnFocus.dataset.product)}"]`);
@@ -169,8 +176,7 @@ function closePanel() {
     dialog.classList.remove('is-closing');
     dialog.close();
     body.replaceChildren();
-    dock.replaceChildren();
-    dock.hidden = true;
+    setPanelActions('');
     (panelReturnTarget() ?? document.querySelector('[data-bag]')).focus({ preventScroll: true });
   };
   if (document.documentElement.dataset.motion === 'paused' || matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -209,30 +215,38 @@ function showProduct(id, opener, { grind: suggestedGrind = 'Whole bean', fromFin
   }
   const details = [product.region, product.process].filter(Boolean).map(html);
   const firstSize = Object.keys(product.prices)[0];
-  showPanel('product', product.name, `<div class="product-detail">
-    <div class="detail-media"><img src="${html(product.image)}" width="580" height="580" alt="${html(product.name)} packaging artwork"></div>
-    <div class="detail-copy">${fromFinder ? '<button class="text-button finder-product-back" type="button" data-finder-back="match">Back to my match</button>' : ''}<p class="eyebrow">${[product.country, product.profile].filter(Boolean).map(html).join(' · ')}</p>
-    <p class="detail-notes">${html(product.shortCopy)}</p>
-    ${details.length ? `<p class="detail-origin">${details.join(' · ')}</p>` : ''}
-    ${product.available === false ? '<p class="detail-origin">This coffee is currently unavailable.</p>' : ''}
-    <p class="detail-story">${product.story ? `${html(product.story)} ` : ''}<a data-product-details href="${html(detailsUrl.pathname + detailsUrl.search)}">View the coffee</a></p>
-    <form class="detail-form" id="product-form" data-id="${html(id)}"${product.available === false ? ' hidden' : ''}>
+  const canPurchase = product.available !== false && firstSize !== undefined && product.grinds.length > 0;
+  const actions = canPurchase ? `<div class="form-submit">${quantityMarkup(productQty, product.name)}
+    <button class="button" id="add-to-bag" type="submit" form="product-form">Add to cart · ${money(product.prices[firstSize])}</button></div>
+    <p class="drawer-error" id="product-error" role="alert" hidden></p>` : '';
+  showPanel('product', product.name, `<div class="product-detail" data-catalogue-id="${html(id)}">
+    ${fromFinder ? '<button class="button outline finder-product-back" type="button" data-finder-back="match">Back to my match</button>' : ''}
+    <div class="detail-media"><img src="${html(product.image)}" width="580" height="580" alt=""></div>
+    <div class="detail-copy">
+      <p class="eyebrow">${[product.country, product.profile].filter(Boolean).map(html).join(' · ')}</p>
+      <p class="detail-notes">${html(product.shortCopy)}</p>
+      ${details.length ? `<p class="detail-origin">${details.join(' · ')}</p>` : ''}
+    </div>
+    ${canPurchase ? `<form class="detail-form" id="product-form" data-id="${html(id)}">
       <fieldset><legend>Weight</legend><div class="choices">${Object.entries(product.prices).map(([size, price], index) =>
         `<label class="choice"><input type="radio" name="size" value="${html(size)}" aria-labelledby="quick-view-size-${index}" aria-describedby="quick-view-price-${index}"${size === firstSize ? ' checked' : ''}>
           <span class="choice-copy"><span id="quick-view-size-${index}">${html(sizeNames[size] ?? size)}</span><small id="quick-view-price-${index}">${money(price)}</small></span></label>`).join('')}</div></fieldset>
       <div class="field"><label for="grind">Grind</label><select id="grind" name="grind">${product.grinds.map(grind =>
         `<option value="${html(grind)}" ${grind === suggestedGrind ? 'selected' : ''}>${html(grindLabel(grind))}</option>`).join('')}</select></div>
-      <div class="form-submit">${quantityMarkup(productQty, product.name)}<button class="button" id="add-to-bag" type="submit">Add to cart · ${money(product.prices[firstSize])}</button></div>
-      <p class="form-error" id="product-error" role="alert" hidden>You can add up to 99 bags of each size and grind.</p>
-    </form></div></div>`, opener);
-  if (product.available !== false) updateProductPrice(body.querySelector('#product-form'));
+      </form>` : '<p class="drawer-error">This coffee is currently unavailable.</p>'}
+    <div class="detail-story">
+      ${product.story ? `<p>${html(product.story)}</p>` : ''}
+      <a class="button outline" data-product-details href="${html(detailsUrl.pathname + detailsUrl.search)}">View the coffee</a>
+    </div>
+  </div>`, opener, actions);
+  if (canPurchase) updateProductPrice(body.querySelector('#product-form'));
 }
 
 function updateProductPrice(form) {
   const product = currentProduct(form.dataset.id);
   const { size, grind } = form.elements;
   const price = product?.prices[size.value];
-  body.querySelector('#add-to-bag').textContent = price === undefined
+  dock.querySelector('#add-to-bag').textContent = price === undefined
     ? 'Add to cart' : `Add to cart · ${money(price * productQty)}`;
   const link = body.querySelector('[data-product-details]');
   const url = new URL(link.href);
@@ -241,12 +255,15 @@ function updateProductPrice(form) {
   url.searchParams.set('grind', grind.value);
   url.searchParams.set('qty', productQty);
   link.href = url.pathname + url.search;
-  document.querySelector('#product-error').hidden = true;
+  dock.querySelector('#product-error').hidden = true;
 }
 
 function checkDrawerStock(opener, onSuccess, { force = false } = {}) {
-  showPanel('stock', 'Coffee availability', `<p role="status">Checking coffee availability…</p>
-    <button class="button outline" type="button" data-retry-drawer-stock hidden>Try again</button>`, opener);
+  showPanel('stock', 'Coffee availability', `<section class="stock-drawer">
+    <div class="drawer-state-icon" aria-hidden="true"><svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="16" cy="16" r="10"/><path d="M16 10v6l4 2"/></svg></div>
+    <p role="status">Checking coffee availability…</p>
+    <button class="button" type="button" data-retry-drawer-stock hidden>Try again</button>
+  </section>`, opener);
   const sequence = dialogCloseSequence;
   const isCurrent = () => dialog.open && dialog.dataset.view === 'stock' && sequence === dialogCloseSequence;
   const status = body.querySelector('[role="status"]');
@@ -288,7 +305,7 @@ function refreshStockView() {
   refreshFinderMatch();
   syncCart();
   if (resumeFromRetry && document.activeElement === document.body) {
-    const target = productPage?.querySelector('#retail-product-options input:checked, #retail-product-quantity, .retail-product-config a, a[href="/coffee/"]')
+    const target = productPage?.querySelector('#retail-product-options input:checked, #retail-product-quantity, .retail-product-config a, .retail-product-missing a')
       ?? search ?? retailCheckout?.querySelector('[data-checkout-focus], h2[tabindex], a')
       ?? home?.querySelector('#coffee .home-section-head a');
     target?.focus();
@@ -300,15 +317,15 @@ function showFinder(opener) {
     checkDrawerStock(opener, () => showFinder());
     return;
   }
-  showPanel('finder', 'Find my coffee', finderMarkup('brew', products, finder), opener);
+  moveFinder('brew', opener);
 }
 
-function moveFinder(step) {
-  showPanel('finder', 'Find my coffee', finderMarkup(step, products, finder));
+function moveFinder(step, opener) {
+  showPanel('finder', 'Find my coffee', finderMarkup(step, products, finder), opener, finderActions(step, finder));
 }
 
 function finderOpeners() {
-  return [menuButton, ...document.querySelectorAll('[data-find]')];
+  return [menuButton, ...document.querySelectorAll('[data-find]'), document.querySelector('[data-bag]')];
 }
 
 function saveFinderReturn(event, link) {
@@ -380,7 +397,9 @@ function addFinderCoffee(id, control) {
   const message = control.closest('article')?.querySelector('.finder-add-error');
   if (message) {
     message.hidden = false;
-    message.textContent = 'This selection couldn’t be added. Check your cart or choose another coffee.';
+    message.textContent = variant && available
+      ? 'You can add up to 99 bags of each size and grind.'
+      : 'This selection is no longer available. Choose another coffee or change your answers.';
   }
 }
 
@@ -391,17 +410,20 @@ function showBag(opener, message) {
   }
   store.refresh();
   bagCount();
-  showPanel('bag', 'Your cart', cartView(store, Boolean(retailCheckout), message, cartMethod), opener);
+  const { content, actions } = cartView(store, Boolean(retailCheckout), message, cartMethod);
+  showPanel('bag', 'Your cart', content, opener, actions);
 }
 
 function updateBag(focusSelector, fallbackSelector = '[data-checkout],[data-keep-shopping]') {
   const offset = body.scrollTop;
-  body.innerHTML = cartView(store, Boolean(retailCheckout), undefined, cartMethod);
+  const { content, actions } = cartView(store, Boolean(retailCheckout), undefined, cartMethod);
+  body.innerHTML = content;
+  setPanelActions(actions);
   body.scrollTop = offset;
   if (focusSelector === undefined) return;
   const selectors = Array.isArray(focusSelector) ? focusSelector : [focusSelector];
-  const nextFocus = selectors.map(selector => selector && body.querySelector(selector + ':not(:disabled)')).find(Boolean)
-    ?? (fallbackSelector && body.querySelector(fallbackSelector)) ?? closeButton;
+  const nextFocus = selectors.map(selector => selector && dialog.querySelector(selector + ':not(:disabled)')).find(Boolean)
+    ?? (fallbackSelector && dialog.querySelector(fallbackSelector)) ?? closeButton;
   nextFocus.focus({ preventScroll: true });
 }
 
@@ -440,9 +462,23 @@ function dismissMenuOutside(event) {
   }
 }
 document.addEventListener('click', dismissMenuOutside);
-document.addEventListener('focusin', dismissMenuOutside);
+document.addEventListener('focusin', event => {
+  dismissMenuOutside(event);
+  navigationFocus = event.target.closest('.desktop-nav, .account-link, #mobile-menu, #menu-button') ? event.target : null;
+});
 matchMedia('(max-width: 960px)').addEventListener('change', event => {
+  const focused = document.activeElement === document.body ? navigationFocus : document.activeElement;
   if (!event.matches && !siteMenu.inert) menuOpen(false);
+  if (!focused || focused.getClientRects().length || dialog.open) return;
+  if (event.matches && focused.closest('.desktop-nav, .account-link')) {
+    menuButton.focus({ preventScroll: true });
+  } else if (!event.matches && (siteMenu.contains(focused) || focused === menuButton)) {
+    const desktop = document.querySelector('.desktop-nav');
+    const equivalent = focused.dataset.find !== undefined ? desktop.querySelector('[data-find]')
+      : focused.dataset.menuLink === 'account' ? document.querySelector('.account-link')
+      : desktop.querySelector(`[data-menu-link="${CSS.escape(focused.dataset.menuLink ?? 'shop')}"]`);
+    (equivalent ?? document.querySelector('.site-header .brand')).focus({ preventScroll: true });
+  }
 });
 closeButton.addEventListener('click', closePanel);
 dialog.addEventListener('cancel', event => {
@@ -543,11 +579,18 @@ body.addEventListener('submit', event => {
   }
   if (form.id === 'product-form') {
     const product = currentProduct(form.dataset.id);
-    if (product && availability.known && store.add(product.id, form.elements.size.value, form.elements.grind.value, productQty)) {
+    const { size, grind } = form.elements;
+    const available = availability.known && product && product.available !== false &&
+      Object.hasOwn(product.prices, size.value) && product.grinds.includes(grind.value);
+    if (available && store.add(product.id, size.value, grind.value, productQty)) {
       bagCount();
       showBag(undefined, `${product.name} added to your cart.`);
     } else {
-      document.querySelector('#product-error').hidden = false;
+      const error = dock.querySelector('#product-error');
+      error.textContent = available ? 'You can add up to 99 bags of each size and grind.'
+        : availability.known ? 'This selection is no longer available. Open the coffee page to see the current options.'
+        : 'Open the coffee page to check availability and try again.';
+      error.hidden = false;
     }
   }
 });
@@ -600,7 +643,11 @@ async function checkStock(force = false) {
   } else {
     const focused = document.activeElement;
     renderProductPage?.();
-    shelf?.replaceChildren();
+    if (shelf) {
+      shelf.replaceChildren();
+      document.querySelector('#shelf-status').textContent = '';
+      clearFilters.hidden = true;
+    }
     document.querySelectorAll('[data-catalogue-gifts] [data-catalogue-id]').forEach(card => card.remove());
     if (home) document.querySelector('#home-roasting-grid')?.replaceChildren();
     refreshCheckoutCart?.();
@@ -644,7 +691,7 @@ function syncCart() {
       : focused.matches('[data-keep-shopping]') ? '[data-keep-shopping]'
       : focused.matches('[data-checkout]') ? ['[data-checkout]', '[data-keep-shopping]'] : null;
     // Background cart updates should never move the user onto the Checkout action.
-    updateBag(body.contains(focused) ? target : undefined, null);
+    updateBag(body.contains(focused) || dock.contains(focused) ? target : undefined, null);
   }
 }
 window.addEventListener('storage', event => {

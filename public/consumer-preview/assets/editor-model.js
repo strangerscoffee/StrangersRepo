@@ -92,17 +92,18 @@ for (const [step, heading, intro, next] of [
   ['taste','What flavours do you enjoy?', 'Pick the flavours you’d like in your cup.', 'Find my match'],
 ]) {
   const selector = finder + '.finder-stage[data-step="' + step + '"] ';
+  const actions = finder + '#panel-actions [data-step="' + step + '"] ';
   finderFields.push(field(step+'-title', step+' · heading',selector+'.finder-heading',heading),
     field(step+'-intro',step+' · introduction',selector+'.finder-intro',intro),
-    field(step+'-next',step+' · continue button',selector+'.finder-next',next),
+    field(step+'-next',step+' · continue button',actions+'.finder-next',next),
     ...photo(step+'-image',step+' · photograph',selector+'.finder-visual img','asset:finder-'+step+'.webp'));
 }
 const cartFields = [
   field('title', 'Cart title', bag + '#dialog-title', 'Your cart'),
   field('empty-title', 'Empty cart heading', bag + '.empty-bag h3', 'Your cart is empty.'),
-  field('empty-copy', 'Empty cart description', bag + '.empty-bag p', 'Start with one of the coffees on the shelf.'),
+  field('empty-copy', 'Empty cart description', bag + '.empty-bag > p:not(.cart-notice)', 'Start with one of the coffees on the shelf.'),
   field('empty-action', 'Browse button', bag + '.empty-bag [data-keep-shopping]', 'Browse coffee'),
-  field('keep-shopping', 'Continue shopping button', bag + '.drawer-content [data-keep-shopping]', 'Keep shopping'),
+  field('keep-shopping', 'Continue shopping button', bag + '#panel-actions [data-keep-shopping]', 'Keep shopping'),
 ];
 const checkoutFields = [
   field('details-heading', 'Delivery and contact heading', '#retail-checkout-stage-title', 'Delivery and contact'),
@@ -132,7 +133,7 @@ finderFields.push(...captions(finder,[
   ['add-label','Add button · label before the bag size and price','[data-finder-add-label]','Add'],
   ['add-flight','Tasting flight · label before the price','[data-finder-flight-label]','Add flight'],
   ['flight-copy','Tasting flight · description','.finder-flight h5 + p','Try Bom Jesus, Rocko Mountain and Anserma side by side.'],
-  ...['Brew','Taste','Match'].map((name,i)=>['progress-'+name.toLowerCase(),'Progress · '+name,'.finder-progress > span:nth-child('+(i+1)+')',name]),
+  ...['Brew','Taste','Match'].map((name,i)=>['progress-'+name.toLowerCase(),'Progress · '+name,'.finder-progress > li:nth-child('+(i+1)+')',name]),
 ]));
 
 cartFields.push(...captions(bag,[
@@ -141,11 +142,11 @@ cartFields.push(...captions(bag,[
   ['remove','Remove item button','[data-cart-remove-label]','Remove'],
   ['subtotal','Subtotal label','.totals > div:first-child dt','Subtotal'],
   ['shipping','Delivery charge label','.totals[data-fulfilment="delivery"] > div:nth-child(2) dt','Royal Mail Tracked 48'],
-  ['total','Grand total label','.grand-total dt','Total'],
+  ['total','Grand total label','.grand-total dt, ' + bag + '.cart-dock-total > span','Total'],
 ]));
 
 checkoutFields.push(...captions('#retail-checkout ',[
-  ['fulfilment-legend','Fulfilment question','#retail-checkout-form > fieldset:first-child legend','Fulfilment method'],
+  ['fulfilment-legend','Fulfilment question','#retail-checkout-form > fieldset:first-child legend','Delivery or collection'],
   ['details-legend','Contact section heading','#retail-checkout-form > fieldset:nth-child(2) legend','Contact details'],
   ['address-legend','Delivery address section heading','#retail-checkout-delivery legend','Delivery address'],
   ['collection-legend','Collection section heading','#retail-checkout-collection legend','Collection location'],

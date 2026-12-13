@@ -10,7 +10,8 @@
 <title>My account | Strangers Coffee</title>
 <meta name="description" content="View your demo orders and edit your saved contact and delivery details.">
 <link rel="icon" href="/consumer-preview/assets/mark.svg" type="image/svg+xml">
-<link rel="preload" href="/consumer-preview/assets/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/consumer-preview/assets/nunito-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/consumer-preview/assets/sansita-700.woff2" as="font" type="font/woff2" crossorigin>
 <script src="/consumer-preview/assets/storefront-head.js"></script>
 <link rel="stylesheet" href="/consumer-preview/assets/style.css">
 <link rel="stylesheet" href="/consumer-preview/assets/storefront-navigation.css">
@@ -62,12 +63,12 @@
       <h1 id="account-title">My account</h1>
     </div>
     <div class="account-session" id="account-session" hidden>
-      <button type="button" class="text-button" id="account-sign-out">Sign out</button>
+      <button type="button" class="button outline" id="account-sign-out">Sign out</button>
     </div>
   </header>
 
   <section class="account-access" id="account-access" aria-labelledby="account-access-title">
-    <div>
+    <div class="account-access-intro">
       <h1 id="account-access-title" tabindex="-1">My account</h1>
       <p id="account-access-copy"></p>
       <p id="account-access-status" role="status">Loading your account…</p>

@@ -129,7 +129,7 @@ test('versioned assets keep the previous release and keep the retail host bounda
     await page.goto(server.base + '/');
     await page.getByRole('heading', { name: /Speciality coffee/ }).waitFor();
     await page.getByRole('button', { name: 'Menu' }).click();
-    await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'Online shop' }).waitFor();
+    await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'Shop coffee', exact: true }).waitFor();
     assert.deepEqual(errors, []);
 
     staff = await startServer({ config: file, readyPath: '/robots.txt', vars: { SETUP_CODE, ADMIN_HOST: '', PREVIEW_HOST: '' } });
