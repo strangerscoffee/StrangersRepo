@@ -1,0 +1,256 @@
+(() => {
+  const icons = {
+    daylight: '<circle cx="12" cy="12" r="4.3"/><path d="M12 1v2m11 9h-2m-9 11v-2M1 12h2m1.2-7.8 1.6 1.6m14-1.6-1.6 1.6m1.6 14-1.6-1.6m-14 1.6 1.6-1.6"/>',
+    night: '<path d="M20.8 14a9.4 9.4 0 0 1-11-11 9.4 9.4 0 1 0 11 11Z"/><path d="M17 2v6m-3-3h6"/>',
+    search: '<circle cx="10.3" cy="10.3" r="7.5"/><path d="m16 16 5.4 5.4"/>',
+    truck: '<path d="M2 17V5h12v12H8m6-9h4l4 5v4h-2m-6 0h2m-14 0h2m11-4h6"/><circle cx="6" cy="17.5" r="2.2"/><circle cx="18" cy="17.5" r="2.2"/>',
+  };
+
+  function norwichIcon(name) {
+    return `<svg class="norwich-icon norwich-icon-${name}" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round">${icons[name]}</svg>`;
+  }
+
+  const schemeKey = 'strangers-storefront-scheme';
+  const motionKey = 'strangers-storefront-motion';
+  const root = document.documentElement;
+  const deviceScheme = matchMedia('(prefers-color-scheme: dark)');
+  const deviceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let manualScheme = null;
+  let manualPause = false;
+  let scheme;
+  let footerReady = false;
+  let transitionSheet;
+  let transitionsEnabled;
+  let activeTransition;
+
+  // Keep the scriptless editor and documents without this bootstrap out of native transitions.
+  if ('onpagereveal' in window && 'adoptedStyleSheets' in document && CSS.supports('selector(:active-view-transition)')) {
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync('@view-transition { navigation: none; }');
+      if (sheet.cssRules.length) {
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        transitionSheet = sheet;
+      }
+    } catch {
+      // The browser can use ordinary document navigation if stylesheet construction is unavailable.
+    }
+  }
+
+  function readPreferences() {
+    try {
+      const savedScheme = localStorage.getItem(schemeKey);
+      const savedMotion = localStorage.getItem(motionKey);
+      manualScheme = savedScheme === 'light' || savedScheme === 'dark' ? savedScheme : null;
+      manualPause = savedMotion === 'paused';
+    } catch {
+      // Keep any choices made in this document if browser storage is unavailable.
+    }
+  }
+
+  function updatePreferences() {
+    const dark = manualScheme ? manualScheme === 'dark' : deviceScheme.matches;
+    const paused = manualPause || deviceMotion.matches || root.hasAttribute('data-consumer-canvas');
+    root.dataset.scheme = dark ? 'dark' : 'light';
+    root.dataset.motion = paused ? 'paused' : 'running';
+    if (transitionSheet && transitionsEnabled !== !paused) {
+      transitionsEnabled = !paused;
+      transitionSheet.replaceSync(paused ? '@view-transition { navigation: none; }' : '@view-transition { navigation: auto; }');
+    }
+    if (paused) activeTransition?.skipTransition();
+
+    if (scheme) {
+      scheme.setAttribute('aria-checked', String(dark));
+      scheme.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
+    }
+    if (footerReady) {
+      document.querySelector('[data-scheme-reset]').disabled = !manualScheme;
+      const motion = document.querySelector('[data-motion-toggle]');
+      motion.hidden = deviceMotion.matches;
+      motion.textContent = manualPause ? 'Resume motion' : 'Pause motion';
+    }
+    for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+      meta.content = meta.media ? (dark ? '#243954' : '#dcecf5') : (dark ? '#111622' : '#fcfdff');
+    }
+  }
+
+  function refreshPreferences() {
+    readPreferences();
+    updatePreferences();
+  }
+
+  function savePreference(key, value) {
+    try {
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+    } catch {
+      // Apply the preference to this page even when browser storage is unavailable.
+    }
+  }
+
+  function prepareHeader() {
+    const menuPanel = document.getElementById('mobile-menu');
+    if (!menuPanel || !document.querySelector('.storefront-header + main')) return null;
+    const nav = document.querySelector('.site-header .nav-inner');
+
+    const actions = nav.querySelector('.header-actions');
+    const menu = actions.querySelector('#menu-button');
+    const search = document.createElement('a');
+    search.className = 'norwich-search';
+    search.href = '/coffee/#search';
+    search.setAttribute('aria-label', 'Search for coffee');
+    search.innerHTML = norwichIcon('search');
+
+    const mobileActions = document.createElement('div');
+    mobileActions.className = 'norwich-mobile-tools';
+    mobileActions.append(menu, menuPanel);
+    nav.append(mobileActions);
+    const desktop = nav.querySelector('.desktop-nav');
+    const shopLink = desktop.querySelector('[data-menu-link="shop"]');
+    const locationsLink = desktop.querySelector('[data-menu-link="locations"]');
+    const aboutLink = desktop.querySelector('[data-menu-link="about"]');
+    const guidesLink = desktop.querySelector('[data-menu-link="guides"]');
+    shopLink.after(desktop.querySelector('[data-find]'), guidesLink, aboutLink, locationsLink);
+    for (const [link, defaultLabel, label] of [
+      [shopLink, 'Online shop', 'Shop coffee'],
+      [aboutLink, 'About', 'Our story'],
+      [locationsLink, 'Locations', 'Visit us'],
+    ]) {
+      if (link.textContent === defaultLabel) link.textContent = label;
+    }
+    const wideLayout = matchMedia('(min-width: 961px)');
+    function moveSearch() {
+      if (wideLayout.matches) actions.prepend(search);
+      else mobileActions.prepend(search);
+    }
+    moveSearch();
+    wideLayout.addEventListener('change', moveSearch);
+
+    const notice = document.querySelector('.storefront-header > .notice');
+    const noticeLink = notice.querySelector('a');
+    if (noticeLink.textContent === 'Free shipping on orders over £45') {
+      noticeLink.textContent = 'Free UK delivery on orders over £45';
+    }
+    notice.insertAdjacentHTML('afterbegin', norwichIcon('truck'));
+    const scheme = document.createElement('button');
+    scheme.type = 'button';
+    scheme.className = 'norwich-scheme';
+    scheme.setAttribute('role', 'switch');
+    scheme.setAttribute('aria-label', 'Dark mode');
+    scheme.innerHTML = norwichIcon('daylight') + norwichIcon('night');
+    actions.prepend(scheme);
+    scheme.addEventListener('click', () => {
+      manualScheme = root.dataset.scheme === 'dark' ? 'light' : 'dark';
+      savePreference(schemeKey, manualScheme);
+      updatePreferences();
+    });
+
+    addSignature(nav.querySelector('.brand'));
+    return scheme;
+  }
+
+  function addSignature(brand) {
+    brand.insertAdjacentHTML('beforeend', '<span class="norwich-signature" aria-hidden="true">STRANGERS<small>COFFEE COMPANY</small></span>');
+  }
+
+  function prepareFooter() {
+    const footer = document.querySelector('.site-footer .footer-inner');
+    if (!footer || !document.querySelector('.site-footer + #dialog')) return false;
+    addSignature(footer.querySelector('.footer-brand'));
+    const identity = footer.querySelector('.footer-identity');
+    const footerLine = identity.querySelector('.footer-identity-copy p');
+    if (footerLine.textContent === 'Roasted in Norwich.') {
+      footerLine.innerHTML = 'Roasted on Dove Street,<br>Norwich, England.';
+    }
+    identity.insertAdjacentHTML('beforeend',
+      '<a href="https://www.instagram.com/strangerscoffee/" target="_blank" rel="noopener noreferrer">@strangerscoffee</a>');
+    footer.querySelector('#footer-explore').parentElement.insertAdjacentHTML('beforeend',
+      '<button type="button" class="text-button" data-find>Find my coffee</button>');
+    footer.querySelector('#footer-care').parentElement.insertAdjacentHTML('beforeend', '<a href="/account/">Your account</a>');
+    footer.insertAdjacentHTML('beforeend', `
+      <nav aria-labelledby="footer-norwich"><h2 class="footer-nav-title" id="footer-norwich">Find us in Norwich</h2>
+        <a href="/location/#pottergate">Pottergate</a><a href="/location/#dove-street">Dove Street</a><a href="/location/#all-saints-green">All Saints Green</a>
+      </nav>`);
+    footer.insertAdjacentHTML('afterend', `
+      <div class="container norwich-footer-bottom">
+        <div class="norwich-footer-word" aria-hidden="true">STRANGERS</div>
+        <div class="norwich-footer-small">
+          <button type="button" data-motion-toggle></button>
+          <button type="button" data-scheme-reset>Use device appearance</button>
+          <span>© ${new Date().getFullYear()} Strangers Coffee Company</span>
+          <span>Consumer preview · Demo orders only</span>
+        </div>
+      </div>`);
+    document.querySelector('[data-scheme-reset]').addEventListener('click', () => {
+      manualScheme = null;
+      savePreference(schemeKey, null);
+      updatePreferences();
+    });
+    document.querySelector('[data-motion-toggle]').addEventListener('click', () => {
+      manualPause = !manualPause;
+      savePreference(motionKey, manualPause ? 'paused' : null);
+      updatePreferences();
+    });
+
+    return true;
+  }
+
+  function setTransitionDirection(transition, activation) {
+    const from = activation?.from;
+    const to = activation?.entry;
+    if (!from?.url || !to?.url) return;
+    const previous = new URL(from.url);
+    const next = new URL(to.url);
+    const canCompareHistory = activation.navigationType === 'traverse' && from.index >= 0 && to.index >= 0;
+    const returnsToShop = next.pathname === '/coffee/' &&
+      (previous.pathname.startsWith('/coffee/p/') || previous.pathname === '/checkout/');
+    const backwards = canCompareHistory ? to.index < from.index : returnsToShop;
+    transition.types?.add(backwards ? 'backward' : 'forward');
+  }
+
+  refreshPreferences();
+  deviceScheme.addEventListener('change', updatePreferences);
+  deviceMotion.addEventListener('change', updatePreferences);
+  window.addEventListener('storage', event => {
+    if (event.key === null || event.key === schemeKey || event.key === motionKey) refreshPreferences();
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) refreshPreferences();
+  });
+  window.addEventListener('pageswap', event => {
+    if (!event.viewTransition) return;
+    if (root.dataset.motion === 'paused') event.viewTransition.skipTransition();
+    else setTransitionDirection(event.viewTransition, event.activation);
+  });
+  window.addEventListener('pagereveal', event => {
+    refreshPreferences();
+    const transition = event.viewTransition;
+    if (!transition) return;
+    if (root.dataset.motion === 'paused') {
+      transition.skipTransition();
+      return;
+    }
+    root.dataset.storefrontArrival = '';
+    setTransitionDirection(transition, window.navigation?.activation);
+    activeTransition = transition;
+    transition.finished.then(() => {
+      if (activeTransition === transition) activeTransition = undefined;
+    });
+  });
+
+  // Hydrate the shared chrome as the parser completes it, before the app's module graph runs.
+  function prepareChrome() {
+    const hadScheme = !!scheme;
+    const hadFooter = footerReady;
+    if (!scheme) scheme = prepareHeader();
+    if (!footerReady) footerReady = prepareFooter();
+    if (hadScheme !== !!scheme || hadFooter !== footerReady) updatePreferences();
+    if (scheme && footerReady) chrome.disconnect();
+  }
+  const chrome = new MutationObserver(prepareChrome);
+  chrome.observe(root, { childList: true, subtree: true });
+  document.addEventListener('DOMContentLoaded', () => {
+    prepareChrome();
+    chrome.disconnect();
+  }, { once: true });
+})();

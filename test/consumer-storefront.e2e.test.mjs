@@ -15,6 +15,70 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await server?.stop(); });
 
+async function observeStorefrontNavigation(context) {
+  await context.addInitScript(() => {
+    // A document restored by Browser Back can keep the earlier observation.
+    window.addEventListener('pagehide', () => { delete window.storefrontNavigation; });
+    window.addEventListener('pagereveal', ({ viewTransition }) => {
+      const { motion, scheme } = document.documentElement.dataset;
+      window.storefrontNavigation = viewTransition
+        ? viewTransition.ready.then(async () => {
+          const types = [...viewTransition.types];
+          const snapshots = document.getAnimations()
+            .map(animation => animation.effect?.pseudoElement)
+            .filter(pseudo => pseudo?.startsWith('::view-transition-'));
+          await viewTransition.finished;
+          return { motion, scheme, types, snapshots };
+        }, error => ({ motion, scheme, skipped: error.message }))
+        : Promise.resolve({ motion, scheme });
+    });
+  });
+}
+
+async function storefrontNavigation(page) {
+  if (!await page.evaluate(() => 'onpagereveal' in window)) return null;
+  await page.waitForFunction(() => !!window.storefrontNavigation);
+  return page.evaluate(() => window.storefrontNavigation);
+}
+
+test('storefront links and Browser Back animate across documents and keep keyboard search focus', async () => {
+  const context = await browser.newContext({ viewport: { width: 1360, height: 880 }, reducedMotion: 'no-preference' });
+  try {
+    await observeStorefrontNavigation(context);
+    const page = await context.newPage();
+    await page.goto(server.base + '/about/');
+    await page.getByRole('link', { name: 'Our locations', exact: true }).press('Enter');
+    await page.waitForURL(server.base + '/location/');
+    await page.getByRole('heading', { name: 'Strangers Coffee Shop Locations' }).waitFor();
+    const forward = await storefrontNavigation(page);
+    if (forward) {
+      assert.equal(forward.motion, 'running');
+      for (const snapshot of [
+        '::view-transition-new(root)',
+        '::view-transition-group(storefront-header)',
+        '::view-transition-group(storefront-brand)',
+      ]) {
+        assert.ok(forward.snapshots?.includes(snapshot), `Missing ${snapshot} in ${JSON.stringify(forward)}`);
+      }
+      assert.ok(forward.types?.includes('forward'), JSON.stringify(forward));
+    }
+
+    await page.goBack();
+    await page.waitForURL(server.base + '/about/');
+    const back = await storefrontNavigation(page);
+    if (back) {
+      assert.ok(back.snapshots?.includes('::view-transition-new(root)'), JSON.stringify(back));
+      assert.ok(back.types?.includes('backward'), JSON.stringify(back));
+    }
+
+    await page.getByRole('link', { name: 'Search for coffee' }).press('Enter');
+    await page.waitForURL(server.base + '/coffee/#search');
+    const search = page.getByRole('searchbox', { name: 'Search coffees' });
+    await search.waitFor();
+    assert.equal(await search.evaluate(node => node === document.activeElement), true);
+  } finally { await context.close(); }
+});
+
 test('the mobile announcement fills the top safe area while the menu stays clear of the bottom inset', async () => {
   const context = await browser.newContext({
     viewport: { width: 393, height: 400 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce', colorScheme: 'light',
@@ -77,6 +141,7 @@ for (const [layout, options] of [
   test(`storefront scheme and motion preferences persist across pages on ${layout}`, async () => {
     const context = await browser.newContext({ ...options, colorScheme: 'light', reducedMotion: 'no-preference' });
     try {
+      await observeStorefrontNavigation(context);
       const page = await context.newPage();
       await page.goto(server.base + '/about/');
       const theme = page.getByRole('switch', { name: 'Dark mode' });
@@ -90,8 +155,15 @@ for (const [layout, options] of [
 
       await theme.click();
       await page.getByRole('button', { name: 'Pause motion', exact: true }).click();
-      await page.goto(server.base + '/shipping/');
+      await page.getByRole('link', { name: /Free UK delivery on orders/ }).press('Enter');
+      await page.waitForURL(server.base + '/shipping/');
       await theme.waitFor();
+      const paused = await storefrontNavigation(page);
+      if (paused) {
+        assert.equal(paused.motion, 'paused');
+        assert.equal(paused.scheme, 'light');
+        assert.equal(paused.snapshots, undefined, 'a saved pause suppresses the navigation animation');
+      }
       assert.equal(await root.getAttribute('data-scheme'), 'light');
       assert.equal(await root.getAttribute('data-motion'), 'paused');
       assert.equal(await root.evaluate(html => getComputedStyle(html).scrollBehavior), 'auto');
@@ -104,6 +176,14 @@ for (const [layout, options] of [
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await page.waitForFunction(() => document.documentElement.dataset.motion === 'paused');
       assert.equal(await page.getByRole('button', { name: 'Pause motion', exact: true }).isVisible(), false);
+      await page.getByRole('contentinfo').getByRole('link', { name: 'About', exact: true }).press('Enter');
+      await page.waitForURL(server.base + '/about/');
+      const reduced = await storefrontNavigation(page);
+      if (reduced) {
+        assert.equal(reduced.motion, 'paused');
+        assert.equal(reduced.scheme, 'dark');
+        assert.equal(reduced.snapshots, undefined, 'the device preference suppresses the navigation animation');
+      }
     } finally { await context.close(); }
   });
 }
@@ -725,8 +805,9 @@ test('retail finder stock retry stays cancellable and ignores duplicate activati
 });
 
 test('the mobile coffee catalogue prices the cheapest bag and restores search and stock filters after viewing coffee', { timeout: 60000 }, async () => {
-  const context = await browser.newContext({ viewport: { width: 320, height: 700 }, hasTouch: true });
+  const context = await browser.newContext({ viewport: { width: 320, height: 700 }, hasTouch: true, reducedMotion: 'no-preference' });
   try {
+    await observeStorefrontNavigation(context);
     const coffee = id => products.find(product => product.id === id);
     const rows = [
       { ...coffee('rocko'), notes: ['Café', 'Blueberry'], prices: { '250g': 1200, '500g': 1100, '1kg': 3000 }, available: true },
@@ -762,6 +843,8 @@ test('the mobile coffee catalogue prices the cheapest bag and restores search an
     const product = page.locator('[data-retail-product]');
     const form = product.locator('#retail-product-options');
     await form.waitFor();
+    const forward = await storefrontNavigation(page);
+    if (forward) assert.ok(forward.snapshots?.includes('::view-transition-new(root)'), JSON.stringify(forward));
     await form.locator('input[name="size"][value="500g"]').check();
     await form.getByLabel('Grind').selectOption('Filter / Medium');
     assert.equal(await form.locator('[data-product-total]').textContent(), '£11.00');
@@ -773,6 +856,8 @@ test('the mobile coffee catalogue prices the cheapest bag and restores search an
 
     await product.getByRole('link', { name: 'Back to results' }).click();
     await rocko.waitFor();
+    const back = await storefrontNavigation(page);
+    if (back) assert.ok(back.types?.includes('backward'), JSON.stringify(back));
     assert.equal(await search.inputValue(), 'blueberry cafe');
     assert.equal(await fruity.getAttribute('aria-pressed'), 'true');
     assert.equal(await stock.isChecked(), true);

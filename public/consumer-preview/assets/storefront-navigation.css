@@ -1,0 +1,63 @@
+@media (prefers-reduced-motion: no-preference) {
+  html:active-view-transition {
+    --page-turn: 300ms;
+    --page-travel: 24px;
+    --page-exit: -12px;
+  }
+  html:active-view-transition-type(backward) {
+    --page-travel: -24px;
+    --page-exit: 12px;
+  }
+
+  /* Keep the sticky chrome out of the moving viewport snapshot. */
+  html[data-motion="running"]:active-view-transition .storefront-header {
+    view-transition-name: storefront-header;
+  }
+  html[data-motion="running"]:active-view-transition .site-header .brand {
+    view-transition-name: storefront-brand;
+  }
+
+  ::view-transition {
+    pointer-events: none;
+    background: var(--paper);
+  }
+  ::view-transition-group(root) {
+    animation-duration: var(--page-turn);
+  }
+  ::view-transition-old(root) {
+    mix-blend-mode: normal;
+    animation: storefront-leave 190ms ease-out both;
+  }
+  ::view-transition-new(root) {
+    mix-blend-mode: normal;
+    animation: storefront-enter var(--page-turn) cubic-bezier(.18, .75, .2, 1) both;
+  }
+  ::view-transition-group(storefront-header),
+  ::view-transition-group(storefront-brand) {
+    animation-duration: 210ms;
+    animation-timing-function: var(--ease);
+  }
+
+  @media (max-width: 760px) {
+    html:active-view-transition {
+      --page-travel: 15px;
+      --page-exit: -8px;
+      --page-turn: 260ms;
+    }
+    html:active-view-transition-type(backward) {
+      --page-travel: -15px;
+      --page-exit: 8px;
+    }
+  }
+}
+
+@keyframes storefront-leave {
+  0% { opacity: 1; }
+  100% { opacity: 0; transform: translateX(var(--page-exit)); }
+}
+
+@keyframes storefront-enter {
+  0% { opacity: 0; transform: translateX(var(--page-travel)); }
+  55% { opacity: 1; }
+  100% { transform: translateX(0); }
+}

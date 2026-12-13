@@ -235,13 +235,6 @@ function installShopArt() {
       observer.observe(art);
     }
   }
-
-  const heading = frame.querySelector('h1');
-  if (heading?.textContent.trim() === 'Online shop' && !Object.hasOwn(fields, 'text-e29bf3e2e2bc')) {
-    const emphasis = document.createElement('em');
-    emphasis.textContent = 'coffee';
-    heading.replaceChildren('Shop ', emphasis);
-  }
 }
 
 const shelf = document.querySelector('#products');

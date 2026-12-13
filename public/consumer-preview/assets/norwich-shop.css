@@ -595,6 +595,7 @@ html[data-motion=paused] :is(#main #products .product, #main .retail-product-fig
   transition: none;
 }
 html[data-motion=paused] #dialog::backdrop { animation: none; }
+html[data-storefront-arrival] #main .retail-product-figure { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   :is(#main #products .product, #main .retail-product-figure, .norwich-pouch, #dialog[open], #dialog[open].is-closing, #dialog .finder-stage) {
     animation: none;
