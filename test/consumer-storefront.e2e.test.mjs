@@ -2851,6 +2851,173 @@ for (const width of [393, 1440]) {
   });
 }
 
+for (const [journey, viewport] of [
+  ['filtered shelf on desktop', { width: 1440, height: 800 }],
+  ['finder quick view on mobile', { width: 393, height: 800 }],
+]) {
+  test(`View the coffee carries the current quick-view choices from the ${journey}`, async () => {
+    const mobile = viewport.width === 393;
+    const ctx = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile, reducedMotion: 'reduce' });
+    try {
+      const coffee = { ...products.find(item => item.id === 'rocko'), available: true,
+        prices: { '250g': 900, '500g': 1500 }, grinds: ['Whole bean', 'Filter / Medium', 'Espresso / Fine'] };
+      let current = coffee;
+      await ctx.route('**/api/retail/products', route => route.fulfill({ json: { products: [current] } }));
+      const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+      await ctx.route('**/coffee/p/**', route => route.fulfill({ contentType: 'text/html', body: template }));
+      const page = await ctx.newPage();
+      await page.goto(server.base + '/coffee/?taste=Fruity&inStock=1&sort=price-desc');
+      const quickView = page.getByRole('button', { name: /Quick view Ethiopia Rocko Mountain/ });
+      await quickView.waitFor();
+
+      if (mobile) {
+        await page.getByRole('button', { name: 'Menu', exact: true }).tap();
+        await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('button', { name: 'Find my coffee' }).tap();
+        const finder = page.getByRole('dialog', { name: 'Find my coffee' });
+        await finder.getByRole('radio', { name: /^Filter/ }).tap();
+        await finder.getByRole('button', { name: 'Continue to taste' }).tap();
+        await finder.getByRole('radio', { name: /^Bright & fruity/ }).tap();
+        await finder.getByRole('button', { name: 'Find my match' }).tap();
+        // Finder currently offers direct links. Exercise the quick-view trigger the app still supports.
+        const match = finder.getByRole('link', { name: 'Coffee details' });
+        await match.evaluate(link => {
+          const button = document.createElement('button');
+          button.dataset.match = link.dataset.finderProduct;
+          button.textContent = 'Open match quick view';
+          link.replaceWith(button);
+        });
+        await finder.getByRole('button', { name: 'Open match quick view' }).tap();
+      } else {
+        // Open immediately after a search edit, before the debounced URL sync.
+        await page.getByRole('searchbox', { name: 'Search coffees' }).fill('rocko');
+        await quickView.press('Enter');
+      }
+
+      const drawer = page.getByRole('dialog', { name: coffee.name });
+      const smallBag = drawer.getByRole('radio', { name: '250 g', exact: true });
+      const largeBag = drawer.getByRole('radio', { name: '500 g', exact: true });
+      assert.equal(await smallBag.getAttribute('aria-describedby'), 'quick-view-price-0');
+      assert.equal(await largeBag.getAttribute('aria-describedby'), 'quick-view-price-1');
+      assert.equal(await drawer.locator('#quick-view-price-0').textContent(), '£9.00');
+      assert.equal(await drawer.locator('#quick-view-price-1').textContent(), '£15.00');
+      await largeBag.check();
+      await drawer.getByLabel('Grind').selectOption('Espresso / Fine');
+      const increase = drawer.getByRole('button', { name: /^Increase quantity/ });
+      await increase.click();
+      await increase.click();
+      await drawer.getByRole('button', { name: 'Add to cart · £45.00' }).waitFor();
+      current = { ...coffee, prices: { ...coffee.prices, '500g': 1600 } };
+      await drawer.getByRole('link', { name: 'View the coffee' }).click();
+
+      const form = page.locator('#retail-product-options');
+      await form.waitFor();
+      assert.deepEqual(await form.evaluate(node => [node.elements.size.value, node.elements.grind.value, node.elements.quantity.value]),
+        ['500g', 'Espresso / Fine', '3']);
+      const total = form.locator('[data-product-total]');
+      const summary = form.locator('[data-product-selection]');
+      assert.equal(await total.textContent(), '£48.00');
+      assert.equal(await summary.textContent(), '3 × 500 g · Espresso / Fine');
+      assert.equal(await form.getByRole('checkbox').count(), 0);
+      if (mobile) {
+        const quantity = form.getByLabel('Quantity');
+        await quantity.fill('1');
+        assert.equal(await summary.textContent(), '500 g · Espresso / Fine');
+        assert.equal(await total.textContent(), '£16.00');
+        await quantity.fill('100');
+        assert.equal(await summary.textContent(), '500 g · Espresso / Fine');
+        assert.equal(await total.textContent(), '—');
+        await quantity.fill('2');
+        assert.equal(await summary.textContent(), '2 × 500 g · Espresso / Fine');
+        assert.equal(await total.textContent(), '£32.00');
+      }
+      if (!mobile) {
+        await form.getByRole('button', { name: 'Add to cart' }).click();
+        const cart = page.getByRole('dialog', { name: 'Your cart' });
+        await cart.waitFor();
+        assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), cartKey),
+          [{ id: coffee.id, size: '500g', grind: 'Espresso / Fine', qty: 3 }]);
+        await page.keyboard.press('Escape');
+        await cart.waitFor({ state: 'hidden' });
+        const back = page.getByRole('link', { name: 'Back to results' });
+        await page.waitForFunction(() => document.querySelector('.retail-product-crumb a')?.href.includes('sort=price-desc'));
+        const target = new URL(await back.getAttribute('href'), server.base);
+        assert.deepEqual(Object.fromEntries(target.searchParams), { taste: 'Fruity', q: 'rocko', inStock: '1', sort: 'price-desc' });
+        await back.press('Enter');
+        await quickView.waitFor();
+        const section = page.locator('#coffee');
+        assert.equal(await section.evaluate(node => node === document.activeElement), true);
+        await page.keyboard.press('Tab');
+        const search = page.getByRole('searchbox', { name: 'Search coffees' });
+        assert.equal(await search.evaluate(node => node === document.activeElement), true);
+        assert.equal(await search.inputValue(), 'rocko');
+        assert.equal(await page.getByRole('combobox', { name: 'Sort products' }).inputValue(), 'price-desc');
+      }
+    } finally { await ctx.close(); }
+  });
+}
+
+test('quick-view links recheck withdrawn selections and reject invalid or reassigned choices', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 393, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+  try {
+    const coffee = { ...products.find(item => item.id === 'rocko'), available: true,
+      prices: { '250g': 900, '500g': 1500 }, grinds: ['Whole bean', 'Filter / Medium'] };
+    let current = coffee;
+    await ctx.route('**/api/retail/products', route => route.fulfill({ json: { products: [current] } }));
+    const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+    await ctx.route('**/coffee/p/**', route => route.fulfill({ contentType: 'text/html', body: template }));
+    const page = await ctx.newPage();
+    await page.goto(server.base + '/coffee/');
+    await page.getByRole('button', { name: /Quick view Ethiopia Rocko Mountain/ }).tap();
+    const drawer = page.getByRole('dialog', { name: coffee.name });
+    await drawer.getByRole('radio', { name: '500 g' }).check();
+    await drawer.getByLabel('Grind').selectOption('Filter / Medium');
+    await drawer.getByRole('button', { name: /^Increase quantity/ }).tap();
+    const details = drawer.getByRole('link', { name: 'View the coffee' });
+    const link = new URL(await details.getAttribute('href'), server.base);
+    current = { ...coffee, prices: { '250g': 900 } };
+    await details.tap();
+
+    const form = page.locator('#retail-product-options');
+    const options = () => form.evaluate(node => [node.elements.size.value, node.elements.grind.value, node.elements.quantity.value]);
+    const basket = () => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? '[]'), cartKey);
+    const add = form.getByRole('button', { name: 'Add to cart' });
+    await form.getByRole('alert').filter({ hasText: 'Your previous option is unavailable' }).waitFor();
+    assert.deepEqual(await options(), ['250g', 'Filter / Medium', '2']);
+    assert.equal(await form.locator('[data-product-total]').textContent(), '£18.00');
+    await add.tap();
+    assert.deepEqual(await basket(), []);
+
+    current = { ...coffee, available: false };
+    await page.goto(link.href);
+    await page.getByText('Currently unavailable').waitFor();
+    assert.equal(await form.count(), 0);
+
+    const invalidLink = new URL(link.href);
+    invalidLink.searchParams.set('size', '__proto__');
+    invalidLink.searchParams.set('grind', 'Unknown');
+    invalidLink.searchParams.set('qty', '1e2');
+    current = coffee;
+    await page.goto(invalidLink.href);
+    await form.getByRole('alert').filter({ hasText: 'Your previous option is unavailable' }).waitFor();
+    assert.deepEqual(await options(), ['250g', 'Whole bean', '1']);
+    await add.tap();
+    assert.deepEqual(await basket(), []);
+
+    current = { ...coffee, id: 'ethiopia-rocko-mountain-natural', name: 'Replacement coffee' };
+    await page.goto(link.href);
+    await page.getByRole('heading', { name: 'Replacement coffee' }).waitFor();
+    const confirm = form.getByRole('checkbox', { name: 'Use 250 g · Beans instead' });
+    await confirm.waitFor();
+    assert.deepEqual(await options(), ['250g', 'Whole bean', '1']);
+    await add.tap();
+    assert.deepEqual(await basket(), []);
+    await confirm.check();
+    await add.tap();
+    await page.getByRole('dialog', { name: 'Your cart' }).waitFor();
+    assert.deepEqual(await basket(), [{ id: current.id, size: '250g', grind: 'Whole bean', qty: 1 }]);
+  } finally { await ctx.close(); }
+});
+
 test('closing the refreshed quick-view cart returns to the same coffee on the shelf', async () => {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 800 }, reducedMotion: 'reduce' });
   try {

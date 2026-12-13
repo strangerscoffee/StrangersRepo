@@ -127,6 +127,104 @@ test("clear removes reviewed future drafts, releases ordinary routine links and 
   assert.equal(afterNote.slots.find(slot => slot.routineId === routine.id).kind, "kept");
 });
 
+test("an automatically opened routine remains a vacancy during a series edit and can be prepared again after Clear", async () => {
+  const first = "2030-01-14", later = "2030-01-21";
+  const owner = (await weekView(first)).people.find(p => p.name === "Review Admin");
+  const source = await shift("2030-01-07", "09:00", { end: "11:00", userId: owner.id, job: "opens" });
+  const { routine } = await call("POST", "rota/routines", { sourceShiftId: source.id, startsOn: first, repeatEvery: 1, endsOn: later });
+  const getPlan = week => call("GET", "rota/week/prepare?start=" + week);
+  const slot = review => review.slots.find(s => s.key === `${routine.id}:${review.week}`);
+  const save = plan => call("POST", "rota/week/prepare", { week: plan.week, token: plan.token });
+  await save(await getPlan(first));
+  await shift(later, "09:00", { end: "10:00", userId: owner.id, job: "closes" });
+  const laterPlan = await getPlan(later);
+  assert.equal(slot(laterPlan).kind, "open");
+  assert.match(slot(laterPlan).reason, /another shift/);
+  assert.equal((await save(laterPlan)).open, 1);
+  const vacancy = (await weekView(later)).shifts.find(s => s.job === "opens");
+  assert.equal(vacancy.userId, null);
+
+  const earlier = (await weekView(first)).shifts.find(s => s.job === "opens");
+  const fields = { start: "09:15", routineScope: "future", ifUpdatedAt: earlier.updatedAt };
+  const review = await call("POST", `rota/shifts/${earlier.id}/routine-review`, { ...fields, action: "edit" });
+  assert.equal(review.additionalDrafts, 1);
+  await call("PATCH", `rota/shifts/${earlier.id}`, { ...fields, routineToken: review.token });
+  const retimed = (await weekView(later)).shifts.find(s => s.id === vacancy.id);
+  assert.deepEqual([retimed.start, retimed.userId], ["09:15", null]);
+
+  await reviewedWeekWrite(call, "rota/week/clear", { week: later });
+  const afterClear = await getPlan(later);
+  assert.deepEqual([slot(afterClear).kind, slot(afterClear).start], ["ready", "09:15"]);
+  await save(afterClear);
+  const regenerated = (await weekView(later)).shifts.find(s => s.job === "opens");
+  assert.deepEqual([regenerated.start, regenerated.userId], ["09:15", owner.id]);
+  await call("PATCH", "rota/shifts/" + regenerated.id, { ifUpdatedAt: regenerated.updatedAt, userId: null });
+  await reviewedWeekWrite(call, "rota/week/clear", { week: later });
+  assert.equal(slot(await getPlan(later)).skippedOccurrence, true);
+});
+
+test("a reviewed replacement that leaves the routine open can also be cleared and prepared again", async () => {
+  const week = "2030-01-28";
+  const owner = (await weekView(week)).people.find(p => p.name === "Review Admin");
+  const source = await shift("2030-01-21", "09:00", { end: "11:00", userId: owner.id, job: "opens" });
+  const { routine } = await call("POST", "rota/routines", { sourceShiftId: source.id, startsOn: week, repeatEvery: 1, endsOn: week });
+  const prepare = key => call("GET", "rota/week/prepare?" + new URLSearchParams({ start: week, ...(key ? { replace: key } : {}) }));
+  const slot = review => review.slots.find(s => s.routineId === routine.id);
+  await call("POST", "rota/week/prepare", { week, token: (await prepare()).token });
+  const [generated] = (await weekView(week)).shifts;
+  await call("PATCH", "rota/shifts/" + generated.id, { ifUpdatedAt: generated.updatedAt, note: "Previous plan" });
+  await shift(week, "09:00", { end: "10:00", userId: owner.id, job: "closes" });
+  const { key } = slot(await prepare());
+  const preview = await prepare(key);
+  assert.deepEqual([slot(preview).kind, slot(preview).replacement.selected], ["open", true]);
+  const applied = await call("POST", "rota/week/prepare", { week, token: preview.token, replacements: [key] });
+  assert.deepEqual(applied, { week, added: 0, open: 1, replaced: 1 });
+  const vacancy = (await weekView(week)).shifts.find(s => s.id === generated.id);
+  assert.deepEqual([vacancy.userId, vacancy.note], [null, ""]);
+  await reviewedWeekWrite(call, "rota/week/clear", { week });
+  assert.equal(slot(await prepare()).kind, "ready");
+});
+
+test("a brief overlap with a different worker keeps both the existing shift and the planned routine", async () => {
+  const week = "2030-02-25", day = "2030-02-27";
+  const people = (await weekView(week)).people;
+  const owner = people.find(p => p.name === "Review Admin"), coworker = people.find(p => p.name === "Site Manager");
+  const source = await shift("2030-02-20", "12:00", { end: "14:00", userId: owner.id });
+  const { routine } = await call("POST", "rota/routines", { sourceShiftId: source.id, startsOn: week, repeatEvery: 1, endsOn: day });
+  const unrelated = await shift(day, "13:59", { userId: coworker.id });
+  const getPlan = () => call("GET", "rota/week/prepare?start=" + week);
+  const preview = await getPlan();
+  const slot = preview.slots.find(s => s.routineId === routine.id);
+  assert.deepEqual([slot.kind, slot.start, slot.end, slot.userId, slot.replacement], ["ready", "12:00", "14:00", owner.id, undefined]);
+  assert.equal((await call("POST", "rota/week/prepare", { week, token: preview.token })).added, 1);
+  const saved = (await weekView(week)).shifts.filter(s => s.day === day);
+  assert.equal(saved.length, 2);
+  assert.ok(saved.some(s => s.id === unrelated.id && s.start === "13:59" && s.userId === coworker.id));
+  assert.ok(saved.some(s => s.start === "12:00" && s.end === "14:00" && s.userId === owner.id));
+  assert.equal((await getPlan()).slots.find(s => s.routineId === routine.id).kind, "kept");
+});
+
+test("an identical reviewed copy keeps the routine attached to the replacement and Clear releases it", async () => {
+  const from = "2030-02-04", to = "2030-02-11";
+  const owner = (await weekView(to)).people.find(p => p.name === "Review Admin");
+  const source = await shift(from, "09:00", { end: "11:00", userId: owner.id, job: "opens" });
+  const { routine } = await call("POST", "rota/routines", { sourceShiftId: source.id, startsOn: to, repeatEvery: 1, endsOn: to });
+  const prepare = () => call("GET", "rota/week/prepare?start=" + to);
+  const slot = review => review.slots.find(s => s.routineId === routine.id);
+  await call("POST", "rota/week/prepare", { week: to, token: (await prepare()).token });
+  const [previous] = (await weekView(to)).shifts;
+  const copied = await reviewedWeekWrite(call, "rota/week/copy", { from, to, replace: true });
+  assert.deepEqual([copied.replaced, copied.copied, copied.shifts.length], [1, 1, 1]);
+  const [replacement] = copied.shifts;
+  assert.notEqual(replacement.id, previous.id);
+  const attached = slot(await prepare());
+  assert.deepEqual([attached.kind, attached.userId, attached.skippedOccurrence], ["kept", owner.id, undefined]);
+  const links = await server.sqlAsync(`SELECT shift_id, override_kind FROM rota_routine_occurrences WHERE routine_id = '${routine.id}'`);
+  assert.deepEqual(links, [{ shift_id: replacement.id, override_kind: null }]);
+  await reviewedWeekWrite(call, "rota/week/clear", { week: to });
+  assert.equal(slot(await prepare()).kind, "ready");
+});
+
 test("clear keeps today's and past shifts", async () => {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   const day = (date, n) => new Date(Date.parse(date + "T12:00:00Z") + n * 864e5).toISOString().slice(0, 10);

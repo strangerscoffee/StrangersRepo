@@ -1,21 +1,21 @@
 // Week planning, shift editing and the day view. Loaded on demand by the rota shell.
 import { moveImpact } from "./move-impact.js";
 import { createWeekPreparation } from "./prepare-week.js";
-import { coverBands, shiftPresence } from "./staffing.js";
+import { coverBands, hoursFromMinutes, paidMinutes, shiftPresence, sumWorkedMinutes } from "./staffing.js";
 import { coverRange, createFortnight, linkedCover } from "./fortnight.js";
 
 export default function createPlanner({
     R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide,
-    api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus, refreshAfterSheet, refreshPage,
+    api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus, refreshAfterSheet, refreshPage, sheetContext,
     avatar, btn, ghost, label, empty, seg, dayStrip, twoTap, openDays, hueStyle,
     fmt, short, shortM, longD, weekLabel, weekNav, first, plural, joinAnd,
-    amendWhy, effE, effS, shownSpan, span, notWorked, jobWord, hhmm, mins, hrs, r2,
+    amendWhy, effE, effS, shownSpan, span, notWorked, jobWord, hhmm, mins, hrs,
     hoursOn, hoursBar, contractLabel, loadWeek, readWeek
 }) {
   const { $, el, svgi, initials, addDays, dow, londonToday, monday } = SC;
   const AMEND_REASONS = ["Late", "Left early", "Went home sick", "Off sick", "Stayed late", "Break corrected"];
   const preparation = createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, render, btn, ghost,
-    openSheet, closeSheets, refreshAfterSheet, rememberFocus, longD, shortM, hrs, r2, plural, jobWord, editOccurrence: openShift });
+    openSheet, closeSheets, refreshAfterSheet, rememberFocus, longD, shortM, hrs, plural, jobWord, editOccurrence: openShift });
   const fortnight = createFortnight({ ICON, api, go, render, setHead, btn, shortM, longD, weekNav, plural });
 
   const personOf = (d, id) => d.people.find((p) => p.id === id);
@@ -210,9 +210,10 @@ export default function createPlanner({
   function personRows(d) {
     return d.people.map((p) => {
       const mine = d.shifts.filter((s) => s.userId === p.id);
-      const h = r2(mine.reduce((a, s) => a + s.hours, 0));
-      const ot = p.contractMax != null ? r2(Math.max(0, h - p.contractMax)) : 0;
-      const short = p.contractMin != null ? r2(Math.max(0, p.contractMin - h)) : 0;
+      const minutes = sumWorkedMinutes(mine);
+      const h = hoursFromMinutes(minutes);
+      const ot = p.contractMax != null ? hoursFromMinutes(Math.max(0, minutes - p.contractMax * 60)) : 0;
+      const short = p.contractMin != null ? hoursFromMinutes(Math.max(0, p.contractMin * 60 - minutes)) : 0;
       return { p, mine, h, ot, short, over: ot > 0 };
     });
   }
@@ -279,6 +280,10 @@ export default function createPlanner({
     const clashes = clashIds(d);
     const out = [];
     if (R.view === "person" && !ro) {
+      const open = d.shifts.filter(s => s.day === day && !s.userId).sort((a, b) => effS(a).localeCompare(effS(b)));
+      if (open.length) out.push(el("section", { class: "panel sitecard", "aria-labelledby": "phone-open-shifts" },
+        el("div", { class: "scardh" }, el("b", { id: "phone-open-shifts", text: "Open shifts" })),
+        el("div", { class: "shlist" }, ...open.map(s => shiftCard(d, s, { clash: clashes.has(s.id), showSite: true, showName: false })))));
       const rows = personRows(d).map(({ p, mine, h, ot, short }) => {
         const list = mine.filter((s) => s.day === day);
         const [w] = offWord(d, p, day);
@@ -361,6 +366,7 @@ export default function createPlanner({
     if (R.savingShiftMove || !Number.isSafeInteger(shift.updatedAt)) return;
     R.savingShiftMove = true;
     const account = R.auth, hash = location.hash;
+    const sameContext = sheetContext(), selectedDay = R.pday;
     const onWeek = () => account === R.auth && R.tab === "week" && R.week === d.week && location.hash === hash;
     toast(undo ? "Moving shift back…" : "Moving shift…");
     try {
@@ -371,7 +377,7 @@ export default function createPlanner({
       if (!onWeek()) return;
       const current = visible?.shifts.find(s => s.id === saved.id);
       if (visible?.week === d.week && current && current.updatedAt <= saved.updatedAt) {
-        R.pday = visible.days.indexOf(saved.day);
+        if (sameContext() && R.pday === selectedDay) R.pday = visible.days.indexOf(saved.day);
         await render({ preserveOverlay: true, loadedWeek: {
           ...visible, shifts: visible.shifts.map(s => s.id === saved.id ? saved : s),
         } });
@@ -414,7 +420,7 @@ export default function createPlanner({
       row("From", location(shift.site, shift.day)), row("To", location(to.site, to.day)));
     if (d.shiftRoutines?.[shift.id]) {
       reviewRecurringChange(d, shift, "edit", { site: to.site, day: to.day }, "Move shift",
-        async routine => { await moveOnBoard(d, shift, to.site, to.day, false, routine); closeSheets(); },
+        async (routine, current) => { await moveOnBoard(d, shift, to.site, to.day, false, routine); if (current()) closeSheets(); },
         { trigger, summary: el("div", { class: "stack" }, summary, preview) });
       return;
     }
@@ -508,7 +514,7 @@ export default function createPlanner({
     R.weekData = d;
     if (R.focusWeek !== d.week) { R.focusPerson = null; R.peopleQuery = ""; R.probsOpen = R.notesOpen = undefined; R.focusWeek = d.week; }
     if (R.focusPerson && !personOf(d, R.focusPerson)) R.focusPerson = null;
-    const total = r2(d.shifts.reduce((a, s) => a + s.hours, 0));
+    const total = hoursFromMinutes(sumWorkedMinutes(d.shifts));
     const people = new Set(d.shifts.filter((s) => s.userId).map((s) => s.userId)).size;
     const settled = d.published && !d.changesSincePublish;
     const status = !d.published ? ["draft", "Draft"] : settled ? ["pub", "Published"] : ["chg", `Published · ${plural(d.changesSincePublish, "change")} not sent`];
@@ -641,7 +647,7 @@ export default function createPlanner({
     return weekReviewSheet(titleOf(d), "/api/rota/week/publish", { week: d.week }, ({ data, email }, controls) => {
       const groups = problemGroups(data);
       const errs = groups.filter(g => g.sev === "error").length, warns = groups.filter(g => g.sev === "warn").length;
-      const total = r2(data.shifts.reduce((a, s) => a + s.hours, 0));
+      const total = hoursFromMinutes(sumWorkedMinutes(data.shifts));
       const people = new Set(data.shifts.filter(s => s.userId).map(s => s.userId)).size;
       const kv = (k, v, cls) => el("div", { class: "kv" }, el("span", { text: k }), el("span", { class: cls || "", text: v }));
       const still = [errs ? plural(errs, "problem") : "", warns ? plural(warns, "warning") : ""].filter(Boolean).join(" · ");
@@ -687,9 +693,37 @@ export default function createPlanner({
 
   /* ---------- the shift sheet ---------- */
 
+  function shiftMutation(week, ownsSheet) {
+    const account = R.auth, hash = location.hash;
+    const signedIn = () => account === R.auth;
+    const current = () => signedIn() && hash === location.hash && ownsSheet();
+    const refresh = (day) => {
+      if (!signedIn()) return;
+      if (R.weekData) R.weekData._at = 0;
+      if (hash === location.hash || (R.tab === "week" && (R.week === week || (day && R.week === monday(day))))) refreshAfterSheet();
+    };
+    const finish = (message, { day, undo, onClose } = {}) => {
+      if (!signedIn()) return;
+      if (current()) { closeSheets(); onClose?.(); }
+      toast(message, undo);
+      refresh(day);
+    };
+    return { signedIn, current, refresh, finish };
+  }
+
+  function pauseEditor(editor) {
+    const controls = [...editor.querySelectorAll("input:enabled, select:enabled, button:enabled")];
+    controls.forEach(control => { control.disabled = true; });
+    editor.setAttribute("aria-busy", "true");
+    return () => {
+      editor.removeAttribute("aria-busy");
+      controls.forEach(control => { control.disabled = false; });
+    };
+  }
+
   function reviewRecurringChange(d, shift, action, fields, confirmText, save, { back, trigger, summary } = {}) {
     const occurrence = d.shiftRoutines[shift.id];
-    const account = R.auth?.user.id;
+    const account = R.auth, hash = location.hash;
     const message = el("p", { class: "smsg", role: "alert" });
     const effect = el("div", { class: "stack", role: "status", "aria-live": "polite" });
     const one = el("input", { type: "radio", name: "routine-scope", value: "one", checked: true });
@@ -699,13 +733,14 @@ export default function createPlanner({
       el("label", { class: "routine-choice" }, one, "This shift only"),
       occurrence.future ? el("label", { class: "routine-choice" }, future, "This and future shifts") : null);
     let review, request = 0;
-    const confirm = el("button", { type: "button", class: action === "skip" ? "btn ghost danger" : "btn", "data-w": "", disabled: true, text: confirmText, onclick: async () => {
+    const confirm = el("button", { type: "button", class: action === "skip" ? "btn ghost danger" : "btn", disabled: true, text: confirmText, onclick: async () => {
       if (!review || !current() || controls.disabled) return;
       message.textContent = "";
       try {
         confirm.disabled = true;
         controls.disabled = true;
-        await save({ routineScope: review.scope, routineToken: review.token });
+        await save({ routineScope: review.scope, routineToken: review.token,
+          ...(review.conflicts?.length ? { confirmConflicts: true } : {}) }, current);
       } catch (error) {
         if (!current()) return;
         message.textContent = error.message;
@@ -725,12 +760,13 @@ export default function createPlanner({
     const body = el("div", { class: "sbody stack" }, summary, el("p", { class: "note", text: occurrence.originalDay !== shift.day
       ? `This shift is linked to the routine occurrence from ${longD(occurrence.originalDay)}.`
       : `Recurring shift for ${longD(occurrence.originalDay)}.` }), controls, effect, message, el("div", { class: "sfoot" }, confirm));
-    const current = () => account === R.auth?.user.id && body.isConnected && !body.closest("[hidden]");
+    const current = () => account === R.auth && hash === location.hash && body.isConnected && !body.closest("[hidden],[inert]");
     async function load() {
       const sequence = ++request;
       const scope = future.checked ? "future" : "one";
       review = undefined;
       confirm.disabled = true;
+      confirm.textContent = confirmText;
       message.textContent = "";
       effect.replaceChildren(el("p", { class: "note", text: "Checking which shifts will change…" }));
       try {
@@ -740,6 +776,16 @@ export default function createPlanner({
         review = result;
         const next = result.template;
         const person = next && (nameOf(d, next.userId) || "Open shift");
+        const conflicts = result.conflicts || [];
+        const conflictRows = conflicts.map(c => {
+          const date = fmt(c.day, { weekday: "long", day: "numeric", month: "short", year: "numeric" });
+          const overlaps = c.overlapping.map(other => el("span", { class: "s",
+            text: `Overlaps another shift at ${other.siteName}, ${other.start}–${other.end}` }));
+          return el("li", { class: "lrow" }, el("span", { class: "t" },
+            el("time", { datetime: c.day }, el("b", { text: date })),
+            el("span", { class: "s", text: `${nameOf(d, c.userId)} · ${c.siteName} · ${c.start}–${c.end}` }),
+            c.timeOff ? el("span", { class: "s", text: "Overlaps approved time off" }) : null, ...overlaps));
+        });
         effect.replaceChildren(...SC.kids(
           el("p", { class: "note", text: scope === "one"
             ? action === "skip" ? "Prepare week will keep this occurrence off the rota." : "Prepare week will keep these saved details for this occurrence."
@@ -747,7 +793,11 @@ export default function createPlanner({
               : `Repeats ${next.repeatEvery === 2 ? "every two weeks" : "every week"} from ${longD(next.day)} at ${next.siteName}, ${next.start}–${next.end}, ${person}.` }),
           result.additionalDrafts ? el("p", { class: "note", text: `${plural(result.additionalDrafts, "other saved draft shift")} will be ${action === "skip" ? "removed" : "updated"}.` }) : null,
           result.preserved ? el("p", { class: "note", text: `${plural(result.preserved, "other saved shift")} will stay as scheduled. This includes exceptions, recorded hours and published weeks.` }) : null,
-          result.published ? el("p", { class: "note", text: "The selected shift affects a published week. Review the week’s changes before publishing again." }) : null));
+          result.published ? el("p", { class: "note", text: "The selected shift affects a published week. Review the week’s changes before publishing again." }) : null,
+          conflictRows.length ? el("section", { class: "stack" },
+            el("h3", { class: "label", text: "Conflicts after saving" }),
+            el("ul", { class: "list glass routine-conflicts", role: "list" }, ...conflictRows)) : null));
+        confirm.textContent = conflicts.length ? "Save with conflicts" : confirmText;
         confirm.disabled = false;
       } catch (error) {
         if (current() && request === sequence) {
@@ -756,7 +806,7 @@ export default function createPlanner({
             closeSheets();
             if (R.weekData) R.weekData._at = 0;
             render();
-          }, { "data-w": null }) : null));
+          }, { "data-w": null }) : error.code === "unavailable" ? ghost("Retry check", load, { "data-w": null }) : null));
         }
       }
     }
@@ -809,12 +859,12 @@ export default function createPlanner({
     let changing = isNew || !s.userId;
     let moving = false;
     let creating = false;
-    let requestKey, priorCreate;
+    let requestKey, priorCreate, duplicateKey;
     let otherWeek, previewTimer;
     let offer, assign, previewOpen, assignmentName;
     let readingSuggestions = false, footerPress;
     const account = R.auth;
-    const sheetOpen = () => account === R.auth && f.box.isConnected && !f.box.closest("[hidden]");
+    const sheetOpen = () => account === R.auth && f.box.isConnected && !f.box.closest("[hidden],[inert]");
 
     foot.addEventListener("pointerdown", event => {
       if (!readingSuggestions || !event.isPrimary || event.button !== 0 || !event.target.closest("button:enabled")) return;
@@ -868,9 +918,7 @@ export default function createPlanner({
       creating = true;
       const body = { ...f.values(), userId: pick };
       const hadFocus = document.activeElement === button;
-      const controls = [...editor.querySelectorAll("input:enabled, select:enabled, button:enabled")];
-      controls.forEach(control => { control.disabled = true; });
-      editor.setAttribute("aria-busy", "true");
+      const resume = pauseEditor(editor);
       button.textContent = "Adding shift…";
       msg.textContent = "";
       let created;
@@ -889,9 +937,8 @@ export default function createPlanner({
         }
       } finally {
         creating = false;
-        editor.removeAttribute("aria-busy");
+        resume();
         if (!created && sheetOpen()) {
-          controls.forEach(control => { control.disabled = false; });
           drawFoot();
           if (hadFocus && document.activeElement === document.body) foot.firstElementChild.focus({ preventScroll: true });
         }
@@ -931,20 +978,25 @@ export default function createPlanner({
     }
 
     async function save(extra = {}, okText) {
+      if (editor.hasAttribute("aria-busy")) return;
       msg.textContent = "";
       const body = { ...f.values(), ...extra };
       const impact = checkMove(Object.hasOwn(extra, "userId") ? extra.userId : s.userId);
       if (impact?.pending || impact?.error || impact?.blocked) { drawFoot(); return; }
-      const write = async routine => {
+      const write = async (routine, ownsSheet) => {
+        const mutation = shiftMutation(d.week, ownsSheet);
         const before = { site: s.site, day: s.day, start: s.start, end: s.end, breakMins: s.breakMins, job: s.job, note: s.note, userId: s.userId };
         // Sent with the version this sheet opened, so a change someone else made meanwhile isn't overwritten.
         const r = await api("PATCH", "/api/rota/shifts/" + s.id, { ...body, ifUpdatedAt: s.updatedAt, ...routine });
-        closeSheets();
-        if (R.weekData) R.weekData._at = 0;
-        if (moving && R.tab === "week") { R.week = monday(r.shift.day); R.pday = dow(r.shift.day); }
-        const undo = routine?.routineScope === "future" ? null : ["Undo", async () => { await act(() => api("PATCH", "/api/rota/shifts/" + s.id, { ...before, ifUpdatedAt: r.shift.updatedAt })); render(); }];
-        toast(okText || "Shift saved", undo);
-        render();
+        if (r.shift?.id !== s.id || !Number.isSafeInteger(r.shift.updatedAt)) throw new Error("Couldn’t confirm the shift save. Try again to check whether it was saved.");
+        const undo = routine?.routineScope === "future" ? null : ["Undo", async () => {
+          if (!mutation.signedIn()) return;
+          await act(() => api("PATCH", "/api/rota/shifts/" + s.id, { ...before, ifUpdatedAt: r.shift.updatedAt }));
+          mutation.refresh(r.shift.day);
+        }];
+        mutation.finish(okText || "Shift saved", { day: r.shift.day, undo, onClose: () => {
+          if (moving && R.tab === "week") { R.week = monday(r.shift.day); R.pday = dow(r.shift.day); }
+        } });
         return r;
       };
       if (occurrence) {
@@ -953,25 +1005,34 @@ export default function createPlanner({
         reviewRecurringChange(d, s, "edit", body, moving ? "Move shift" : "Save changes", write, { back: openEditor, summary });
         return;
       }
+      const mutation = shiftMutation(d.week, sheetOpen);
+      const focusedAction = [...foot.children].indexOf(document.activeElement);
+      const resume = pauseEditor(editor);
       try {
-        return await write();
+        return await write(undefined, mutation.current);
       } catch (e) {
+        if (!mutation.current()) return;
         msg.textContent = e.message;
         // Someone else changed it: show the shift as it is now (the sheet reopens with it).
-        if (e.code === "conflict" && e.shift && sheetOpen()) {
+        if (e.code === "conflict" && e.shift) {
           if (R.weekData) R.weekData._at = 0;
           try {
             const fresh = await readWeek(monday(e.shift.day));
-            if (sheetOpen()) {
+            if (mutation.current()) {
               const shift = fresh.shifts.find(row => row.id === s.id);
-              closeSheets();
               if (shift) openShift(shift, fresh);
-              else render();
+              else { closeSheets(); render(); }
               toast(e.message);
             }
-          } catch { if (sheetOpen()) msg.textContent = e.message + " Reopen the rota for the latest cover."; }
+          } catch { if (mutation.current()) msg.textContent = e.message + " Reopen the rota for the latest cover."; }
         }
         return null;
+      } finally {
+        resume();
+        if (mutation.current()) {
+          drawFoot();
+          if (focusedAction >= 0 && document.activeElement === document.body) foot.children[focusedAction]?.focus({ preventScroll: true });
+        }
       }
     }
 
@@ -1004,7 +1065,12 @@ export default function createPlanner({
           : flag ? el("span", { class: "pill " + (flag.severity === "error" ? "bad" : flag.severity === "warn" ? "warn" : ""), text: { clash: "Clash", time_off: "Time off", overtime: "Overtime", rest: "Short rest", availability: "Availability", break: "Break", seven_days: "7 days", closed: "Closed" }[flag.kind] || "Check" }) : null;
         const sub = flag ? flag.message : `${c.primarySite ? "Based here · " : ""}Free · would be ${hoursText(c.hoursIfGiven, c)}`;
         const row = el("button", { type: "button", class: "lrow cand" + (c.selectable ? "" : " dim"), disabled: !c.selectable, role: "radio", "aria-checked": "false",
-          onclick: () => { pick = c.userId; for (const x of who.querySelectorAll(".cand")) x.setAttribute("aria-checked", String(x === row)); drawFoot(c.name); } },
+          onclick: () => {
+            if (editor.hasAttribute("aria-busy")) return;
+            pick = c.userId;
+            for (const x of who.querySelectorAll(".cand")) x.setAttribute("aria-checked", String(x === row));
+            drawFoot(c.name);
+          } },
           avatar(c.name), el("span", { class: "t" }, el("b", { text: c.name }), el("span", { class: "s", text: sub + (c.flags.length > 1 ? ` (+${c.flags.length - 1} more)` : "") })), pill, c.selectable ? el("span", { class: "radio", "aria-hidden": "true" }) : null);
         if (c.best && !pick) { pick = c.userId; row.setAttribute("aria-checked", "true"); }
         return row;
@@ -1017,6 +1083,7 @@ export default function createPlanner({
     }
 
     function drawFoot(pickName) {
+      if (editor.hasAttribute("aria-busy")) return;
       if (isNew) {
         if (creating) return;
         if (priorCreate !== undefined) {
@@ -1036,7 +1103,7 @@ export default function createPlanner({
         onclick: () => { otherWeek = null; drawFoot(); } }));
       const unavailable = Boolean(impact?.pending || impact?.error || impact?.blocked);
       if (moving) {
-        foot.replaceChildren(btn("Move shift", () => save({}, "Shift moved"), "btn", { disabled: !impact || unavailable }));
+        foot.replaceChildren(btn("Move shift", () => save({}, "Shift moved"), "btn", { "data-w": null, disabled: !impact || unavailable }));
         return;
       }
       if (changing || !s.userId) {
@@ -1050,15 +1117,15 @@ export default function createPlanner({
           who.querySelector('[aria-checked="true"]')?.setAttribute("aria-checked", "false");
           drawFoot();
           offer.focus();
-        });
-        assign ??= btn("", () => pick && save({ userId: pick }, `Given to ${first(assignmentName)}`));
+        }, { "data-w": null });
+        assign ??= btn("", () => pick && save({ userId: pick }, `Given to ${first(assignmentName)}`), "btn", { "data-w": null });
         offer.textContent = previewOpen ? "Preview as open shift" : openAction;
         offer.disabled = unavailable || Boolean(offer.dataset.busy);
         assign.textContent = assignmentName ? `Give to ${first(assignmentName)}` : "Choose someone";
         assign.disabled = !pick || unavailable || Boolean(assign.dataset.busy);
         if (offer.parentNode !== foot) foot.replaceChildren(offer, assign);
       } else {
-        foot.replaceChildren(btn("Save changes", () => save(), "btn", { disabled: unavailable }));
+        foot.replaceChildren(btn("Save changes", () => save(), "btn", { "data-w": null, disabled: unavailable }));
       }
     }
 
@@ -1077,28 +1144,49 @@ export default function createPlanner({
       R.tab === "week" && personOf(d, s.userId) && s.updatedAt
         ? ghost("Make a routine", () => preparation.makeRoutine(s, d), { class: "btn ghost sm", "aria-haspopup": "dialog", "data-w": null }) : null,
       ghost("Duplicate", async () => {
-        const r = await act(() => api("POST", "/api/rota/shifts", { ...f.values(), userId: null }), "Duplicated as an open shift. Change its day or person.");
-        if (r) { closeSheets(); if (R.weekData) R.weekData._at = 0; const nd = await loadWeek(mondayOfDay(r.shift.day), true); openShift(r.shift, nd); rerenderSoon(); }
-      }, { class: "btn ghost sm" }),
+        if (editor.hasAttribute("aria-busy")) return;
+        const mutation = shiftMutation(d.week, sheetOpen);
+        const resume = pauseEditor(editor);
+        msg.textContent = "";
+        try {
+          duplicateKey ??= crypto.randomUUID();
+          const { shift } = await api("POST", "/api/rota/shifts", { ...f.values(), userId: null, requestKey: duplicateKey });
+          if (!shift?.id) throw new Error("Couldn’t confirm the duplicate. Try again to check whether it was saved.");
+          if (!mutation.signedIn()) return;
+          toast("Duplicated as an open shift. Change its day or person.");
+          if (mutation.current()) {
+            const fresh = await readWeek(monday(shift.day));
+            if (mutation.current()) openShift(shift, fresh);
+          }
+          mutation.refresh(shift.day);
+        } catch (e) {
+          if (mutation.current()) msg.textContent = e.message;
+        } finally { resume(); }
+      }, { class: "btn ghost sm", "data-w": null }),
       ghost("Day view", () => { closeSheets(); go(`day/${s.site}/${s.day}`); }, { class: "btn ghost sm" }),
-      occurrence ? ghost("Skip shift…", () => reviewRecurringChange(d, s, "skip", {}, "Skip shift", async routine => {
+      occurrence ? ghost("Skip shift…", () => reviewRecurringChange(d, s, "skip", {}, "Skip shift", async (routine, current) => {
+        const mutation = shiftMutation(d.week, current);
         const query = new URLSearchParams({ ifUpdatedAt: s.updatedAt, ...routine });
         await api("DELETE", "/api/rota/shifts/" + s.id + "?" + query);
-        closeSheets();
-        if (R.weekData) R.weekData._at = 0;
-        toast(routine.routineScope === "future" ? "Routine ended" : "Shift skipped");
-        render();
+        mutation.finish(routine.routineScope === "future" ? "Routine ended" : "Shift skipped");
       }, { back: openEditor }), { class: "btn ghost sm danger" }) : twoTap("Delete", "Delete this shift?", async () => {
-        const r = await act(() => api("DELETE", "/api/rota/shifts/" + s.id + "?ifUpdatedAt=" + s.updatedAt));
-        if (!r) return;
-        closeSheets(); if (R.weekData) R.weekData._at = 0;
-        toast("Shift deleted", ["Undo", async () => { await act(() => api("POST", "/api/rota/shifts", { site: s.site, day: s.day, start: s.start, end: s.end, breakMins: s.breakMins, job: s.job, userId: s.userId, note: s.note })); render(); }]);
-        render();
+        const mutation = shiftMutation(d.week, sheetOpen);
+        const resume = pauseEditor(editor);
+        try {
+          await api("DELETE", "/api/rota/shifts/" + s.id + "?ifUpdatedAt=" + s.updatedAt);
+          mutation.finish("Shift deleted", { undo: ["Undo", async () => {
+            if (!mutation.signedIn()) return;
+            await act(() => api("POST", "/api/rota/shifts", { site: s.site, day: s.day, start: s.start, end: s.end, breakMins: s.breakMins, job: s.job, userId: s.userId, note: s.note }));
+            mutation.refresh();
+          }] });
+        } catch (e) {
+          if (mutation.current()) msg.textContent = e.message;
+        } finally { resume(); }
       }, "btn ghost sm danger"));
 
     // On the day (or after): amend when they actually started and finished.
     const onDay = !isNew && s.userId && s.day <= londonToday()
-      ? el("div", { class: "stack amendbox" }, label("On the day"), el("div", { class: "list glass" }, amendRow(d, s, { onSaved: () => { closeSheets(); render(); } })))
+      ? el("div", { class: "stack amendbox" }, label("On the day"), el("div", { class: "list glass" }, amendRow(d, s, { sheetOpen })))
       : null;
     const title = isNew ? "New shift" : !s.userId ? "Open shift" : `${first(nameOf(d, s.userId))}'s shift`;
     const editor = el("div", { class: "shift-editor" },
@@ -1109,8 +1197,6 @@ export default function createPlanner({
     drawFoot();
     drawWho();
   }
-  const mondayOfDay = (day) => monday(day);
-  const rerenderSoon = () => setTimeout(render, 50);
 
   /* ---------- day view (admins) ---------- */
 
@@ -1190,7 +1276,7 @@ export default function createPlanner({
     // On the day: a slider per person to amend when they started and finished (sent home sick, stayed late).
     const staffed = list.filter((x) => x.userId);
     const amend = day <= londonToday() && staffed.length
-      ? el("section", { class: "stack amendbox" }, label("Amend hours on the day"), el("div", { class: "list glass" }, ...staffed.map((x) => amendRow(d, x, { onSaved: () => render() }))),
+      ? el("section", { class: "stack amendbox", "data-day-amendments": "" }, label("Amend hours on the day"), el("div", { class: "list glass" }, ...staffed.map((x) => amendRow(d, x))),
         el("p", { class: "note", text: "Slide when someone actually started or finished and say why: late, left early, went home sick, off sick, stayed late, or type another reason. The planned shift is kept; hours, overtime and cover use the amended times." }))
       : null;
 
@@ -1241,7 +1327,7 @@ export default function createPlanner({
 
   // One person's shift with start and finish sliders, in 5-minute steps: the start can move later (came in
   // late) and the finish earlier (went home) or later (stayed on), up to 4 hours past the plan.
-  function amendRow(d, x, { onSaved } = {}) {
+  function amendRow(d, x, { sheetOpen } = {}) {
     const nm = nameOf(d, x.userId) || "Someone";
     const ps = mins(x.start), pe = mins(x.end);
     let st = mins(effS(x)), en = mins(effE(x)), brk = x.adjusted ? x.actualBreakMins : x.breakMins;
@@ -1262,10 +1348,9 @@ export default function createPlanner({
     const why = el("input", { type: "text", maxlength: 200, value: known ? "" : x.adjustNote || "", placeholder: "Type the reason", "aria-label": `Other reason ${first(nm)}'s hours changed` });
     const reason = () => (reasonSel.value === "other" ? why.value.trim() : reasonSel.value === known ? oldNote : reasonSel.value);
     const sum = el("span", { class: "amsum", "aria-live": "polite" });
-    const save = btn("Save", null, "btn sm");
-    const reset = x.adjusted ? ghost("As planned", async () => {
-      if (await act(() => api("PUT", `/api/rota/shifts/${x.id}/actual`, { ifUpdatedAt: x.updatedAt, clear: true }), `${first(nm)}'s shift is back to ${x.start}–${x.end}`)) { if (R.weekData) R.weekData._at = 0; onSaved?.(); }
-    }, { class: "btn ghost sm" }) : null;
+    const save = btn("Save", null, "btn sm", { "data-w": null });
+    const reset = x.adjusted ? ghost("As planned", () => writeActual({ clear: true }, `${first(nm)}'s shift is back to ${x.start}–${x.end}`),
+      { class: "btn ghost sm", "data-w": null }) : null;
     const quick = el("label", { class: "amwhy" }, el("span", { text: "Why" }), reasonSel);
     const actualBreak = () => {
       if (brkIn.validity.badInput || brkIn.value === "") return null;
@@ -1276,6 +1361,24 @@ export default function createPlanner({
     const breakTooLong = (minutes) => minutes > en - st;
     const changed = (minutes) => st !== mins(effS(x)) || en !== mins(effE(x)) || minutes !== brk || reason() !== (x.adjustNote || "");
     const matchesPlan = (minutes) => st === ps && en === pe && minutes === x.breakMins;
+    async function writeActual(fields, confirmation) {
+      const editor = row.closest(".shift-editor") || row;
+      if (editor.hasAttribute("aria-busy")) return;
+      const mutation = shiftMutation(d.week, sheetOpen || (() => row.isConnected));
+      const resume = pauseEditor(editor);
+      try {
+        await api("PUT", `/api/rota/shifts/${x.id}/actual`, { ifUpdatedAt: x.updatedAt, ...fields });
+        if (!mutation.signedIn()) return;
+        if (sheetOpen) mutation.finish(confirmation);
+        else {
+          for (const field of row.querySelectorAll("[data-dirty]")) field.removeAttribute("data-dirty");
+          if (mutation.current()) toast(confirmation);
+          mutation.refresh(x.day);
+        }
+      } catch (e) {
+        if (mutation.current()) toast(e.message);
+      } finally { resume(); }
+    }
     function draw() {
       st = Number(startR.value); en = Number(endR.value);
       if (en < st) { en = st; endR.value = String(en); }
@@ -1292,8 +1395,9 @@ export default function createPlanner({
         return;
       }
       brkIn.removeAttribute("aria-invalid");
-      const paid = r2(Math.max(0, en - st - minutes) / 60);
-      const diff = r2(paid - x.plannedHours);
+      const actualPaid = Math.max(0, en - st - minutes);
+      const paid = hoursFromMinutes(actualPaid);
+      const diff = (actualPaid - paidMinutes(x)) / 60;
       sum.textContent = `${hrs(paid)}h paid` + (diff ? ` (${diff > 0 ? "+" : "−"}${hrs(Math.abs(diff))}h on the plan)` : "") + (en === st ? " · didn't work" : "");
       sum.className = "amsum" + (diff > 0 ? " up" : diff < 0 ? " down" : "");
       save.disabled = !changed(minutes) || (matchesPlan(minutes) && !x.adjusted);
@@ -1303,21 +1407,18 @@ export default function createPlanner({
     save.onclick = async () => {
       const minutes = actualBreak();
       if (minutes === null || breakTooLong(minutes)) return;
-      if (matchesPlan(minutes)) {
-        if (await act(() => api("PUT", `/api/rota/shifts/${x.id}/actual`, { ifUpdatedAt: x.updatedAt, clear: true }), "Back to the plan")) { if (R.weekData) R.weekData._at = 0; onSaved?.(); }
-        return;
-      }
+      if (matchesPlan(minutes)) return writeActual({ clear: true }, "Back to the plan");
       if (reasonSel.value === "other" && !why.value.trim()) { why.focus(); toast("Type the reason, or choose one from the list."); return; }
-      if (await act(() => api("PUT", `/api/rota/shifts/${x.id}/actual`, { ifUpdatedAt: x.updatedAt, start: hhmm(st), end: hhmm(en), breakMins: minutes, note: reason() }),
-        `${first(nm)}: ${hhmm(st)}–${hhmm(en)} saved`)) { if (R.weekData) R.weekData._at = 0; onSaved?.(); }
+      await writeActual({ start: hhmm(st), end: hhmm(en), breakMins: minutes, note: reason() }, `${first(nm)}: ${hhmm(st)}–${hhmm(en)} saved`);
     };
     draw();
-    return el("div", { class: "lrow amrow" },
+    const row = el("div", { class: "lrow amrow", "data-amend-shift": x.id, "data-amend-person": x.userId },
       el("div", { class: "amhead" }, avatar(nm), el("span", { class: "t" }, el("b", { text: nm }),
         el("span", { class: "s", text: `Planned ${x.start}–${x.end}${x.adjusted ? ` · amended${x.adjustNote ? ": " + x.adjustNote : ""}` : ""}` })), sum),
       el("label", { class: "amslide", for: startR.id }, el("span", { text: "Started" }), startR, sOut),
       el("label", { class: "amslide", for: endR.id }, el("span", { text: "Finished" }), endR, eOut),
       el("div", { class: "amfoot" }, el("label", { class: "chours" }, el("span", { text: "Break" }), brkIn, el("span", { text: "min" })), quick, why, el("span", { class: "row" }, reset, save)));
+    return row;
   }
 
   return { week: renderWeek, day: renderDay, siteGrid, phoneDay, clear() { weekBody = null; preparation.clear(); } };

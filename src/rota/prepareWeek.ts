@@ -8,8 +8,9 @@ import { planningRevision, revisionRead } from "./routineSchema";
 import { dayForRoutine, occurrenceWeek, Routine, routineGroupsForWeek } from "./routines";
 import { paidHours, toShift } from "./shift";
 import { Ctx, Person, ReqRow, Shift, ShiftRow } from "./types";
-import { addDays, conflict, dow, isDay, isTime, londonToday, nowMs, round2, siteName } from "./util";
+import { addDays, conflict, dow, isDay, isTime, londonToday, mins, nowMs, siteName } from "./util";
 import { endOfLondonDay } from "./weekReview";
+import { hoursFromMinutes, workedMinutes } from "../../public/rota/staffing.js";
 
 interface Candidate {
   userId: string; name: string; hoursBefore: number; hoursIfGiven: number; contractMax: number | null;
@@ -117,15 +118,16 @@ function asShift(template: PubShift | Routine, day: string, id = template.id): S
   };
 }
 
-function candidatesFor(ctx: Ctx, shift: Shift, hours: Map<string, number>, now: number): Candidate[] {
+function candidatesFor(ctx: Ctx, shift: Shift, minutes: Map<string, number>, now: number): Candidate[] {
   return [...ctx.people.values()].flatMap(person => {
     if (assignmentIssue(ctx, person, shift, now)) return [];
-    const hoursBefore = round2(hours.get(person.id) || 0);
-    const hoursIfGiven = round2(hoursBefore + shift.hours);
-    const overtimeIfGiven = person.contractMax === null ? 0 : round2(Math.max(0, hoursIfGiven - person.contractMax));
+    const before = minutes.get(person.id) || 0;
+    const after = before + workedMinutes(shift);
+    const overtimeIfGiven = person.contractMax === null ? 0 : hoursFromMinutes(Math.max(0, after - person.contractMax * 60));
     const primarySite = person.primarySite === shift.site;
-    const ratio = hoursIfGiven / (person.contractMin || person.contractMax || 40);
-    return [{ userId: person.id, name: person.name, hoursBefore, hoursIfGiven, contractMax: person.contractMax, overtimeIfGiven, primarySite, ratio }];
+    const ratio = after / ((person.contractMin || person.contractMax || 40) * 60);
+    return [{ userId: person.id, name: person.name, hoursBefore: hoursFromMinutes(before),
+      hoursIfGiven: hoursFromMinutes(after), contractMax: person.contractMax, overtimeIfGiven, primarySite, ratio }];
   }).sort((a, b) => Number(b.primarySite) - Number(a.primarySite) || a.ratio - b.ratio || a.name.localeCompare(b.name))
     .slice(0, 12).map(({ ratio, ...candidate }) => candidate);
 }
@@ -148,9 +150,16 @@ function matchesExisting(templates: Shift[], existing: Shift[], linked: Map<stri
       bound.add(match.id);
     }
   }
-  // Without a saved occurrence, keep a manually moved shift when the match is one-to-one.
+  // Without a saved occurrence, keep a manually retimed shift when the match is one-to-one.
   const unmatched = templates.filter(s => !matches.has(s.id) && !conflicts.has(s.id));
-  const similar = (a: Shift, b: Shift) => sameDayAndSite(a, b) && a.job === b.job && overlaps(a, b);
+  const similar = (a: Shift, b: Shift) => {
+    if (!sameDayAndSite(a, b) || a.job !== b.job || !overlaps(a, b)) return false;
+    if (a.userId && a.userId === b.userId) return true;
+    // A change of person needs stronger evidence. Retain a shared start or end with most of the shift unchanged.
+    if (a.start !== b.start && a.end !== b.end) return false;
+    const aDuration = mins(a.end) - mins(a.start), bDuration = mins(b.end) - mins(b.start);
+    return Math.min(aDuration, bDuration) * 2 > Math.max(aDuration, bDuration);
+  };
   for (const template of unmatched) {
     const nearby = pairs.filter(s => !bound.has(s.id) && similar(template, s));
     if (nearby.length !== 1 || unmatched.filter(s => similar(s, nearby[0])).length !== 1) continue;
@@ -276,7 +285,7 @@ async function makePlan(env: Env, week: string, choices: Choices) {
       before: details(existingShift), after: details(planned), selected: replacing,
       pendingRequests: requests.filter(r => r.shift_id === existingShift.id).length,
     };
-    if (routine && existingShift && !linked.has(routine.id)) {
+    if (routine && existingShift && !linked.has(routine.id) && !replacing) {
       bindings.push({ routineId: routine.seriesId, shiftId: existingShift.id, week: occurrenceWeek(routine, week), override: "edited" });
     }
     if (matches.has(planned.id) && !replacing) {
@@ -300,14 +309,14 @@ async function makePlan(env: Env, week: string, choices: Choices) {
     return { ...slot, kind: "ready" };
   });
 
-  const hours = new Map<string, number>();
+  const minutes = new Map<string, number>();
   for (const shift of working.shifts) {
     if (shift.userId && shift.day >= ctx.days[0] && shift.day <= ctx.days[6]) {
-      hours.set(shift.userId, (hours.get(shift.userId) || 0) + shift.hours);
+      minutes.set(shift.userId, (minutes.get(shift.userId) || 0) + workedMinutes(shift));
     }
   }
   for (const [i, slot] of slots.entries()) {
-    if (slot.kind === "open") slot.candidates = candidatesFor(working, templates[i], hours, now.getTime());
+    if (slot.kind === "open") slot.candidates = candidatesFor(working, templates[i], minutes, now.getTime());
   }
   const gaps = computeProblems(working).filter(problem => problem.kind === "short_cover" && problem.day! > today);
   const coverage = gaps.slice(0, 28)
@@ -397,17 +406,15 @@ async function commitPlan(env: Env, actor: string, week: string, token: string, 
   }
   if (assignments.size !== chosenCount) throw invalid("Only slots in this preview can be assigned.");
   const bindings = [...plan.bindings];
-  const incoming = additions.filter(shift => !plan.replaced.has(shift.id)).map(shift => {
-    const id = newId(10);
+  const incoming: Shift[] = [], replacements: Shift[] = [];
+  for (const shift of additions) {
+    const old = plan.replaced.get(shift.id);
+    const id = old?.id ?? newId(10);
     const routine = plan.routineById.get(shift.id);
     if (routine) bindings.push({ routineId: routine.seriesId, shiftId: id, week: occurrenceWeek(routine, week),
-      override: shift.userId !== routine.userId ? "edited" : null });
-    return { ...shift, id };
-  });
-  const replacements = additions.flatMap(shift => {
-    const old = plan.replaced.get(shift.id);
-    return old ? [{ ...shift, id: old.id }] : [];
-  });
+      override: shift.userId && shift.userId !== routine.userId ? "edited" : null });
+    (old ? replacements : incoming).push({ ...shift, id });
+  }
   const added = incoming.length;
   const replaced = replacements.length;
   const open = additions.filter(shift => !shift.userId).length;
@@ -436,7 +443,9 @@ async function commitPlan(env: Env, actor: string, week: string, token: string, 
       WHERE shift_id IN (SELECT value->>'id' FROM json_each(?)) AND status IN ('open', 'accepted') AND ${gate}`)
       .bind(actor, at, replacementData, token, nonce),
     env.DB.prepare(`INSERT INTO rota_routine_occurrences (week, routine_id, shift_id, override_kind)
-      SELECT value->>'week', value->>'routineId', value->>'shiftId', value->>'override' FROM json_each(?) WHERE ${gate}`)
+      SELECT value->>'week', value->>'routineId', value->>'shiftId', value->>'override' FROM json_each(?) WHERE ${gate}
+      ON CONFLICT (week, routine_id) DO UPDATE SET override_kind = excluded.override_kind
+      WHERE rota_routine_occurrences.shift_id = excluded.shift_id`)
       .bind(JSON.stringify(bindings), token, nonce),
     env.DB.prepare(`INSERT INTO rota_weeks (week, changed_at, changes) SELECT ?, ?, 0 WHERE ? > 0 AND ${gate}
       ON CONFLICT (week) DO UPDATE SET changed_at = excluded.changed_at`).bind(week, at, added + replaced, token, nonce),

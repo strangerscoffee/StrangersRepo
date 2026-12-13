@@ -16,6 +16,8 @@ import { daySignatureNeedsReview, SLACK_DIARY_SITES, timesText } from "./slackDi
 import { dailyBusiness, dailyOperations } from "./adminOverview";
 import { numberConflictMessage } from "./quickbooks/operationTypes";
 import { csvCell } from "../public/shared/csv.js";
+import { sumWorkedMinutes } from "../public/rota/staffing.js";
+import type { Shift } from "./rota/types";
 
 const SITES = [
   { id: "roastery", name: "Roastery", prefix: "", address: "10 Dove Street, Norwich, NR2 1DE" },
@@ -26,6 +28,9 @@ const SITES = [
 const siteOf = (id: string) => SITES.find((s) => s.id === id);
 const TOPICS = ["hygiene", "cross", "cleaning", "chilling", "cooking", "allergens", "diary", "l2"];
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const displayHours = (minutes: number) => Math.round(minutes / 6) / 10;
+const sumOvertimeMinutes = (shifts: Shift[], overtime: ReadonlyMap<Shift, number>) =>
+  shifts.reduce((total, shift) => total + (overtime.get(shift) ?? 0), 0);
 
 type Doc = Record<string, any>;
 const parse = (s: string | null | undefined, fallback: any = null) => { try { return s ? JSON.parse(s) : fallback; } catch { return fallback; } };
@@ -205,7 +210,6 @@ export async function overview(env: Env, links: { rota: string; diary: string })
   }
 
   const worked = thisW.shifts.filter((s) => s.userId);
-  const round = (n: number) => Math.round(n * 10) / 10;
   const open = diaryToday.filter((s) => s.setUp && !s.closed);
   const operational = dailyOperations(today, now, thisW, diaryToday, links.rota);
   const backupGrace = 36 * 3600000;
@@ -226,14 +230,14 @@ export async function overview(env: Env, links: { rota: string; diary: string })
     attention,
     stats: {
       diary: { done: open.filter((s) => s.pct === 100).length, open: open.length },
-      rota: { hours: round(worked.reduce((h, s) => h + s.hours, 0)), overtime: round(worked.reduce((h, s) => h + (s.overtime || 0), 0)), published: thisW.published },
+      rota: { hours: displayHours(sumWorkedMinutes(worked)), overtime: displayHours(sumOvertimeMinutes(worked, thisW.overtimeMinutes)), published: thisW.published },
       people: { active: active.length, locked: active.filter((u) => u.locked_until > now).length, notSignedIn: active.filter((u) => !u.last_login_at).length },
       backup: backups[0] ? { at: backups[0].at, count: backups.length } : null,
     },
     diaryToday,
     rotaWeek: SITES.map((s) => {
       const here = thisW.shifts.filter((x) => x.site === s.id);
-      return { id: s.id, name: s.name, hours: round(here.filter((x) => x.userId).reduce((h, x) => h + x.hours, 0)), people: new Set(here.map((x) => x.userId).filter(Boolean)).size, open: here.filter((x) => !x.userId).length, inUse: thisW.sites.find((x) => x.id === s.id)?.inUse ?? false };
+      return { id: s.id, name: s.name, hours: displayHours(sumWorkedMinutes(here.filter(x => x.userId))), people: new Set(here.map((x) => x.userId).filter(Boolean)).size, open: here.filter((x) => !x.userId).length, inUse: thisW.sites.find((x) => x.id === s.id)?.inUse ?? false };
     }),
     rotaPublished: thisW.published,
     // Rota email setup, provider acceptances in the last day, and staff with an address.
@@ -294,7 +298,7 @@ export async function people(env: Env) {
         profile: { startDate: u.start_date || null, phone: u.phone || "", address: u.home_address || "" },
         rota: {
           contractMin: r?.contract_min ?? null, contractMax: r?.contract_max ?? null, sites: parse(r?.sites, []), primarySite: r?.primary_site || null, pattern: parse(r?.pattern, {}),
-          weekHours: Math.round(mine.reduce((h, s) => h + s.hours, 0) * 10) / 10, weekOvertime: Math.round(mine.reduce((h, s) => h + (s.overtime || 0), 0) * 10) / 10,
+          weekHours: displayHours(sumWorkedMinutes(mine)), weekOvertime: displayHours(sumOvertimeMinutes(mine, summary.overtimeMinutes)),
           timeOff: offs.results.filter((o) => o.user_id === u.id).slice(0, 3).map((o) => ({ from: o.from_day, to: o.to_day, status: o.status })),
         },
         training: { topics: t ? TOPICS.filter((k) => t.topics.has(k)) : [], signedAt: t?.signedAt ?? null, sites: t ? [...t.sites] : [] },

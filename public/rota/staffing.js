@@ -2,9 +2,20 @@
 const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
 export const REST_MINS = 11 * 60; // UK Working Time Regulations: 11 hours' daily rest
 
-export function paidHours({ start, end, breakMins }) {
-  return Math.round(Math.max(0, minutes(end) - minutes(start) - breakMins) / 60 * 100) / 100;
+export const hoursFromMinutes = mins => Math.round(mins / 60 * 100) / 100;
+
+export function paidMinutes({ start, end, breakMins }) {
+  return Math.max(0, minutes(end) - minutes(start) - breakMins);
 }
+
+export const paidHours = shift => hoursFromMinutes(paidMinutes(shift));
+
+export function workedMinutes(shift) {
+  if (shift.actualStart == null || shift.actualEnd == null) return paidMinutes(shift);
+  return paidMinutes({ start: shift.actualStart, end: shift.actualEnd, breakMins: shift.actualBreakMins ?? shift.breakMins });
+}
+
+export const sumWorkedMinutes = shifts => shifts.reduce((total, shift) => total + workedMinutes(shift), 0);
 
 function londonOffset(day, time, beginning) {
   const month = day.slice(5, 7);

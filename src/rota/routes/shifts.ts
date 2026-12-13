@@ -9,7 +9,8 @@ import { toShift } from "../shift";
 import { RotaRequest, ShiftInput, ShiftRow } from "../types";
 import { checkShift } from "../validate";
 import { afterWrite, weekProblems } from "../views";
-import { isTime, londonToday, mins, mondayOf, nowMs, round2, text } from "../util";
+import { isTime, londonToday, mins, mondayOf, nowMs, text } from "../util";
+import { hoursFromMinutes } from "../../../public/rota/staffing.js";
 
 async function replayShift(r: RotaRequest, key: string, input: ShiftInput) {
   const { env, user, withProblems } = r;
@@ -176,16 +177,16 @@ export async function shiftRoutes(r: RotaRequest): Promise<Response | null> {
     const ctxW = await loadCtx(env, week);
     const site = ctxW.sites.get(shift.site)!;
     const list = [...ctxW.people.values()].filter((p) => p.id !== shift.userId).map((p) => {
-      const { problems, hours } = effectsFor(ctxW, shift, p.id);
+      const { problems, minutes } = effectsFor(ctxW, shift, p.id);
       const flags = problems.map((x) => ({ kind: x.kind, severity: x.severity, message: x.message }));
       const error = flags.find((f) => f.severity === "error");
       const tier = error ? 2 : flags.length ? 1 : 0;
       // Fairest first: whoever is furthest below their minimum (or maximum) gets offered it first.
-      const ratio = p.contractMin ? hours / p.contractMin : p.contractMax ? hours / p.contractMax : hours / 40;
-      const overtime = p.contractMax != null ? round2(Math.max(0, hours - p.contractMax)) : 0;
+      const ratio = minutes / ((p.contractMin || p.contractMax || 40) * 60);
+      const overtime = p.contractMax != null ? hoursFromMinutes(Math.max(0, minutes - p.contractMax * 60)) : 0;
       // People based at this site come first (the owner's request, 28 Nov 2026), then fairest first.
       const home = p.primarySite === shift.site;
-      return { userId: p.id, name: p.name, role: p.role, hoursIfGiven: hours, contractMin: p.contractMin, contractMax: p.contractMax,
+      return { userId: p.id, name: p.name, role: p.role, hoursIfGiven: hoursFromMinutes(minutes), contractMin: p.contractMin, contractMax: p.contractMax,
         contractHours: p.contractMax, overtimeIfGiven: overtime, flags, selectable: !error, primarySite: home, tier, ratio };
     });
     list.sort((a, b) => a.tier - b.tier || Number(b.primarySite) - Number(a.primarySite) || a.ratio - b.ratio || a.name.localeCompare(b.name));

@@ -1,8 +1,8 @@
 import type { StaffWritePermission } from "../access";
 import { newId } from "../auth";
 import { ApiError, Env, invalid } from "../http";
-import { loadClosures, loadSites } from "./load";
-import { openState } from "./problems";
+import { loadClosures, loadShifts, loadSites, loadTimeOff } from "./load";
+import { onTimeOff, openState, overlaps } from "./problems";
 import { planningRevision, revisionRead } from "./routineSchema";
 import { overlapping, RoutineRow, routineConflict } from "./routines";
 import { toShift } from "./shift";
@@ -149,6 +149,10 @@ async function reviewFuture(env: Env, cur: Shift, link: LinkRow, change: ShiftIn
   for (const row of eligible) {
     if (value && (!row.destination || !isDay(row.destination) || row.destination < today || !openState({ sites, closures }, value.site, row.destination).open)) continue;
     const destination = value ? { ...value, day: row.destination! } : null;
+    if (destination?.userId && row.user_id === null && change?.userId === cur.userId) {
+      destination.userId = null;
+      if (change.note === cur.note) destination.note = row.note;
+    }
     changes.push(shiftChange(toShift(row), destination));
   }
   const changed = new Set(changes.map(change => change.id));
@@ -160,6 +164,36 @@ function shiftChange(cur: Shift, destination: ShiftInput | null): ShiftChange {
   const cancel = !destination || cur.site !== destination.site || cur.day !== destination.day
     || cur.start !== destination.start || cur.end !== destination.end || cur.userId !== destination.userId;
   return { id: cur.id, oldDay: cur.day, destination, cancel };
+}
+
+function reviewShift(shift: Pick<Shift, "id" | "site" | "start" | "end">) {
+  return { shiftId: shift.id, siteName: siteName(shift.site), start: shift.start, end: shift.end };
+}
+
+async function reviewConflicts(env: Env, cur: Shift, changes: ShiftChange[]) {
+  const planned = changes.flatMap(({ id, destination, cancel }) => destination?.userId
+    ? [{ ...destination, id, userId: destination.userId, changed: cancel }] : []);
+  const replacedIds = new Set(changes.map(change => change.id));
+  const assignees = new Set(planned.filter(shift => shift.changed).map(shift => shift.userId));
+  const groups = await Promise.all([...assignees].map(async userId => {
+    const mine = planned.filter(shift => shift.userId === userId);
+    const targets = mine.filter(shift => shift.changed).sort((a, b) => a.day.localeCompare(b.day));
+    const from = targets[0].day, to = targets.at(-1)!.day;
+    const [saved, timeOff] = await Promise.all([
+      loadShifts(env, from, to, userId), loadTimeOff(env, from, to, "approved", userId),
+    ]);
+    const byDay = new Map(targets.map(shift => [shift.day, [] as Pick<Shift, "id" | "site" | "day" | "start" | "end">[]]));
+    // Replace every edited shift with its reviewed destination before checking the new schedule.
+    for (const shift of saved) if (!replacedIds.has(shift.id)) byDay.get(shift.day)?.push(shift);
+    for (const shift of mine) byDay.get(shift.day)?.push(shift);
+    const withoutSickness = cur.adjusted ? timeOff.filter(off => off.kind !== "sick") : timeOff;
+    return targets.flatMap(shift => {
+      const off = Boolean(onTimeOff(shift.id === cur.id ? withoutSickness : timeOff, userId, shift.day, shift.start, shift.end));
+      const overlapping = byDay.get(shift.day)!.filter(other => other.id !== shift.id && overlaps(shift, other)).map(reviewShift);
+      return off || overlapping.length ? [{ ...reviewShift(shift), day: shift.day, userId, timeOff: off, overlapping }] : [];
+    });
+  }));
+  return groups.flat().sort((a, b) => a.day.localeCompare(b.day) || a.start.localeCompare(b.start));
 }
 
 const candidateSql = ({ link, origin, value, dayOffset, endsOn }: TemplateChange) => ({
@@ -188,16 +222,18 @@ export async function planOccurrenceChange(env: Env, actor: string, cur: Shift, 
   }
   const future = scope === "future" ? await reviewFuture(env, cur, links.results[0], destination, today) : null;
   const changes = [shiftChange(cur, destination), ...(future?.changes ?? [])];
+  const conflicts = future && action === "edit" ? await reviewConflicts(env, cur, changes) : [];
   const published = await env.DB.prepare(`SELECT count(*) AS total FROM rota_weeks WHERE published_at IS NOT NULL
     AND week IN (?, ?)`).bind(mondayOf(cur.day), destination ? mondayOf(destination.day) : mondayOf(cur.day)).first<number>("total");
   if (revision !== await planningRevision(env)) throw reviewAgain();
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([
     actor, revision, today, cur.id, cur.updatedAt, scope, action, destination,
+    ...(future && action === "edit" ? [conflicts] : []),
   ])));
   const token = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("");
   const next = future?.template.value;
   const review = {
-    token, scope: scope as Scope, action, occurrence, published: !!published,
+    token, scope: scope as Scope, action, occurrence, published: !!published, conflicts,
     additionalDrafts: future?.changes.length ?? 0, preserved: future?.retained.length ?? 0,
     template: next ? { ...next, siteName: siteName(next.site), repeatEvery: links.results[0].repeat_every } : null,
   };
@@ -210,6 +246,9 @@ export async function applyOccurrenceChange(env: Env, actor: string, cur: Shift,
   if (typeof input.routineToken !== "string" || !/^[a-f0-9]{64}$/.test(input.routineToken)) throw invalid("Review the recurring shift before saving.");
   const plan = await planOccurrenceChange(env, actor, cur, action, input);
   if (plan.review.token !== input.routineToken || londonToday() !== plan.today) throw reviewAgain();
+  if (plan.review.conflicts.length && input.confirmConflicts !== true) {
+    throw conflict("Review and confirm the recurring shift conflicts before saving.");
+  }
   const at = nowMs();
   const nonce = newId();
   const gate = "EXISTS (SELECT 1 FROM rota_routine_write_guard WHERE token = ?)";

@@ -11,6 +11,7 @@ import { conflict, isDay, londonToday, mondayOf, notFound, text } from "../util"
 import { AccrualDay, accrue, addDays, endedQuarters, quarterContaining, quarterLabel, round2 } from "./accrualMath";
 import { AllowanceRow, LeaveAccrual, allowanceData, balance, chargedDays, commitLeave, dates, event, policy, requireVersion, revision } from "./model";
 import { holidayAddedMail } from "./notify";
+import { paidMinutes, workedMinutes } from "../../../public/rota/staffing.js";
 
 const keyOf = (quarter: string) => "hours:" + quarter;
 
@@ -38,15 +39,16 @@ export async function quarterFigures(env: Env, quarterFrom: unknown) {
   ]);
   const pub = new Set(published.results.map((w) => w.week));
   const unpublished = new Set<string>();
-  const shiftHours = new Map<string, { worked: number; missed: number }>();
+  const shiftMinutes = new Map<string, { worked: number; missed: number }>();
   for (const shift of shifts.results) {
     const week = mondayOf(shift.day);
     if (!pub.has(week)) { unpublished.add(week); continue; }
     const key = `${shift.userId}:${shift.day}`;
-    let hours = shiftHours.get(key);
-    if (!hours) { hours = { worked: 0, missed: 0 }; shiftHours.set(key, hours); }
-    hours.worked += shift.hours;
-    hours.missed += Math.max(0, shift.plannedHours - shift.hours);
+    let minutes = shiftMinutes.get(key);
+    if (!minutes) { minutes = { worked: 0, missed: 0 }; shiftMinutes.set(key, minutes); }
+    const worked = workedMinutes(shift);
+    minutes.worked += worked;
+    minutes.missed += Math.max(0, paidMinutes(shift) - worked);
   }
   const rotaStart = firstWeek?.w ?? null;
   const out = people.results.map((p) => {
@@ -64,8 +66,8 @@ export async function quarterFigures(env: Env, quarterFrom: unknown) {
     for (const c of charges.results) if (mine.has(c.time_off_id)) holidays.set(c.day, (holidays.get(c.day) || 0) + c.units / 100);
     const days: AccrualDay[] = from > q.to ? [] : dates(from, q.to).map((day) => {
       const c = contractOn(day);
-      const hours = shiftHours.get(`${p.id}:${day}`);
-      const workedHours = hours?.worked ?? 0, sickHours = hours && sickOn(day) ? hours.missed : 0;
+      const minutes = shiftMinutes.get(`${p.id}:${day}`);
+      const workedHours = (minutes?.worked ?? 0) / 60, sickHours = minutes && sickOn(day) ? minutes.missed / 60 : 0;
       return { day, contractMin: c.min, contractMax: c.max, workedHours, sickHours, holidayDays: holidays.get(day) || 0 };
     });
     const result = accrue(days);

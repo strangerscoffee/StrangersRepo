@@ -324,7 +324,7 @@ export default function createLeaveUI(c) {
                         output.replaceChildren();
                     }
                 }
-            });
+            }, 'btn', { 'data-w': null });
             confirm.hidden = true;
             const preview = btn('Review request', async () => {
                 const revision = ++reviewVersion;
@@ -349,7 +349,7 @@ export default function createLeaveUI(c) {
                     else
                         msg.textContent = errorText(e);
                 }
-            });
+            }, 'btn', { 'data-w': null });
             // Who else is off on or around the chosen dates (admins recording for someone; the owner's request, 25 Nov 2026):
             // the same List/Calendar as Review absence, starting on the calendar.
             const teamBox = uid && mgr() ? el('div', { class: 'team-off-box wide' }) : null;

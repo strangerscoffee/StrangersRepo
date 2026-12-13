@@ -156,6 +156,67 @@ test("a reviewed change to a published occurrence records the edit once and keep
   assert.equal((await srv.sqlAsync(`SELECT actual_end FROM rota_shifts WHERE id = '${shift.id}'`))[0].actual_end, "19:00");
 });
 
+test("future edits review the projected dates and require a fresh token for shift and approved leave conflicts", async () => {
+  const { call, people, request, shift, week } = fixture;
+  const first = addDays(week, 490), following = addDays(first, 14), last = addDays(following, 14);
+  const routine = await seedSeries(first, people.nora, "08:00", "11:00", 2);
+  const selected = await createOccurrence(routine, first);
+  const later = await createOccurrence(routine, following);
+  const laterDay = addDays(last, 6);
+  const edit = { day: later.day, start: "10:00", end: "14:00" };
+  const clean = await preview(selected, "edit", "future", edit);
+  assert.equal(clean.additionalDrafts, 1);
+  assert.deepEqual(clean.conflicts, [], "the selected shift should not clash with the later shift's old position");
+
+  const manual = await shift({ site: "factory", day: laterDay, start: "11:00", end: "12:00", userId: people.nora.id });
+  await shift({ site: "factory", day: laterDay, start: "14:00", end: "16:00", userId: people.nora.id });
+  assert.equal((await apply(selected, clean, edit, request)).status, 409);
+  const overlap = { shiftId: manual.id, siteName: "Factory", start: manual.start, end: manual.end };
+  const warning = { shiftId: later.id, siteName: "Office", start: edit.start, end: edit.end,
+    day: laterDay, userId: people.nora.id, timeOff: false, overlapping: [overlap] };
+  const shiftReview = await preview(selected, "edit", "future", edit);
+  assert.deepEqual(shiftReview.conflicts, [warning]);
+
+  await call("POST", "rota/leave/requests", { userId: people.nora.id, kind: "unpaid", approved: true, from: laterDay, to: laterDay,
+    portion: 0.5, fromTime: "13:00", toTime: "14:00", requestKey: "series-approved-leave" });
+  const staleOverride = await apply(selected, shiftReview, { ...edit, confirmConflicts: true }, request);
+  assert.equal(staleOverride.status, 409);
+  assert.match(staleOverride.data.message, /rota changed/i);
+  assert.equal((await weekView(first)).shifts.find(row => row.id === selected.id).day, selected.day);
+  assert.equal((await weekView(following)).shifts.find(row => row.id === later.id).day, later.day);
+  const leaveReview = await preview(selected, "edit", "future", edit);
+  assert.deepEqual(leaveReview.conflicts, [{ ...warning, timeOff: true }]);
+  assert.equal((await apply(selected, leaveReview, edit, request)).status, 409);
+
+  await apply(selected, leaveReview, { ...edit, confirmConflicts: true });
+  const saved = await weekView(last);
+  assert.deepEqual(saved.shifts.filter(row => row.id === later.id).map(row => [row.day, row.start, row.end]), [[laterDay, edit.start, edit.end]]);
+  assert.deepEqual(saved.shifts.find(row => row.id === manual.id), { ...manual, overtime: 0 });
+  assert.deepEqual(saved.problems.filter(problem => problem.shiftIds.includes(later.id)).map(problem => problem.kind), ["time_off", "clash"]);
+});
+
+test("an open future template stays open until the admin changes the assignee", async () => {
+  const { people, shift, week } = fixture;
+  const first = addDays(week, 560), following = addDays(first, 14);
+  const routine = await seedSeries(first, people.nora, "13:00", "14:00", 1);
+  const selected = await createOccurrence(routine, first);
+  const later = await createOccurrence(routine, following);
+  const makeOpen = { userId: null };
+  const { shift: vacancy } = await apply(selected, await preview(selected, "edit", "future", makeOpen), makeOpen);
+  const manual = await shift({ site: "factory", day: later.day, start: "14:00", end: "15:30", userId: people.nora.id });
+  const extend = { end: "15:00" };
+  const openReview = await preview(vacancy, "edit", "future", extend);
+  assert.equal(openReview.template.userId, null);
+  assert.deepEqual(openReview.conflicts, []);
+  const { shift: extended } = await apply(vacancy, openReview, extend);
+  const futureVacancy = (await weekView(following)).shifts.find(row => row.id === later.id);
+  assert.deepEqual([futureVacancy.userId, futureVacancy.end], [null, extend.end]);
+  const assign = { userId: people.nora.id };
+  const assignment = await preview(extended, "edit", "future", assign);
+  assert.equal(assignment.template.userId, people.nora.id);
+  assert.deepEqual(assignment.conflicts.map(row => [row.shiftId, row.day, row.overlapping[0]?.shiftId]), [[later.id, later.day, manual.id]]);
+});
+
 test("clearing the destination week releases an ordinary series move and keeps a one-off move skipped at its origin", async () => {
   const { call, people, prepare, week } = fixture;
   await call("PUT", "rota/people/" + people.nora.id, { primarySite: "office", sites: ["factory"] });

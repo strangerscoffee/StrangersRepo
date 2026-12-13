@@ -98,3 +98,42 @@ test("phone selects a single skip and Prepare week explains the retained excepti
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+for (const width of [390, 1440]) {
+  test(`future edit at ${width}px shows dated conflicts on a refreshed review before confirmation`, async () => {
+    const week = addDays(fixture.week, width === 390 ? 84 : 112), following = addDays(week, 14);
+    const userId = fixture.people.nora.id;
+    const shift = await fixture.shift({ site: "office", day: week, start: "08:00", end: "09:00", userId });
+    await fixture.call("POST", "rota/routines", { sourceShiftId: shift.id, startsOn: week, repeatEvery: 2, endsOn: following });
+    const plan = await fixture.prepare(following);
+    await fixture.call("POST", "rota/week/prepare", { week: following, token: plan.token });
+    const { context, page, sheet, errors } = await openWeek(week, width);
+    try {
+      if (width === 390) await page.locator(`.wday[data-move-day="${week}"]`).tap();
+      await page.locator(`[data-shift-id="${shift.id}"]`).click();
+      await sheet.locator("#f_end").fill("13:00");
+      await sheet.locator("#f_start").fill("10:00");
+      await sheet.getByRole("button", { name: "Save changes", exact: true }).click();
+      await sheet.getByRole("radio", { name: "This and future shifts" }).check();
+      await sheet.getByText(/1 other saved draft shift will be updated/).waitFor();
+      const oldConfirm = sheet.getByRole("button", { name: "Save changes", exact: true });
+      assert.equal(await oldConfirm.isEnabled(), true);
+
+      await fixture.shift({ site: "factory", day: following, start: "11:00", end: "12:00", userId });
+      await fixture.call("POST", "rota/leave/requests", { userId, kind: "unpaid", approved: true, from: following, to: following,
+        portion: 0.5, fromTime: "12:00", toTime: "12:30", requestKey: `series-preview-leave-${width}` });
+      await oldConfirm.click();
+      await sheet.getByRole("alert").filter({ hasText: /rota changed/i }).waitFor();
+      assert.equal(await oldConfirm.isEnabled(), false);
+      await sheet.getByRole("button", { name: "Refresh review" }).click();
+      await sheet.getByRole("heading", { name: "Conflicts after saving" }).waitFor();
+      const dated = sheet.getByRole("listitem").filter({ has: page.locator(`time[datetime="${following}"]`) });
+      await dated.getByText("Overlaps approved time off").waitFor();
+      await dated.getByText("Overlaps another shift at Factory, 11:00–12:00").waitFor();
+      await capture(page, `routine-future-conflicts-${width}`);
+      await sheet.getByRole("button", { name: "Save with conflicts", exact: true }).click();
+      await page.getByText("Shift saved", { exact: true }).waitFor();
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}

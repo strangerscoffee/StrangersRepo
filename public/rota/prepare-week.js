@@ -1,8 +1,8 @@
-import { dailyRest, paidHours, REST_MINS } from "./staffing.js";
+import { dailyRest, hoursFromMinutes, paidMinutes, REST_MINS } from "./staffing.js";
 
 // The Week view owns the rota. This panel reviews additions and only writes on Add to draft.
 export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, render, btn, ghost,
-  openSheet, closeSheets, refreshAfterSheet, rememberFocus, longD, shortM, hrs, r2, plural, jobWord, editOccurrence }) {
+  openSheet, closeSheets, refreshAfterSheet, rememberFocus, longD, shortM, hrs, plural, jobWord, editOccurrence }) {
   const { el, svgi, kids, londonToday, addDays, dow, reveal } = SC;
   const prepareUrl = "/api/rota/week/prepare";
   const routinesUrl = "/api/rota/routines";
@@ -273,10 +273,13 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
         const others = openSlots.filter(other => other !== slot && picks.get(other.key) === candidate.userId);
         const conflict = others.map(other => coverConflict(slot, other)).find(Boolean);
         input.disabled = Boolean(conflict);
-        const extra = others.reduce((sum, other) => sum + paidHours(other), 0);
-        const hoursBefore = r2(candidate.hoursBefore + extra);
-        const projected = r2(candidate.hoursIfGiven + extra);
-        const overtime = candidate.contractMax == null ? 0 : r2(Math.max(0, projected - candidate.contractMax));
+        const extra = others.reduce((sum, other) => sum + paidMinutes(other), 0);
+        // Rounding whole paid minutes to two decimal places keeps enough precision to recover them.
+        const before = Math.round(candidate.hoursBefore * 60) + extra;
+        const after = before + paidMinutes(slot);
+        const hoursBefore = hoursFromMinutes(before);
+        const projected = hoursFromMinutes(after);
+        const overtime = candidate.contractMax == null ? 0 : hoursFromMinutes(Math.max(0, after - candidate.contractMax * 60));
         detail.textContent = conflict || `${hrs(hoursBefore)}h → ${hrs(projected)}h this week${overtime > 0 ? ` · ${hrs(overtime)}h overtime` : ""}${candidate.primarySite ? " · Usual site" : ""}`;
       }
       for (const { slot, label: action, status } of coverLabels) {

@@ -2,7 +2,7 @@ import { invalid, json } from "../../http";
 import { readSnapshot, type PubShift } from "../changes";
 import { loadClosures, loadSites } from "../load";
 import { openState } from "../problems";
-import { paidHours, toShift } from "../shift";
+import { hoursFromMinutes, paidMinutes } from "../../../public/rota/staffing.js";
 import { SITE_IDS, type RotaRequest, type ShiftRow, type WeekRow } from "../types";
 import { addDays, dow, isDay, isTime, londonToday, mondayOf, round2, siteName } from "../util";
 
@@ -46,15 +46,14 @@ export async function planningSignalsRoutes(r: RotaRequest): Promise<Response | 
     const plan = plans.get(mondayOf(row.day))?.get(row.id);
     if (!plan || plan.userId !== row.user_id || plan.site !== row.site || plan.day !== row.day) continue;
     if (!isTime(plan.start) || !isTime(plan.end) || !isTime(row.actual_start) || !isTime(row.actual_end)) continue;
-    const planned = paidHours({ ...plan, breakMins: plan.breakMins ?? 0 });
-    const worked = toShift(row).hours;
+    const planned = paidMinutes({ ...plan, breakMins: plan.breakMins ?? 0 });
+    const worked = paidMinutes({ start: row.actual_start, end: row.actual_end, breakMins: row.actual_break ?? row.break_mins });
     if (!Number.isFinite(planned) || !Number.isFinite(worked)) continue;
 
     const key = `${row.site}|${row.day}`;
     const day = byDay.get(key) ?? { site: row.site, day: row.day, planned: 0, worked: 0 };
-    // Convert the rota's two-decimal paid hours back to minutes before applying the threshold.
-    day.planned += Math.round(planned * 60);
-    day.worked += Math.round(worked * 60);
+    day.planned += planned;
+    day.worked += worked;
     byDay.set(key, day);
   }
 
@@ -78,7 +77,7 @@ export async function planningSignalsRoutes(r: RotaRequest): Promise<Response | 
     signals.push({
       site, siteName: siteName(site), day, observedCount: recent.length, overrunCount: overruns.length,
       typicalExtraHours: round2((lower + upper) / 120),
-      recent: recent.map(({ day, planned, worked }) => ({ day, plannedHours: round2(planned / 60), workedHours: round2(worked / 60) })),
+      recent: recent.map(({ day, planned, worked }) => ({ day, plannedHours: hoursFromMinutes(planned), workedHours: hoursFromMinutes(worked) })),
     });
   }
   if (!signals.length) return json({ signals });
