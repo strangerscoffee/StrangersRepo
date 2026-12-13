@@ -47,6 +47,9 @@
   const mins = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
   const r2 = (n) => Math.round(n * 100) / 100;
+  // The API rounds each shift to hundredths of an hour, which preserves its original whole minutes.
+  const shiftMinutes = (s) => Math.round(s.hours * 60);
+  const sumShiftMinutes = (shifts) => shifts.reduce((total, shift) => total + shiftMinutes(shift), 0);
   const hrs = (n) => `${r2(n)}`;
   const first = (n) => String(n || "").split(" ")[0];
   const jobWord = (j) => (j === "opens" ? "Opens" : j === "closes" ? "Closes" : "");
@@ -237,9 +240,39 @@
     } catch (e) { /* offline: keep the last count */ }
   }
 
-  let renderSeq = 0, renderKey = "", refreshOnClose = false;
+  const pendingDayAmendment = row => row.getAttribute("aria-busy") === "true" || Boolean(row.querySelector("[data-dirty]"));
+
+  function replaceDayKeepingAmendments(box, content) {
+    const panel = box.querySelector(":scope > [data-day-amendments]");
+    const index = content.findIndex(node => node.hasAttribute("data-day-amendments"));
+    if (!panel || index < 0) return false;
+    const list = panel.querySelector(".list");
+    const rows = [...list.children];
+    const fresh = [...content[index].querySelector(".list").children];
+    const assignees = new Map(fresh.map(row => [row.dataset.amendShift, row.dataset.amendPerson]));
+    const retained = new Map(rows.filter(row => pendingDayAmendment(row) && assignees.get(row.dataset.amendShift) === row.dataset.amendPerson)
+      .map(row => [row.dataset.amendShift, row]));
+    if (!retained.size) return false;
+
+    // Keep draft rows connected to retain focus, active slider gestures and their original save versions.
+    for (const row of rows) if (!retained.has(row.dataset.amendShift)) row.remove();
+    let anchor = list.firstElementChild;
+    for (const row of fresh) {
+      const existing = retained.get(row.dataset.amendShift);
+      if (existing) anchor = existing.nextElementSibling;
+      else list.insertBefore(row, anchor);
+    }
+    content.splice(index, 1);
+    for (const child of [...box.children]) if (child !== panel) child.remove();
+    panel.before(...content.slice(0, index));
+    panel.after(...content.slice(index));
+    return true;
+  }
+
+  let renderSeq = 0, renderKey = "", refreshOnClose = false, renderedDayOwner;
   async function render({ animate = false, preserveOverlay = false, loadedWeek } = {}) {
-    if (!R.auth) return;
+    const owner = R.auth;
+    if (!owner) return;
     refreshOnClose = false;
     let { page, args } = parseHash();
     page = effectivePage(page, R.auth.user.role);
@@ -255,7 +288,8 @@
     const seq = ++renderSeq;
     // The last page's buttons in the heading would act on what it showed: clear them while this one loads.
     $("#pageAction").replaceChildren(); $("#backBtn").hidden = true;
-    const box = $("#page"), key = page + JSON.stringify(args) + R.week, changed = key !== renderKey;
+    const box = $("#page"), key = page + JSON.stringify(args) + (page === "day" ? "" : R.week), changed = key !== renderKey;
+    const preserveDayAmendments = page === "day" && !changed && renderedDayOwner === owner;
     renderKey = key;
     if (changed) {
       $("#pageTitle").textContent = PAGES[page].t; $("#pageSub").textContent = "";
@@ -264,12 +298,18 @@
     box.setAttribute("aria-busy", "true");
     try {
       const out = await PAGE_RENDER[page](args, () => seq === renderSeq, page === "week" ? loadedWeek : undefined);
-      if (seq !== renderSeq) return;
-      box.replaceChildren(...[out].flat().filter(Boolean));
+      if (seq !== renderSeq || R.auth !== owner) return;
+      const content = [out].flat().filter(Boolean);
+      if (!preserveDayAmendments || !replaceDayKeepingAmendments(box, content)) box.replaceChildren(...content);
+      renderedDayOwner = page === "day" ? owner : undefined;
       if (changed || animate) SC.reveal(box);
       restore();
     } catch (e) {
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || R.auth !== owner) return;
+      if (preserveDayAmendments && [...box.querySelectorAll("[data-day-amendments] [data-amend-shift]")].some(pendingDayAmendment)) {
+        toast(e.message || "Couldn't refresh this day.");
+        return;
+      }
       box.replaceChildren(el("div", { class: "empty load-error", role: "alert" },
         el("p", { text: e.message || "Couldn't load this page." }), btn("Try again", () => render(), "btn ghost sm", { "data-w": null })));
     } finally { if (seq === renderSeq) box.setAttribute("aria-busy", "false"); }
@@ -740,7 +780,7 @@
     // The right column: hours, what needs the person, their requests, when they can work.
     const right = [];
     const wkTot = (r.weeks || []).find((x) => x.week === wk);
-    const h = wkTot ? wkTot.hours : r2(inWeek.reduce((a, s) => a + s.hours, 0));
+    const h = wkTot ? wkTot.hours : r2(sumShiftMinutes(inWeek) / 60);
     const ot = wkTot?.overtime || 0;
     const range = contractLabel(r);
     right.push(label("Weekly hours"));
@@ -858,7 +898,7 @@
     if (!isCurrent()) return [];
     R.approvers = me.approvers;
     setHead("swaps", "Open shifts", "Pickups and covers need approval before they’re added to your rota.");
-    const weekHours = (day) => r2(mine.shifts.filter((s) => monday(s.day) === monday(day)).reduce((a, s) => a + s.hours, 0));
+    const weekMinutes = (day) => sumShiftMinutes(mine.shifts.filter((s) => monday(s.day) === monday(day)));
     let hidden = [];
     try { const saved = JSON.parse(localStorage.getItem("rota.notForMe") || "[]"); if (Array.isArray(saved)) hidden = saved; } catch (e) {}
     const saveHidden = () => { try { localStorage.setItem("rota.notForMe", JSON.stringify(hidden.slice(-200))); } catch (e) {} };
@@ -869,7 +909,7 @@
     out.push(label("Open shifts you can do"));
     if (!shifts.length) out.push(el("section", { class: "panel" }, el("p", { class: "note", text: "None right now. Open shifts from published weeks appear here." })));
     for (const s of shifts) {
-      const after = r2(weekHours(s.day) + s.hours);
+      const after = (weekMinutes(s.day) + shiftMinutes(s)) / 60;
       const myClaim = me.requests.find((q) => q.kind === "claim" && q.fromUser === u.id && q.shift?.id === s.id && q.status === "open");
       out.push(el("section", { class: "panel ocard" },
         el("div", { class: "row spread" }, el("b", { class: "big", text: `${short(s.day)} · ${s.start}–${s.end}` }), sitePill(s.site, s.siteName)),
@@ -896,7 +936,7 @@
         el("div", { class: "row" }, avatar(q.fromName), el("span", { class: "t" }, el("b", { text: `${first(q.fromName)} asks ${q.toUser ? "you" : "anyone"} to cover` }), el("span", { class: "s", text: "Sent " + when(q.createdAt) }))),
         q.message ? el("blockquote", { class: "quote", text: `“${q.message}”` }) : null,
         el("div", { class: "row spread" }, el("b", { text: `${short(s.day)} · ${s.start}–${s.end}${s.job ? " · " + jobWord(s.job) : ""}` }), sitePill(s.site, s.siteName)),
-        el("p", { class: "note", text: clash ? "You already have a shift then." : `You're free · you'd be on ${hrs(weekHours(s.day) + s.hours)}h that week` }),
+        el("p", { class: "note", text: clash ? "You already have a shift then." : `You're free · you'd be on ${hrs((weekMinutes(s.day) + shiftMinutes(s)) / 60)}h that week` }),
         el("div", { class: "row " + (q.toUser === u.id ? "two" : "one") },
           q.toUser === u.id ? ghost("Decline", async () => { if (await act(() => api("PATCH", "/api/rota/requests/" + q.id, { action: "decline" }), "Declined")) render(); }) : null,
           btn("Cover it", async () => { if (await act(() => api("PATCH", "/api/rota/requests/" + q.id, { action: "accept" }), `Thanks. ${ap} approves it before it's yours.`)) render(); }, "btn", { disabled: clash }))));
@@ -1454,10 +1494,10 @@
   }));
   const Planner = rotaFeature('planner', create => create({
     R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide,
-    api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus, refreshAfterSheet, refreshPage,
+    api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus, refreshAfterSheet, refreshPage, sheetContext,
     avatar, btn, ghost, label, empty, seg, dayStrip, twoTap, openDays, hueStyle,
     fmt, short, shortM, longD, weekLabel, weekNav, first, plural, joinAnd,
-    amendWhy, effE, effS, shownSpan, span, notWorked, jobWord, hhmm, mins, hrs, r2,
+    amendWhy, effE, effS, shownSpan, span, notWorked, jobWord, hhmm, mins, hrs,
     hoursOn, hoursBar, contractLabel, loadWeek, readWeek,
   }));
 
@@ -1507,7 +1547,7 @@
     try {
       const auth = await SC.startSession({ clear: () => {
         renderSeq++; Leave.clear(); Sick.clear(); Planner.clear();
-        R.auth = null; R.weekData = null; R.leaveMonth = ""; R.approvers = []; R.everyone = false;
+        R.auth = null; renderedDayOwner = undefined; R.weekData = null; R.leaveMonth = ""; R.approvers = []; R.everyone = false;
         R.focusPerson = null; R.peopleQuery = ""; R.waitingRequestsOpen = undefined;
         for (const key of Object.keys(HUE.id)) delete HUE.id[key]; for (const key of Object.keys(HUE.name)) delete HUE.name[key];
         closeSheets(); for (const id of ["#page", "#sheet", "#peopleList", "#acctMenu", "#snav", "#tabbar", "#avatarBtn"]) $(id)?.replaceChildren();

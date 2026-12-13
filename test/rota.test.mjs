@@ -81,8 +81,8 @@ test("cross-week move predictions compare overtime in both weeks using worked ho
   const source = makeWeek(0), dest = makeWeek(7);
   const shift = { id: "move", site: "office", day: MON, userId: "alex", start: "08:00", end: "16:00",
     breakMins: 30, actualStart: "09:00", actualEnd: "12:00", actualBreakMins: 30, hours: 2.5 };
-  source.shifts = [shift, { ...shift, id: "other", day: WED, hours: 4 }];
-  dest.shifts = [{ ...shift, id: "next", day: day(8), hours: 3 }];
+  source.shifts = [shift, { ...shift, id: "other", day: WED, actualEnd: "13:30", hours: 4 }];
+  dest.shifts = [{ ...shift, id: "next", day: day(8), actualEnd: "12:30", hours: 3 }];
   const edit = { day: day(7), end: "18:00" };
   const { warnings, gains } = moveImpact(source, dest, shift, edit);
   assert.match(warnings.join(), /Alex.*0h to 1.5h.*14 Jan/);
@@ -790,6 +790,25 @@ test("rest after amended hours uses the actual finishing shift and keeps the emp
   for (const s of [late, early]) assert.equal((await rota("DELETE", "shifts/" + s.id, undefined, ADMIN)).status, 200);
 });
 
+test("rest after amendments follows worked shifts across the Sunday boundary and skips no-shows", async () => {
+  const monday = "2024-01-08";
+  const add = async (day, start, end) => (await addShift({ day, start, end, site: "office", breakMins: 0, userId: ids.Alex })).shift;
+  const sunday = await add("2024-01-07", "14:00", "22:00");
+  const first = await add(monday, "07:00", "08:00");
+  const second = await add(monday, "08:00", "10:00");
+  const noShow = await add(monday, "12:00", "13:00");
+  for (const [shift, start, end] of [[first, "10:00", "11:00"], [second, "07:00", "09:00"], [noShow, "00:00", "00:00"]]) {
+    const result = await rota("PUT", `shifts/${shift.id}/actual`, { ifUpdatedAt: shift.updatedAt, start, end, breakMins: 0 });
+    assert.equal(result.status, 200, result.text);
+  }
+  const week = await rota("GET", "week?start=" + monday);
+  assert.equal(week.status, 200, week.text);
+  const warnings = week.body.problems.filter(p => p.kind === "rest" && p.userId === ids.Alex);
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(warnings[0].shiftIds, [sunday.id, second.id]);
+  assert.match(warnings[0].message, /9h between shifts .*22:00 to .*07:00/);
+});
+
 test("availability and contracts are administered only by admins; employees retain their own details", async () => {
   const pat = { pattern: { mon: "off", wed: { to: "15:00" } }, sites: ["cafe", "asg"] };
   const staff = await rota("PUT", "me/availability", pat, ALEX);
@@ -1384,4 +1403,64 @@ test("payroll closes its reviewed weekly and monthly figures, preserves old sign
   const openChanged = (await get(monthQuery)).body;
   assert.equal(openChanged.signoff.status, "changed");
   assert.equal(openChanged.signoff.unassignedChanged, true);
+});
+
+test("payroll aggregates paid minutes once and allocates weekly overtime across the month boundary", async () => {
+  const employee = await signUp("Paid Minutes Worker", "paid.minutes", "staff");
+  const { user: { id } } = (await req("GET", "/api/auth/me", undefined, employee)).body;
+  const week = "2023-10-30", at = Date.UTC(2023, 9, 30);
+  await srv.sqlAsync(`INSERT INTO rota_weeks(week,published_at) VALUES('${week}',${at});
+    INSERT INTO rota_people(user_id,contract_hours,contract_max,updated_at) VALUES('${id}',23,23,${at});
+    INSERT INTO rota_contract_history(user_id,from_day,contract_max,at) VALUES
+      ('${id}','2023-10-01',23,${at}), ('${ids.Sam}','2023-10-01',NULL,${at}), ('${ids.Alex}','2023-10-01',NULL,${at});
+    INSERT INTO rota_shifts(id,site,day,start,end,break_mins,user_id,updated_at,updated_by,actual_start,actual_end,actual_break)
+    VALUES
+      ('minutes-mon','office','2023-10-30','09:00','17:00',20,'${id}',${at},'${id}','09:00','17:00',20),
+      ('minutes-tue','office','2023-10-31','09:00','17:00',20,'${id}',${at},'${id}','09:00','17:00',20),
+      ('minutes-wed','office','2023-11-01','09:00','17:00',10,'${id}',${at},'${id}','09:00','17:00',20),
+      ('minutes-thu','office','2023-11-02','09:00','17:00',10,'${id}',${at},'${id}',NULL,NULL,NULL),
+      ('minutes-fri','factory','2023-11-03','09:00','17:00',10,'${id}',${at},'${id}',NULL,NULL,NULL),
+      ('minutes-sat','factory','2023-11-04','09:00','17:00',10,'${id}',${at},'${id}',NULL,NULL,NULL),
+      ('minutes-sam','office','2023-11-02','09:00','09:01',0,'${ids.Sam}',${at},'${id}',NULL,NULL,NULL),
+      ('minutes-alex','office','2023-11-02','09:00','09:01',0,'${ids.Alex}',${at},'${id}',NULL,NULL,NULL),
+      ('minutes-open-1','office','2023-11-01','09:00','17:00',20,NULL,${at},'${id}',NULL,NULL,NULL),
+      ('minutes-open-2','office','2023-11-02','09:00','17:00',20,NULL,${at},'${id}',NULL,NULL,NULL),
+      ('minutes-open-3','office','2023-11-03','09:00','17:00',20,NULL,${at},'${id}',NULL,NULL,NULL);`);
+
+  const get = async (path, cookie) => {
+    const result = await rota("GET", path, undefined, cookie);
+    assert.equal(result.status, 200, result.text);
+    return result;
+  };
+  const personFigures = ({ hours, basicHours, overtime, plannedHours, recordedHours, estimatedHours }) =>
+    [hours, basicHours, overtime, plannedHours, recordedHours, estimatedHours];
+  const weekly = (await get(`hours?payWeek=${week}`)).body;
+  assert.deepEqual(personFigures(weekly.people.find(p => p.userId === id)), [46.5, 23, 23.5, 46.67, 23, 23.5]);
+  assert.deepEqual([weekly.total, weekly.basic, weekly.planned, weekly.recorded, weekly.estimated, weekly.openHours],
+    [46.53, 23.03, 46.7, 23, 23.53, 23]);
+  assert.deepEqual([weekly.siteTotals.office, weekly.siteTotals.factory], [30.87, 15.67]);
+  const planner = (await get(`hours?start=${week}`)).body;
+  assert.deepEqual([planner.total, planner.overtime, planner.openHours], [46.53, 23.5, 23]);
+  assert.deepEqual(planner.siteTotals, weekly.siteTotals);
+
+  const query = "hours?month=2023-11";
+  const monthly = (await get(query)).body;
+  assert.deepEqual(personFigures(monthly.people.find(p => p.userId === id)), [31.17, 7.67, 23.5, 31.33, 7.67, 23.5]);
+  assert.deepEqual([monthly.total, monthly.basic, monthly.overtime], [31.2, 7.7, 23.5]);
+  const mine = (await get("mine?from=2023-11-01&to=2023-11-04", employee)).body;
+  assert.deepEqual(mine.weeks, [{ week, hours: 46.5, overtime: 23.5 }]);
+  assert.deepEqual(mine.shifts.map(s => s.overtime), [0, 7.83, 7.83, 7.83]);
+  const signed = await rota("POST", "hours/sign-off", { period: "2023-11", version: monthly.signoff.version, acknowledgeWarnings: true });
+  assert.equal(signed.status, 200, signed.text);
+  assert.equal(signed.body.signoff.status, "signed");
+  assert.match((await get(query + "&format=csv")).text, /Paid Minutes Worker,31\.17,7\.67,23\.5,/);
+
+  await srv.sqlAsync(`INSERT INTO rota_people(user_id,contract_hours,contract_min,contract_max,updated_at) VALUES
+      ('${ids.Alex}',0.03,NULL,0.03,${at}), ('${ids.Sam}',NULL,0.02,NULL,${at})
+    ON CONFLICT(user_id) DO UPDATE SET contract_hours=excluded.contract_hours,
+      contract_min=excluded.contract_min,contract_max=excluded.contract_max;
+    UPDATE rota_shifts SET end='09:02' WHERE id='minutes-alex';`);
+  const problems = (await get(`week?start=${week}`)).body.problems;
+  assert.match(problems.find(p => p.kind === "overtime" && p.userId === ids.Alex).message, /less than 0\.01h overtime/);
+  assert.match(problems.find(p => p.kind === "under_contract" && p.userId === ids.Sam).message, /less than 0\.01h short/);
 });

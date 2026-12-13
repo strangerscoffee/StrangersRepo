@@ -14,6 +14,7 @@ import { ROTA_SITES, Shift, ShiftRow } from "./types";
 import { addDays, conflict, dateOf, isDay, isoOf, londonToday, mondayOf, round2 } from "./util";
 import { markOvertime, toShift } from "./shift";
 import { payrollRevisionRead } from "./payrollSchema";
+import { hoursFromMinutes, paidMinutes, sumWorkedMinutes, workedMinutes } from "../../public/rota/staffing.js";
 import { csvCell } from "../../public/shared/csv.js";
 
 export const isMonth = (s: unknown): s is string => typeof s === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
@@ -104,6 +105,26 @@ function workEvidence(s: Shift) {
   return [s.id, s.site, s.day, s.start, s.end, s.breakMins, s.actualStart, s.actualEnd, s.actualBreakMins, s.updatedAt];
 }
 
+function summarizeWork(shifts: Shift[], overtimeMinutes: ReadonlyMap<Shift, number>) {
+  let planned = 0, recorded = 0, estimated = 0, overtime = 0;
+  const bySite = new Map<string, number>();
+  for (const shift of shifts) {
+    const minutes = workedMinutes(shift);
+    planned += paidMinutes(shift);
+    if (shift.adjusted) recorded += minutes;
+    else estimated += minutes;
+    overtime += overtimeMinutes.get(shift) ?? 0;
+    bySite.set(shift.site, (bySite.get(shift.site) ?? 0) + minutes);
+  }
+  const total = recorded + estimated;
+  return {
+    hours: hoursFromMinutes(total), basicHours: hoursFromMinutes(Math.max(0, total - overtime)),
+    overtime: hoursFromMinutes(overtime), plannedHours: hoursFromMinutes(planned),
+    recordedHours: hoursFromMinutes(recorded), estimatedHours: hoursFromMinutes(estimated),
+    sites: Object.fromEntries(ROTA_SITES.map(s => [s.id, hoursFromMinutes(bySite.get(s.id) ?? 0)])),
+  };
+}
+
 async function readPayroll(env: Env, period: string) {
   const monthly = isMonth(period);
   if (!monthly && (!isDay(period) || mondayOf(period) !== period)) throw invalid("Choose a calendar month or the Monday of a week.");
@@ -153,7 +174,7 @@ async function readPayroll(env: Env, period: string) {
       decisions.set(key, maximum);
     }
   }
-  markOvertime(shifts, people, (id, week) => {
+  const overtimeMinutes = markOvertime(shifts, people, (id, week) => {
     const key = id + "|" + week;
     return decisions.has(key) ? decisions.get(key)! : people.get(id)?.contractMax ?? null;
   });
@@ -201,8 +222,7 @@ async function readPayroll(env: Env, period: string) {
     const p = people.get(id);
     const contractMax = p?.contractMax ?? null;
     const mine = worked.filter((s) => s.userId === id);
-    const hours = round2(mine.reduce((h, s) => h + s.hours, 0));
-    const overtime = round2(mine.reduce((n, s) => n + (s.overtime || 0), 0));
+    const { sites, ...work } = summarizeWork(mine, overtimeMinutes);
     const a = absence.get(id);
     const days = (k: Kind) => round2(a ? [...a[k].days.values()].reduce((t, n) => t + n, 0) : 0);
     const dates = (k: Kind) => (a ? runsText(a[k].days) : "");
@@ -210,13 +230,10 @@ async function readPayroll(env: Env, period: string) {
       userId: id, name: p?.name || "Someone", role: p?.role || "", active: p?.active === 1,
       contractMin: p?.contractMin ?? null, contractMax,
       overtimeReview: review.get(id) || [],
-      hours, basicHours: round2(Math.max(0, hours - overtime)), overtime,
-      plannedHours: round2(mine.reduce((h, s) => h + s.plannedHours, 0)),
-      recordedHours: round2(mine.filter((s) => s.adjusted).reduce((h, s) => h + s.hours, 0)),
-      estimatedHours: round2(mine.filter((s) => !s.adjusted).reduce((h, s) => h + s.plannedHours, 0)),
+      ...work,
       shifts: mine.length, amended: mine.filter((s) => s.adjusted).length,
       missingRecords: mine.filter(s => !s.adjusted && s.day < today).length,
-      sites: Object.fromEntries(ROTA_SITES.map((s) => [s.id, round2(mine.filter((x) => x.site === s.id).reduce((h, x) => h + x.hours, 0))])),
+      sites,
       holidayDays: round2(a?.annual.charge.days || 0),
       holidayHours: round2(a?.annual.charge.hours || 0), holidayDates: dates("annual"),
       estimatedHolidayDays: round2(a?.annual.estimatedDays || 0),
@@ -236,16 +253,16 @@ async function readPayroll(env: Env, period: string) {
   const missing = worked.filter(s => !s.adjusted && s.day < today).map(s => ({
     id: s.id, userId: s.userId, day: s.day, name: names.get(s.userId!)!, site: s.site, start: s.start, end: s.end,
   }));
-  const siteTotals = Object.fromEntries(ROTA_SITES.map((s) => [s.id, round2(worked.filter((x) => x.site === s.id).reduce((h, x) => h + x.hours, 0))]));
+  const totals = summarizeWork(worked, overtimeMinutes);
   const sum = (k: "hours" | "plannedHours" | "recordedHours" | "estimatedHours" | "overtime" | "basicHours" | "holidayDays" | "holidayHours" | "estimatedHolidayDays" | "sickDays" | "unpaidDays" | "unauthorisedDays" | "otherDays") =>
     round2(rows.reduce((t, r) => t + r[k], 0));
   const report = {
-    period, month: monthly ? period : null, from, to, people: rows, siteTotals,
-    total: sum("hours"), planned: sum("plannedHours"), recorded: sum("recordedHours"), estimated: sum("estimatedHours"),
-    basic: sum("basicHours"), overtime: sum("overtime"),
+    period, month: monthly ? period : null, from, to, people: rows, siteTotals: totals.sites,
+    total: totals.hours, planned: totals.plannedHours, recorded: totals.recordedHours, estimated: totals.estimatedHours,
+    basic: totals.basicHours, overtime: totals.overtime,
     holidayDays: sum("holidayDays"), holidayHours: sum("holidayHours"), estimatedHolidayDays: sum("estimatedHolidayDays"),
     sickDays: sum("sickDays"), unpaidDays: sum("unpaidDays"), unauthorisedDays: sum("unauthorisedDays"), otherDays: sum("otherDays"),
-    openHours: round2(open.reduce((h, s) => h + s.hours, 0)), openShifts: open.length,
+    openHours: hoursFromMinutes(sumWorkedMinutes(open)), openShifts: open.length,
     draftWeeks, toCome: to >= today ? (from > today ? from : today) : null, overtimeWeeks: weeks, missing,
     upcoming: worked.filter(s => !s.adjusted && s.day >= today).length,
     unconfirmed: worked.filter(s => !s.adjusted).length,
@@ -265,7 +282,15 @@ async function readPayroll(env: Env, period: string) {
     return { userId: row.userId, name: row.name, version: await fingerprint([values, work, context.map(workEvidence), leaveEvidence.get(row.userId)]) };
   }));
   const evidence: PayrollEvidence = { people: peopleEvidence, unassigned: await fingerprint(open.map(workEvidence)) };
-  const dataVersion = await fingerprint([period, evidence, draftWeeks]);
+  // Person fingerprints cover their figures. Include the work totals when rounding changes a
+  // summary even though the person rows have the same values. Earlier unaffected receipts stay valid.
+  const aggregateChanged = (["hours", "plannedHours", "recordedHours", "estimatedHours", "overtime", "basicHours"] as const)
+    .some(key => totals[key] !== sum(key))
+    || ROTA_SITES.some(site => totals.sites[site.id] !== round2(worked.reduce((hours, s) => hours + (s.site === site.id ? s.hours : 0), 0)))
+    || report.openHours !== round2(open.reduce((hours, s) => hours + s.hours, 0));
+  const dataVersion = await fingerprint(aggregateChanged
+    ? [period, evidence, draftWeeks, totals, report.openHours]
+    : [period, evidence, draftWeeks]);
   const latest = receipts[0];
   const version = `${dataVersion}.${latest?.id ?? 0}`;
   const previous = saved[0] ? JSON.parse(saved[0].snapshot) as { report: { people: SignedFigures[] }; evidence: PayrollEvidence } : null;

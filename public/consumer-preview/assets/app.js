@@ -192,36 +192,55 @@ function resizeQty(group, qty) {
   }
 }
 
-function showProduct(id, opener, { grind: suggestedGrind = 'Whole bean', fromFinder = false } = {}) {
+function showProduct(id, opener, { grind: suggestedGrind = 'Whole bean', fromFinder = false, fromShelf = shelf?.contains(opener) } = {}) {
   if (!availability.known) {
-    checkDrawerStock(opener, () => showProduct(id, undefined, { grind: suggestedGrind, fromFinder }));
+    checkDrawerStock(opener, () => showProduct(id, undefined, { grind: suggestedGrind, fromFinder, fromShelf }));
     return;
   }
   const product = currentProduct(id);
   if (!product) return;
   productQty = 1;
+  const detailsUrl = new URL(productPath(product), location.href);
+  if (fromShelf) {
+    saveShelfFilters();
+    detailsUrl.search = coffeeFilterParams(filters).toString();
+    const sort = new URLSearchParams(location.search).get('sort');
+    if (sort) detailsUrl.searchParams.set('sort', sort);
+  }
   const details = [product.region, product.process].filter(Boolean).map(html);
   const firstSize = Object.keys(product.prices)[0];
   showPanel('product', product.name, `<div class="product-detail">
     <div class="detail-media"><img src="${html(product.image)}" width="580" height="580" alt="${html(product.name)} packaging artwork"></div>
     <div class="detail-copy">${fromFinder ? '<button class="text-button finder-product-back" type="button" data-finder-back="match">Back to my match</button>' : ''}<p class="eyebrow">${[product.country, product.profile].filter(Boolean).map(html).join(' · ')}</p>
     <p class="detail-notes">${html(product.shortCopy)}</p>
-    <p class="detail-story">${product.story ? `${html(product.story)} ` : ''}<a href="${productPath(product)}${fromFinder ? `?grind=${encodeURIComponent(suggestedGrind)}` : ''}">View the coffee</a></p>
     ${details.length ? `<p class="detail-origin">${details.join(' · ')}</p>` : ''}
     ${product.available === false ? '<p class="detail-origin">This coffee is currently unavailable.</p>' : ''}
+    <p class="detail-story">${product.story ? `${html(product.story)} ` : ''}<a data-product-details href="${html(detailsUrl.pathname + detailsUrl.search)}">View the coffee</a></p>
     <form class="detail-form" id="product-form" data-id="${html(id)}"${product.available === false ? ' hidden' : ''}>
-      <fieldset><legend>Weight</legend><div class="choices">${Object.entries(product.prices).map(([size]) =>
-        `<label class="choice"><input type="radio" name="size" value="${html(size)}" ${size === firstSize ? 'checked' : ''}>${html(sizeNames[size] ?? size)}</label>`).join('')}</div></fieldset>
+      <fieldset><legend>Weight</legend><div class="choices">${Object.entries(product.prices).map(([size, price], index) =>
+        `<label class="choice"><input type="radio" name="size" value="${html(size)}" aria-labelledby="quick-view-size-${index}" aria-describedby="quick-view-price-${index}"${size === firstSize ? ' checked' : ''}>
+          <span class="choice-copy"><span id="quick-view-size-${index}">${html(sizeNames[size] ?? size)}</span><small id="quick-view-price-${index}">${money(price)}</small></span></label>`).join('')}</div></fieldset>
       <div class="field"><label for="grind">Grind</label><select id="grind" name="grind">${product.grinds.map(grind =>
         `<option value="${html(grind)}" ${grind === suggestedGrind ? 'selected' : ''}>${html(grindLabel(grind))}</option>`).join('')}</select></div>
       <div class="form-submit">${quantityMarkup(productQty, product.name)}<button class="button" id="add-to-bag" type="submit">Add to cart · ${money(product.prices[firstSize])}</button></div>
       <p class="form-error" id="product-error" role="alert" hidden>You can add up to 99 bags of each size and grind.</p>
     </form></div></div>`, opener);
+  if (product.available !== false) updateProductPrice(body.querySelector('#product-form'));
 }
 
 function updateProductPrice(form) {
   const product = currentProduct(form.dataset.id);
-  document.querySelector('#add-to-bag').textContent = `Add to cart · ${money(product.prices[form.elements.size.value] * productQty)}`;
+  const { size, grind } = form.elements;
+  const price = product?.prices[size.value];
+  body.querySelector('#add-to-bag').textContent = price === undefined
+    ? 'Add to cart' : `Add to cart · ${money(price * productQty)}`;
+  const link = body.querySelector('[data-product-details]');
+  const url = new URL(link.href);
+  url.searchParams.set('product', form.dataset.id);
+  url.searchParams.set('size', size.value);
+  url.searchParams.set('grind', grind.value);
+  url.searchParams.set('qty', productQty);
+  link.href = url.pathname + url.search;
   document.querySelector('#product-error').hidden = true;
 }
 

@@ -203,7 +203,9 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
   const route = baseline && Object.hasOwn(voucherPages, baseline.id)
     ? baseline : productFromPath(location.pathname, products);
   const params = new URLSearchParams(location.search);
-  const view = productPageView(route?.id, params.get('grind'), stockKnown, products, coffeeFilterParams(readCoffeeFilters(params)));
+  const requestedProduct = params.get('product');
+  const suggestedGrind = requestedProduct === null || requestedProduct === route?.id ? params.get('grind') : null;
+  const view = productPageView(route?.id, suggestedGrind, stockKnown, products, coffeeFilterParams(readCoffeeFilters(params)));
   if (!stockKnown && !view) return;
   page.removeAttribute('aria-busy');
   if (!view) {
@@ -261,9 +263,9 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
   const { size, grind, quantity, replacement } = form.elements;
   function updateTotal() {
     const qty = quantity.valueAsNumber;
-    form.querySelector('[data-product-total]').value = Number.isInteger(qty) && qty >= 1 && qty <= 99
-      ? money(product.prices[size.value] * qty) : '—';
-    if (selection) selection.textContent = `${sizeLabel(size.value)} · ${grind.value}`;
+    const validQty = Number.isInteger(qty) && qty >= 1 && qty <= 99;
+    form.querySelector('[data-product-total]').value = validQty ? money(product.prices[size.value] * qty) : '—';
+    if (selection) selection.textContent = `${validQty && qty > 1 ? `${qty} × ` : ''}${sizeLabel(size.value)} · ${grind.value}`;
     if (!replacement.disabled) {
       replacement.nextElementSibling.textContent = `Use ${lineOptions({ size: size.value, grind: grind.value })} instead`;
     }
@@ -277,8 +279,18 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
     quantity.value = purchaseDraft.quantity;
     needsReview = purchaseDraft.needsReview || !sizeAvailable || !grindAvailable;
   } else {
-    const suggested = params.get('grind');
-    needsReview = Boolean(suggested && !product.grinds.includes(suggested));
+    const requestedSize = params.get('size');
+    const requestedGrind = params.get('grind');
+    const requestedQty = params.get('qty');
+    const productChanged = requestedProduct !== null && requestedProduct !== product.id;
+    const sizeAvailable = requestedSize !== null && Object.hasOwn(product.prices, requestedSize);
+    const grindAvailable = requestedGrind !== null && product.grinds.includes(requestedGrind);
+    if (!productChanged) {
+      if (sizeAvailable) size.value = requestedSize;
+      if (/^[1-9][0-9]?$/.test(requestedQty ?? '')) quantity.value = requestedQty;
+    }
+    needsReview = productChanged || (requestedSize !== null && !sizeAvailable)
+      || Boolean(requestedGrind && !grindAvailable);
   }
   if (needsReview) {
     replacement.disabled = false;

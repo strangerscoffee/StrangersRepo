@@ -1,8 +1,7 @@
-import { coverBands, paidHours } from "./staffing.js";
+import { coverBands, hoursFromMinutes, paidMinutes, sumWorkedMinutes, workedMinutes } from "./staffing.js";
 
 const dateLabel = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 const label = day => dateLabel.format(new Date(day + "T12:00:00Z"));
-const round = hours => Math.round(hours * 100) / 100;
 
 // Compare only changes to cover below the minimum, including an existing gap getting worse.
 function coverChanges(week, removed, added, warnings, gains) {
@@ -49,7 +48,7 @@ export function moveImpact(source, destination, shift, edits) {
   const site = destination.sites.find(s => s.id === next.site);
   if (!site?.open[index]) return { blocked: `${site?.name || "This site"} is closed on ${label(next.day)}.` };
   if (!next.start || !next.end || next.end <= next.start || !Number.isInteger(next.breakMins) ||
-      next.breakMins < 0 || next.breakMins > 180 || !paidHours(next)) {
+      next.breakMins < 0 || next.breakMins > 180 || !paidMinutes(next)) {
     return { blocked: "Check the start, finish and unpaid break for this shift." };
   }
   if (next.userId !== shift.userId) {
@@ -62,19 +61,18 @@ export function moveImpact(source, destination, shift, edits) {
     coverChanges(source, shift, null, warnings, gains);
     coverChanges(destination, null, next, warnings, gains);
   }
-  const paid = next.actualStart != null && next.actualEnd != null
-    ? paidHours({ start: next.actualStart, end: next.actualEnd, breakMins: next.actualBreakMins ?? next.breakMins })
-    : paidHours(next);
+  const paid = workedMinutes(next);
   const weeks = source.week === destination.week ? [source] : [source, destination];
   for (const week of weeks) {
     for (const id of new Set([shift.userId, next.userId])) {
       const person = week.people.find(p => p.id === id);
       if (person?.contractMax == null) continue;
-      const before = week.shifts.reduce((h, s) => h + (s.userId === id ? s.hours : 0), 0);
-      const removed = week.week === source.week && shift.userId === id ? shift.hours : 0;
+      const before = sumWorkedMinutes(week.shifts.filter(s => s.userId === id));
+      const removed = week.week === source.week && shift.userId === id ? workedMinutes(shift) : 0;
       const added = week.week === destination.week && next.userId === id ? paid : 0;
-      const was = round(Math.max(0, before - person.contractMax));
-      const now = round(Math.max(0, before - removed + added - person.contractMax));
+      const maximum = person.contractMax * 60;
+      const was = hoursFromMinutes(Math.max(0, before - maximum));
+      const now = hoursFromMinutes(Math.max(0, before - removed + added - maximum));
       if (was === now) continue;
       const changes = now > was ? warnings : gains;
       changes.push(`${person.name}’s overtime would ${now > was ? "rise" : "fall"} from ${was}h to ${now}h for the week of ${label(week.week)}.`);

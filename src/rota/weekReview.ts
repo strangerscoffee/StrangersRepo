@@ -9,7 +9,7 @@ import { loadClosures, loadCtx, loadPeople, loadShifts, loadSites, weekRow } fro
 import { openState } from "./problems";
 import { planningRevision, revisionRead } from "./routineSchema";
 import { toShift } from "./shift";
-import type { ReqRow, Shift, ShiftRow } from "./types";
+import type { ReqRow, ShiftInput, ShiftRow } from "./types";
 import { addDays, conflict, dateOf, dow, londonToday, nowMs, siteName } from "./util";
 import { weekView, weekViewOf } from "./views";
 
@@ -63,6 +63,15 @@ async function applyReviewed<T extends { digest: string; today: string }, R>(
   throw reviewChanged();
 }
 
+function uniqueShiftsByPlan(shifts: (ShiftInput & { id: string })[]) {
+  const byPlan = new Map<string, string | null>();
+  for (const { id, site, day, start, end, breakMins, job, userId, note } of shifts) {
+    const plan = JSON.stringify([site, day, start, end, breakMins, job, userId, note]);
+    byPlan.set(plan, byPlan.has(plan) ? null : id);
+  }
+  return byPlan;
+}
+
 async function copyOrClearPlan(env: Env, week: string, from: string | null) {
   return readPlan(env, async today => {
     const last = addDays(week, 6);
@@ -76,12 +85,12 @@ async function copyOrClearPlan(env: Env, week: string, from: string | null) {
       env.DB.prepare(`SELECT r.* FROM rota_requests r WHERE r.status IN ('open', 'accepted')
         AND r.shift_id IN (SELECT id FROM rota_shifts WHERE ${eligible}) ORDER BY r.id`).bind(week, last, today).all<ReqRow>(),
       loadPeople(env), sources,
-      from ? null : env.DB.prepare(`SELECT week, routine_id, shift_id, override_kind FROM rota_routine_occurrences
+      env.DB.prepare(`SELECT week, routine_id, shift_id, override_kind FROM rota_routine_occurrences
         WHERE shift_id IN (SELECT id FROM rota_shifts WHERE ${eligible}) ORDER BY week, routine_id`)
-        .bind(week, last, today).all(),
+        .bind(week, last, today).all<{ shift_id: string }>(),
     ]);
     const existing = targets.results.map(toShift);
-    const reviewedShift = (s: Pick<Shift, "day" | "site" | "start" | "end" | "breakMins" | "job" | "userId" | "note">) => ({
+    const reviewedShift = <T extends ShiftInput>(s: T) => ({
       ...s, siteName: siteName(s.site), name: s.userId ? people.get(s.userId)?.name ?? "Someone" : null,
     });
     const skipped: { site: string; day: string; start: string; end: string; reason: string }[] = [];
@@ -107,8 +116,8 @@ async function copyOrClearPlan(env: Env, week: string, from: string | null) {
       week, from, published, removing: existing.map(reviewedShift), incoming, skipped,
       pendingRequests: requests.results.length,
     };
-    const digest = await fingerprint([from ? "copy" : "clear", today, row?.published_at, row?.draft_generation, review, sourceInputs, requests.results, occurrences?.results]);
-    return { review, digest, ids: existing.map(s => s.id) };
+    const digest = await fingerprint([from ? "copy" : "clear", today, row?.published_at, row?.draft_generation, review, sourceInputs, requests.results, occurrences.results]);
+    return { review, digest, ids: existing.map(s => s.id), linked: new Set(occurrences.results.map(o => o.shift_id)) };
   });
 }
 
@@ -128,6 +137,7 @@ export async function applyCopyOrClear(env: Env, user: User, week: string, from:
     const key = `rotaWeekReview:${newId()}`, at = nowMs();
     const gate = "EXISTS (SELECT 1 FROM meta WHERE k = ?)";
     const ids = JSON.stringify(plan.ids);
+    const incoming = plan.review.incoming.map(s => ({ ...s, id: newId(10) }));
     // D1 batches are atomic. The temporary row keeps the same gate active as changes advance the revision.
     const stmts = [
       env.DB.prepare(`INSERT INTO meta (k, v) SELECT ?, 1 WHERE (${revisionRead}) = ? AND ${SQL_NOW_MS} < ?${write.sql}`)
@@ -142,10 +152,20 @@ export async function applyCopyOrClear(env: Env, user: User, week: string, from:
           WHERE override_kind IS NULL AND shift_id IN (SELECT value FROM json_each(?)) AND ${gate}`).bind(ids, key),
         env.DB.prepare(`DELETE FROM rota_prepare_receipts WHERE week = ? AND ${gate}`).bind(week, key),
       );
+      if (incoming.length && plan.linked.size) {
+        const oldByPlan = uniqueShiftsByPlan(plan.review.removing);
+        const newByPlan = uniqueShiftsByPlan(incoming);
+        const continued = [...oldByPlan].flatMap(([details, oldId]) => {
+          const copyId = newByPlan.get(details);
+          return oldId && copyId && plan.linked.has(oldId) ? [{ oldId, copyId }] : [];
+        });
+        // Move unambiguous identical links before the delete trigger records removed occurrences as skips.
+        if (continued.length) stmts.push(env.DB.prepare(`UPDATE rota_routine_occurrences AS o SET shift_id = copy.value->>'copyId'
+          FROM json_each(?) copy WHERE o.shift_id = copy.value->>'oldId' AND ${gate}`).bind(JSON.stringify(continued), key));
+      }
       stmts.push(env.DB.prepare(`DELETE FROM rota_shifts WHERE id IN (SELECT value FROM json_each(?)) AND ${gate}`).bind(ids, key));
     }
-    if (from && plan.review.incoming.length) {
-      const incoming = plan.review.incoming.map(s => ({ ...s, id: newId(10) }));
+    if (incoming.length) {
       stmts.push(env.DB.prepare(`INSERT INTO rota_shifts (id, site, day, start, end, break_mins, job, user_id, note, updated_at, updated_by)
         SELECT value->>'id', value->>'site', value->>'day', value->>'start', value->>'end', value->>'breakMins', value->>'job', value->>'userId', value->>'note', ?, ?
         FROM json_each(?) WHERE ${gate}`).bind(at, user.id, JSON.stringify(incoming), key));

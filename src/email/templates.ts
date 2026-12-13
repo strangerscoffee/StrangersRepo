@@ -85,9 +85,11 @@ function shiftLine(s: MailShift, extra = "", was = ""): string {
 const lines = (inner: string) => `<tr><td style="padding:14px 22px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-bottom:1px solid ${LINE};">${inner}</table></td></tr>`;
 const contractText = (min: number | null, max: number | null) =>
   min != null && max != null ? (min === max ? `${hrs(max)}h` : `${hrs(min)}–${hrs(max)}h`) : max != null ? `up to ${hrs(max)}h` : min != null ? `at least ${hrs(min)}h` : "";
+// The stored per-shift hours are rounded to hundredths, so the original whole minutes can be recovered.
+const totalHours = (shifts: MailShift[]) => shifts.reduce((minutes, s) => minutes + Math.round(s.hours * 60), 0) / 60;
 function totals(shifts: MailShift[], min: number | null, max: number | null): string {
-  const total = shifts.reduce((h, s) => h + s.hours, 0), c = contractText(min, max);
-  return `${hrs(total)} hours after breaks${c ? ` · your contract is ${c}` : ""}`;
+  const c = contractText(min, max);
+  return `${hrs(totalHours(shifts))} hours after breaks${c ? ` · your contract is ${c}` : ""}`;
 }
 const textShift = (s: MailShift) => `- ${shortDay(s.day)}, ${s.start}–${s.end} at the ${s.siteName}${detail(s) ? ` (${detail(s)})` : ""}`;
 const shiftChangeHelp = "To change one of your shifts, ask an admin.";
@@ -102,7 +104,7 @@ export function publishedEmail(m: WeekMail): Built {
   const heading = `Hi ${first}, you're on ${plural(days, "day")} next week`;
   const sorted = [...m.shifts].sort((a, b) => (a.day + a.start).localeCompare(b.day + b.start));
   const html = layout({
-    preheader: `${plural(m.shifts.length, "shift")}, ${hrs(m.shifts.reduce((h, s) => h + s.hours, 0))} hours. The rota for the week of ${dayMonth(m.week)} is out.`,
+    preheader: `${plural(m.shifts.length, "shift")}, ${hrs(totalHours(m.shifts))} hours. The rota for the week of ${dayMonth(m.week)} is out.`,
     heading, links: m.links,
     body: strip(m.week, sorted, new Set()) + lines(sorted.map((s) => shiftLine(s)).join("")) +
       row(`<span style="font-size:14px;color:${MUTED};">${esc(totals(sorted, m.contractMin, m.contractMax))}</span>`) +

@@ -26,7 +26,8 @@ export function weekViewOf(ctx: Ctx, row: WeekRow | null, user: User, shiftRouti
   const admin = user.role === "admin";
   const published = !!row?.published_at;
   const visible = admin || published;
-  const inWeek = markOvertime(ctx.shifts.filter((s) => s.day >= ctx.days[0] && s.day <= ctx.days[6]), ctx.people);
+  const inWeek = ctx.shifts.filter((s) => s.day >= ctx.days[0] && s.day <= ctx.days[6]);
+  markOvertime(inWeek, ctx.people);
   // Admins: exactly what's changed since it was published (src/rota/changes.ts), when there's something to compare with.
   const snap = admin && published ? readSnapshot(row?.published_shifts, row?.emailed) : null;
   const changes = snap ? diffWeek(snap, inWeek, ctx.timeOff, (id) => (id ? ctx.people.get(id)?.name ?? "Someone" : null)) : null;
@@ -54,8 +55,9 @@ export function weekViewOf(ctx: Ctx, row: WeekRow | null, user: User, shiftRouti
 /** For the admin section (src/adminView.ts): a week's shifts (with overtime), its problems, sites and people. */
 export async function rotaWeekSummary(env: Env, week: string) {
   const [ctx, row] = await Promise.all([loadCtx(env, week), weekRow(env, week)]);
-  const shifts = markOvertime(ctx.shifts.filter((s) => s.day >= ctx.days[0] && s.day <= ctx.days[6]), ctx.people);
-  return { week, published: !!row?.published_at, shifts, problems: computeProblems(ctx), people: ctx.people, sites: [...ctx.sites.values()] };
+  const shifts = ctx.shifts.filter((s) => s.day >= ctx.days[0] && s.day <= ctx.days[6]);
+  const overtimeMinutes = markOvertime(shifts, ctx.people);
+  return { week, published: !!row?.published_at, shifts, overtimeMinutes, problems: computeProblems(ctx), people: ctx.people, sites: [...ctx.sites.values()] };
 }
 
 export async function weekProblems(env: Env, day: string, user: User) {

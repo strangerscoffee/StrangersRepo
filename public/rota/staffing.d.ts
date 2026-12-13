@@ -1,5 +1,11 @@
 export const REST_MINS: number;
-export function paidHours(shift: { start: string; end: string; breakMins: number }): number;
+type PlannedShift = { start: string; end: string; breakMins: number };
+type WorkedShift = PlannedShift & { actualStart?: string | null; actualEnd?: string | null; actualBreakMins?: number | null };
+export function hoursFromMinutes(minutes: number): number;
+export function paidMinutes(shift: PlannedShift): number;
+export function paidHours(shift: PlannedShift): number;
+export function workedMinutes(shift: WorkedShift): number;
+export function sumWorkedMinutes(shifts: readonly WorkedShift[]): number;
 export function dailyRest(end: string, day: string, start: string): number;
 export function shiftEndTimestamp(shift: { day: string; end: string }): number;
 

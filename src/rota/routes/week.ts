@@ -3,11 +3,12 @@ import { invalid, json } from "../../http";
 import { loadPeople, loadShifts, weekRow } from "../load";
 import { ROTA_SITES, RotaRequest } from "../types";
 import { weekView } from "../views";
-import { addDays, isDay, londonToday, mondayOf, round2 } from "../util";
+import { addDays, isDay, londonToday, mondayOf } from "../util";
 import { applyCopyOrClear, applyPublish, reviewCopyOrClear, reviewPublish } from "../weekReview";
 import { planWeek } from "../../email/rota";
 import { emailReady } from "../../email/send";
 import { isMonth, payrollHours, signPayroll } from "../payroll";
+import { hoursFromMinutes, paidMinutes, sumWorkedMinutes } from "../../../public/rota/staffing.js";
 import { csvCell } from "../../../public/shared/csv.js";
 
 export async function weekRoutes(r: RotaRequest): Promise<Response | null> {
@@ -64,20 +65,24 @@ export async function weekRoutes(r: RotaRequest): Promise<Response | null> {
     const [people, shifts, row] = await Promise.all([loadPeople(env), loadShifts(env, week, addDays(week, 6)), weekRow(env, week)]);
     const ids = new Set([...people.keys(), ...shifts.map((s) => s.userId).filter((x): x is string => !!x)]);
     const extra = await env.DB.prepare("SELECT id, name, role FROM users").all<{ id: string; name: string; role: string }>();
+    let total = 0, overtime = 0;
     const rows = [...ids].map((id) => {
       const p = people.get(id) || { ...(extra.results.find((u) => u.id === id) || { id, name: "Someone", role: "" }), contractMin: null, contractMax: null };
       const mine = shifts.filter((s) => s.userId === id);
-      const bySite = Object.fromEntries(ROTA_SITES.map((s) => [s.id, round2(mine.filter((x) => x.site === s.id).reduce((h, x) => h + x.hours, 0))]));
-      const rota = round2(mine.reduce((h, s) => h + s.hours, 0));
-      const planned = round2(mine.reduce((h, s) => h + s.plannedHours, 0));
+      const bySite = Object.fromEntries(ROTA_SITES.map((s) => [s.id, hoursFromMinutes(sumWorkedMinutes(mine.filter(x => x.site === s.id)))]));
+      const worked = sumWorkedMinutes(mine);
+      const over = p.contractMax == null ? 0 : Math.max(0, worked - p.contractMax * 60);
+      const short = p.contractMin == null ? 0 : Math.max(0, p.contractMin * 60 - worked);
+      total += worked;
+      overtime += over;
       return { userId: id, name: p.name, role: p.role, contractMin: p.contractMin, contractMax: p.contractMax, contractHours: p.contractMax,
-        plannedHours: planned, rotaHours: rota, amended: mine.filter((s) => s.adjusted).length,
-        overtime: p.contractMax == null ? 0 : round2(Math.max(0, rota - p.contractMax)),
-        shortOfMin: p.contractMin == null ? 0 : round2(Math.max(0, p.contractMin - rota)),
+        plannedHours: hoursFromMinutes(mine.reduce((minutes, s) => minutes + paidMinutes(s), 0)),
+        rotaHours: hoursFromMinutes(worked), amended: mine.filter((s) => s.adjusted).length,
+        overtime: hoursFromMinutes(over), shortOfMin: hoursFromMinutes(short),
         sites: bySite, shifts: mine.length };
     }).sort((a, b) => a.name.localeCompare(b.name));
-    const siteTotals = Object.fromEntries(ROTA_SITES.map((s) => [s.id, round2(shifts.filter((x) => x.site === s.id && x.userId).reduce((h, x) => h + x.hours, 0))]));
-    const openHours = round2(shifts.filter((s) => !s.userId).reduce((h, s) => h + s.hours, 0));
+    const siteTotals = Object.fromEntries(ROTA_SITES.map(s => [s.id, hoursFromMinutes(sumWorkedMinutes(shifts.filter(x => x.site === s.id && x.userId)))]));
+    const openHours = hoursFromMinutes(sumWorkedMinutes(shifts.filter(s => !s.userId)));
     if (q("format") === "csv") {
       const cell = (value: unknown) => csvCell(value);
       const lines = [["name", "role", "contract_min", "contract_max", "planned_hours", "rota_hours", "overtime", "short_of_min", ...ROTA_SITES.map((s) => s.id)].join(",")];
@@ -86,8 +91,8 @@ export async function weekRoutes(r: RotaRequest): Promise<Response | null> {
         headers: { "content-type": "text/csv; charset=utf-8", "cache-control": "no-store", "content-disposition": `attachment; filename="rota-hours-${week}.csv"` },
       });
     }
-    return json({ week, published: !!row?.published_at, people: rows, siteTotals, openHours, total: round2(rows.reduce((h, r) => h + r.rotaHours, 0)),
-      overtime: round2(rows.reduce((h, r) => h + r.overtime, 0)) });
+    return json({ week, published: !!row?.published_at, people: rows, siteTotals, openHours,
+      total: hoursFromMinutes(total), overtime: hoursFromMinutes(overtime) });
   }
 
   if (route === "hours/sign-off" && m === "POST") {

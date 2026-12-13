@@ -9,7 +9,8 @@ import { visibleShift } from "../privacy";
 import { markOvertime, toShift } from "../shift";
 import { ReqRow, RotaRequest, Shift, ShiftRow, SITE_IDS } from "../types";
 import { checkPattern, checkSites, checkPrimarySite } from "../validate";
-import { addDays, dateOf, denied, isDay, londonToday, mondayOf, nowMs, parseJson, round2, siteName } from "../util";
+import { addDays, dateOf, denied, isDay, londonToday, mondayOf, nowMs, parseJson, siteName } from "../util";
+import { hoursFromMinutes, sumWorkedMinutes } from "../../../public/rota/staffing.js";
 
 import { emailReady, prefsOf, savePrefs, weeklySitesOf } from "../../email/send";
 
@@ -56,11 +57,12 @@ export async function meRoutes(r: RotaRequest): Promise<Response | null> {
       }
     }
     const contractMax = contract?.contract_max ?? null;
-    markOvertime(mine, new Map([[user.id, { contractMax }]]));
+    const overtimeMinutes = markOvertime(mine, new Map([[user.id, { contractMax }]]));
     const visible = mine.filter(s => s.day >= from && s.day <= to);
     const weekTotals = [...new Set(visible.map(s => mondayOf(s.day)))].map(week => {
       const shifts = mine.filter(s => mondayOf(s.day) === week);
-      return { week, hours: round2(shifts.reduce((h, s) => h + s.hours, 0)), overtime: round2(shifts.reduce((h, s) => h + (s.overtime || 0), 0)) };
+      return { week, hours: hoursFromMinutes(sumWorkedMinutes(shifts)),
+        overtime: hoursFromMinutes(shifts.reduce((minutes, s) => minutes + (overtimeMinutes.get(s) ?? 0), 0)) };
     });
     return json({
       from, to, today: londonToday(), published: [...weeks],

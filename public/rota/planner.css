@@ -205,6 +205,7 @@
 @container rota-week (66rem <= width < 93rem){
   .prep-layout:has(.prep-review:not([hidden])) .prep-board .split{grid-template-columns:minmax(0,1fr)}
 }
+.routine-conflicts{margin:0;padding:0;list-style:none}
 .routine-scope {
   display: grid;
   gap: .35rem;
