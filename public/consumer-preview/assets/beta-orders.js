@@ -1,5 +1,5 @@
 const attemptKey = 'strangers-coffee-retail.order-attempt.v2';
-const maxAttemptAge = 2 * 60 * 60 * 1000;
+const maxAttemptAge = 24 * 60 * 60 * 1000;
 
 export const orderReferencePattern = /^SC-[A-F0-9]{8}$/;
 export const orderTokenPattern = /^[A-Za-z0-9_-]{32,128}$/;
@@ -7,9 +7,9 @@ export const orderTokenPattern = /^[A-Za-z0-9_-]{32,128}$/;
 function readAttempt() {
   try {
     const value = JSON.parse(sessionStorage.getItem(attemptKey) ?? 'null');
-    if (value && Number.isFinite(value.createdAt) && Date.now() - value.createdAt < maxAttemptAge
-        && /^[a-f0-9-]{36}$/.test(value.key) && value.payload?.contact
-        && Array.isArray(value.payload?.lines) && value.payload.lines.length) return value;
+    if (value?.expired && ['guest', 'account'].includes(value.identity)) return value;
+    if (value && Number.isFinite(value.createdAt) && /^[a-f0-9-]{36}$/.test(value.key) && value.payload?.contact
+        && Array.isArray(value.payload?.lines) && value.payload.lines.length) return expireAttempt(value);
     sessionStorage.removeItem(attemptKey);
   } catch {
     // The current page can retry without session storage.
@@ -17,22 +17,42 @@ function readAttempt() {
   return null;
 }
 
+function saveAttempt(value) {
+  try { sessionStorage.setItem(attemptKey, JSON.stringify(value)); } catch {}
+}
+
+function expireAttempt(value) {
+  if (!value || value.expired || Date.now() - value.createdAt < maxAttemptAge) return value;
+  // Remember that the outcome is unknown without retaining the shopper details or checkout key.
+  const guard = { identity: value.identity === 'guest' ? 'guest' : 'account', expired: true, blocked: true };
+  saveAttempt(guard);
+  return guard;
+}
+
 let attempt = readAttempt();
 
 export function pendingOrderAttempt() {
+  attempt = expireAttempt(attempt);
   return attempt;
 }
 
-export function prepareOrderAttempt(payload, identity) {
+export function prepareOrderAttempt(payload, identity, total) {
   if (attempt) return attempt;
   attempt = {
     createdAt: Date.now(),
     key: crypto.randomUUID(),
     identity,
     payload,
+    total,
   };
-  try { sessionStorage.setItem(attemptKey, JSON.stringify(attempt)); } catch {}
+  saveAttempt(attempt);
   return attempt;
+}
+
+export function blockOrderAttempt() {
+  if (!attempt) return;
+  attempt.blocked = true;
+  saveAttempt(attempt);
 }
 
 export function clearOrderAttempt() {

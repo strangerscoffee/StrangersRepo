@@ -1,12 +1,14 @@
-import "./norwich.js";
-import { cartView, quantityMarkup, shelfProducts, giftProducts } from './storefront-views.js';
+import './norwich-shop.js';
+import { cartView, coffeeComparison, quantityMarkup, shelfProducts, giftProducts } from './storefront-views.js';
 import { products, cafes, availability } from './products.js';
 import { productPath } from './product-paths.js';
 import { escapeHtml as html } from './html.js';
-import { availableTastingFlight, finderActions, finderMarkup, finderOptions, finderVariant, tastingFlightId, updateFinderAnswers } from './finder.js';
+import { availableTastingFlight, finderActions, finderMarkup, finderMatches, finderOptions, finderVariant, tastingFlightId, updateFinderAnswers } from './finder.js';
 import { createStore, money, CART_KEY } from './store.js';
 import { fulfilmentMethod, grindLabel, sizeNames } from './checkout.js';
 import { coffeeFilterParams, coffeeSearchLength, matchingCoffees, readCoffeeFilters } from './coffee-filters.js';
+import { coffeePreferenceControls, readCoffeeSelection, readFinderAnswers, rememberCoffeeSelection,
+  rememberFinderAnswers, setupCoffeePreferenceControls } from './shop-preferences.js';
 
 const store = createStore(products);
 const retailCheckout = document.querySelector('#retail-checkout');
@@ -34,14 +36,26 @@ let menuCloseSequence = 0;
 let navigationFocus;
 let dialogCloseSequence = 0;
 let productQty = 1;
-const finder = { brew: '', taste: '', caffeine: 'regular' };
+const finderDefaults = { brew: '', taste: '', caffeine: 'regular' };
+const validFinderAnswers = answers => Object.entries(finderOptions).every(([group, options]) =>
+  options.some(option => option.value === answers?.[group]));
+const savedAnswers = readFinderAnswers();
+const finder = { ...finderDefaults, ...(validFinderAnswers(savedAnswers) ? savedAnswers : {}) };
+let clearFinderDraft = false;
+let comparisonBar;
+let currentComparison;
+const selectedCoffees = new Set();
 let refreshCheckoutCart;
 let cartMethod = 'delivery';
+let bagMessage;
 let renderProductPage;
 let stockNotice;
+let stockViewRevision = 0;
+let cartStock;
+let cartCheck;
 
 function bagCount() {
-  const count = store.totals().count;
+  const count = store.selectionCount();
   document.querySelector('#bag-count').textContent = count;
   document.querySelector('[data-bag]').setAttribute('aria-label', `Cart, ${count} ${count === 1 ? 'item' : 'items'}`);
   refreshCheckoutCart?.();
@@ -50,6 +64,7 @@ function bagCount() {
 function renderShelf() {
   for (const button of tasteFilters) button.setAttribute('aria-pressed', String(button.dataset.filter === filters.taste));
   if (!availability.known) return;
+  const focusedComparison = shelf.contains(document.activeElement) && document.activeElement.dataset.compareCoffee;
   const shown = matchingCoffees(products.filter(product => !product.category), filters);
   const selectedFilters = coffeeFilterParams(filters);
   clearFilters.hidden = !shown.length || !selectedFilters.size;
@@ -59,6 +74,81 @@ function renderShelf() {
     shelf.innerHTML = shelfProducts(shown, true, selectedFilters);
   }
   document.querySelector('#shelf-status').textContent = `${shown.length} ${shown.length === 1 ? 'coffee' : 'coffees'}`;
+  renderComparisonBar();
+  if (focusedComparison) {
+    const toggle = shelf.querySelector(`[data-compare-coffee="${CSS.escape(focusedComparison)}"]`);
+    (toggle ?? search).focus({ preventScroll: true });
+  }
+}
+
+function renderComparisonBar(message) {
+  const missing = [...selectedCoffees].filter(id => !currentProduct(id) || currentProduct(id).category);
+  for (const id of missing) selectedCoffees.delete(id);
+  if (!comparisonBar) return;
+  for (const control of shelf.querySelectorAll('[data-compare-coffee]')) {
+    control.setAttribute('aria-pressed', String(selectedCoffees.has(control.dataset.compareCoffee)));
+  }
+  const count = selectedCoffees.size;
+  comparisonBar.hidden = false;
+  comparisonBar.classList.toggle('has-selection', count > 0);
+  const open = comparisonBar.querySelector('[data-compare-open]');
+  const clear = comparisonBar.querySelector('[data-compare-clear]');
+  const focusWasClear = clear === document.activeElement;
+  open.disabled = count < 2;
+  clear.hidden = count === 0;
+  const choices = [...selectedCoffees].map(id => currentProduct(id).name);
+  const status = comparisonBar.querySelector('[role="status"]');
+  const description = message ?? (missing.length ? 'A selected coffee has left the range.' : '');
+  status.textContent = [description, count === 2 ? choices.join(' and ')
+    : count === 1 ? `${choices[0]} selected. Choose one more.` : 'Pick two coffees to compare.'].filter(Boolean).join(' ');
+  if (focusWasClear && clear.hidden) (shelf.querySelector('[data-compare-coffee]') ?? search).focus({ preventScroll: true });
+}
+
+function toggleComparison(id) {
+  if (!availability.known || !currentProduct(id) || currentProduct(id).category) return;
+  if (!selectedCoffees.delete(id)) {
+    if (selectedCoffees.size === 2) {
+      renderComparisonBar('Clear or deselect a coffee to change your choices.');
+      return;
+    }
+    selectedCoffees.add(id);
+  }
+  renderComparisonBar();
+}
+
+function comparisonView(fromFinder) {
+  const coffees = fromFinder ? finderMatches(products, finder).slice(0, 2) : [...selectedCoffees].map(currentProduct).filter(Boolean);
+  const options = { forFinder: fromFinder, brew: fromFinder ? finder.brew : undefined };
+  if (!fromFinder && shelf) {
+    options.filters = coffeeFilterParams(filters);
+    const sort = new URLSearchParams(location.search).get('sort');
+    if (sort) options.filters.set('sort', sort);
+  }
+  return coffeeComparison(coffees, options);
+}
+
+function showComparison(opener, fromFinder) {
+  if (!availability.known) {
+    checkDrawerStock(opener, () => showComparison(undefined, fromFinder));
+    return;
+  }
+  currentComparison = fromFinder;
+  showPanel('comparison', 'Compare coffees', comparisonView(fromFinder), opener);
+}
+
+function refreshComparison() {
+  if (!dialog.open || dialog.dataset.view !== 'comparison' || dialog.classList.contains('is-closing')) return;
+  const focused = document.activeElement;
+  const restoreFocus = body.contains(focused);
+  const offset = body.scrollTop;
+  const href = focused.getAttribute('href');
+  body.innerHTML = comparisonView(currentComparison);
+  body.scrollTop = offset;
+  if (restoreFocus) {
+    const next = href ? [...body.querySelectorAll('a')].find(link => link.getAttribute('href') === href)
+      : focused.matches('[data-finder-back]') ? body.querySelector('[data-finder-back]') : null;
+    (next ?? body.querySelector('[data-panel-focus]')).focus({ preventScroll: true });
+  }
 }
 
 function saveShelfFilters() {
@@ -152,7 +242,7 @@ function showPanel(view, label, markup, opener, actions = '') {
 }
 
 function panelReturnTarget() {
-  if (returnFocus?.isConnected && returnFocus.getClientRects().length) return returnFocus;
+  if (returnFocus?.isConnected && !returnFocus.disabled && returnFocus.getClientRects().length) return returnFocus;
   if (returnFocus === menuButton) return document.querySelector('.desktop-nav [data-find]');
   if (returnFocus?.closest('.desktop-nav') && returnFocus.dataset.find !== undefined) return menuButton;
   // A stock check can replace the opener while the shopper is in the dialog.
@@ -160,6 +250,13 @@ function panelReturnTarget() {
   if (returnFocus?.closest('#retail-product-options')) {
     return productPage.querySelector('#retail-product-options [type=submit], .retail-product-config a, .retail-product-missing a')
       ?? retry;
+  }
+  if (returnFocus?.dataset.compareOpen !== undefined && shelf) {
+    return shelf.querySelector('[data-compare-coffee][aria-pressed="true"]') ?? search;
+  }
+  if (returnFocus?.dataset.accountReorder) {
+    return document.querySelector(`[data-order-reference="${CSS.escape(returnFocus.dataset.accountReorder)}"] summary`)
+      ?? document.querySelector('#account-orders-title');
   }
   if (returnFocus?.dataset.product && shelf) {
     const card = shelf.querySelector(`[data-catalogue-id="${CSS.escape(returnFocus.dataset.product)}"]`);
@@ -198,7 +295,7 @@ function resizeQty(group, qty) {
   }
 }
 
-function showProduct(id, opener, { grind: suggestedGrind = 'Whole bean', fromFinder = false, fromShelf = shelf?.contains(opener) } = {}) {
+function showProduct(id, opener, { grind: suggestedGrind, fromFinder = false, fromShelf = shelf?.contains(opener) } = {}) {
   if (!availability.known) {
     checkDrawerStock(opener, () => showProduct(id, undefined, { grind: suggestedGrind, fromFinder, fromShelf }));
     return;
@@ -214,8 +311,11 @@ function showProduct(id, opener, { grind: suggestedGrind = 'Whole bean', fromFin
     if (sort) detailsUrl.searchParams.set('sort', sort);
   }
   const details = [product.region, product.process].filter(Boolean).map(html);
-  const firstSize = Object.keys(product.prices)[0];
-  const canPurchase = product.available !== false && firstSize !== undefined && product.grinds.length > 0;
+  const saved = readCoffeeSelection(product);
+  const firstSize = saved && Object.hasOwn(product.prices, saved.size) ? saved.size : Object.keys(product.prices)[0];
+  const firstGrind = [suggestedGrind, saved?.grind, 'Whole bean', ...product.grinds].find(grind => product.grinds.includes(grind));
+  const savedOptionMissing = saved && (saved.size !== firstSize || (!suggestedGrind && saved.grind !== firstGrind));
+  const canPurchase = product.available !== false && firstSize !== undefined && firstGrind !== undefined;
   const actions = canPurchase ? `<div class="form-submit">${quantityMarkup(productQty, product.name)}
     <button class="button" id="add-to-bag" type="submit" form="product-form">Add to cart · ${money(product.prices[firstSize])}</button></div>
     <p class="drawer-error" id="product-error" role="alert" hidden></p>` : '';
@@ -232,14 +332,20 @@ function showProduct(id, opener, { grind: suggestedGrind = 'Whole bean', fromFin
         `<label class="choice"><input type="radio" name="size" value="${html(size)}" aria-labelledby="quick-view-size-${index}" aria-describedby="quick-view-price-${index}"${size === firstSize ? ' checked' : ''}>
           <span class="choice-copy"><span id="quick-view-size-${index}">${html(sizeNames[size] ?? size)}</span><small id="quick-view-price-${index}">${money(price)}</small></span></label>`).join('')}</div></fieldset>
       <div class="field"><label for="grind">Grind</label><select id="grind" name="grind">${product.grinds.map(grind =>
-        `<option value="${html(grind)}" ${grind === suggestedGrind ? 'selected' : ''}>${html(grindLabel(grind))}</option>`).join('')}</select></div>
+        `<option value="${html(grind)}" ${grind === firstGrind ? 'selected' : ''}>${html(grindLabel(grind))}</option>`).join('')}</select></div>
+      ${savedOptionMissing ? '<p class="coffee-option-notice">A saved option is unavailable. Review the current weight and grind before adding.</p>' : ''}
+      ${product.category ? '' : coffeePreferenceControls()}
       </form>` : '<p class="drawer-error">This coffee is currently unavailable.</p>'}
     <div class="detail-story">
       ${product.story ? `<p>${html(product.story)}</p>` : ''}
       <a class="button outline" data-product-details href="${html(detailsUrl.pathname + detailsUrl.search)}">View the coffee</a>
     </div>
   </div>`, opener, actions);
-  if (canPurchase) updateProductPrice(body.querySelector('#product-form'));
+  if (canPurchase) {
+    const form = body.querySelector('#product-form');
+    updateProductPrice(form);
+    setupCoffeePreferenceControls(form);
+  }
 }
 
 function updateProductPrice(form) {
@@ -289,6 +395,8 @@ function checkDrawerStock(opener, onSuccess, { force = false } = {}) {
 }
 
 function refreshStockView() {
+  if (stockViewRevision === availability.revision) return;
+  stockViewRevision = availability.revision;
   const resumeFromRetry = stockNotice?.contains(document.activeElement);
   stockNotice?.remove();
   store.refresh(true);
@@ -303,6 +411,7 @@ function refreshStockView() {
   if (home) void import('./home.js').then(({ showHighlights }) => showHighlights(products));
   renderProductPage?.();
   refreshFinderMatch();
+  refreshComparison();
   syncCart();
   if (resumeFromRetry && document.activeElement === document.body) {
     const target = productPage?.querySelector('#retail-product-options input:checked, #retail-product-quantity, .retail-product-config a, .retail-product-missing a')
@@ -317,11 +426,16 @@ function showFinder(opener) {
     checkDrawerStock(opener, () => showFinder());
     return;
   }
+  if (clearFinderDraft) {
+    Object.assign(finder, finderDefaults);
+    clearFinderDraft = false;
+  }
   moveFinder('brew', opener);
 }
 
 function moveFinder(step, opener) {
   showPanel('finder', 'Find my coffee', finderMarkup(step, products, finder), opener, finderActions(step, finder));
+  setupCoffeePreferenceControls(body);
 }
 
 function finderOpeners() {
@@ -331,26 +445,44 @@ function finderOpeners() {
 function saveFinderReturn(event, link) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
       (link.target && link.target !== '_self') || link.hasAttribute('download')) return;
+  const product = link.dataset.finderProduct ?? link.dataset.comparisonProduct;
+  if (link.dataset.comparisonProduct && !currentComparison) {
+    saveShelfFilters();
+    history.replaceState({
+      ...history.state, retailShelfComparison: { ids: [...selectedCoffees], product },
+    }, '');
+    return;
+  }
   history.replaceState({
     ...history.state,
     retailFinderReturn: {
       answers: { ...finder },
-      product: link.dataset.finderProduct,
+      product,
       opener: finderOpeners().indexOf(returnFocus),
     },
   }, '');
 }
 
 function takeFinderReturn() {
-  const { retailFinderReturn, ...state } = history.state ?? {};
-  if (retailFinderReturn) history.replaceState(state, '');
-  return retailFinderReturn;
+  const { retailFinderReturn, retailShelfComparison, ...state } = history.state ?? {};
+  if (retailFinderReturn || retailShelfComparison) history.replaceState(state, '');
+  return retailFinderReturn ?? retailShelfComparison;
 }
 
 function restoreFinderReturn() {
   const saved = takeFinderReturn();
-  if (!saved || typeof saved.product !== 'string' || !Object.entries(finderOptions).every(([group, options]) =>
-    options.some(option => option.value === saved.answers?.[group]))) return;
+  if (!saved || typeof saved.product !== 'string') return;
+  if (shelf && Array.isArray(saved.ids) && saved.ids.length === 2 && saved.ids.every(id => typeof id === 'string')) {
+    selectedCoffees.clear();
+    for (const id of saved.ids) selectedCoffees.add(id);
+    checkDrawerStock(comparisonBar.querySelector('[data-compare-open]'), () => {
+      showComparison(undefined, false);
+      const link = body.querySelector(`[data-comparison-product="${CSS.escape(saved.product)}"]`);
+      link?.focus();
+    }, { force: true });
+    return true;
+  }
+  if (!validFinderAnswers(saved.answers)) return;
 
   const openers = finderOpeners();
   const opener = [openers[saved.opener], ...openers].find(control => control?.getClientRects().length);
@@ -373,6 +505,7 @@ function refreshFinderMatch() {
   const target = add ? `[data-finder-add="${CSS.escape(add)}"]`
     : product ? `[data-finder-product="${CSS.escape(product)}"]`
     : href ? `a[href="${CSS.escape(href)}"]`
+    : focused.matches('[data-compare-matches]') ? '[data-compare-matches]'
     : focused.matches('.finder-change') ? '.finder-change' : '.finder-heading';
   const restoreFocus = body.contains(focused);
 
@@ -387,9 +520,21 @@ function addFinderCoffee(id, control) {
     return;
   }
   const product = currentProduct(id);
-  const variant = finderVariant(product, finder.brew);
-  const available = id !== tastingFlightId || availableTastingFlight(products);
-  if (variant && available && store.add(id, variant.size, variant.grind)) {
+  const { finderSize: size, finderGrind: grind, finderPrice: shownPrice } = control.dataset;
+  const available = product?.available !== false && product?.grinds.includes(grind) && Object.hasOwn(product.prices, size) &&
+    (id !== tastingFlightId || availableTastingFlight(products));
+  if (available && product.prices[size] !== Number(shownPrice)) {
+    refreshFinderMatch();
+    const updated = body.querySelector(`[data-finder-add="${CSS.escape(id)}"]`);
+    const message = updated?.closest('article').querySelector('.finder-add-error');
+    if (message) {
+      message.hidden = false;
+      message.textContent = 'The price has changed. Review it before adding.';
+    }
+    return;
+  }
+  if (available && store.add(id, size, grind)) {
+    rememberCoffeeSelection(product, size, grind);
     bagCount();
     showBag(undefined, `${product.name} added to your cart.`);
     return;
@@ -397,26 +542,43 @@ function addFinderCoffee(id, control) {
   const message = control.closest('article')?.querySelector('.finder-add-error');
   if (message) {
     message.hidden = false;
-    message.textContent = variant && available
+    message.textContent = available
       ? 'You can add up to 99 bags of each size and grind.'
       : 'This selection is no longer available. Choose another coffee or change your answers.';
   }
 }
 
 function showBag(opener, message) {
-  if (!availability.known) {
-    checkDrawerStock(opener, () => showBag(undefined, message));
-    return;
-  }
+  bagMessage = message;
   store.refresh();
   bagCount();
-  const { content, actions } = cartView(store, Boolean(retailCheckout), message, cartMethod);
+  if (!availability.known && !cartCheck) cartStock = undefined;
+  const { content, actions } = cartView(store, Boolean(retailCheckout), message, cartMethod, cartAvailability());
   showPanel('bag', 'Your cart', content, opener, actions);
+  if (!availability.known && store.selectionCount()) void checkCartStock();
+}
+
+function cartAvailability() {
+  return availability.known ? '' : cartStock ?? 'checking';
+}
+
+async function checkCartStock() {
+  if (cartCheck) return;
+  if (cartStock === 'failed') {
+    cartStock = 'retrying';
+    updateBag('[data-retry-cart-stock]');
+  }
+  cartCheck = availability.refresh();
+  const ok = await cartCheck;
+  cartCheck = undefined;
+  cartStock = ok ? undefined : 'failed';
+  if (ok) refreshStockView();
+  else if (dialog.open && dialog.dataset.view === 'bag' && !dialog.classList.contains('is-closing')) syncCart();
 }
 
 function updateBag(focusSelector, fallbackSelector = '[data-checkout],[data-keep-shopping]') {
   const offset = body.scrollTop;
-  const { content, actions } = cartView(store, Boolean(retailCheckout), undefined, cartMethod);
+  const { content, actions } = cartView(store, Boolean(retailCheckout), bagMessage, cartMethod, cartAvailability());
   body.innerHTML = content;
   setPanelActions(actions);
   body.scrollTop = offset;
@@ -427,32 +589,26 @@ function updateBag(focusSelector, fallbackSelector = '[data-checkout],[data-keep
   nextFocus.focus({ preventScroll: true });
 }
 
-function orderRetryMessage(opener) {
-  const notice = opener.closest('.account-order-body')?.querySelector('.account-notice');
-  if (notice?.isConnected) notice.textContent = 'Availability checked. Select Buy again to add these coffees.';
-}
-
-export function reorderAccountOrder(order, opener) {
+export function reorderAccountOrder(order, opener, isCurrentAccount) {
   if (dialog.open) return;
-  if (!availability.known) {
-    checkDrawerStock(opener, () => {
+  checkDrawerStock(opener, () => {
+    if (!isCurrentAccount()) {
       closePanel();
-      // Reordering is a fresh action from the account after the stock check.
-      orderRetryMessage(opener);
-    });
-    return 0;
-  }
-  let added = 0;
-  let skipped = false;
-  for (const line of order.lines) {
-    if (store.add(line.id, line.size, line.grind, line.qty)) added += line.qty;
-    else skipped = true;
-  }
-  if (!added) return 0;
-  bagCount();
-  const count = `${added} ${added === 1 ? 'bag' : 'bags'} added at current prices.`;
-  showBag(opener, skipped ? `${count} Some coffees or quantities were unavailable.` : count);
-  return added;
+      return;
+    }
+    const { added, skipped } = store.addMany(order.lines);
+    if (!added) {
+      showPanel('reorder', 'Order again', `<div class="stock-drawer">
+        <h3 data-panel-focus tabindex="-1">No items added</h3>
+        <p>These options are unavailable or would exceed the cart’s limit of 99 per option.</p>
+        <a class="button outline" href="/coffee/">Browse coffees</a>
+      </div>`);
+      return;
+    }
+    bagCount();
+    const count = `${added} ${added === 1 ? 'item' : 'items'} added from your order at current prices.`;
+    showBag(undefined, skipped ? `${count} Some options were unavailable or exceeded the cart limit.` : count);
+  }, { force: true });
 }
 
 menuButton.addEventListener('click', () => menuOpen(siteMenu.inert));
@@ -493,6 +649,14 @@ document.addEventListener('keydown', event => {
 });
 if (shelf) {
   search.maxLength = coffeeSearchLength;
+  comparisonBar = document.createElement('div');
+  comparisonBar.className = 'shelf-comparison';
+  comparisonBar.hidden = true;
+  comparisonBar.innerHTML = `<p role="status"></p><div class="shelf-comparison-actions">
+    <button class="text-button" type="button" data-compare-clear hidden>Clear comparison</button>
+    <button class="button outline" type="button" data-compare-open disabled>Compare coffees</button>
+  </div>`;
+  shelf.before(comparisonBar);
   restoreShelfFilters();
   search.addEventListener('input', () => updateShelfFilters({ query: search.value }));
   stockFilter.addEventListener('change', () => updateShelfFilters({ inStock: stockFilter.checked }));
@@ -508,6 +672,14 @@ document.addEventListener('click', event => {
   const action = control.dataset;
   if (action.find !== undefined) showFinder(control);
   else if (action.bag !== undefined) showBag(control);
+  else if (action.compareCoffee) toggleComparison(action.compareCoffee);
+  else if (action.compareOpen !== undefined) showComparison(control, false);
+  else if (action.compareMatches !== undefined) showComparison(control, true);
+  else if (action.compareClear !== undefined) {
+    selectedCoffees.clear();
+    renderComparisonBar();
+  }
+  else if (action.retryCartStock !== undefined && cartStock === 'failed') void checkCartStock();
   else if (shelf && action.filter !== undefined) {
     updateShelfFilters({ taste: action.filter });
   } else if (shelf && action.reset !== undefined) {
@@ -521,7 +693,7 @@ document.addEventListener('click', event => {
   } else if (action.product) showProduct(action.product, control);
   else if (action.finderBack !== undefined) moveFinder(action.finderBack);
   else if (action.finderAdd) addFinderCoffee(action.finderAdd, control);
-  else if (action.finderProduct) saveFinderReturn(event, control);
+  else if (action.finderProduct || action.comparisonProduct) saveFinderReturn(event, control);
   else if (action.finderGuide !== undefined && location.pathname === '/brewguides/') closePanel();
   else if (action.match) showProduct(action.match, control, { grind: finder.brew, fromFinder: true });
   else if (action.returnCheckout !== undefined) closePanel();
@@ -537,7 +709,8 @@ document.addEventListener('click', event => {
     const index = store.cart().findIndex(line => line.key === action.remove);
     store.remove(action.remove);
     bagCount();
-    const next = store.cart()[Math.min(index, store.cart().length - 1)];
+    const remaining = store.cart();
+    const next = remaining[Math.min(Math.max(0, index), remaining.length - 1)];
     updateBag(next ? `[data-remove="${CSS.escape(next.key)}"]` : null);
   } else if (action.qty) {
     const delta = Number(action.qty);
@@ -575,7 +748,12 @@ body.addEventListener('submit', event => {
   if (dialog.classList.contains('is-closing')) return;
   const form = event.target;
   if (form.id === 'finder-form' && updateFinderAnswers(form, finder)) {
-    moveFinder(form.dataset.step === 'brew' ? 'taste' : 'match');
+    const next = form.dataset.step === 'brew' ? 'taste' : 'match';
+    if (next === 'match') {
+      rememberFinderAnswers(finder);
+      clearFinderDraft = false;
+    }
+    moveFinder(next);
   }
   if (form.id === 'product-form') {
     const product = currentProduct(form.dataset.id);
@@ -583,6 +761,7 @@ body.addEventListener('submit', event => {
     const available = availability.known && product && product.available !== false &&
       Object.hasOwn(product.prices, size.value) && product.grinds.includes(grind.value);
     if (available && store.add(product.id, size.value, grind.value, productQty)) {
+      rememberCoffeeSelection(product, size.value, grind.value);
       bagCount();
       showBag(undefined, `${product.name} added to your cart.`);
     } else {
@@ -594,6 +773,8 @@ body.addEventListener('submit', event => {
     }
   }
 });
+
+document.addEventListener('retail-coffee-preferences-cleared', () => { clearFinderDraft = true; });
 
 bagCount();
 const productPage = document.querySelector('[data-retail-product]');
@@ -645,6 +826,7 @@ async function checkStock(force = false) {
     renderProductPage?.();
     if (shelf) {
       shelf.replaceChildren();
+      comparisonBar.hidden = true;
       document.querySelector('#shelf-status').textContent = '';
       clearFilters.hidden = true;
     }
@@ -681,7 +863,7 @@ if (retailCheckout) {
 function syncCart() {
   store.refresh();
   bagCount();
-  if (dialog.open && dialog.dataset.view === 'bag') {
+  if (dialog.open && dialog.dataset.view === 'bag' && !dialog.classList.contains('is-closing')) {
     const focused = document.activeElement;
     const { line, qty, remove } = focused.dataset;
     const quantity = line && `[data-line="${CSS.escape(line)}"]`;
@@ -690,17 +872,23 @@ function syncCart() {
       : focused.name === 'cart-method' ? `input[name="cart-method"][value="${CSS.escape(focused.value)}"]`
       : focused.matches('[data-keep-shopping]') ? '[data-keep-shopping]'
       : focused.matches('[data-checkout]') ? ['[data-checkout]', '[data-keep-shopping]'] : null;
+    const retryFocused = focused.matches('[data-retry-cart-stock]');
     // Background cart updates should never move the user onto the Checkout action.
-    updateBag(body.contains(focused) || dock.contains(focused) ? target : undefined, null);
+    updateBag(retryFocused ? '[data-retry-cart-stock]' : body.contains(focused) || dock.contains(focused) ? target : undefined, null);
+    if (!availability.known && !cartStock && store.selectionCount()) void checkCartStock();
   }
 }
 window.addEventListener('storage', event => {
-  if ((event.key === CART_KEY || event.key === null) && event.storageArea === localStorage) syncCart();
+  if (event.key === CART_KEY || event.key === null) syncCart();
 });
 window.addEventListener('pageshow', event => {
   if (event.persisted && !restoreFinderReturn()) {
-    if (availability.known && (stockSurface || dialog.open)) void checkStock(true);
-    else syncCart();
+    if (availability.known && (stockSurface || dialog.open)) {
+      void checkStock(true);
+      syncCart();
+    } else {
+      syncCart();
+    }
   }
 });
 

@@ -122,7 +122,9 @@ export default {
     const brandedBrewGuide = url.origin === BRANDED_RETAIL_ORIGIN && url.pathname === "/brewguides/";
     const crmEmailImage = res.ok && /^image\/(?:jpeg|png)(?:;|$)/.test(res.headers.get("content-type") || "") &&
       appForHost(url.hostname, env.ROTA_HOST, env.ADMIN_HOST, env.PREVIEW_HOST, env.LEGACY_PREVIEW_HOST) === "admin" && CRM_EMAIL_IMAGE.test(url.pathname);
-    return withSecurityHeaders(res, local, brandedBrewGuide, crmEmailImage);
+    const storefrontHtml = url.origin === BRANDED_RETAIL_ORIGIN && res.ok && !/^\/(?:account|checkout)\//.test(url.pathname) &&
+      /^text\/html(?:;|$)/i.test(res.headers.get("content-type") || "");
+    return withSecurityHeaders(res, local, brandedBrewGuide, crmEmailImage, storefrontHtml);
   },
 
   queue: deliverIntegrationBatch,
@@ -695,7 +697,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   return staticFile(req, env, p);
 }
 
-function withSecurityHeaders(res: Response, local: boolean, brandedBrewGuide: boolean, crmEmailImage: boolean): Response {
+function withSecurityHeaders(res: Response, local: boolean, brandedBrewGuide: boolean, crmEmailImage: boolean, storefrontHtml: boolean): Response {
   const out = new Response(res.body, res);
   const h = out.headers;
   // The server's time: pages run on it, not the device's clock (public/shared/core.js). Only on responses the
@@ -709,7 +711,10 @@ function withSecurityHeaders(res: Response, local: boolean, brandedBrewGuide: bo
   // Only the site's own scripts run (no inline or third-party scripts), it only talks to itself, and it can't be framed.
   // Defence in depth: even if text someone typed into a record were ever shown as HTML, it couldn't run as script.
   h.set("content-security-policy", [
-    "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
+    "default-src 'self'",
+    // Exact, non-executable speculation rules from storefront-head.js. Other inline scripts stay blocked.
+    storefrontHtml ? "script-src 'self' 'sha256-DzKmGqLSzTGrHzO34WoegZTLWXyJajuQSlNG6sdjzco='" : "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
     "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
     ...(brandedBrewGuide ? ["frame-src https://www.youtube-nocookie.com"] : []),
   ].join("; "));

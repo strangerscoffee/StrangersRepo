@@ -5,7 +5,8 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { pairUp, ukDay } from "../src/invoicing/quickbooksMatchMath.ts";
-import { startServer, SETUP_CODE } from "./harness.mjs";
+import { createTestHarness } from "wrangler";
+import { ROOT, SETUP_CODE } from "./harness.mjs";
 import { startQuickBooksProvider, quickBooksVars } from "./quickbooks-provider.mjs";
 
 const at = (date, time = "10:00") => Date.parse(`${date}T${time}:00Z`);
@@ -91,23 +92,39 @@ test("verified links win over a matching name, while fallback rejects ambiguous 
   assert.equal(pairUp([local], [named], {}, new Set(), today, [local, { ...local, customerId: "other" }])[0].match, "none");
 });
 
-let srv, provider, ADMIN, STAFF;
+let srv, worker, db, base, provider, ADMIN, STAFF;
 const root = "/api/admin/wholesale";
 const cookieOf = r => (r.headers.getSetCookie().find(v => /^sf(?:bb|_wholesale)_session=[\w-]/.test(v)) || "").split(";")[0];
 async function call(method, path, body, cookie = ADMIN) {
-  const r = await fetch(srv.base + path, { method, redirect: "manual", headers: { connection:"close", "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const r = await srv.fetch(path, { method, redirect: "manual", headers: { connection:"close", "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await r.text(); let data; try { data = JSON.parse(text); } catch {}
   return { status: r.status, body: data, text, cookie: cookieOf(r) };
 }
 async function ok(method, path, body, cookie = ADMIN) { const r = await call(method, path, body, cookie); assert.ok(r.status >= 200 && r.status < 300, `${method} ${path}: ${r.status} ${r.text}`); return r; }
 before(async () => {
   provider = await startQuickBooksProvider();
-  srv = await startServer({ writeLimit: 4000, scheduled: true, vars: ({ base }) => ({ ...quickBooksVars(provider.origin), QUICKBOOKS_REDIRECT_URI: base + root + "/quickbooks/callback" }) });
+  // Keep the requests, scheduled work and fixture SQL on one ephemeral D1 binding.
+  // A separate `wrangler d1 execute` process opens the same SQLite file and can take a conflicting snapshot.
+  srv = createTestHarness({ root: ROOT, workers: [{ configPath: "wrangler.jsonc", vars: {
+    ADMIN_HOST: "", PREVIEW_HOST: "", WHOLESALE_MINIMUM_ORDER_GRAMS: "0", WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: "no",
+    WRITE_LIMIT_PER_15_MIN: "4000", SETUP_CODE, ...quickBooksVars(provider.origin),
+    QUICKBOOKS_REDIRECT_URI: "http://127.0.0.1" + root + "/quickbooks/callback",
+  } }] });
+  base = (await srv.listen()).url.origin;
+  worker = srv.getWorker();
+  ({ DB: db } = await worker.getEnv());
   ADMIN = (await ok("POST", "/api/auth/setup", { name: "Owner", username: "owner", password: "owner-password", code: SETUP_CODE }, null)).cookie;
   await ok("POST", "/api/admin/users", { name: "Pat", username: "pat", role: "staff", password: "temporary-password" });
   STAFF = (await ok("POST", "/api/auth/change", { username: "pat", password: "temporary-password", newPassword: "pat-password-1" }, null)).cookie;
 });
-after(async () => { await srv?.stop(); await provider?.stop(); });
+after(async () => {
+  try { await srv?.close(); } finally { await provider?.stop(); }
+});
+
+async function sql(statement, ...params) {
+  const query = db.prepare(statement);
+  return (await (params.length ? query.bind(...params) : query).all()).results;
+}
 
 test("a matched order stops showing as unbilled and can be taken back; only admins, only with QuickBooks Live", async () => {
   const customer = (await ok("POST", root + "/customers", { business: "Matched Cafe", contact: "Sam", email: "matched@example.test", address: "1 Road", postcode: "NR1 1AA", status: "Active" })).body.customer;
@@ -129,7 +146,7 @@ test("a matched order stops showing as unbilled and can be taken back; only admi
   assert.equal((await call("POST", root + "/invoicing/quickbooks-matches", { matches: [{ orderId: "nope" }] })).status, 400);
 
   // What a confirmed match records (the Live read itself is covered by the pairing tests above).
-  srv.sql(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at)
+  await sql(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at)
     VALUES ('${placed.id}','${customer.id}','production','realm','58925','10224','2026-11-21',3600,3600,'Owner',${Date.now()})`);
   assert.equal(await unbilled(), 0, "no longer an unbilled dispatch");
   assert.deepEqual(await candidates(), [], "not offered for a batch");
@@ -137,13 +154,13 @@ test("a matched order stops showing as unbilled and can be taken back; only admi
   const config = (await ok("PUT", root + "/invoice-settings", { ifVersion: old.version, seller: { legalName: "Example Merchant Ltd", address: "Test merchant address", vatNumber: "GB123456789", companyNumber: "", email: "accounts@merchant.example", phone: "" }, priceBasis: "inclusive", vatRates: [{ id: "standard", label: "Standard", basisPoints: 2000 }, { id: "zero", label: "Zero rated", basisPoints: 0 }], defaultCoffeeRateId: "zero", deliveryRateId: "standard", invoicePrefix: "AU-", firstInvoiceNumber: 1, paymentInstructions: "Test bank instructions", confirmed: true })).body;
   const issue = await call("POST", `${root}/orders/${placed.id}/invoice`, { orderVersion: placed.version, settingsVersion: config.version, invoiceDate: "2026-11-21", supplyDate: "2026-11-21" });
   assert.equal(issue.status, 409, "and the website won't invoice it again: " + issue.text);
-  assert.equal(srv.sql("SELECT COUNT(*) AS n FROM wholesale_invoices")[0].n, 0, "no invoice or number used");
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM wholesale_invoices"))[0].n, 0, "no invoice or number used");
 
   const undone = await ok("DELETE", `${root}/invoicing/quickbooks-matches/${placed.id}`);
   assert.equal(undone.body.removed, true);
   assert.equal(await unbilled(), 1, "taking it back makes it unbilled again");
   assert.equal((await call("DELETE", `${root}/invoicing/quickbooks-matches/${placed.id}`)).status, 404);
-  assert.ok(srv.sql("SELECT COUNT(*) AS n FROM audit_log WHERE kind='wholesale_invoiced_elsewhere'")[0].n >= 1);
+  assert.ok((await sql("SELECT COUNT(*) AS n FROM audit_log WHERE kind='wholesale_invoiced_elsewhere'"))[0].n >= 1);
 });
 
 async function connectFixture() {
@@ -155,20 +172,27 @@ async function connectFixture() {
   assert.equal(callback.status, 303, callback.text);
   const { body: pending } = await ok("GET", config + "/status?environment=production");
   await ok("POST", config + "/confirm?environment=production", { ifVersion: pending.connection.version, vatNumber: "GB123456789", confirmed: true });
-  srv.sql("UPDATE quickbooks_settings SET active_environment='production',version=version+1 WHERE id=1");
+  await sql("UPDATE quickbooks_settings SET active_environment='production',version=version+1 WHERE id=1");
 }
 
-async function whileReading(work, change) {
-  let release;
-  provider.state.readGate = { path: "/query", once: true, wait: new Promise(resolve => { release = resolve; }) };
-  const before = provider.state.calls.length;
-  const started = () => provider.state.calls.slice(before).some(c => c.path.endsWith("/query"));
+async function whileReading(work, change, path = "/query") {
+  const { promise: wait, resolve: release } = Promise.withResolvers();
+  const gate = { path, once: true, wait };
+  provider.state.readGate = gate;
   const pending = work();
   try {
-    for (let n = 0; n < 500 && !started(); n++) await new Promise(resolve => setTimeout(resolve, 10));
-    assert.ok(started(), "the confirmation is waiting for QuickBooks");
+    const deadline = performance.now() + 5_000;
+    const finished = pending.then(() => true);
+    while (provider.state.readGate === gate && performance.now() < deadline) {
+      if (await Promise.race([finished, delay(10, false)])) break;
+    }
+    assert.notEqual(provider.state.readGate, gate, `The local provider did not start reading ${path}`);
     await change();
-  } finally { release(); }
+  } finally {
+    if (provider.state.readGate === gate) provider.state.readGate = null;
+    release();
+    await pending.catch(() => {});
+  }
   return pending;
 }
 
@@ -178,9 +202,9 @@ test("the Live order pages and confirmations use the same pairing, with all-or-n
   const { body: { customer } } = await ok("POST", root + "/customers", { business: "Bulk Coffee", address: "1 Road", postcode: "NR1 1AA", status: "Active" });
   const { body: { customer: sibling } } = await ok("POST", root + "/customers", { business: "Bulk Coffee Wholesale", address: "2 Road", postcode: "NR1 1AA", status: "Active" });
   const links = JSON.stringify({ customerLinks: { [customer.id]: "5", [sibling.id]: "5" } });
-  srv.sql(`INSERT INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at)
+  await sql(`INSERT INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at)
     VALUES ('production','1234567890','${links}',1,${now})`);
-  srv.sql(`WITH RECURSIVE counter(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM counter WHERE n<201)
+  await sql(`WITH RECURSIVE counter(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM counter WHERE n<201)
     INSERT INTO wholesale_preview(kind,id,data,version,updated_at)
     SELECT 'order','WS-' || printf('%032X',n),json_object('preview',0,'status','Dispatched',
       'createdAt',CASE WHEN n=201 THEN ${now - day} ELSE ${now - 8 * day} END,'dispatchedAt',CASE WHEN n=201 THEN ${now} ELSE ${now - 7 * day} END,
@@ -221,7 +245,7 @@ test("the Live order pages and confirmations use the same pairing, with all-or-n
   const stale = await whileReading(() => call("POST", route, { matches, review: first.review }),
     () => ok("PATCH", `${root}/orders/${matches[1].orderId}`, { ifVersion: matches[1].version, status: "Dispatched", customerId: customer.id, note: "Updated during confirmation" }));
   assert.deepEqual([stale.status, stale.body.code], [409, "quickbooks_match_changed"], stale.text);
-  assert.equal(srv.sql("SELECT count(*) AS n FROM wholesale_invoiced_elsewhere")[0].n, 0);
+  assert.equal((await sql("SELECT count(*) AS n FROM wholesale_invoiced_elsewhere"))[0].n, 0);
 
   const fresh = (await ok("GET", route)).body;
   const request = { review: fresh.review, matches: fresh.suggestions.map(({ orderId, version, invoice }) => ({ orderId, version, remoteId: invoice.id })) };
@@ -234,81 +258,94 @@ test("the Live order pages and confirmations use the same pairing, with all-or-n
   const switched = await whileReading(() => call("POST", route, { review: remaining.review, matches: [{ orderId: last.orderId, version: last.version, remoteId: "1201" }] }),
     () => ok("PUT", root + "/quickbooks/mode", { environment: "sandbox", ifVersion: modeVersion, reviewed: true }));
   assert.deepEqual([switched.status, switched.body.code], [409, "quickbooks_match_changed"], switched.text);
-  assert.equal(srv.sql("SELECT count(*) AS n FROM wholesale_invoiced_elsewhere")[0].n, 200);
-  assert.equal(srv.sql("SELECT count(*) AS n FROM wholesale_invoiced_elsewhere WHERE remote_customer_id='5'")[0].n,200);
+  assert.equal((await sql("SELECT count(*) AS n FROM wholesale_invoiced_elsewhere"))[0].n, 200);
+  assert.equal((await sql("SELECT count(*) AS n FROM wholesale_invoiced_elsewhere WHERE remote_customer_id='5'"))[0].n,200);
   assert.ok(provider.state.calls.slice(before).every(c => c.method === "GET"), "matching only reads from QuickBooks");
 });
 
 test("a matched invoice's balance is read from QuickBooks, so it can show paid or overdue (30 Nov 2026)", async () => {
   // Runs after the Live test above: QuickBooks Live is connected as company 1234567890.
   const remote = provider.state.invoices.production, realm = "1234567890";
-  const local=srv.sql("SELECT id FROM wholesale_preview WHERE kind='customer' AND data->>'$.business'='Bulk Coffee'")[0].id;
-  srv.sql("DELETE FROM wholesale_invoiced_elsewhere"); srv.sql("DELETE FROM quickbooks_events");
+  const local = (await sql("SELECT id FROM wholesale_preview WHERE kind='customer' AND data->>'$.business'='Bulk Coffee'"))[0].id;
+  await sql("DELETE FROM wholesale_invoiced_elsewhere");
+  await sql("DELETE FROM quickbooks_events");
   remote.set("1201", { ...remote.get("1201"), TotalAmt: 22.01, Balance: 22.01, DueDate: "2000-01-01", SyncToken: "3" });
-  srv.sql(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at)
+  await sql(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at)
     VALUES ('WS-${"E".repeat(32)}','${local}','production','${realm}','1201','1201','${remote.get('1201').TxnDate}',2201,2201,'Owner',${Date.now()})`);
-  srv.sql(`UPDATE quickbooks_environment_mappings SET data=json_object('customerLinks',json_object('${local}','5')) WHERE environment='production' AND realm_id='${realm}'`);
-  // The local Wrangler process can briefly contend with the running fixture. These assignments are safe to repeat.
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await srv.sqlAsync("UPDATE quickbooks_reconciliation SET updated_at=0,retry_at=0,lease_until=0");
-      break;
-    } catch (error) {
-      if (attempt === 3 || !/database is locked: SQLITE_BUSY\b/.test(error.stderr ?? "")) throw error;
-      await delay(attempt * 100);
-    }
-  }
-  const cron = () => fetch(srv.base + "/__scheduled?cron=" + encodeURIComponent("*/5 * * * *"),{headers:{connection:'close'}}).then(r => assert.equal(r.status, 200));
-  const seen = () => srv.sql(`SELECT status,outstanding_pence,due_date FROM quickbooks_matched_observations WHERE remote_id='1201'`)[0];
-  srv.sql("CREATE TRIGGER interrupt_matched_write BEFORE INSERT ON quickbooks_matched_observations WHEN NEW.remote_id='1201' BEGIN SELECT RAISE(ABORT,'fixture interrupted write'); END");
-  for(let i=0;i<8;i++){
+  await sql(`UPDATE quickbooks_environment_mappings SET data=json_object('customerLinks',json_object('${local}','5')) WHERE environment='production' AND realm_id='${realm}'`);
+  await sql("UPDATE quickbooks_reconciliation SET updated_at=0,retry_at=0,lease_until=0");
+  const events = () => sql(`SELECT event_key,state,attempts,retry_at,lease_until,last_error FROM quickbooks_events
+    WHERE entity_id='1201' ORDER BY created_at,event_key`);
+  const cron = async () => {
+    // Wrangler's legacy /__scheduled responds after the handler returns, before ctx.waitUntil work finishes.
+    const result = await worker.scheduled({ cron: "*/5 * * * *" });
+    assert.equal(result.outcome, "ok", JSON.stringify(result));
+  };
+  const seen = async () => (await sql("SELECT status,outstanding_pence,due_date FROM quickbooks_matched_observations WHERE remote_id='1201'"))[0];
+  await sql(`CREATE TRIGGER interrupt_matched_write BEFORE INSERT ON quickbooks_matched_observations
+    WHEN NEW.remote_id='1201' BEGIN SELECT RAISE(ABORT,'fixture interrupted write'); END`);
+  let interrupted;
+  for (let tick = 0; tick < 4 && !interrupted; tick++) {
     await cron();
-    if(srv.sql("SELECT 1 AS found FROM quickbooks_events WHERE entity_id='1201' AND retry_at>0 AND state='queued'")[0])break;
+    interrupted = (await events()).find(row => row.state === "queued" && row.retry_at > 0);
   }
-  assert.equal(seen(),undefined);
-  assert.equal(srv.sql("SELECT remote_customer_id FROM wholesale_invoiced_elsewhere WHERE remote_id='1201'")[0].remote_customer_id,'');
-  srv.sql("DROP TRIGGER interrupt_matched_write; UPDATE quickbooks_events SET retry_at=0 WHERE entity_id='1201' AND state='queued'");
-  for (let n = 0; n < 8 && !seen(); n++) { await cron(); await new Promise(r => setTimeout(r, 50)); }
-  assert.deepEqual({ ...seen() }, { status: "unpaid", outstanding_pence: 2201, due_date: "2000-01-01" }, "a new match is read without waiting for the daily sweep");
-  assert.equal(srv.sql("SELECT remote_customer_id FROM wholesale_invoiced_elsewhere WHERE remote_id='1201'")[0].remote_customer_id,"5","legacy invoice pinned only after independent mapping and invoice checks");
+  assert.ok(interrupted, `The interrupted balance write did not queue a retry: ${JSON.stringify(await events())}`);
+  assert.equal(await seen(), undefined);
+  assert.equal((await sql("SELECT remote_customer_id FROM wholesale_invoiced_elsewhere WHERE remote_id='1201'"))[0].remote_customer_id, "");
+  await sql("DROP TRIGGER interrupt_matched_write");
+  // Advance the deliberate failure's retry without waiting a minute or modifying its state.
+  await sql("UPDATE quickbooks_events SET retry_at=0 WHERE event_key=? AND state='queued'", interrupted.event_key);
+  await cron();
+  assert.deepEqual(await seen(), { status: "unpaid", outstanding_pence: 2201, due_date: "2000-01-01" }, "a new match is read without waiting for the daily sweep");
+  assert.equal((await sql("SELECT remote_customer_id FROM wholesale_invoiced_elsewhere WHERE remote_id='1201'"))[0].remote_customer_id, "5",
+    "legacy invoice pinned only after independent mapping and invoice checks");
+  async function recheck(tag, duringRead) {
+    const key = "cdc:fixture-" + tag;
+    const now = Date.now();
+    await sql(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
+      VALUES(?,'production',?,'Invoice','1201','refresh',?,?)`, key, realm, now, now);
+    if (duringRead) {
+      await whileReading(cron, async () => {
+        assert.equal((await events()).find(row => row.event_key === key)?.state, "processing");
+        await duringRead();
+      }, "/invoice/1201");
+    } else await cron();
+    const rows = await events();
+    assert.equal(rows.find(row => row.event_key === key)?.state, "done", `The ${tag} payment event did not finish: ${JSON.stringify(rows)}`);
+  }
   provider.state.pay("production", "1201", 0);
-  srv.sql(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
-    VALUES('cdc:test-paid','production','${realm}','Invoice','1201','refresh',${Date.now()},${Date.now()})`);
-  for (let n = 0; n < 8 && seen().status !== "paid"; n++) { await cron(); await new Promise(r => setTimeout(r, 50)); }
-  assert.deepEqual({ ...seen() }, { status: "paid", outstanding_pence: 0, due_date: "2000-01-01" });
-  async function recheck(tag) {
-    const key="cdc:fixture-"+tag;
-    srv.sql(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
-      VALUES('${key}','production','${realm}','Invoice','1201','refresh',${Date.now()},${Date.now()})`);
-    for(let i=0;i<10;i++){
-      await cron();
-      if(srv.sql(`SELECT state FROM quickbooks_events WHERE event_key='${key}'`)[0].state==='done')return;
-    }
-    assert.fail('The payment event did not finish');
-  }
+  await recheck("paid", async () => {
+    // Deliberately overlap another scheduled turn while the first owns the invoice lease.
+    await cron();
+    const held = (await events()).find(row => row.event_key === "cdc:fixture-paid");
+    assert.deepEqual([held?.state, held?.attempts], ["processing", 1]);
+    assert.equal((await seen()).status, "unpaid");
+  });
+  assert.deepEqual(await seen(), { status: "paid", outstanding_pence: 0, due_date: "2000-01-01" });
   const invoice=remote.get("1201");
   invoice.CustomerRef={ value:"7",name:"A different business" };
   invoice.SyncToken="184467440737095516160";
   invoice.Balance=22.01;
   await recheck('moved');
-  assert.deepEqual({...seen()},{status:"review",outstanding_pence:null,due_date:null});
+  assert.deepEqual(await seen(),{status:"review",outstanding_pence:null,due_date:null});
   const health=(await ok("GET",root+"/quickbooks/status?environment=production")).body.health;
   assert.equal(health.ownership[0].reason,"changed");
   assert.equal(health.ownership[0].invoiceNumber,"1201");
   invoice.CustomerRef={value:"5",name:"Bulk Coffee"};
   invoice.SyncToken="184467440737095516159";
   await recheck('stale');
-  assert.equal(seen().status,"review","an older provider revision cannot reinstate another customer's balance");
+  assert.equal((await seen()).status,"review","an older provider revision cannot reinstate another customer's balance");
   delete invoice.SyncToken;
   await recheck('unversioned');
-  assert.equal(seen().status,"review","an unversioned read cannot supersede a known reassignment");
+  assert.equal((await seen()).status,"review","an unversioned read cannot supersede a known reassignment");
   invoice.SyncToken="184467440737095516161";
   await recheck('restored');
-  assert.equal(seen().status,"unpaid");
-  srv.sql("UPDATE wholesale_invoiced_elsewhere SET remote_customer_id='' WHERE remote_id='1201'; DELETE FROM quickbooks_environment_mappings WHERE environment='production'");
+  assert.equal((await seen()).status,"unpaid");
+  await sql("UPDATE wholesale_invoiced_elsewhere SET remote_customer_id='' WHERE remote_id='1201'");
+  await sql("DELETE FROM quickbooks_environment_mappings WHERE environment='production'");
   invoice.SyncToken="184467440737095516162";
   await recheck('unproven');
-  assert.deepEqual({...seen()},{status:"review",outstanding_pence:null,due_date:null});
+  assert.deepEqual(await seen(),{status:"review",outstanding_pence:null,due_date:null});
   assert.ok(provider.state.calls.filter(c => c.path.includes("/invoice/1201")).every(c => c.method === "GET"), "only read, never changed");
 });
 
@@ -316,22 +353,23 @@ test("a paired QuickBooks invoice shows on the business's Billing tab; Check Qui
   // Runs after the balance test: invoice 1201 belongs to QuickBooks customer 5 (Bulk Coffee), was paired before
   // pairings recorded the customer, and isn't linked, so its balance is unconfirmed.
   const realm = "1234567890", remote = provider.state.invoices.production.get("1201");
-  const local = srv.sql("SELECT id FROM wholesale_preview WHERE kind='customer' AND data->>'$.business'='Bulk Coffee'")[0].id;
-  const other = srv.sql("SELECT id FROM wholesale_preview WHERE kind='customer' AND id<>'" + local + "' LIMIT 1")[0].id;
-  // Start from a known state even if the balance test above stopped part-way (it's slow under load).
-  srv.sql("DROP TRIGGER IF EXISTS interrupt_matched_write; DELETE FROM quickbooks_matched_observations WHERE remote_id='1201'");
+  const local = (await sql("SELECT id FROM wholesale_preview WHERE kind='customer' AND data->>'$.business'='Bulk Coffee'"))[0].id;
+  const other = (await sql("SELECT id FROM wholesale_preview WHERE kind='customer' AND id<>'" + local + "' LIMIT 1"))[0].id;
+  // Restore the fixture state even if a preceding balance assertion failed.
+  await sql("DROP TRIGGER IF EXISTS interrupt_matched_write");
+  await sql("DELETE FROM quickbooks_matched_observations WHERE remote_id='1201'");
   Object.assign(remote, { Balance: 22.01, TotalAmt: 22.01, DueDate: "2999-01-01", SyncToken: String(Number(remote.SyncToken || 0) + 1) });
   remote.CustomerRef = { value: "5", name: "Bulk Coffee" };
-  srv.sql("UPDATE quickbooks_settings SET active_environment='production',version=version+1 WHERE id=1");
-  srv.sql(`UPDATE wholesale_invoiced_elsewhere SET remote_customer_id='' WHERE remote_id='1201'`);
-  srv.sql(`INSERT OR REPLACE INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at)
+  await sql("UPDATE quickbooks_settings SET active_environment='production',version=version+1 WHERE id=1");
+  await sql(`UPDATE wholesale_invoiced_elsewhere SET remote_customer_id='' WHERE remote_id='1201'`);
+  await sql(`INSERT OR REPLACE INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at)
     VALUES('production','${realm}',json_object('customerLinks',json_object(),'coffeeItemId','1','deliveryItemId','','taxMappings',json_array(),'termLinks',json_object()),4,${Date.now()})`);
-  const crm = (path, method = "GET", body, cookie = ADMIN) => fetch(srv.base + "/api/admin/crm/" + path, { method,
-    headers: { connection: "close", "content-type": "application/json", origin: srv.base, cookie }, body: body === undefined ? undefined : JSON.stringify(body) })
+  const crm = (path, method = "GET", body, cookie = ADMIN) => srv.fetch("/api/admin/crm/" + path, { method,
+    headers: { connection: "close", "content-type": "application/json", origin: base, cookie }, body: body === undefined ? undefined : JSON.stringify(body) })
     .then(async r => ({ status: r.status, body: await r.json().catch(() => null) }));
   for (const k of ["workspace", "customers", "sources.wholesale", "account.billing"]) assert.equal((await crm("features/" + k, "PUT", { enabled: true })).status, 200, k);
-  srv.sql(`UPDATE crm_sources SET generation=1,active_generation=1,last_sync_at=${Date.now()}`);
-  srv.sql(`INSERT OR REPLACE INTO crm_profiles(source,generation,external_id,name,sort_name,email,status,order_count,last_order_at,net_paid_pence,outstanding_pence,orders_json)
+  await sql(`UPDATE crm_sources SET generation=1,active_generation=1,last_sync_at=${Date.now()}`);
+  await sql(`INSERT OR REPLACE INTO crm_profiles(source,generation,external_id,name,sort_name,email,status,order_count,last_order_at,net_paid_pence,outstanding_pence,orders_json)
     VALUES('wholesale',1,'${local}','Bulk Coffee','bulk coffee','bulk@example.test','active',1,${Date.now()},NULL,NULL,'[]')`);
   const account = "customers/" + encodeURIComponent("wholesale:" + local) + "/account";
   const order = "WS-" + "E".repeat(32);
@@ -349,27 +387,27 @@ test("a paired QuickBooks invoice shows on the business's Billing tab; Check Qui
 
   const confirmed = (await crm(account + "/quickbooks/confirm", "POST", { order, quickbooksCustomer: "5" })).body;
   assert.deepEqual([confirmed.saved, confirmed.linked, confirmed.invoice.status], [true, true, "unpaid"]);
-  assert.equal(srv.sql("SELECT remote_customer_id FROM wholesale_invoiced_elsewhere WHERE remote_id='1201'")[0].remote_customer_id, "5");
-  assert.equal(srv.sql(`SELECT json_extract(data,'$.customerLinks."${local}"') AS link FROM quickbooks_environment_mappings WHERE environment='production'`)[0].link, "5",
+  assert.equal((await sql("SELECT remote_customer_id FROM wholesale_invoiced_elsewhere WHERE remote_id='1201'"))[0].remote_customer_id, "5");
+  assert.equal((await sql(`SELECT json_extract(data,'$.customerLinks."${local}"') AS link FROM quickbooks_environment_mappings WHERE environment='production'`))[0].link, "5",
     "linked for future automatic invoices");
   [shown] = await listed();
   assert.deepEqual([shown.status, shown.issue, shown.outstandingPence], ["unpaid", "", 2201]);
   assert.equal((await crm(account + "/quickbooks/confirm", "POST", { order, quickbooksCustomer: "5" })).status, 409, "already confirmed");
   const again = (await crm(account + "/quickbooks/check", "POST", { order })).body;
   assert.deepEqual([again.canConfirm, again.problem], [false, ""], "a later check just reads the balance");
-  assert.ok(srv.sql("SELECT count(*) AS n FROM audit_log WHERE kind='wholesale_invoiced_elsewhere' AND text LIKE '%Confirmed QuickBooks customer Bulk Coffee%'")[0].n >= 1);
+  assert.ok((await sql("SELECT count(*) AS n FROM audit_log WHERE kind='wholesale_invoiced_elsewhere' AND text LIKE '%Confirmed QuickBooks customer Bulk Coffee%'"))[0].n >= 1);
 
   // Never confirms against another business's QuickBooks customer, or a business already linked elsewhere.
-  srv.sql(`UPDATE wholesale_invoiced_elsewhere SET remote_customer_id='' WHERE remote_id='1201'`);
-  srv.sql(`UPDATE quickbooks_environment_mappings SET data=json_set(data,'$.customerLinks',json_object('${other}','5')) WHERE environment='production'`);
+  await sql(`UPDATE wholesale_invoiced_elsewhere SET remote_customer_id='' WHERE remote_id='1201'`);
+  await sql(`UPDATE quickbooks_environment_mappings SET data=json_set(data,'$.customerLinks',json_object('${other}','5')) WHERE environment='production'`);
   const taken = (await crm(account + "/quickbooks/check", "POST", { order })).body;
   assert.equal(taken.canConfirm, false);
   assert.match(taken.problem, /already linked to/);
   assert.equal((await crm(account + "/quickbooks/confirm", "POST", { order, quickbooksCustomer: "5" })).status, 409);
-  srv.sql(`UPDATE quickbooks_environment_mappings SET data=json_set(data,'$.customerLinks',json_object('${local}','9')) WHERE environment='production'`);
+  await sql(`UPDATE quickbooks_environment_mappings SET data=json_set(data,'$.customerLinks',json_object('${local}','9')) WHERE environment='production'`);
   const elsewhere = (await crm(account + "/quickbooks/check", "POST", { order })).body;
   assert.match(elsewhere.problem, /linked to a different QuickBooks customer/);
-  assert.equal(srv.sql("SELECT remote_customer_id FROM wholesale_invoiced_elsewhere WHERE remote_id='1201'")[0].remote_customer_id, "");
+  assert.equal((await sql("SELECT remote_customer_id FROM wholesale_invoiced_elsewhere WHERE remote_id='1201'"))[0].remote_customer_id, "");
   assert.ok(provider.state.calls.filter(c => c.path.includes("/invoice/1201")).every(c => c.method === "GET"), "QuickBooks is only read");
 });
 
@@ -378,7 +416,7 @@ test("overlapping weekly £60 orders on different pages need an explicit QuickBo
   const status = (await ok("GET", root + "/quickbooks/status?environment=production")).body;
   if (status.connection.status !== "connected") await connectFixture();
   else if (status.activeEnvironment !== "production") {
-    srv.sql("UPDATE quickbooks_settings SET active_environment='production',version=version+1 WHERE id=1");
+    await sql("UPDATE quickbooks_settings SET active_environment='production',version=version+1 WHERE id=1");
   }
   const business = "Weekly Cafe";
   const { body: { customer } } = await ok("POST", root + "/customers", { business, address: "3 Road", postcode: "NR1 1AA", status: "Active" });
@@ -391,7 +429,7 @@ test("overlapping weekly £60 orders on different pages need an explicit QuickBo
     total: index === 2 ? 7500 : 6000,
   }));
   for (const { id, reference, createdAt, total } of local) {
-    srv.sql(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at)
+    await sql(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at)
       VALUES ('order','${id}',json_object('preview',0,'status','Dispatched','customerId','${customer.id}',
         'reference','${reference}','totalPence',${total},'createdAt',${createdAt},'dispatchedAt',${createdAt}),1,${createdAt})`);
   }
@@ -405,7 +443,7 @@ test("overlapping weekly £60 orders on different pages need an explicit QuickBo
   add("9104", { CustomerRef: { value: "52", name: "Another Cafe" } });
   add("9105", { PrivateNote: "sc-qbo-invoice-v1" });
   add("9107", { TotalAmt: 75, TxnDate: ukDay(local[2].createdAt) });
-  srv.sql(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at)
+  await sql(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at)
     VALUES ('WS-${"D".repeat(32)}','${customer.id}','production','${realm}','9102','USED','${date}',6000,6000,'Owner',${created})`);
 
   const route = root + "/invoicing/quickbooks-matches";
@@ -457,14 +495,14 @@ test("overlapping weekly £60 orders on different pages need an explicit QuickBo
   remote.get("9101").DocNumber = "MANUAL-61-CORRECTED";
   const stale = await confirm(beforeChange, [selected], first.next);
   assert.deepEqual([stale.status, stale.body.code], [409, "quickbooks_match_changed"], stale.text);
-  assert.equal(srv.sql("SELECT COUNT(*) AS n FROM wholesale_invoiced_elsewhere WHERE remote_id='9101'")[0].n, 0);
+  assert.equal((await sql("SELECT COUNT(*) AS n FROM wholesale_invoiced_elsewhere WHERE remote_id='9101'"))[0].n, 0);
 
   const fresh = await read(first.next);
   const confirmed = await confirm(fresh, [selected], first.next);
   assert.deepEqual([confirmed.status, confirmed.body.recorded], [200, 1], confirmed.text);
-  const recorded = srv.sql("SELECT order_id,doc_number,total_pence FROM wholesale_invoiced_elsewhere WHERE remote_id='9101'");
+  const recorded = await sql("SELECT order_id,doc_number,total_pence FROM wholesale_invoiced_elsewhere WHERE remote_id='9101'");
   assert.deepEqual(recorded, [{ order_id: local[1].id, doc_number: "MANUAL-61-CORRECTED", total_pence: 6000 }]);
-  assert.equal(srv.sql(`SELECT COUNT(*) AS n FROM wholesale_billed_orders WHERE order_id='${local[0].id}'`)[0].n, 0);
+  assert.equal((await sql(`SELECT COUNT(*) AS n FROM wholesale_billed_orders WHERE order_id='${local[0].id}'`))[0].n, 0);
   const reused = await confirm(fresh, [selected], first.next);
   assert.deepEqual([reused.status, reused.body.code], [409, "quickbooks_match_changed"], reused.text);
   assert.ok(provider.state.calls.slice(beforeReads).every(call => call.method === "GET"), "matching only reads from QuickBooks");

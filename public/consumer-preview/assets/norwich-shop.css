@@ -53,6 +53,9 @@ html[data-scheme=dark] .norwich-pack {
 
 img[data-norwich-painted]:has(+ .norwich-pack) { opacity: 0; }
 
+:is(#products .product-image, .home-coffee figure, .home-coffee figure a, .retail-related-card) >
+  img[data-norwich-painted][alt=""]:has(+ .norwich-pack) { display: none; }
+
 :is(#products .product-image, .home-coffee figure, .home-coffee figure a, #dialog .detail-media, #dialog .finder-best-photo):has(> img[data-norwich-painted]) { position: relative; }
 :is(#products .product-image, .home-coffee figure, .home-coffee figure a, #dialog .detail-media, #dialog .finder-best-photo) > .norwich-pack { position: absolute; inset: 0; height: 100%; }
 #products .product-image > .norwich-pack { z-index: 0; }
@@ -157,7 +160,7 @@ html[data-motion=paused] .norwich-shop-art :is(.norwich-shop-clouds, .norwich-sh
 /* Shopping drawers */
 html:has(#dialog[open]) { overflow: hidden; }
 
-#dialog:is([data-view=bag], [data-view=product], [data-view=finder], [data-view=stock]) {
+#dialog:is([data-view=bag], [data-view=product], [data-view=finder], [data-view=stock], [data-view=comparison], [data-view=reorder]) {
   --drawer-edge: clamp(16px, 5vw, 28px);
   --drawer-gap: 8px;
   --drawer-control: 44px;
@@ -175,10 +178,10 @@ html:has(#dialog[open]) { overflow: hidden; }
   color: var(--ink);
   background: var(--paper);
 }
-#dialog:is([data-view=bag], [data-view=product], [data-view=finder], [data-view=stock])[open] {
+#dialog:is([data-view=bag], [data-view=product], [data-view=finder], [data-view=stock], [data-view=comparison], [data-view=reorder])[open] {
   animation: norwich-drawer-in .36s var(--ease) both;
 }
-#dialog:is([data-view=bag], [data-view=product], [data-view=finder], [data-view=stock])[open].is-closing {
+#dialog:is([data-view=bag], [data-view=product], [data-view=finder], [data-view=stock], [data-view=comparison], [data-view=reorder])[open].is-closing {
   animation: norwich-drawer-out .19s var(--ease) both;
 }
 @keyframes norwich-drawer-in { from { transform: translateX(100%); } }
@@ -537,11 +540,11 @@ html:has(#dialog[open]) { overflow: hidden; }
 #dialog .finder-alternative h5 a:hover { text-decoration-color: var(--accent); }
 #dialog .finder-alternative p:not(.drawer-error) { color: var(--muted); font-size: .82rem; }
 #dialog .finder-alternative .eyebrow { margin-bottom: 3px; }
-#dialog .finder-alternative .text-button { color: var(--accent); font-size: .83rem; font-weight: 760; text-decoration: underline; text-underline-offset: 3px; }
+#dialog .finder-alternative .text-button { gap: .25em; color: var(--accent); font-size: .83rem; font-weight: 760; text-decoration: underline; text-underline-offset: 3px; }
 #dialog .finder-no-match { padding: 13px; border: 1px solid var(--rule); border-radius: 12px; background: var(--fill); color: var(--ink); }
 
 @media (max-width: 550px) {
-  #dialog:is([data-view=bag], [data-view=product], [data-view=finder], [data-view=stock]) {
+  #dialog:is([data-view=bag], [data-view=product], [data-view=finder], [data-view=stock], [data-view=comparison], [data-view=reorder]) {
     --drawer-edge: clamp(14px, 4.2vw, 21px);
     padding-inline-start: var(--safe-left);
     border-radius: 0;
@@ -565,3 +568,140 @@ html[data-storefront-arrival] #main .retail-product-figure { animation: none; }
   }
   #dialog::backdrop { animation: none; }
 }
+
+.coffee-preference {
+  display: grid;
+  gap: 3px;
+  margin-block: 10px 0;
+  padding: 5px 10px 9px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--fill);
+  color: var(--ink);
+}
+
+.coffee-preference label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  font-size: .84rem;
+  font-weight: 720;
+  cursor: pointer;
+}
+
+.coffee-preference input {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.coffee-preference p,
+.coffee-option-notice {
+  margin: 0;
+  color: var(--muted);
+  font-size: .79rem;
+  line-height: 1.35;
+}
+
+.coffee-preference [role="status"]:empty { display: none; }
+
+#dialog .finder-result-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#dialog .finder-grind-unavailable {
+  color: var(--muted);
+  font-size: .81rem;
+}
+
+#dialog[data-view=comparison] .panel-body {
+  padding: 12px var(--drawer-edge) 0;
+}
+
+#dialog .coffee-comparison {
+  display: grid;
+  gap: 12px;
+  padding-block-end: 18px;
+}
+
+.coffee-comparison table {
+  width: 100%;
+  table-layout: fixed;
+  overflow: hidden;
+  border-spacing: 0;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.coffee-comparison :is(th, td) {
+  padding: 8px clamp(7px, 2vw, 13px);
+  vertical-align: top;
+  text-align: start;
+  line-height: 1.35;
+}
+
+.coffee-comparison tbody th {
+  border-block: 1px solid var(--rule);
+  background: var(--fill);
+  color: var(--ink);
+  font-size: .8rem;
+}
+
+.coffee-comparison thead th {
+  font: 700 clamp(1.06rem, 4.3vw, 1.42rem)/1.15 var(--display);
+}
+
+.coffee-comparison thead small {
+  display: block;
+  margin-block-start: 4px;
+  color: var(--muted);
+  font: 700 .76rem/1.3 var(--body);
+}
+
+.coffee-comparison :is(thead, tbody) tr > :nth-child(2) {
+  border-inline-start: 1px solid var(--rule);
+}
+
+.coffee-comparison td {
+  color: var(--muted);
+  font-size: .85rem;
+}
+
+.coffee-comparison td ul {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.coffee-comparison td .button { width: 100%; }
+.coffee-comparison > .button { justify-self: start; }
+
+.comparison-photo {
+  position: relative;
+  overflow: hidden;
+  margin-block: 0 8px;
+  aspect-ratio: 1.3;
+  border-radius: 8px;
+  background: var(--fill);
+}
+
+.comparison-photo > :is(img, .norwich-pack) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.comparison-photo .norwich-pouch { width: 45%; }

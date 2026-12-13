@@ -22,6 +22,15 @@ const labelArt = {
 };
 
 const assets = new URL('/consumer-preview/assets/', location.origin);
+const pendingPacks = new Map();
+const packObserver = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting) continue;
+    pendingPacks.get(target)?.();
+    pendingPacks.delete(target);
+    packObserver.unobserve(target);
+  }
+}, { rootMargin: '240px' }) : null;
 const imageSelectors = [
   '#products .product-image > img',
   '.home-coffee figure img',
@@ -32,6 +41,7 @@ const imageSelectors = [
   '.retail-product-thumbs img',
   '#dialog .detail-media > img',
   '#dialog .finder-best-photo > img',
+  '#dialog .comparison-photo > img',
   '#dialog .finder-alternative > img',
   '#dialog .cart-line > img',
   'img[data-norwich-pack-id]',
@@ -67,6 +77,7 @@ function paint(image) {
   // in charge of the displayed image.
   const useArt = original && art && image.src === new URL(original.image, assets).href
     && !image.getAttribute('srcset') && !image.hasAttribute('data-consumer-image-hidden')
+    && !navigator.connection?.saveData
     && !document.documentElement.hasAttribute('data-consumer-canvas');
   if (!useArt || current?.dataset.norwichArt !== id) {
     if (current?.classList.contains('norwich-pack')) current.remove();
@@ -79,17 +90,25 @@ function paint(image) {
   pack.setAttribute('aria-hidden', 'true');
   pack.dataset.norwichArt = id;
   pack.className = 'norwich-pack norwich-tone-' + tone;
-  for (const label of labels) {
-    const pouch = document.createElement('span');
-    pouch.className = 'norwich-pouch';
-    const face = document.createElement('span');
-    face.className = 'norwich-label';
-    face.style.backgroundImage = 'url("' + new URL('norwich-label-' + label + '.webp', assets).href + '")';
-    pouch.append(face);
-    pack.append(pouch);
+  function fillPack() {
+    for (const label of labels) {
+      const pouch = document.createElement('span');
+      pouch.className = 'norwich-pouch';
+      const face = document.createElement('span');
+      face.className = 'norwich-label';
+      face.style.backgroundImage = 'url("' + new URL('norwich-label-' + label + '.webp', assets).href + '")';
+      pouch.append(face);
+      pack.append(pouch);
+    }
   }
   image.after(pack);
   image.dataset.norwichPainted = '';
+  if (packObserver && image.loading === 'lazy') {
+    pendingPacks.set(pack, fillPack);
+    packObserver.observe(pack);
+  } else {
+    fillPack();
+  }
 }
 
 function buildShopArt() {
@@ -318,6 +337,11 @@ function allowsMotion() {
 
 function refresh() {
   document.querySelectorAll(imageSelectors).forEach(paint);
+  for (const pack of pendingPacks.keys()) {
+    if (pack.isConnected) continue;
+    packObserver.unobserve(pack);
+    pendingPacks.delete(pack);
+  }
 }
 
 const observer = new MutationObserver(records => {

@@ -3,7 +3,7 @@
 import { storefrontProducts } from "../public/consumer-preview/assets/availability.js";
 import { highlightsMarkup } from "../public/consumer-preview/assets/home.js";
 import { authField, authModes, modeLabels, ordersMarkup } from "../public/consumer-preview/assets/account.js";
-import { detailsStage, emptyCheckoutMarkup, priceAction, processingMarkup, reviewStage, summary } from "../public/consumer-preview/assets/checkout.js";
+import { detailsStage, emptyCheckoutMarkup, priceAction, processingMarkup, recoveryStage, reviewStage, summary } from "../public/consumer-preview/assets/checkout.js";
 import { receiptMarkup } from "../public/consumer-preview/assets/order-confirmation.js";
 import { finderActions, finderMarkup } from "../public/consumer-preview/assets/finder.js";
 import { productPageView } from "../public/consumer-preview/assets/product-page.js";
@@ -80,18 +80,30 @@ function checkoutSurface(rewriter, state) {
   const lines = store.cart();
   const pricing = store.totals(method);
   const kind = state === "review" ? "review" : "details";
-  const totals = summary(lines, pricing, method, priceAction(kind, pricing));
+  const totals = summary(lines, pricing, method, priceAction(kind, pricing), { showEstimate: false, showProgress: kind === "details" });
   let markup;
   switch (state) {
     case "empty": markup = emptyCheckoutMarkup; break;
     case "processing": markup = processingMarkup(); break;
+    case "recovery":
+      markup = recoveryStage({
+        message: "Your test order was interrupted. Confirm the same attempt to check its outcome.",
+        count: pricing.count, method, total: pricing.total, guest: true,
+      });
+      break;
+    case "express":
+      markup = detailsStage({
+        cafes, method, cafe: cafes[0].id, contact: sampleContact, signedIn: true, express: true,
+        savedAddress: "12 Example Lane, Norwich, NR2 1AA", deliveryCharge: pricing.shipping,
+      }, "", totals);
+      break;
     case "confirmation":
       contents(rewriter, "#retail-checkout-heading", "Order confirmation");
       markup = receiptMarkup(sampleOrder(store), { confirmed: true, guest: false });
       break;
     case "review": markup = reviewStage({ contact: sampleContact, method, cafe: null }, totals); break;
     default:
-      markup = detailsStage({ cafes, method, cafe: cafes[0].id, contact: blankContact, signedIn: false }, "", totals);
+      markup = detailsStage({ cafes, method, cafe: cafes[0].id, contact: blankContact, signedIn: false, deliveryCharge: store.totals("delivery").shipping }, "", totals);
       break;
   }
   contents(rewriter, "#retail-checkout", markup, true);

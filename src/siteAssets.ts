@@ -67,14 +67,14 @@ export function withFingerprints(
 }
 
 /** A file from public/. Fingerprinted ones (?v=) are kept for a year; otherwise scripts and styles for a minute, then
- * checked again, and images for a day. */
+ * checked again, and images and fonts for a day. */
 export async function staticFile(req: Request, env: AssetEnv, p: string): Promise<Response> {
   const res = await env.ASSETS.fetch(req);
-  if (!res.ok || !/\.(js|css|svg|png|ico|webmanifest)$/.test(p)) return res;
+  if (!res.ok || !/\.(js|css|svg|png|ico|webp|woff2|webmanifest)$/.test(p)) return res;
   const out = new Response(res.body, res);
   const url = new URL(req.url);
   const pinned = url.pathname.startsWith("/_releases/") || url.searchParams.has("v");
-  out.headers.set("cache-control", pinned ? "private, max-age=31536000, immutable" : /\.(svg|png|ico)$/.test(p) ? "private, max-age=86400" : "private, max-age=60, must-revalidate");
+  out.headers.set("cache-control", pinned ? "private, max-age=31536000, immutable" : /\.(svg|png|ico|webp|woff2)$/.test(p) ? "private, max-age=86400" : "private, max-age=60, must-revalidate");
   return out;
 }
 

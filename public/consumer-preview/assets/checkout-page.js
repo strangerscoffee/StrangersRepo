@@ -1,27 +1,35 @@
 import { authChangeKey, getServerAccount } from './account.js';
-import { clearOrderAttempt, downloadGuestReceipt, guestReceiptPath, loadRetailOrder, orderReferencePattern, orderTokenPattern, pendingOrderAttempt, placeRetailOrder, prepareOrderAttempt, trackingPath } from './beta-orders.js';
-import { detailsStage, emptyCheckoutMarkup, fulfilmentEstimate, fulfilmentMethod, priceAction, processingMarkup, progress, reviewStage, summary } from './checkout.js';
+import { blockOrderAttempt, clearOrderAttempt, downloadGuestReceipt, guestReceiptPath, loadRetailOrder, orderReferencePattern, orderTokenPattern, pendingOrderAttempt, placeRetailOrder, prepareOrderAttempt, trackingPath } from './beta-orders.js';
+import { detailsStage, emptyCheckoutMarkup, fulfilmentMethod, fulfilmentTiming, priceAction, processingMarkup, recoveryStage, reviewStage, summary } from './checkout.js';
 import { escapeHtml as html } from './html.js';
 import { guestReceiptMarkup, receiptMarkup } from './order-confirmation.js';
 import { money } from './store.js';
 import { createCollectionAvailability, paintCollectionPicker } from './collection.js';
 
-const draftKey = 'strangers-coffee-retail.checkout-return.v1';
-const contactFields = ['name', 'email', 'phone', 'address', 'town', 'postcode'];
+const signInDraftKey = 'strangers-coffee-retail.checkout-return.v1';
+const draftKey = 'strangers-coffee-retail.checkout-details.v1';
+const addressFields = ['address', 'town', 'postcode'];
+const contactFields = ['name', 'email', 'phone', ...addressFields];
 const maxDraftAge = 30 * 60 * 1000;
 const sampleContact = { name: 'Jamie Reed', email: 'jamie@example.com', phone: '', address: '12 Example Lane', town: 'Norwich', postcode: 'NR2 1AA' };
 
-function readReturnDraft() {
+function readDraft(key) {
   try {
-    const draft = JSON.parse(sessionStorage.getItem(draftKey) ?? 'null');
-    sessionStorage.removeItem(draftKey);
-    if (draft?.contact && Date.now() - draft.at < maxDraftAge) return draft;
+    const draft = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+    const age = Date.now() - draft?.at;
+    const current = draft?.contact && age >= 0 && age < maxDraftAge;
+    if (key === signInDraftKey || !current) sessionStorage.removeItem(key);
+    if (current) return draft;
   } catch {}
   return null;
 }
 
-function saveReturnDraft(draft) {
-  try { sessionStorage.setItem(draftKey, JSON.stringify({ ...draft, at: Date.now() })); } catch {}
+function saveCheckoutDraft(key, draft) {
+  try { sessionStorage.setItem(key, JSON.stringify({ ...draft, at: Date.now() })); } catch {}
+}
+
+function clearCheckoutDraft() {
+  try { sessionStorage.removeItem(draftKey); } catch {}
 }
 
 function lineSelections(lines) {
@@ -49,20 +57,23 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
   const header = document.getElementById('retail-checkout-heading');
   const cafeById = new Map(cafes.map(cafe => [cafe.id, cafe]));
   const defaultCafe = cafeById.has('dove-street') ? 'dove-street' : cafes[0]?.id;
-  const returnDraft = readReturnDraft();
+  const returnDraft = readDraft(signInDraftKey);
+  const sameTabDraft = readDraft(draftKey);
   const previous = pendingOrderAttempt();
-  const resumed = returnDraft;
-  const contact = Object.fromEntries(contactFields.map(name => [name, String(resumed?.contact?.[name] ?? '')]));
-  const dirty = new Set(contactFields.filter(name => contact[name]));
+  const contact = Object.fromEntries(contactFields.map(name => [name, '']));
+  const dirty = new Set();
   const requestedMethod = fulfilmentMethod(new URLSearchParams(location.search).get('fulfilment'));
-  let method = fulfilmentMethod(resumed?.method) || requestedMethod || 'delivery';
-  if (requestedMethod && !resumed) dirty.add('method');
-  let cafe = cafeById.has(resumed?.cafe) ? resumed.cafe : defaultCafe;
-  let collectionDate = resumed?.collectionDate ?? '';
+  let method = requestedMethod || 'delivery';
+  if (requestedMethod) dirty.add('method');
+  let cafe = defaultCafe;
+  let collectionDate = '';
   let collectionSlot = null;
   const collectionAvailability = createCollectionAvailability(updateDetails);
   let auth = document.body.hasAttribute('data-retail-signed-in') || previous && previous.identity !== 'guest' ? 'loading' : 'guest';
   let accountIdentity;
+  let savedProfile;
+  let restoredDraft = false;
+  let detailsFailure = '';
   let receiptIdentity;
   let sessionSequence = 0;
   let phase = '';
@@ -87,12 +98,31 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     collectionDate = form.elements.collectionDate.value;
   }
 
+  function restoreDraft(draft) {
+    if (!draft) return;
+    restoredDraft = true;
+    for (const name of contactFields) contact[name] = String(draft.contact[name] ?? '');
+    const changed = Array.isArray(draft.dirty) ? draft.dirty : contactFields.filter(name => contact[name]);
+    for (const name of changed) dirty.add(name);
+    if (!requestedMethod || draft.requestedMethod == null || draft.requestedMethod === requestedMethod) {
+      method = fulfilmentMethod(draft.method) || method;
+    }
+    cafe = cafeById.has(draft.cafe) ? draft.cafe : defaultCafe;
+    collectionDate = draft.collectionDate ?? '';
+    detailsFailure = draft.failure ?? '';
+  }
+
+  function keepDraft(key, owner) {
+    collectForm(formNow());
+    saveCheckoutDraft(key, { owner, contact, method, requestedMethod, cafe, collectionDate, dirty: [...dirty], failure: detailsFailure });
+  }
+
   function paintSummary(lines, pricing, kind, unready = false) {
     const slot = root.querySelector('[data-checkout-summary]');
     if (!slot) return;
     const focus = slot.contains(document.activeElement) ? document.activeElement : null;
     slot.innerHTML = summary(lines, pricing, method, priceAction(kind, pricing, unready), {
-      showEstimate: kind !== 'details',
+      showEstimate: kind === 'review' && method === 'collection',
       showProgress: kind === 'details',
     });
     const toggle = slot.querySelector('[data-toggle-summary]');
@@ -138,6 +168,32 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     }
   }
 
+  function savedAddress() {
+    if (auth !== 'ready' || !savedProfile || !addressFields.every(name => savedProfile[name]?.trim())) return '';
+    return addressFields.map(name => savedProfile[name].trim()).join(', ');
+  }
+
+  function updateSavedAddress(form) {
+    const address = savedAddress();
+    const typed = form.elements.address.value.trim().toLowerCase();
+    const applied = address && addressFields.every(name => form.elements[name].value.trim() === savedProfile[name].trim());
+    const suggest = Boolean(address && !applied && address.toLowerCase().includes(typed));
+    const suggestion = form.querySelector('[data-checkout-address]');
+    const addressText = suggestion.querySelector('span');
+    if (addressText.textContent !== address) addressText.textContent = address;
+    if (suggestion.hidden !== !suggest) {
+      suggestion.hidden = !suggest;
+      form.querySelector('[data-checkout-address-status]').textContent = suggest ? 'Saved address suggestion available.' : '';
+    }
+  }
+
+  function updateSavedOptions(form, unready) {
+    updateSavedAddress(form);
+    const express = root.querySelector('.retail-checkout-express');
+    express.hidden = auth !== 'ready' || !savedProfile?.name || (method === 'delivery' && !savedAddress());
+    express.querySelector('button').disabled = unready;
+  }
+
   function updateFulfilment(form) {
     const collect = method === 'collection';
     const address = root.querySelector('#retail-checkout-delivery');
@@ -168,21 +224,21 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     }
     collectForm(form);
     updateFulfilment(form);
-    const estimate = form.querySelector('.fulfilment-estimate');
-    if (estimate.dataset.method !== method) {
-      estimate.dataset.method = method;
-      estimate.textContent = fulfilmentEstimate(method);
-    }
+    const timing = form.querySelector('.retail-checkout-timing');
+    if (timing.querySelector('.fulfilment-estimate').dataset.method !== method) timing.innerHTML = fulfilmentTiming(method);
     const deliveryCharge = store.totals('delivery').shipping;
     form.querySelector('[data-fulfilment-rate="delivery"]').textContent = deliveryCharge ? money(deliveryCharge) : 'Free';
     onMethodChange(method);
     const unavailable = lines.some(line => line.product.available === false);
     const notice = root.querySelector('[data-cart-message]');
     notice.hidden = !unavailable;
-    paintSummary(lines, store.totals(method), 'details', !availability.known || unavailable || method === 'collection' && !collectionSlot);
+    const unready = !availability.known || unavailable || method === 'collection' && !collectionSlot;
+    paintSummary(lines, store.totals(method), 'details', unready);
+    updateSavedOptions(form, unready);
   }
 
-  function renderDetails(focus = false, failure = '') {
+  function renderDetails(focus = false, failure = detailsFailure) {
+    detailsFailure = failure;
     phase = 'details';
     header.textContent = 'Checkout';
     const lines = store.cart();
@@ -200,30 +256,34 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     if (focus) focusHeading(root);
   }
 
-  function renderOrderCorrection(payload, message) {
+  function orderCorrectionDraft({ payload, identity }, message) {
     // The live draft can also include delivery fields hidden during collection.
     const hasLocalDraft = reviewed?.payload === payload;
-    for (const name of contactFields) {
-      if (!hasLocalDraft) contact[name] = String(payload.contact[name] ?? '');
-      dirty.add(name);
-    }
-    if (!hasLocalDraft) {
-      method = fulfilmentMethod(payload.method) || 'delivery';
-      cafe = cafeById.has(payload.cafe) ? payload.cafe : defaultCafe;
-      collectionDate = method === 'collection' ? payload.collectionDate ?? '' : '';
-    }
-    dirty.add('method');
+    return {
+      owner: identity === 'guest' ? 'guest' : identity.email,
+      contact: hasLocalDraft ? { ...contact } : payload.contact,
+      method: payload.method,
+      requestedMethod,
+      cafe: hasLocalDraft ? cafe : payload.cafe,
+      collectionDate: hasLocalDraft ? collectionDate : payload.collectionDate,
+      dirty: [...contactFields, 'method', 'cafe'],
+      failure: message,
+    };
+  }
+
+  function renderOrderCorrection(draft) {
+    restoreDraft(draft);
     reviewed = null;
-    if (method === 'collection') {
-      dirty.add('cafe');
-      collectionAvailability.reset();
-    }
-    renderDetails(true, message);
+    if (method === 'collection') collectionAvailability.reset();
+    renderDetails(true);
   }
 
   function clearContact() {
     for (const name of contactFields) contact[name] = '';
     dirty.clear();
+    restoredDraft = false;
+    savedProfile = null;
+    detailsFailure = '';
     reviewed = null;
     method = 'delivery';
     cafe = defaultCafe;
@@ -265,14 +325,33 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     focusHeading(root, { pageTop: true });
   }
 
-  function renderRecovery(message = 'Try again to confirm the same test order. You won’t create a duplicate from this attempt.', signIn = false) {
+  function renderRecovery(message) {
     phase = 'recovery';
     header.textContent = 'Checkout';
-    root.innerHTML = `${progress(1)}<section class="retail-checkout-message" aria-labelledby="retail-recover-heading">
-      <h2 id="retail-recover-heading" tabindex="-1">Confirm your test order</h2>
-      <p>${html(message)}</p>
-      ${signIn ? '<a class="button" href="/account/?mode=login&amp;return_to=%2Fcheckout%2F">Sign in to continue</a> <button type="button" class="button outline" data-checkout-recheck>Check again</button>' : '<button type="button" class="button" data-retry-retail-order>Confirm order</button>'}
-    </section>`;
+    const attempt = pendingOrderAttempt();
+    if (attempt?.identity === 'account') {
+      renderLegacyRecovery();
+      focusHeading(root);
+      return;
+    }
+    const guest = attempt?.identity === 'guest';
+    const signIn = !guest && (auth !== 'ready' || attempt?.identity?.email !== accountIdentity?.email);
+    const blocked = Boolean(attempt?.blocked) && !signIn;
+    const payload = signIn ? null : attempt?.payload;
+    const blockedMessage = attempt?.expired
+      ? 'This saved attempt has expired. Check for the original order before starting another.'
+      : 'This saved attempt can’t be retried. Check whether the order was already placed before starting another.';
+    root.innerHTML = recoveryStage({
+      message: signIn ? 'Sign in to the Strangers account that started this order to confirm the same attempt.'
+        : blocked ? blockedMessage : message ?? 'Your test order was interrupted. Confirm the same attempt to check its outcome.',
+      signIn,
+      blocked,
+      expired: attempt?.expired,
+      count: payload?.lines.reduce((sum, line) => sum + (Number.isSafeInteger(line?.qty) && line.qty > 0 ? line.qty : 0), 0),
+      method: fulfilmentMethod(payload?.method),
+      total: signIn ? undefined : attempt?.total,
+      guest,
+    });
     focusHeading(root);
   }
 
@@ -373,11 +452,11 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
   }
 
   async function submit(currentAttempt, firstSubmission = false) {
-    if (!currentAttempt || posting) return;
+    if (!currentAttempt || currentAttempt.blocked || posting) return;
     const guest = currentAttempt.identity === 'guest';
     const expectedSession = guest ? 'guest' : accountIdentity?.session;
     if (!guest && (auth !== 'ready' || currentAttempt.identity?.email !== accountIdentity?.email)) {
-      renderRecovery('Sign in to the Strangers account that started this order to confirm the same attempt.', true);
+      renderRecovery();
       return;
     }
     posting = true;
@@ -388,14 +467,18 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
       ? Promise.resolve() : new Promise(resolve => setTimeout(resolve, 860));
     try {
       const result = await placeRetailOrder(currentAttempt, expectedSession);
+      await animation;
       receipt = result.order;
       receiptReference = result.order.reference;
       receiptIdentity = guest ? null : currentAttempt.identity.email;
       trackingToken = orderTokenPattern.test(result.claimToken ?? '') ? result.claimToken : '';
+      if (!receiptIdentity || auth === 'ready' && receiptIdentity === accountIdentity?.email) {
+        history.replaceState(history.state, '', trackingPath(receipt.reference, trackingToken));
+      }
       store.consume(currentAttempt.payload.lines);
       clearOrderAttempt();
+      clearCheckoutDraft();
       cartChanged();
-      await animation;
       if (receiptIdentity && auth === 'ready' && receiptIdentity !== accountIdentity?.email) {
         receipt = null;
         receiptReference = null;
@@ -407,7 +490,6 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
         clearContact();
         renderSessionGate('Sign in to view orders from your account.');
       } else {
-        if (!receiptIdentity || auth === 'ready') history.replaceState(history.state, '', trackingPath(receipt.reference, trackingToken));
         renderReceipt(true, true);
       }
     } catch (error) {
@@ -417,22 +499,29 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
         void verifySession();
         return;
       }
-      if ([400, 409, 422].includes(error.status) && error.code !== 'idempotency_conflict') {
+      if (['idempotency_conflict', 'idempotency_expired'].includes(error.code)) {
+        blockOrderAttempt();
+        renderRecovery();
+        return;
+      }
+      if ([400, 409, 422].includes(error.status)) {
+        const draft = orderCorrectionDraft(currentAttempt, error.message);
+        saveCheckoutDraft(draftKey, draft);
         clearOrderAttempt();
         await refreshCatalogue();
         store.refresh();
         cartChanged();
         if (guest) {
-          renderOrderCorrection(currentAttempt.payload, error.message);
+          renderOrderCorrection(draft);
         } else if (auth !== 'guest' && ['processing', 'recovery', 'session'].includes(phase)) {
           // Keep the rejected details private until the account is verified again.
-          rejectedOrder = { email: currentAttempt.identity.email, payload: currentAttempt.payload, message: error.message };
+          rejectedOrder = draft;
           if (!document.hidden) void verifySession();
         }
         return;
       }
-      renderRecovery(error.status === 429 ? 'Checkout is busy. Wait a moment and try the same order again.'
-        : 'We couldn’t confirm your order. Try again to check the same test order.');
+      renderRecovery(error.status === 429 ? 'Checkout is busy. Wait a moment and confirm the same attempt.'
+        : 'We couldn’t confirm your order. Try again to check the same test order without placing a duplicate.');
     } finally {
       posting = false;
     }
@@ -444,7 +533,10 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     if (['method', 'cafe', 'collectionDate'].includes(event.target.name)) updateDetails();
   });
   root.addEventListener('input', event => {
-    if (phase === 'details' && event.target.form) dirty.add(event.target.name);
+    const { form, name } = event.target;
+    if (phase !== 'details' || !form) return;
+    dirty.add(name);
+    if (addressFields.includes(name)) updateSavedAddress(form);
   });
 
   root.addEventListener('submit', event => {
@@ -483,6 +575,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
         lines: lineSelections(lines),
       },
     };
+    detailsFailure = '';
     renderReview();
   });
 
@@ -493,10 +586,18 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
       summaryOpen = control.closest('.retail-checkout-summary').classList.toggle('is-summary-open');
       control.setAttribute('aria-expanded', String(summaryOpen));
     }
-    if (control.hasAttribute('data-checkout-signin')) {
-      collectForm(formNow());
-      saveReturnDraft({ contact, method, cafe, collectionDate });
+    if (control.hasAttribute('data-checkout-signin')) keepDraft(signInDraftKey, 'guest');
+    if (control.hasAttribute('data-checkout-address') && savedAddress()) {
+      const form = formNow();
+      for (const name of addressFields) {
+        form.elements[name].value = savedProfile[name].trim();
+        dirty.add(name);
+      }
+      form.elements.address.focus();
+      updateSavedAddress(form);
+      form.querySelector('[data-checkout-address-status]').textContent = 'Saved address filled in.';
     }
+    if (control.hasAttribute('data-checkout-express')) formNow().requestSubmit();
     if (control.hasAttribute('data-retry-collection')) {
       formNow().elements.collectionDate.focus({ preventScroll: true });
       collectionAvailability.reset();
@@ -516,10 +617,15 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
       focusHeading(root, { pageTop: true });
     }
     if (control.hasAttribute('data-checkout-recheck')) void verifySession();
-    if (control.hasAttribute('data-checkout-reset-attempt') && pendingOrderAttempt()?.identity === 'account') {
-      clearOrderAttempt();
-      clearContact();
-      void verifySession();
+    if (control.hasAttribute('data-checkout-reset-attempt')) {
+      const attempt = pendingOrderAttempt();
+      if (attempt?.identity === 'account' || attempt?.expired) {
+        clearOrderAttempt();
+        clearCheckoutDraft();
+        clearContact();
+        if (attempt.identity === 'guest') renderDetails(true);
+        else void verifySession();
+      }
     }
     if (control.hasAttribute('data-checkout-guest')) {
       ++sessionSequence;
@@ -545,9 +651,13 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
         return;
       }
       const existingAttempt = pendingOrderAttempt();
-      void submit(prepareOrderAttempt(reviewed.payload, reviewed.identity), !existingAttempt);
+      void submit(prepareOrderAttempt(reviewed.payload, reviewed.identity, reviewed.pricing.total), !existingAttempt);
     }
-    if (control.hasAttribute('data-retry-retail-order')) void submit(pendingOrderAttempt());
+    if (control.hasAttribute('data-retry-retail-order')) {
+      const attempt = pendingOrderAttempt();
+      if (attempt?.expired) renderRecovery();
+      else void submit(attempt);
+    }
     if (control.hasAttribute('data-checkout-refresh') || control.hasAttribute('data-retry-retail-tracking')) {
       const reference = receiptReference || requestedOrder;
       const token = trackingToken || requestedToken;
@@ -631,7 +741,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
       if (signedReceipt) {
         renderTrackingFailure('Sign in to the account for this order or use its tracking link.');
       } else if (active && active.identity !== 'guest') {
-        renderRecovery('Sign in to the Strangers account that started this order to confirm the same attempt.', true);
+        renderRecovery();
       } else {
         renderSessionGate('Sign in to use your saved details, or continue as a guest with new details.');
       }
@@ -655,27 +765,32 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     }
     const correction = rejectedOrder;
     rejectedOrder = null;
-    if (correction?.email === email) {
-      renderOrderCorrection(correction.payload, correction.message);
+    if (correction?.owner === email) {
+      savedProfile = { ...account.profile, email };
+      renderOrderCorrection(correction);
       return;
     }
     const changedAccount = changed || Boolean(correction);
     if (changedAccount) clearContact();
     if (active && !posting) {
-      const sameAccount = active.identity === 'guest' || active.identity?.email === email;
-      renderRecovery(sameAccount ? undefined : 'Sign in to the Strangers account that started this order to confirm the same attempt.', !sameAccount);
+      renderRecovery();
       return;
     }
     if (posting && phase === 'processing') return;
     if ((phase === 'receipt' || phase === 'review') && !changedAccount) return;
-    if (phase !== 'details' || changedAccount) renderDetails(false, changedAccount ? 'Your account changed. Review your new checkout details.' : '');
-    const profile = { ...account.profile, email };
-    const form = formNow();
-    if (form && (!resumed || changedAccount)) {
-      if (!dirty.has('method')) form.elements.method.value = method = profile.method === 'collection' ? 'collection' : 'delivery';
-      if (!dirty.has('cafe')) form.elements.cafe.value = cafe = cafeById.has(profile.cafe) ? profile.cafe : defaultCafe;
+    if (!restoredDraft && (!phase || phase === 'session')) {
+      restoreDraft(returnDraft ?? (sameTabDraft?.owner === email ? sameTabDraft : null));
     }
-    rememberContact(profile);
+    savedProfile = { ...account.profile, email };
+    if (phase !== 'details' || changedAccount) {
+      renderDetails(false, changedAccount ? 'Your account changed. Review your new checkout details.' : detailsFailure);
+    }
+    const form = formNow();
+    if (form && (!restoredDraft || changedAccount)) {
+      if (!dirty.has('method')) form.elements.method.value = method = savedProfile.method === 'collection' ? 'collection' : 'delivery';
+      if (!dirty.has('cafe')) form.elements.cafe.value = cafe = cafeById.has(savedProfile.cafe) ? savedProfile.cafe : defaultCafe;
+    }
+    rememberContact(savedProfile);
     updateDetails();
     updateProfileHint();
   }
@@ -702,12 +817,15 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     auth = 'guest';
     renderRecovery();
   } else if (auth === 'guest') {
+    restoreDraft(returnDraft ?? (sameTabDraft?.owner === 'guest' ? sameTabDraft : null));
     renderDetails();
   } else {
     root.innerHTML = '<p role="status">Checking your checkout session…</p>';
     void verifySession();
   }
   window.addEventListener('pagehide', () => {
+    const owner = auth === 'guest' ? 'guest' : accountIdentity?.email;
+    if (owner && ['details', 'review'].includes(phase)) keepDraft(draftKey, owner);
     if (auth === 'guest' && trackingToken && receiptReference) {
       root.hidden = true;
       root.replaceChildren();

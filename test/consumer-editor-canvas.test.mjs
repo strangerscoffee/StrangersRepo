@@ -76,7 +76,7 @@ describe('consumer editor sample canvases', () => {
     assert.match(await render('cart', '', 'items'), /class="cart-line"/);
     assert.match(await render('cart', '', 'empty'), /Your cart is empty/);
     for (const [state, marker] of [['delivery', 'Delivery and contact'], ['collection', 'value="collection" checked'], ['review', 'Review your order'],
-      ['processing', 'Preparing your receipt'], ['confirmation', 'Your test order is confirmed.'], ['empty', 'Your cart is empty']]) {
+      ['express', 'Express checkout'], ['processing', 'Preparing your receipt'], ['recovery', 'Confirm your test order'], ['confirmation', 'Your test order is confirmed.'], ['empty', 'Your cart is empty']]) {
       const output = await render('checkout', 'checkout', state);
       assert.ok(output.includes(marker), state);
       assert.doesNotMatch(output, /Loading your checkout/);

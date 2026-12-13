@@ -1,7 +1,7 @@
 import {SECTION_STYLES, orderedSections, crossesLockedSection} from './editor-layout.js';
 import { assetFiles, staticPages } from './editor-inventory.js';
 import { isReservedProductId, productPath, productRoutes } from './product-paths.js';
-import { brewGuidance, productContent } from './product-content.js';
+import { brewLinkLabel, brewRecommendation, brewTitle, originPhotoAlts, productContent, productPhotoLabel } from './product-content.js';
 import { products } from './products.js';
 import { authModes } from './account.js';
 import { finderOptions } from './finder.js';
@@ -147,7 +147,7 @@ cartFields.push(...captions(bag,[
 
 checkoutFields.push(...captions('#retail-checkout ',[
   ['fulfilment-legend','Fulfilment question','#retail-checkout-form > fieldset:first-child legend','Delivery or collection'],
-  ['details-legend','Contact section heading','#retail-checkout-form > fieldset:nth-child(2) legend','Contact details'],
+  ['details-legend','Contact section heading','#retail-checkout-contact legend','Contact details'],
   ['address-legend','Delivery address section heading','#retail-checkout-delivery legend','Delivery address'],
   ['collection-legend','Collection section heading','#retail-checkout-collection legend','Collection location'],
   ['guest-intro','Guest checkout introduction','.retail-checkout-guest p','Continue as a guest.'],
@@ -161,11 +161,19 @@ checkoutFields.push(...captions('#retail-checkout ',[
   ['postcode-label','Postcode label','label[for="retail-checkout-postcode"]','UK postcode'],
   ['cafe-label','Café selection label','#retail-checkout-cafe legend','Choose a café'],
   ['sample-action','Sample details button','[data-checkout-sample]','Fill sample details'],
+  ['express-heading','Express checkout heading','#retail-checkout-express-title','Express checkout'],
+  ['express-intro','Express checkout instructions','#retail-checkout-express-hint','Review the details filled in below.'],
+  ['express-action','Express checkout button','[data-checkout-express]','Express review'],
+  ['saved-address-action','Saved address suggestion','[data-checkout-address] > strong','Use saved address'],
+  ['estimated-dispatch-label','Estimated dispatch label','.retail-checkout-delivery-dates > div:first-child dt','Estimated dispatch'],
+  ['estimated-delivery-label','Estimated delivery label','.retail-checkout-delivery-dates > div:last-child dt','Estimated delivery'],
+  ['recovery-heading','Order recovery heading','.retail-checkout-recovery:has([data-retry-retail-order]) #retail-recover-heading','Confirm your test order'],
+  ['recovery-action','Order recovery button','[data-retry-retail-order]','Confirm order'],
   ['back-to-cart','Back to cart button','.retail-checkout-cart[data-bag]','Back to cart'],
   ['review-action','Review order button','button[form="retail-checkout-form"]','Review order'],
   ['edit-action','Edit details button','[data-checkout-edit]','Edit details'],
   ['place-action','Place test order button','[data-place-retail-order]','Place test order'],
-  ['review-instruction','Review stage instruction','#retail-review-title + p','Check your details before placing the test order.'],
+  ['review-instruction','Review stage instruction','#retail-review-title ~ p','Check your details before placing the test order.'],
   ['review-delivery','Review · UK delivery heading','[data-review-method="delivery"]','UK delivery'],
   ['review-collection','Review · collection heading','[data-review-method="collection"]','Norwich collection'],
   ['contact-summary','Review and receipt · contact details heading','[data-contact-heading]','Contact details'],
@@ -184,7 +192,7 @@ checkoutFields.push(...captions('#retail-checkout ',[
 ]));
 checkoutFields.push(field('total','Order total label','#retail-checkout .grand-total dt, #retail-checkout .retail-checkout-action-total > small','Total'));
 for (const [method, label, help, estimate] of [
-  ['delivery','UK delivery','Royal Mail Tracked 48','Estimated delivery 2–3 working days from dispatch'],
+  ['delivery','UK delivery','Royal Mail Tracked 48','Usually 2–3 working days from dispatch'],
   ['collection','Collect in Norwich','Café collection','Collect from your chosen location once it’s ready'],
 ]) {
   const option = '#retail-checkout-form input[name="method"][value="'+method+'"] + span';
@@ -196,14 +204,14 @@ for (const [method, label, help, estimate] of [
 const productSections = [
   { id: 'crumb', label: 'Breadcrumbs', selector: '.retail-product-crumb' },
   { id: 'intro', label: 'Photographs and purchase options', selector: '.retail-product-intro', locked: true },
-  { id: 'producer', label: 'Producer and brew guide', selector: '#producer' },
+  { id: 'producer', label: 'Tasting profile, producer and brew guide', selector: '#producer' },
   { id: 'related', label: 'Related coffees', selector: '[data-product-related-section]' },
 ];
-function brewFields(profile) {
-  const [title, copy, image, alt] = brewGuidance[profile] || brewGuidance.Chocolatey;
+function brewFields(product) {
+  const { description, image, alt } = brewRecommendation(product);
   return [
-    field('brew-title', 'Brew guide heading', '.retail-product-brew h2', title, 'text', 'producer'),
-    field('brew-copy', 'Brewing instructions', '.retail-product-brew h2 + p', copy, 'text', 'producer'),
+    field('brew-title', 'Brew guide heading', '.retail-product-brew h2', brewTitle, 'text', 'producer'),
+    field('brew-copy', 'Brewing instructions', '.retail-product-brew h2 + p', description, 'text', 'producer'),
     ...photo('brew-image', 'Brew guide photograph', '.retail-product-brew img', 'asset:'+image, alt, 'producer'),
   ];
 }
@@ -217,8 +225,8 @@ const defaultProductFields = [
   field('producer-label', 'Producer label', '.retail-product-origin .eyebrow', 'From the producer'),
   field('producer-title', 'Producer title', '.retail-product-origin h2', 'Meet the coffee'),
   field('brew-label', 'Brew guide label', '.retail-product-brew .eyebrow', 'Brew at home'),
-  field('brew-guide', 'Brew guide link label', '.retail-product-brew a', 'Read our brew guides'),
-  link('brew-link','Brew guide destination','.retail-product-brew a','/brewguides/'),
+  field('brew-guide', 'Brew guide link label', '[data-brew-guide]', brewLinkLabel),
+  link('brew-link','Brew guide destination','[data-brew-guide]','/brewguides/'),
   field('delivery-label','Delivery information label','.retail-product-delivery a:first-child','UK delivery and returns'),
   link('delivery-link','Delivery information destination','.retail-product-delivery a:first-child','/shipping/'),
   link('collection-link','Collection information destination','.retail-product-delivery a:last-child','/location/'),
@@ -248,7 +256,7 @@ PAGES.shop.fields.push(
 );
 PAGES.account.fields.push(field('account-heading', 'Account loading and retry title', '#account-access:has(#account-auth[hidden]) #account-access-title', 'My account', 'text', 'access'));
 PAGES.checkout.fields.push(
-  field('checkout-heading', 'Checkout page title', '.retail-checkout-page:has(#retail-checkout-form,.retail-review-card,.retail-checkout-processing,[data-checkout-empty]) #retail-checkout-heading', 'Checkout', 'text', 'heading'),
+  field('checkout-heading', 'Checkout page title', '.retail-checkout-page:has(#retail-checkout-form,.retail-review-card,.retail-checkout-processing,.retail-checkout-recovery,[data-checkout-empty]) #retail-checkout-heading', 'Checkout', 'text', 'heading'),
   field('confirmation-heading', 'Confirmation page title', '.retail-checkout-page:has([data-order-confirmed]) #retail-checkout-heading', 'Order confirmation', 'text', 'heading'),
 );
 PAGES.checkout.fields.push(...checkoutFields.map(f=>({...f,section:'checkout'})));
@@ -280,26 +288,27 @@ for (const [slug, {id, name}] of Object.entries(productRoutes)) {
   ];
   const photos = [
     {file:image,alt:product?.category==='flight'?'Strangers Coffee Roastery':name},
-    ...(details.photos || []).map((p,i) => ({ file:p.src.split('/').pop(), alt:name+' · '+p.label+' '+(i+1) })),
+    ...(details.photos || []).map((p,i) => ({ file:p.src.split('/').pop(), alt:name+' · '+productPhotoLabel(p)+' '+(i+1) })),
     ...products.filter(item => product?.contents?.includes(item.id)).map(p => ({ file:p.image.split('/').pop(), alt:p.name })),
   ];
   photos.forEach((p,i) => {
-    const selector='[data-gallery-main][data-gallery-current="'+i+'"], [data-gallery-index="'+i+'"] img';
+    const selector='[data-gallery-main][data-gallery-current="'+i+'"], [data-gallery-index="'+i+'"] img'
+      + (Object.hasOwn(originPhotoAlts,p.file) ? ', [data-origin-photo="'+i+'"]' : '');
     fields.push(...photo(i?'gallery-'+i:'product-image',i?'Gallery photograph '+(i+1):'Primary product photograph',selector,'asset:'+p.file,p.alt,'intro'));
   });
   if (isCoffee) {
-    fields.push(...brewFields(product.profile));
-    if (producer) fields.push(field('producer-intro','Producer introduction','.retail-product-origin > h2 + p',producer));
+    fields.push(...brewFields(product));
+    if (producer) fields.push(field('producer-intro','Producer introduction','.retail-origin-copy > h2 + p',producer));
     for (const [index, [title, value]] of provenance.entries()) {
       const row='.retail-product-origin dl > div:nth-of-type('+(index+1)+') ';
       fields.push(field('provenance-label-'+(index+1),'Provenance · '+title+' label',row+'dt',title),
         field('provenance-value-'+(index+1),'Provenance · '+title,row+'dd',value));
     }
     for (const [index, note] of product.notes.entries()) {
-      fields.push(field('note-'+(index+1),'Tasting note '+(index+1),'.retail-product-notes li:nth-child('+(index+1)+')',note));
+      fields.push(field('note-'+(index+1),'Tasting note '+(index+1),'[data-taste-note="'+index+'"]',note,'text','producer'));
     }
     for (const [index, paragraph] of (details.story || []).slice(1).entries()) {
-      fields.push(field('producer-paragraph-'+(index+1),'Producer story · paragraph '+(index+1),'.retail-product-origin details p:nth-of-type('+(index+1)+')',paragraph));
+      fields.push(field('producer-paragraph-'+(index+1),'Producer story · paragraph '+(index+1),'[data-producer-paragraph="'+(index+1)+'"]',paragraph));
     }
   }
   const sections = productSections.filter(section =>
@@ -329,8 +338,8 @@ export function cataloguePageForKey(key, product) {
   const name = item?.name || id;
   const selector = '[data-gallery-main][data-gallery-current="0"], [data-gallery-index="0"] img';
   const file = item?.image?.split('/').pop();
-  const fields = [...defaultProductFields, ...brewFields(item?.profile),
-    field('producer-intro', 'Producer introduction', '.retail-product-origin > h2 + p', item?.story || '', 'text', 'producer'),
+  const fields = [...defaultProductFields, ...brewFields(item),
+    field('producer-intro', 'Producer introduction', '.retail-origin-copy > h2 + p', item?.story || '', 'text', 'producer'),
     field('product-title', 'Product title', productTitleSelector, name, 'text', 'intro'),
     field('product-description', 'Product description', '.retail-product-copy h1 + .retail-product-lede', item?.shortCopy || '', 'text', 'intro'),
     ...photo('product-image', 'Primary product photograph', selector, ASSETS.includes(file) ? 'asset:'+file : '', name, 'intro'),
@@ -339,7 +348,7 @@ export function cataloguePageForKey(key, product) {
   // later shortens this product's list, while only presenting its actual notes in the editor.
   const noteCount = item ? (item.notes?.length || 0) : 12;
   for (let i = 0; i < noteCount; i++) {
-    fields.push(field('note-'+(i+1), 'Tasting note '+(i+1), '.retail-product-notes li:nth-child('+(i+1)+')', item?.notes[i] || '', 'text', 'intro'));
+    fields.push(field('note-'+(i+1), 'Tasting note '+(i+1), '[data-taste-note="'+i+'"]', item?.notes[i] || '', 'text', 'producer'));
   }
   return {label:name, path:productPath({id}), root:'main', sections:productSections, fields};
 }

@@ -269,6 +269,28 @@ test('the homepage reserves the illustration space and shows its photo if artwor
   }
 });
 
+test('data saving keeps the homepage photo and skips speculative navigation', async () => {
+  const context = await browser.newContext({
+    viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true, reducedMotion: 'no-preference',
+  });
+  try {
+    await context.addInitScript(() => {
+      const connection = Object.assign(new EventTarget(), { saveData: true, effectiveType: '4g' });
+      Object.defineProperty(navigator, 'connection', { value: connection });
+    });
+    await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+    const page = await context.newPage();
+    const requested = [];
+    page.on('request', request => requested.push(new URL(request.url()).pathname));
+    await page.goto(server.base + '/');
+    await page.locator('.home-hero-shop').focus();
+    await page.locator('.home-hero-image img').evaluate(image => image.decode());
+    assert.equal(await page.locator('html').getAttribute('data-motion'), 'paused');
+    assert.equal(await page.locator('script[type="speculationrules"]').count(), 0);
+    assert.ok(!requested.some(path => /(?:norwich-city\.js|cup[-.])/.test(path)));
+  } finally { await context.close(); }
+});
+
 test('cart shipping at £45 and the chosen collection method carry through to checkout', async () => {
   const context = await browser.newContext({ viewport: { width: 390, height: 740 }, hasTouch: true, reducedMotion: 'reduce' });
   try {
@@ -305,15 +327,22 @@ test('cart shipping at £45 and the chosen collection method carry through to ch
 test('the empty cart opens the finder and Escape returns to the cart button', async () => {
   const context = await browser.newContext({ viewport: { width: 390, height: 740 }, hasTouch: true, reducedMotion: 'reduce' });
   try {
-    await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+    let requests = 0;
+    await context.route('**/api/retail/products', route => {
+      requests++;
+      return route.fulfill({ json: { products } });
+    });
     const page = await context.newPage();
     await page.goto(server.base + '/about/');
     const openCart = page.getByRole('button', { name: /^Cart\b/ });
     await openCart.press('Enter');
     const cart = page.getByRole('dialog', { name: 'Your cart' });
+    await cart.getByRole('heading', { name: 'Your cart is empty.' }).waitFor();
+    assert.equal(requests, 0, 'opening an empty cart needs no stock request');
     await cart.getByRole('button', { name: 'Find my coffee' }).press('Enter', { timeout: 4000 });
     const finder = page.getByRole('dialog', { name: 'Find my coffee' });
     await finder.waitFor();
+    assert.equal(requests, 1);
     await page.keyboard.press('Escape');
     await finder.waitFor({ state: 'hidden' });
     assert.equal(await openCart.evaluate(node => node === document.activeElement), true);
@@ -548,20 +577,31 @@ test('retail stock loads only when needed and cart edits preserve changes from a
 });
 
 for (const [layout, viewport] of [['phone', { width: 393, height: 760 }], ['desktop', { width: 1440, height: 900 }]]) {
-  test(`retail cart stock retry keeps keyboard focus after a second refusal on ${layout}`, { timeout: 30000 }, async () => {
+  test(`retail cart edits stay immediate while stock retries keep keyboard focus on ${layout}`, { timeout: 30000 }, async () => {
     const context = await browser.newContext({ viewport, hasTouch: layout === 'phone', reducedMotion: 'reduce' });
+    const firstCheck = Promise.withResolvers();
     try {
       let requests = 0;
-      await context.route('**/api/retail/products', route => route.fulfill(++requests < 3
-        ? { status: 503, json: {} } : { json: { products } }));
+      await context.route('**/api/retail/products', async route => {
+        if (++requests === 1) await firstCheck.promise;
+        await route.fulfill(requests < 3 ? { status: 503, json: {} } : { json: { products } });
+      });
+      await context.addInitScript(key => localStorage.setItem(key, JSON.stringify([
+        { id: 'house-blend', size: '250g', grind: 'Whole bean', qty: 1 },
+      ])), cartKey);
       const page = await context.newPage();
       await page.goto(server.base + '/about/');
       const opener = page.getByRole('button', { name: /^Cart\b/ });
       await opener.press('Enter');
-      const stock = page.getByRole('dialog', { name: 'Coffee availability' });
+      const stock = page.getByRole('dialog', { name: 'Your cart' });
+      const increase = stock.getByRole('button', { name: /Increase quantity for House Blend/ });
+      await increase.press('Enter');
+      assert.equal(await stock.locator('.qty output').textContent(), '2', 'quantity changes before stock answers');
+      assert.equal(await stock.getByRole('link', { name: 'Checkout' }).count(), 0);
+      firstCheck.resolve();
       const retry = stock.getByRole('button', { name: 'Try again', exact: true });
       await retry.waitFor();
-      await page.keyboard.press('Tab');
+      await retry.focus();
       assert.equal(await retry.evaluate(node => node === document.activeElement), true);
       const refused = page.waitForResponse(response => response.url().endsWith('/api/retail/products') && response.status() === 503);
       await page.keyboard.press('Enter');
@@ -581,12 +621,13 @@ for (const [layout, viewport] of [['phone', { width: 393, height: 760 }], ['desk
           box.top - ring >= bounds.top && box.bottom + ring <= bounds.bottom;
       }), 'the retry focus ring stays inside the drawer');
       await page.keyboard.press('Enter');
-      await page.getByRole('dialog', { name: 'Your cart' }).waitFor();
+      await stock.getByRole('link', { name: 'Checkout', exact: true }).waitFor();
+      assert.equal(await stock.locator('.qty output').textContent(), '2');
       assert.equal(requests, 3);
       await page.keyboard.press('Escape');
       await stock.waitFor({ state: 'hidden' });
       assert.equal(await opener.evaluate(node => node === document.activeElement), true);
-    } finally { await context.close(); }
+    } finally { firstCheck.resolve(); await context.close(); }
   });
 }
 
@@ -838,6 +879,9 @@ test('retail finder stock retry stays cancellable and ignores duplicate activati
       await delayed;
       return route.fulfill({ json: { products } }).catch(() => {});
     });
+    await context.addInitScript(key => localStorage.setItem(key, JSON.stringify([
+      { id: 'house-blend', size: '250g', grind: 'Whole bean', qty: 1 },
+    ])), cartKey);
     const page = await context.newPage();
     await page.goto(server.base + '/about/');
     const opener = page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Find my coffee', exact: true });
@@ -858,12 +902,15 @@ test('retail finder stock retry stays cancellable and ignores duplicate activati
     assert.equal(await opener.evaluate(node => node === document.activeElement), true);
     const cart = page.getByRole('button', { name: /^Cart\b/ });
     await cart.press('Enter');
-    await stock.waitFor();
+    const current = page.getByRole('dialog', { name: 'Your cart' });
+    const checkout = current.getByRole('link', { name: 'Checkout', exact: true });
+    await current.getByText('Checking current prices and availability…', { exact: true }).waitFor();
+    assert.equal(await checkout.count(), 0);
+    assert.equal(await stock.count(), 0);
     const finished = page.waitForResponse(response => response.url().endsWith('/api/retail/products') && response.ok());
     settle();
     await finished;
-    const current = page.getByRole('dialog', { name: 'Your cart' });
-    await current.waitFor();
+    await checkout.waitFor();
     assert.equal(await current.getByRole('button', { name: 'Close' }).evaluate(node => node === document.activeElement), true);
     assert.equal(await page.getByRole('dialog', { name: 'Find my coffee' }).count(), 0);
     assert.equal(requests, 2);
@@ -2950,7 +2997,10 @@ for (const example of [
       const form = page.locator('#retail-product-options');
       const add = form.getByRole('button', { name: 'Add to cart' });
       await add.focus();
-      assert.equal(await form.getByRole('checkbox').count(), 0);
+      assert.equal(await form.locator('[name=replacement]').isVisible(), false);
+      const preferences = form.getByRole('checkbox', { name: 'Remember my coffee choices on this device' });
+      if (original.category === 'accessory') assert.equal(await preferences.count(), 0);
+      else assert.equal(await preferences.isChecked(), false);
       current = { ...original, ...example.change };
       await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
       const confirm = form.getByRole('checkbox', { name: example.label });
@@ -3105,7 +3155,8 @@ for (const [journey, viewport] of [
       const summary = form.locator('[data-product-selection]');
       assert.equal(await total.textContent(), '£48.00');
       assert.equal(await summary.textContent(), '3 × 500 g · Espresso / Fine');
-      assert.equal(await form.getByRole('checkbox').count(), 0);
+      assert.equal(await form.locator('[name=replacement]').isVisible(), false);
+      assert.equal(await form.getByRole('checkbox', { name: 'Remember my coffee choices on this device' }).isChecked(), false);
       if (mobile) {
         const quantity = form.getByLabel('Quantity');
         await quantity.fill('1');

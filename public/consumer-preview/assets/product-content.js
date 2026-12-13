@@ -133,7 +133,7 @@ export const productContent = {
       ],
       [
         "Location",
-        "Caladas"
+        "Caldas"
       ],
       [
         "Process",
@@ -244,12 +244,12 @@ export const productContent = {
     ],
     "story": [
       "Producer",
-      "Rosalina is a dedicated coffee producer from the Cabañas region of El Salvador. Although she grew up around agriculture, with her family farming maize, beans and dairy cattle in the lowlands, coffee has always been her true passion.",
-      "Five years ago, after her children married and other family members moved away, Rosalina decided to pursue her dream of coffee farming. She purchased a small plot of land in Cabañas and planted Catimor coffee, despite having no previous experience growing coffee commercially.",
+      "Rosalina grew up around agriculture, with her family farming maize, beans and dairy cattle in the lowlands. Coffee has always been her true passion.",
+      "Five years ago, after her children married and other family members moved away, Rosalina decided to pursue her dream of coffee farming. She purchased a small plot of land and planted Catimor coffee, despite having no previous experience growing coffee commercially.",
       "Today, Rosalina works closely with her brother-in-law, who helps with essential farm tasks such as weeding, fertilising and managing coffee leaf rust (Roya). During the harvest season, Rosalina stays close to the farm to oversee the careful hand-picking and processing of her coffee, ensuring every lot meets her high standards.",
       "Her commitment to quality and continual improvement has resulted in coffees that consistently achieve excellent prices, reflecting the care and dedication invested throughout the growing season.",
       "Coffee Variety",
-      "This lot is produced entirely from IHCAFE 90 which is from the Catimor variety, grown in the fertile highlands of Cabañas. Careful cultivation, selective harvesting and meticulous processing combine to produce a clean, expressive cup that showcases the unique character of the region.",
+      "This lot is produced entirely from IHCAFE 90, which is from the Catimor variety. The cherries are harvested selectively and processed as a natural coffee.",
       "Natural Process",
       "Only fully ripe coffee cherries are hand-picked before being transported to a small wet mill near Rosalina’s home. Rather than removing the fruit, the whole cherries are placed directly onto raised drying beds, where they dry naturally over approximately 18 days.",
       "Throughout the drying period, the cherries are turned every 30 minutes using wooden rakes to ensure even airflow and consistent drying. Rosalina also hand-sorts the cherries throughout the process, removing any underripe or defective fruit to maintain exceptional quality.",
@@ -564,11 +564,78 @@ export const productContent = {
   }
 };
 
-export const brewGuidance = {
-  Chocolatey: ['Try it as a pour-over', 'Start with a medium grind and bring out the sweeter chocolate and nut flavours with a longer, steady pour.', 'brew-v60.webp', 'V60 coffee brewing'],
-  Fruity: ['Bring out the brighter notes', 'A medium-ground filter brew lets the fruit flavours come through. Adjust your grind a little at a time to find your balance.', 'brew-v60.webp', 'V60 coffee brewing'],
-  Decaf: ['Make a slower brew', 'Start with a coarse grind for a cafetière and follow the brew guide for a balanced cup.', 'brew-french-press.webp', 'Coffee brewing in a cafetière'],
+// Catalogue photographs matched to what is actually visible. Some gallery
+// entries labelled "Origin photograph" are label or award artwork.
+export const originPhotoAlts = {
+  'brazil-fazenda-bom-jesus-natural-3.webp': 'Rows of coffee plants on rolling farmland',
+  'colombia-anserma-natural-3.webp': 'Red coffee cherries collected in a green tray',
+  'colombia-campo-santo-washed-3.webp': 'Coffee plants overlooking a mountain valley',
+  'decaf-colombia-san-lorenzo-3.webp': 'Hands sorting red coffee cherries',
+  'ethiopia-cherry-bomb-3.webp': 'Rows of raised drying beds beside trees',
+  'ethiopia-idido-anaerobic-natural-3.webp': 'Coffee cherries spread out to dry on a sheltered bed',
+  'ethiopia-rocko-mountain-natural-3.webp': 'Ripe coffee cherries on a leafy branch',
+  'half-caff-blend-3.webp': 'Coffee drying outdoors in front of a mountain range',
 };
+
+const galleryArtworkLabels = {
+  'fine-city-blend-3.webp': 'Coffee label',
+  'house-blend-3.webp': 'Strangers Coffee wordmark',
+  'roasters-blend-3.webp': 'Coffee label',
+  'twin-peaks-blend-3.webp': 'Great Taste award mark',
+};
+
+export function productPhotoLabel(photo) {
+  const file = photo.src.split('/').pop();
+  return originPhotoAlts[file] ?? galleryArtworkLabels[file] ?? photo.label;
+}
+
+// The filter ratios and brew times match the step-by-step Strangers guides.
+export const brewRecipes = {
+  v60: {
+    name: 'V60', image: 'brew-v60.webp', alt: 'Coffee blooming in a V60 dripper', width: 760, height: 760,
+    stats: [['Coffee', '18 g'], ['Water', '300 g'], ['Grind', 'Medium'], ['Brew time', '2:45']],
+    instructions: 'Bloom with 50 g of water. Pour another 125 g at 0:30, then the final 125 g at 1:30.',
+    grinds: /whole bean|filter|medium(?![- /]+coarse)|v60/i,
+  },
+  aeropress: {
+    name: 'AeroPress', image: 'brew-aeropress.webp', alt: 'Hot water being poured into an AeroPress', width: 760, height: 760,
+    stats: [['Coffee', '12 g'], ['Water', '200 g'], ['Grind', 'Medium'], ['Brew time', '2:30']],
+    instructions: 'Start with 30 g of water and stir. At 0:30 pour in the rest. Stir at 2:00, then press gently for 30 seconds.',
+    grinds: /whole bean|filter|medium(?![- /]+coarse)|aeropress/i,
+  },
+  'french-press': {
+    name: 'French press', image: 'brew-french-press.webp', alt: 'Coffee brewing in a French press', width: 760, height: 760,
+    stats: [['Coffee', '30 g'], ['Water', '500 g'], ['Grind', 'Medium-coarse'], ['Brew time', '10 min']],
+    instructions: 'Add all the water and stir the crust at 4 minutes. Skim the foam, lower the plunger just below the surface and pour at 10 minutes.',
+    grinds: /whole bean|cafeti[eè]re|french press|coarse/i,
+  },
+  espresso: {
+    name: 'Espresso', image: 'extraction.webp', alt: 'Espresso pouring into a Strangers cup', width: 1902, height: 827,
+    stats: [['Coffee', '18 g'], ['Yield', '36 g'], ['Grind', 'Fine'], ['Shot time', '25–30 s']],
+    instructions: 'Use the dose your basket is designed for and start with twice that weight in the cup. Adjust the grind a little at a time to suit your machine.',
+    grinds: /whole bean|espresso|^fine$/i,
+  },
+};
+
+export const brewTitle = 'A recipe to start with';
+export const brewLinkLabel = 'Read our brew guides';
+
+const profileRecipes = { Fruity: 'v60', Chocolatey: 'french-press', Decaf: 'aeropress' };
+const brewSuggestions = {
+  Fruity: 'Try a paper filter and taste again as it cools to pick out the fruit notes.',
+  Chocolatey: 'Try an immersion brew for a fuller-bodied cup.',
+  Decaf: 'Try an AeroPress when you want to brew one cup at a time.',
+};
+
+export function brewRecommendation(product) {
+  const profile = product?.profile;
+  const preferred = Object.hasOwn(profileRecipes, profile) ? profileRecipes[profile] : 'v60';
+  const supported = key => product?.grinds?.some(grind => brewRecipes[key].grinds.test(grind));
+  const method = supported(preferred) ? preferred : Object.keys(brewRecipes).find(supported) ?? preferred;
+  const description = method === preferred && Object.hasOwn(brewSuggestions, profile) ? brewSuggestions[profile]
+    : 'Use the recipe as a starting point. Change one thing at a time and taste again.';
+  return { method, description, ...brewRecipes[method] };
+}
 
 // A new catalogue description or tasting note supersedes the original editorial copy.
 export function productDescription(product) {

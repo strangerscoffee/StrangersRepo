@@ -14,113 +14,210 @@ export function money(amountInPence) {
   return currency.format(amountInPence / 100);
 }
 
-export function createStore(products, storage = browserStorage()) {
-  const lines = new Map();
+const RECOVERY_KEY = CART_KEY + '.pending';
+
+function validSelection(selection) {
+  return selection && typeof selection.id === 'string' && typeof selection.size === 'string' &&
+    typeof selection.grind === 'string' && validQuantity(selection.qty);
+}
+
+function selectionKey({ id, size, grind }) {
+  return JSON.stringify([id, size, grind]);
+}
+
+function readRecovery(storage) {
+  try {
+    const pending = JSON.parse(storage?.getItem(RECOVERY_KEY) ?? 'null');
+    if (Array.isArray(pending?.base) && Array.isArray(pending.changes)) return pending;
+  } catch {
+    // Access can be denied or the tab's recovery data can be invalid.
+  }
+  return { base: [], changes: [] };
+}
+
+export function createStore(products, storage = browserStorage('localStorage'), recovery = browserStorage('sessionStorage')) {
+  const selections = new Map();
+  const pending = readRecovery(recovery);
+  let canRead = false;
   let removalNotice = '';
+  let savedAcrossVisits = true;
 
   function variant(id, size, grind) {
     const product = products.find(item => item.id === id);
-    if (!product || !Object.hasOwn(product.prices, size) || !product.grinds.includes(grind)) {
-      return null;
-    }
+    if (!product || !Object.hasOwn(product.prices, size) || !product.grinds.includes(grind)) return null;
     const unitPrice = product.prices[size];
     if (!Number.isSafeInteger(unitPrice) || unitPrice < 0) return null;
-
-    return { id, size, grind, unitPrice, product, key: JSON.stringify([id, size, grind]) };
+    return { id, size, grind, unitPrice, product, key: selectionKey({ id, size, grind }) };
   }
 
   function cart() {
-    return [...lines.values()].map(line => ({ ...line }));
+    return [...selections.values()].flatMap(({ id, size, grind, qty }) => {
+      const line = variant(id, size, grind);
+      return line ? [{ ...line, qty }] : [];
+    });
+  }
+
+  function apply(change) {
+    if (change?.type === 'clear') {
+      selections.clear();
+      return true;
+    }
+    if (change?.type === 'add') {
+      const selection = change.selection;
+      if (!validSelection(selection)) return false;
+      const key = selectionKey(selection);
+      const qty = (selections.get(key)?.qty ?? 0) + selection.qty;
+      if (!validQuantity(qty)) return false;
+      selections.set(key, { ...selection, qty });
+      return true;
+    }
+    if (change?.type === 'remove') return selections.delete(change.key);
+    if (change?.type !== 'adjust' && change?.type !== 'consume') return false;
+    const selection = selections.get(change.key);
+    if (!selection || !Number.isInteger(change.delta)) return false;
+    const qty = selection.qty + change.delta;
+    if (change.type === 'consume' && qty <= 0) return selections.delete(change.key);
+    if (!validQuantity(qty)) return false;
+    selection.qty = qty;
+    return true;
   }
 
   function persist() {
-    const selectedVariants = cart().map(({ id, size, grind, qty }) => ({ id, size, grind, qty }));
+    if (!pending.changes.length) return;
+    if (!storage && !recovery) {
+      pending.base = [...selections.values()];
+      pending.changes.length = 0;
+      return;
+    }
+    if (canRead) {
+      const snapshot = [...selections.values()];
+      try {
+        storage.setItem(CART_KEY, JSON.stringify(snapshot));
+        pending.base = snapshot;
+        pending.changes.length = 0;
+        savedAcrossVisits = true;
+      } catch {
+        savedAcrossVisits = false;
+      }
+    } else {
+      savedAcrossVisits = false;
+    }
     try {
-      storage?.setItem(CART_KEY, JSON.stringify(selectedVariants));
+      if (pending.changes.length) recovery?.setItem(RECOVERY_KEY, JSON.stringify(pending));
+      else recovery?.removeItem(RECOVERY_KEY);
     } catch {
-      // Keep the current page's cart if browser storage becomes unavailable.
-      storage = null;
+      // The browser may also deny tab-scoped storage. Keep current edits in memory.
     }
   }
 
   function refresh(prune = false) {
-    let saved;
+    canRead = false;
     try {
-      saved = storage ? JSON.parse(storage.getItem(CART_KEY) ?? '[]') : cart();
+      if (storage) {
+        const value = storage.getItem(CART_KEY);
+        canRead = true;
+        try {
+          const snapshot = JSON.parse(value ?? '[]');
+          pending.base = Array.isArray(snapshot) ? snapshot : [];
+        } catch {
+          // The browser is writable even when its previous basket cannot be decoded.
+        }
+      }
     } catch {
-      return;
+      // Replay edits over the last readable snapshot until the browser allows access again.
     }
-    if (!Array.isArray(saved)) return;
+    selections.clear();
+    for (const selection of pending.base) {
+      if (!validSelection(selection)) continue;
+      const key = selectionKey(selection);
+      const qty = Math.min((selections.get(key)?.qty ?? 0) + selection.qty, MAX_QUANTITY);
+      const { id, size, grind } = selection;
+      selections.set(key, { id, size, grind, qty });
+    }
+    // Quantity edits and removals only affect surviving lines. An earlier snapshot never
+    // restores a line that was removed or purchased in a different tab.
+    for (const change of pending.changes) apply(change);
+    if (prune) {
+      for (const [key, selection] of selections) {
+        if (variant(selection.id, selection.size, selection.grind)) continue;
+        apply({ type: 'remove', key });
+        pending.changes.push({ type: 'remove', key });
+        removalNotice = 'An item or option in your cart is no longer sold and has been removed.';
+      }
+    }
+    persist();
+  }
 
-    let removed = false;
-    lines.clear();
-    for (const selection of saved) {
-      if (!selection || !validQuantity(selection.qty)) continue;
-      const line = variant(selection.id, selection.size, selection.grind);
-      if (!line) {
-        removed = true;
+  function record(change) {
+    if (!apply(change)) return false;
+    pending.changes.push(change);
+    return true;
+  }
+
+  function addMany(items) {
+    refresh();
+    let added = 0;
+    let skipped = false;
+    for (const item of items) {
+      if (!validSelection(item)) {
+        skipped = true;
         continue;
       }
-      const existing = lines.get(line.key)?.qty ?? 0;
-      lines.set(line.key, { ...line, qty: Math.min(existing + selection.qty, MAX_QUANTITY) });
+      const { id, size, grind, qty } = item;
+      const line = variant(id, size, grind);
+      if (!line || line.product.available === false || !record({ type: 'add', selection: { id, size, grind, qty } })) {
+        skipped = true;
+      } else {
+        added += qty;
+      }
     }
-    if (prune && removed) {
-      removalNotice = 'An item or option in your cart is no longer sold and has been removed.';
-      persist();
-    }
+    persist();
+    return { added, skipped };
   }
 
   function add(id, size, grind, qty = 1) {
-    const line = variant(id, size, grind);
-    if (!line || line.product.available === false || !validQuantity(qty)) return false;
-    refresh();
-    const nextQuantity = (lines.get(line.key)?.qty ?? 0) + qty;
-    if (!validQuantity(nextQuantity)) return false;
-
-    lines.set(line.key, { ...line, qty: nextQuantity });
-    persist();
-    return true;
+    return addMany([{ id, size, grind, qty }]).added > 0;
   }
 
   function remove(key) {
     refresh();
-    if (!lines.delete(key)) return false;
+    const removed = record({ type: 'remove', key });
     persist();
-    return true;
+    return removed;
   }
 
   function adjustQty(key, delta) {
     refresh();
-    const line = lines.get(key);
-    if (!line || !Number.isInteger(delta) || !validQuantity(line.qty + delta)) return false;
-
-    line.qty += delta;
+    const adjusted = record({ type: 'adjust', key, delta });
     persist();
-    return true;
+    return adjusted;
   }
 
   function clear() {
-    lines.clear();
+    refresh();
+    record({ type: 'clear' });
     persist();
   }
 
   function consume(purchased) {
     refresh();
-    for (const { id, size, grind, qty } of purchased) {
-      if (!validQuantity(qty)) continue;
-      const line = lines.get(JSON.stringify([id, size, grind]));
-      if (!line) continue;
-      if (line.qty > qty) line.qty -= qty;
-      else lines.delete(line.key);
+    for (const selection of purchased) {
+      if (validSelection(selection)) record({ type: 'consume', key: selectionKey(selection), delta: -selection.qty });
     }
     persist();
+  }
+
+  function selectionCount() {
+    let count = 0;
+    for (const { qty } of selections.values()) count += qty;
+    return count;
   }
 
   function totals(method = 'delivery') {
     let subtotal = 0;
     let count = 0;
     let grams = 0;
-    for (const { qty, unitPrice, size, product } of lines.values()) {
+    for (const { qty, unitPrice, size, product } of cart()) {
       subtotal += qty * unitPrice;
       count += qty;
       const customWeight = product.shippingWeightGrams;
@@ -137,15 +234,20 @@ export function createStore(products, storage = browserStorage()) {
   }
 
   refresh();
-  return { cart, add, adjustQty, remove, clear, totals, refresh, consume, get notice() { return removalNotice; } };
+  return {
+    cart, selectionCount, add, addMany, adjustQty, remove, clear, totals, refresh, consume,
+    get notice() { return removalNotice; },
+    get savedAcrossVisits() { return savedAcrossVisits; },
+  };
 }
 
-function browserStorage() {
-  try {
-    return globalThis.localStorage;
-  } catch {
-    return null;
-  }
+function browserStorage(name) {
+  if (!globalThis.window) return null;
+  return {
+    getItem: key => window[name].getItem(key),
+    setItem: (key, value) => window[name].setItem(key, value),
+    removeItem: key => window[name].removeItem(key),
+  };
 }
 
 function validQuantity(qty) {

@@ -1,7 +1,3 @@
-@import "./norwich-home.css";
-@import "./norwich-shop.css";
-@import "./norwich-pages.css";
-
 @font-face {
   font-family: "Sansita";
   src: url("/consumer-preview/assets/sansita-700-ext.woff2") format("woff2");

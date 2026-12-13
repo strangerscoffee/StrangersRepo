@@ -66,7 +66,7 @@ async function refreshSocial(grid) {
 
 export function populateHome() {
   const grid = document.querySelector('#home-social-posts');
-  if (!grid || !('IntersectionObserver' in window)) return;
+  if (!grid || !('IntersectionObserver' in window) || navigator.connection?.saveData) return;
   const observer = new IntersectionObserver(entries => {
     if (!entries.some(entry => entry.isIntersecting)) return;
     observer.disconnect();
