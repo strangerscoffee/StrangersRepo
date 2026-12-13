@@ -1,23 +1,18 @@
 import { escapeHtml as html } from './html.js';
 import { productPath } from './product-paths.js';
-import { originalProduct } from './products.js';
 import { money } from './store.js';
 
-const highlights = new Map([
-  ['bom-jesus', 'Fazenda Bom Jesus'],
-  ['rocko', 'Rocko Mountain'],
-  ['anserma', 'Anserma'],
-]);
+const highlights = ['house-blend', 'fine-city-blend', 'cherry-bomb', 'twin-peaks-blend'];
 
 export function highlightsMarkup(products) {
   const available = products.filter(product => !product.category && product.available !== false);
   const byId = new Map(available.map(product => [product.id, product]));
-  const chosen = [...highlights.keys()].map(id => byId.get(id)).filter(Boolean);
-  chosen.push(...available.filter(product => !highlights.has(product.id)).slice(0, 3 - chosen.length));
+  const chosen = highlights.map(id => byId.get(id)).filter(Boolean);
+  chosen.push(...available.filter(product => !highlights.includes(product.id)).slice(0, highlights.length - chosen.length));
   return chosen.map(product => `<article class="home-coffee" data-catalogue-id="${html(product.id)}">
     <figure><a tabindex="-1" aria-hidden="true" href="${html(productPath(product))}"><img src="${html(product.image)}" width="580" height="410" alt="" loading="lazy" decoding="async"></a></figure>
     <div class="home-coffee-copy"><p class="eyebrow">${[product.country, product.process].filter(Boolean).map(html).join(' · ')}</p>
-    <h3>${html(product.name === originalProduct(product.id)?.name ? highlights.get(product.id) ?? product.name : product.name)}</h3><p>${html(product.notes.join(', '))}</p>
+    <h3>${html(product.name)}</h3><p>${html(product.notes.join(', '))}</p>
     <div class="home-coffee-actions"><strong>From ${money(Math.min(...Object.values(product.prices)))}</strong><a class="button outline" href="${html(productPath(product))}" aria-label="View ${html(product.name)}">View coffee</a></div>
     </div></article>`).join('');
 }
@@ -25,7 +20,10 @@ export function highlightsMarkup(products) {
 export function showHighlights(products) {
   const markup = highlightsMarkup(products);
   document.querySelector('#home-roasting-grid').innerHTML = markup;
-  if (!markup) document.querySelector('#home-roasting-intro').textContent = 'Explore the full coffee range online.';
+  const intro = document.querySelector('#home-roasting-intro');
+  if (intro.textContent === 'Explore our current range.' || intro.textContent === 'Explore the full coffee range online.') {
+    intro.textContent = markup ? 'Explore our current range.' : 'Explore the full coffee range online.';
+  }
 }
 
 function validPost(post) {

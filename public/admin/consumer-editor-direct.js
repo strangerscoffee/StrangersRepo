@@ -400,6 +400,8 @@ export function mountDirectEditor(host) {
         const lineHeight = Math.max(fontSize * .8, intrinsicLine * sy);
         const inputWidth = clamp(bxVisible - axVisible, Math.min(100,right - left),right - left);
         const fontFamily = style.fontFamily
+          .replace(/"Sansita"|\bSansita\b/g,'CeDirectSansita')
+          .replace(/"Nunito Sans"|\bNunito Sans\b/g,'CeDirectNunitoSans')
           .replace(/"DM Sans"|\bDM Sans\b/g,'CeDirectDMSans')
           .replace(/\bInstrument\b/g,'CeDirectInstrument');
         Object.assign(inlineInput.style,{

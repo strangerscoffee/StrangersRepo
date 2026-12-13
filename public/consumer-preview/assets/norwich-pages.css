@@ -1,0 +1,513 @@
+/* Shared typography and surfaces for the editorial, support and order pages. */
+#main :is(.editorial-intro, .editorial-masthead, .editorial-reading, .about-story,
+  .editorial-next, .visit-list, .recipe-list, .support-page, .account-page),
+main#main.retail-checkout-page {
+  --base: var(--paper);
+  --border: var(--rule);
+  --forest: var(--leaf);
+  --soft: var(--muted);
+  --spruce: var(--accent);
+  --acid: var(--butter);
+  --retail-font: var(--body);
+  --deep: var(--ink);
+}
+
+#main :is(.editorial-intro, .editorial-masthead, .editorial-reading, .about-story,
+  .editorial-next, .visit-list, .recipe-list) {
+  width: min(calc(100% - 2 * var(--edge)), 1660px);
+}
+
+#main :is(.editorial-intro, .editorial-masthead, .editorial-reading, .about-story,
+  .visit-list, .recipe-list, .support-page, .account-page) :is(h1, h2, h3),
+main#main.retail-checkout-page :is(h1, h2, h3) {
+  font-family: var(--display);
+  font-weight: 700;
+  letter-spacing: -.02em;
+  line-height: 1.12;
+  text-wrap: balance;
+}
+
+#main :is(.editorial-heading, .editorial-masthead, .support-heading) h1,
+#main .account-access h1,
+main#main .retail-checkout-heading h1 {
+  color: var(--ink);
+  font-size: clamp(3rem, 5.7vw, 7.25rem);
+}
+
+#main :is(.editorial-heading, .editorial-masthead) h1 em {
+  display: inline;
+  color: var(--accent);
+  font-size: inherit;
+  font-style: normal;
+  font-weight: 700;
+}
+
+#main :is(.editorial-reading, .about-story, .visit-card, .recipe) h2 {
+  color: var(--ink);
+  font-size: clamp(2.15rem, 3.8vw, 4.8rem);
+}
+
+#main :is(.editorial-intro, .editorial-masthead) {
+  padding-block: clamp(38px, 5.2vw, 100px);
+}
+
+#main .editorial-intro {
+  display: grid;
+  grid-template: "heading" "lead" "shortcuts" / minmax(0, 1fr);
+  gap: clamp(18px, 2.4vw, 35px);
+}
+
+#main .editorial-intro .editorial-heading { grid-area: heading }
+#main .editorial-intro .editorial-lead { grid-area: lead }
+#main .editorial-intro :is(.brew-shortcuts, .visit-shortcuts) { grid-area: shortcuts }
+#main .editorial-intro.visit-intro { grid-template: "heading" "shortcuts" / minmax(0, 1fr) }
+#main .editorial-heading .eyebrow { color: var(--accent) }
+
+#main .editorial-lead {
+  max-width: 65ch;
+  color: var(--muted);
+  font-size: clamp(1rem, 1.3vw, 1.125rem);
+}
+
+#main .editorial-masthead {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(28px, 7vw, 110px);
+  overflow: visible;
+  color: var(--ink);
+  background: transparent;
+}
+
+#main .editorial-masthead-copy { padding: 0 }
+#main .editorial-masthead-image,
+#main .about-roastery img { aspect-ratio: 1 }
+
+#main :is(.editorial-masthead-image, .recipe-image, .visit-card-image, .about-roastery) {
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--fill);
+}
+
+#main .about-story {
+  padding-block-start: var(--space);
+  border-block-start: 1px solid var(--rule);
+  margin-block-start: 0;
+}
+
+#main .editorial-next a {
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--fill);
+  color: var(--ink);
+}
+
+#main .editorial-next a span { font-family: var(--display) }
+
+#main .visit-shortcuts {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+#main .visit-shortcuts ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#main .visit-shortcuts li { border: 0 }
+#main .visit-shortcuts a {
+  align-items: center;
+  padding: 10px 19px;
+  border: 1px solid var(--rule);
+  border-radius: 99px;
+  color: var(--ink);
+  font-weight: 650;
+}
+
+#main .visit-shortcuts small { display: none }
+#main .visit-shortcuts a[aria-current] {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+
+#main .visit-list {
+  gap: clamp(40px, 7vw, 100px);
+}
+
+#main .visit-card {
+  grid-template: "photo copy" / minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(26px, 6vw, 94px);
+  scroll-margin-block-start: 0;
+  border: 0;
+  background: transparent;
+}
+
+#main .visit-card:target,
+#main .recipe:target { box-shadow: none }
+
+#main .visit-card-image { aspect-ratio: 1 }
+#main .visit-card-copy { padding: 0 }
+#main .visit-card-service { color: var(--accent) }
+
+#main .visit-hours {
+  max-width: 100%;
+  border-top: 0;
+  padding-block: 0;
+}
+
+#main .visit-hours h3 {
+  font-size: 1.25rem;
+  margin-bottom: 12px;
+}
+
+#main .visit-hours li {
+  padding-block: 10px;
+  border-top: 1px solid var(--rule);
+}
+
+#main .brew-shortcuts ul { gap: clamp(10px, 1.6vw, 30px) }
+#main .brew-shortcuts a {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  padding: 0 0 6px;
+  background: transparent;
+  border: 0;
+  color: var(--ink);
+}
+
+#main .brew-shortcuts a:has(img) {
+  grid-template: "photo" "title" / minmax(0, 1fr);
+}
+
+#main .brew-shortcuts a img {
+  grid-area: photo;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  height: auto;
+  object-fit: cover;
+  border-radius: var(--radius);
+  background: var(--fill);
+}
+
+#main .brew-shortcuts a[href="#espresso"] img {
+  object-position: 78% top;
+}
+
+#main .brew-shortcuts a span {
+  grid-area: title;
+  margin-block-start: 6px;
+  font: 700 clamp(1.25rem, 2.2vw, 2.6rem)/1.15 var(--display);
+}
+
+#main .brew-shortcuts small {
+  color: var(--muted);
+  font-size: .84rem;
+}
+
+#main .brew-shortcuts a:has(img) small {
+  z-index: 1;
+  grid-area: photo;
+  align-self: end;
+  justify-self: start;
+  margin: 10px;
+  padding: 5px 11px;
+  border-radius: 99px;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+#main .recipe-list { gap: var(--space) }
+#main .recipe {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  align-items: start;
+  gap: clamp(24px, 6vw, 110px);
+  padding-block-start: var(--space);
+  border: 0;
+  border-block-start: 1px solid var(--rule);
+  border-radius: 0;
+  background: transparent;
+  scroll-margin-block-start: 0;
+}
+
+#main .recipe-image {
+  aspect-ratio: 1;
+  min-height: 0;
+}
+
+#main .recipe-copy { padding: 0 }
+#main .recipe-stats { padding-block: 14px }
+#main .recipe-stats dd { color: var(--ink) }
+#main .recipe-stats dt { color: var(--muted) }
+#main .recipe-steps summary {
+  padding: 14px 0;
+  background: transparent;
+  color: var(--ink);
+  border-block: 1px solid var(--rule);
+  border-radius: 0;
+}
+#main .recipe-steps summary:hover { color: var(--accent) }
+#main .recipe-steps .brew-directions {
+  padding-inline-start: 1.5em;
+  color: var(--muted);
+}
+
+#main .brew-directions li {
+  padding-block: 9px;
+  padding-inline-start: .35em;
+  border-bottom: 1px solid var(--rule);
+}
+
+#main .brew-directions li[aria-current="step"] {
+  color: var(--ink);
+  font-weight: 750;
+}
+
+#main .brew-directions li[aria-current="step"]::marker { color: var(--accent) }
+
+#main .recipe-espresso::before {
+  content: "";
+  aspect-ratio: 1;
+  border-radius: var(--radius);
+  background: var(--fill) url("/consumer-preview/assets/extraction.webp") 78% 0 / auto 205% no-repeat;
+}
+
+#main .recipe-video a { color: var(--accent) }
+
+#main .recipe-timer {
+  display: grid;
+  gap: 12px;
+  padding: clamp(14px, 2vw, 24px);
+  border-radius: var(--radius);
+  background: var(--accent-bg);
+}
+
+#main .recipe-timer-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+#main .recipe-timer-time {
+  margin-inline-end: auto;
+  color: var(--ink);
+  font-size: clamp(1.65rem, 3vw, 2.25rem);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.05em;
+}
+
+#main .recipe-timer .text-button {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+#main .recipe-timer progress {
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 99px;
+  background: var(--rule);
+  accent-color: var(--accent);
+}
+
+#main .recipe-timer progress::-webkit-progress-bar { background: var(--rule) }
+#main .recipe-timer progress::-webkit-progress-value {
+  border-radius: 99px;
+  background: var(--accent);
+  transition: width .2s linear;
+}
+#main .recipe-timer progress::-moz-progress-bar {
+  border-radius: 99px;
+  background: var(--accent);
+}
+
+#main .recipe-timer-status { color: var(--muted) }
+#main .recipe-timer.is-complete .recipe-timer-status { color: var(--accent) }
+
+#main .support-page {
+  --support-rule: var(--rule);
+  --support-tint: var(--fill);
+  padding-block-start: clamp(42px, 5.2vw, 92px);
+}
+
+#main :is(.support-contact-heading, .support-policy--privacy-policy .support-policy-heading) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+}
+
+#main .support-contact-heading :is(.support-intro, .support-inline-link) { color: var(--muted) }
+#main .support-contact-heading .support-inline-link { color: var(--accent) }
+#main .support-contact-form { background: var(--fill) }
+#main .support-quick-links {
+  background: var(--fill);
+  border-color: var(--rule);
+  color: var(--ink);
+}
+#main .support-quick-link + .support-quick-link { border-color: var(--rule) }
+#main .support-quick-link .support-quick-detail { color: var(--muted) }
+#main .support-quick-link:is(:hover, :focus-visible) { background: var(--hover) }
+
+#main .account-page {
+  --account-tint: var(--fill);
+  --account-rule: var(--rule);
+}
+
+#main .account-access {
+  justify-self: center;
+  width: min(100%, 40rem);
+  border: 0;
+  background: transparent;
+}
+
+#main .account-auth {
+  border-block-start: 1px solid var(--rule);
+  padding-block-start: 22px;
+}
+
+#main :is(.account-hero, .retail-confirmation-banner, .retail-guest-receipt-paper header) {
+  background: var(--leaf);
+  color: #fff;
+}
+
+#main .account-hero :is(.account-eyebrow, .account-avatar, .account-session button) { color: #fff }
+#main .retail-checkout-progress,
+#main .retail-checkout-summary {
+  background: var(--fill);
+  color: var(--ink);
+}
+#main .retail-checkout-summary { border: 1px solid var(--rule) }
+
+#main .retail-checkout-fields :is(.fulfilment-choice, .retail-collection-location):has(input:checked) {
+  background: var(--accent-bg);
+  color: var(--ink);
+  border-color: var(--accent);
+}
+
+#main .retail-checkout-fields :is(.fulfilment-choice, .retail-collection-location):has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#main .retail-checkout-fields :is(.fulfilment-choice, .retail-collection-location) input {
+  accent-color: var(--accent);
+}
+
+#main .retail-checkout-fields .retail-collection-location input:disabled ~ [data-collection-hours] {
+  color: var(--muted);
+}
+
+#main .retail-checkout-stage .fulfilment-estimate { border-color: var(--rule) }
+#main .coffee-tamping { background: var(--accent-bg); color: var(--accent) }
+#main .retail-checkout-summary :is(p, small, dt, .text-button, .retail-checkout-summary-title span) {
+  color: var(--muted);
+}
+#main .retail-checkout-summary :is(.retail-checkout-lines li, .totals .grand-total) { border-color: var(--rule) }
+#main .retail-checkout-progress li[aria-current],
+#main .retail-checkout-progress li.is-complete { color: var(--ink) }
+
+#main .account-order-record[open] > .account-order-summary,
+#main .account-order-summary:hover,
+#main :is(.account-order-activity, .account-reorder-options, .account-order-status:not([data-status="cancelled"])) {
+  background: var(--fill);
+}
+#main .account-order-status:not([data-status="cancelled"])::before { background: var(--accent) }
+#main .account-login-espresso { --espresso-sage: var(--accent-bg) }
+
+#main :is(.account-profile, .account-auth, .support-contact-form, .retail-checkout-fields) :is(
+  input:not([type="radio"], [type="checkbox"]), textarea, select
+) {
+  background-color: var(--paper);
+  color: var(--ink);
+}
+
+#main :is(.recipe-timer, .visit-card, .editorial-intro, .editorial-masthead, .editorial-reading,
+  .support-page, .account-page) .button:not(.outline, .light-outline, .primary),
+main#main.retail-checkout-page .button:not(.outline, .light-outline, .primary) {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+#main :is(.recipe-timer, .visit-card, .editorial-intro, .editorial-masthead, .editorial-reading,
+  .support-page, .account-page) .button:hover:not(:disabled, .outline, .light-outline, .primary),
+main#main.retail-checkout-page .button:hover:not(:disabled, .outline, .light-outline, .primary) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--contrast);
+}
+
+#main .editorial-masthead .button.primary {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+#main .editorial-masthead .button.primary:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--contrast);
+}
+
+html[data-scheme="dark"] #main :is(.account-page, .support-page),
+html[data-scheme="dark"] main#main.retail-checkout-page {
+  --forest: var(--accent);
+  --sage: var(--accent-bg);
+}
+
+#main :is(.account-profile-actions, .account-auth) .account-save-error { color: var(--berry) }
+
+html[data-scheme="dark"] #main :is(.visit-card, .editorial-reading, .support-contact-heading, .editorial-masthead) :focus-visible {
+  outline-color: var(--accent);
+}
+
+@media (min-width: 761px) {
+  #main .recipe-image, #main .recipe-espresso::before { position: sticky; top: calc(var(--header) + 18px) }
+}
+
+@media (max-width: 760px) {
+  #main :is(.editorial-intro, .editorial-masthead) { padding-block: 36px 28px }
+  #main :is(.editorial-heading, .editorial-masthead, .support-heading) h1,
+  #main .account-access h1,
+  main#main .retail-checkout-heading h1 { font-size: clamp(2.65rem, 10.8vw, 4rem) }
+  #main .editorial-masthead,
+  #main .recipe { grid-template-columns: minmax(0, 1fr) }
+  #main .visit-card { grid-template: "photo" "copy" / minmax(0, 1fr) }
+  #main :is(.editorial-masthead-image, .recipe-image, .visit-card-image),
+  #main .recipe-espresso::before,
+  #main .about-roastery img { aspect-ratio: 4 / 3 }
+  #main .support-contact-layout { gap: 24px }
+  #main .account-access { padding-inline: 0 }
+  #main.retail-checkout-page:has(.retail-checkout-stage) .retail-checkout-action {
+    background: color-mix(in srgb, var(--paper) 95%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="paused"]) #main :is(.editorial-intro, .editorial-masthead, .recipe:target, .visit-card:target) {
+    animation: norwich-page-in .48s var(--ease) both;
+  }
+}
+
+@keyframes norwich-page-in {
+  from { opacity: 0; transform: translateY(9px) }
+  to { opacity: 1; transform: translateY(0) }
+}
+
+html[data-motion="paused"] #main :is(.retail-checkout-stage, .retail-checkout-processing),
+html[data-motion="paused"] #main :is(.account-login-animation, .account-login-animation *),
+html[data-motion="paused"] #main .recipe-timer progress::-webkit-progress-value {
+  animation: none;
+  transition-duration: 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #main .recipe-timer progress::-webkit-progress-value { transition-duration: 0s }
+}

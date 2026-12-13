@@ -1,3 +1,4 @@
+import "./norwich.js";
 import { cartView, quantityMarkup, shelfProducts, giftProducts } from './storefront-views.js';
 import { products, cafes, availability } from './products.js';
 import { productPath } from './product-paths.js';
@@ -112,7 +113,7 @@ function menuOpen(open, restoreFocus = false) {
     siteMenu.hidden = false;
     return;
   }
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches || !menuButton.getClientRects().length) {
+  if (document.documentElement.dataset.motion === 'paused' || matchMedia('(prefers-reduced-motion: reduce)').matches || !menuButton.getClientRects().length) {
     siteMenu.hidden = true;
   } else if (!siteMenu.hidden) {
     siteMenu.classList.add('is-closing');
@@ -172,7 +173,7 @@ function closePanel() {
     dock.hidden = true;
     (panelReturnTarget() ?? document.querySelector('[data-bag]')).focus({ preventScroll: true });
   };
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  if (document.documentElement.dataset.motion === 'paused' || matchMedia('(prefers-reduced-motion: reduce)').matches) {
     finish();
   } else {
     dialog.classList.add('is-closing');
