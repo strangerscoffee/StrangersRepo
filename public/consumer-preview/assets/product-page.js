@@ -4,7 +4,7 @@ import { brewGuidance, productContent, productDescription } from './product-cont
 import { escapeHtml as html } from './html.js';
 import { money } from './store.js';
 import { grindLabel, lineOptions, sizeNames } from './checkout.js';
-import { coffeeFilterParams, readCoffeeFilters } from './coffee-filters.js';
+import { coffeeFilterParams, readCoffeeFilters, readCoffeeSort } from './coffee-filters.js';
 
 const assets = '/consumer-preview/assets/';
 const voucherPages = {
@@ -30,7 +30,9 @@ function galleryMarkup(photos, name, caption) {
   return `<div class="retail-product-gallery">
     <figure class="retail-product-figure">
       <img src="${html(first.src)}" width="722" height="511" alt="${html(first.label)}" fetchpriority="high" data-gallery-main data-gallery-current="0">
-      <figcaption><span>${html(name)}</span><span data-gallery-caption>${html(caption)}</span></figcaption>
+      <figcaption><span class="retail-product-caption-title">${html(name)}</span><span data-gallery-caption>${html(caption)}</span>
+        ${photos.length > 1 ? `<span aria-hidden="true" data-gallery-position>1 / ${photos.length}</span>` : ''}
+      </figcaption>
     </figure>
     ${photos.length > 1 ? `<div class="retail-product-thumbs" role="group" aria-label="Product photographs">
       ${photos.map((photo, index) => `<button type="button" data-gallery-index="${index}" data-gallery-key="${html(photo.key)}" aria-pressed="${index === 0}" aria-label="${html(photo.label)}">
@@ -73,7 +75,11 @@ function productOptions(product, initialGrind) {
         ${product.grinds.map(grind => `<option value="${html(grind)}"${grind === initialGrind ? ' selected' : ''}>${html(grind)}</option>`).join('')}
       </select></div>` : `<input type="hidden" name="grind" value="${html(initialGrind)}">${product.category === 'flight' ? `<p class="retail-product-fixed-grind">${html(grindLabel(initialGrind))}</p>` : ''}`}
       <div class="field retail-product-quantity"><label for="retail-product-quantity">Quantity</label>
-        <input type="number" inputmode="numeric" min="1" max="99" step="1" required name="quantity" id="retail-product-quantity" value="1">
+        <div class="retail-quantity-controls">
+          <button type="button" data-quantity-step="-1" aria-label="Decrease item count" aria-disabled="true">−</button>
+          <input type="number" inputmode="numeric" min="1" max="99" step="1" required name="quantity" id="retail-product-quantity" value="1">
+          <button type="button" data-quantity-step="1" aria-label="Increase item count">+</button>
+        </div>
       </div>
     </div>
     <label class="retail-product-replacement" hidden><input type="checkbox" name="replacement" disabled required><span></span></label>
@@ -88,12 +94,12 @@ function productOptions(product, initialGrind) {
   </form>`;
 }
 
-function productStory(product, details, catalogue) {
+function productStory(product, details, catalogue, filters) {
   if (product.category === 'flight') {
     const coffees = (product.contents ?? []).map(id => catalogue.find(item => item.id === id)).filter(Boolean);
     return `<section class="retail-product-section" data-product-flight-section>
       <h2>In the flight</h2>
-      <div class="retail-product-related">${coffees.map(relatedMarkup).join('')}</div>
+      <div class="retail-product-related">${coffees.map(coffee => relatedMarkup(coffee, filters)).join('')}</div>
     </section>`;
   }
   if (product.category === 'accessory') return '';
@@ -117,8 +123,9 @@ function productStory(product, details, catalogue) {
   </div>`;
 }
 
-function relatedMarkup(product) {
-  return `<a class="retail-related-card" data-catalogue-id="${html(product.id)}" href="${productPath(product)}">
+function relatedMarkup(product, filters) {
+  const query = filters?.size ? `?${filters}` : '';
+  return `<a class="retail-related-card" data-catalogue-id="${html(product.id)}" href="${html(productPath(product) + query)}">
     <img src="${html(product.image)}" alt="" width="420" height="298" loading="lazy">
     <span><strong>${html(product.name)}</strong><span>${html(product.shortCopy)}</span></span>
   </a>`;
@@ -184,8 +191,8 @@ export function productPageView(id, suggestedGrind, stockKnown, catalogue = prod
         <p class="retail-product-delivery"><a href="/shipping/">UK delivery and returns</a><span aria-hidden="true">·</span><a href="/location/">Free Norwich collection</a></p>
       </div>
     </article>
-    ${productStory(product, details, catalogue)}
-    ${related.length ? `<section class="retail-product-section" data-product-related-section><h2>You might also like</h2><div class="retail-product-related">${related.map(relatedMarkup).join('')}</div></section>` : ''}`;
+    ${productStory(product, details, catalogue, filters)}
+    ${related.length ? `<section class="retail-product-section" data-product-related-section><h2>You might also like</h2><div class="retail-product-related">${related.map(coffee => relatedMarkup(coffee, filters)).join('')}</div></section>` : ''}`;
 
   return { markup, description: intro, photos, product, purchasable: stockKnown && product.available !== false };
 }
@@ -205,12 +212,15 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
   const params = new URLSearchParams(location.search);
   const requestedProduct = params.get('product');
   const suggestedGrind = requestedProduct === null || requestedProduct === route?.id ? params.get('grind') : null;
-  const view = productPageView(route?.id, suggestedGrind, stockKnown, products, coffeeFilterParams(readCoffeeFilters(params)));
+  const filters = coffeeFilterParams(readCoffeeFilters(params));
+  const sort = readCoffeeSort(params);
+  if (sort !== 'featured') filters.set('sort', sort);
+  const view = productPageView(route?.id, suggestedGrind, stockKnown, products, filters);
   if (!stockKnown && !view) return;
   page.removeAttribute('aria-busy');
   if (!view) {
     document.body.classList.remove('has-retail-purchase');
-    page.innerHTML = '<h1>Coffee not found</h1><p>This coffee may have rotated out of the range.</p><a href="/coffee/">Shop our current coffees</a>';
+    page.innerHTML = '<div class="retail-product-missing"><h1>Coffee not found</h1><p>This coffee may have rotated out of the range.</p><a class="button outline" href="/coffee/#coffee">Shop our current coffees</a></div>';
     if (focused || focusedPhoto || previousLink || focusedStory) page.querySelector('a').focus({ preventScroll: true });
     return;
   }
@@ -234,6 +244,7 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
 
   const mainPhoto = page.querySelector('[data-gallery-main]');
   const caption = page.querySelector('[data-gallery-caption]');
+  const position = page.querySelector('[data-gallery-position]');
   const choices = page.querySelectorAll('[data-gallery-index]');
   function selectPhoto(index) {
     const photo = photos[index];
@@ -242,6 +253,7 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
     mainPhoto.src = photo.src;
     mainPhoto.alt = photo.label;
     caption.textContent = index === 0 ? product.region || product.country || 'Strangers Coffee' : photo.label;
+    if (position) position.textContent = `${index + 1} / ${photos.length}`;
   }
   choices.forEach((button, index) => button.addEventListener('click', () => selectPhoto(index)));
   const viewedIndex = viewedPhoto ? photos.findIndex(photo => photo.key === viewedPhoto) : 0;
@@ -261,10 +273,13 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
   const error = form.querySelector('.retail-product-error');
   const selection = form.querySelector('[data-product-selection]');
   const { size, grind, quantity, replacement } = form.elements;
+  const steps = [...form.querySelectorAll('[data-quantity-step]')];
   function updateTotal() {
     const qty = quantity.valueAsNumber;
     const validQty = Number.isInteger(qty) && qty >= 1 && qty <= 99;
     form.querySelector('[data-product-total]').value = validQty ? money(product.prices[size.value] * qty) : '—';
+    steps[0].setAttribute('aria-disabled', String(validQty && qty === 1));
+    steps[1].setAttribute('aria-disabled', String(validQty && qty === 99));
     if (selection) selection.textContent = `${validQty && qty > 1 ? `${qty} × ` : ''}${sizeLabel(size.value)} · ${grind.value}`;
     if (!replacement.disabled) {
       replacement.nextElementSibling.textContent = `Use ${lineOptions({ size: size.value, grind: grind.value })} instead`;
@@ -307,7 +322,9 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
   rememberSelection();
   if (focused) {
     const target = focused.name === 'size' ? form.querySelector('[name=size]:checked')
-      : focused.name ? form.elements.namedItem(focused.name) : form.querySelector('[type=submit]');
+      : focused.name ? form.elements.namedItem(focused.name)
+      : focused.dataset.quantityStep ? steps.find(step => step.dataset.quantityStep === focused.dataset.quantityStep)
+      : form.querySelector('[type=submit]');
     (target?.getClientRects().length ? target : quantity).focus({ preventScroll: true });
   }
   form.addEventListener('input', event => {
@@ -315,6 +332,15 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
     rememberSelection();
     error.hidden = !purchaseDraft.needsReview;
   });
+  for (const step of steps) {
+    step.addEventListener('click', () => {
+      if (step.getAttribute('aria-disabled') === 'true') return;
+      const qty = quantity.valueAsNumber;
+      if (Number.isInteger(qty) && qty >= 1 && qty <= 99) quantity.value = qty + Number(step.dataset.quantityStep);
+      else quantity.value = qty > 99 ? 99 : 1;
+      quantity.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!availability.known || !replacement.reportValidity()) return;

@@ -1,5 +1,3 @@
-import { city, palette, dusk } from './norwich-city.js';
-
 const icon = (className, drawing) => `<svg class="${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${drawing}</svg>`;
 const sun = icon('norwich-sun', '<path d="M2 19h20M1 15h2m18 0h2m-11-11v3M4 7l2 2m14-2-2 2M2 11l1.5.5M22 11l-1.5.5M8 5l.6 1.7M16 5l-.6 1.7M6 15a6 6 0 0 1 12 0Z"/>');
 const bean = icon('norwich-bean', '<ellipse cx="12" cy="12" rx="7.7" ry="10.9" transform="rotate(41 12 12)"/><path d="M19 4c-11 2-3 14-14 16"/>');
@@ -56,33 +54,10 @@ const guideShelf = `<section class="norwich-guides norwich-home-wrap" aria-label
 
 function enhanceHome(home) {
   const hero = home.querySelector('#top');
-  const photo = hero?.querySelector('.home-hero-image');
-  const image = photo?.querySelector('img');
   const designNode = document.getElementById('consumer-design');
   const design = designNode ? JSON.parse(designNode.textContent) : null;
   const settings = design?.pages?.home;
   const fields = settings?.fields || {};
-  const customPhoto = image?.getAttribute('src') !== '/consumer-preview/assets/hero.webp' ||
-    Object.hasOwn(fields, 'image-fcb27f5726b1') || Object.hasOwn(fields, 'alt-fcb27f5726b1');
-
-  if (image && !customPhoto) {
-    const colours = document.createElement('style');
-    colours.textContent = `.norwich-home .norwich{${palette}} html[data-scheme="dark"] .norwich-home .norwich{${dusk}}`;
-    document.head.append(colours);
-    photo.insertAdjacentHTML('beforeend', city);
-    image.classList.add('norwich-hero-fallback');
-    image.setAttribute('aria-hidden', 'true');
-
-    if ('IntersectionObserver' in window) {
-      const observer = new IntersectionObserver(entries => {
-        for (const { target, isIntersecting } of entries) {
-          target.classList.toggle('norwich-city-offscreen', !isIntersecting);
-        }
-      }, { rootMargin: '48px' });
-      observer.observe(photo);
-    }
-  }
-
   const title = hero?.querySelector('#hero-title');
   if (title?.textContent === 'Speciality coffee roasters') {
     title.querySelector('em')?.insertAdjacentHTML('beforeend', swash);
@@ -99,7 +74,6 @@ function enhanceHome(home) {
   const visit = home.querySelector('#visit');
   if (visit) visit.insertAdjacentHTML('beforebegin', finder + guideShelf);
   else home.insertAdjacentHTML('beforeend', finder + guideShelf);
-  home.classList.add('norwich-home');
 }
 
 const home = document.querySelector('main.retail-home');

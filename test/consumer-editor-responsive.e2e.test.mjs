@@ -163,14 +163,27 @@ test('mobile section styles inherit, reset independently and publish without cha
     await shopper.setViewportSize({width:1180,height:850});
     await shopper.goto(retail+'/');
     const published = shopper.locator('#top');
-    await published.locator('.home-hero-image img').waitFor();
+    const illustration = published.locator('.home-hero-image > .norwich');
+    const photo = published.locator('.home-hero-image > img');
+    await illustration.waitFor();
+    assert.equal(await photo.isVisible(),false);
     assert.equal((await settings(published)).align,'end');
     assert.equal((await settings(published)).photoFirst,false);
     await shopper.setViewportSize({width:390,height:844});
+    await photo.waitFor();
+    await photo.evaluate(image => image.decode());
+    assert.equal(await illustration.isVisible(),false);
+    const photoBox = await photo.boundingBox();
+    assert.ok(photoBox.width > 0 && Math.abs(photoBox.width - photoBox.height) < 1);
     mobile = await settings(published);
     assert.equal(mobile.align,'end');
     assert.equal(mobile.aspect,'1 / 1');
     assert.equal(mobile.photoFirst,true);
+
+    await shopper.setViewportSize({width:1180,height:850});
+    await illustration.waitFor();
+    assert.equal(await photo.isVisible(),false);
+    assert.equal((await settings(published)).photoFirst,false);
   } finally {await context.close();}
 });
 

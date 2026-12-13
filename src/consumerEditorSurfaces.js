@@ -5,7 +5,7 @@ import { highlightsMarkup } from "../public/consumer-preview/assets/home.js";
 import { authField, authModes, modeLabels, ordersMarkup } from "../public/consumer-preview/assets/account.js";
 import { detailsStage, emptyCheckoutMarkup, priceAction, processingMarkup, reviewStage, summary } from "../public/consumer-preview/assets/checkout.js";
 import { receiptMarkup } from "../public/consumer-preview/assets/order-confirmation.js";
-import { finderMarkup } from "../public/consumer-preview/assets/finder.js";
+import { finderActions, finderMarkup } from "../public/consumer-preview/assets/finder.js";
 import { productPageView } from "../public/consumer-preview/assets/product-page.js";
 import { cafes, products } from "../public/consumer-preview/assets/products.js";
 import { createStore } from "../public/consumer-preview/assets/store.js";
@@ -103,8 +103,14 @@ function drawerSurface(rewriter, scope, state) {
   const step = ["taste", "match"].includes(state) ? state : "brew";
   const store = state === "empty" ? createStore(products, null) : sampleCart();
   const answers = { brew: step === "brew" ? "" : "Filter / Medium", taste: step === "match" ? "Chocolatey" : "", caffeine: "regular" };
-  const content = finder ? finderMarkup(step, products, answers) : cartView(store, false);
+  const { content, actions } = finder
+    ? { content: finderMarkup(step, products, answers), actions: finderActions(step, answers) }
+    : cartView(store, false);
   contents(rewriter, "#panel-body", content, true);
+  if (actions) {
+    contents(rewriter, "#panel-actions", actions, true);
+    attribute(rewriter, "#panel-actions", "hidden", null);
+  }
   contents(rewriter, "#dialog-title", finder ? "Find my coffee" : "Your cart");
   if (!finder) contents(rewriter, "#bag-count", String(store.totals().count));
   attribute(rewriter, "#dialog", "open", "");

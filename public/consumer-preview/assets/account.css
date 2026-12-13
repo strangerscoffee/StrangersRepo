@@ -1,10 +1,13 @@
 .account-page {
-  --account-tint: #e9edda;
-  --account-rule: #cbd4c1;
+  --account-tint: var(--fill);
+  --account-rule: var(--rule);
+  --account-input-border: color-mix(in srgb, var(--muted) 63%, var(--paper));
+  --account-card-inset: clamp(17px, 3.6vw, 36px);
+  --account-error-wash: color-mix(in srgb, var(--berry) 9%, var(--paper));
   display: grid;
-  gap: clamp(16px, 2vw, 26px);
+  gap: clamp(18px, 2vw, 28px);
   width: min(100% - var(--gap) * 2, 1060px);
-  padding-block: clamp(10px, 2.6vw, 33px) clamp(45px, 7vw, 100px);
+  padding-block: clamp(24px, 4vw, 52px) clamp(44px, 6vw, 84px);
 }
 
 .account-page > *,
@@ -21,10 +24,11 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: clamp(10px, 2vw, 18px);
-  padding: clamp(13px, 2vw, 23px) clamp(14px, 2.5vw, 26px);
-  border-radius: 16px;
-  background: var(--forest);
-  color: var(--base);
+  padding: clamp(14px, 2.5vw, 28px);
+  border: 1px solid var(--account-rule);
+  border-radius: 18px;
+  background: var(--account-tint);
+  color: var(--ink);
 }
 
 .account-hero:has(.account-avatar:not([hidden])) {
@@ -36,66 +40,70 @@
 }
 
 .account-page:has(> .account-access:not([hidden])) {
-  padding-block: clamp(16px, 4vw, 58px) clamp(52px, 8vw, 112px);
+  padding-block: clamp(22px, 5vw, 74px) clamp(44px, 7vw, 94px);
 }
 
 .account-title-block h1 {
-  font-size: clamp(1.2rem, 2.6vw, 1.95rem);
+  font-size: clamp(1.36rem, 3.3vw, 2.5rem);
   letter-spacing: -.024em;
   line-height: 1.15;
   overflow-wrap: anywhere;
 }
 
 .account-title-block .account-eyebrow {
-  margin-bottom: 4px;
-  color: #e0edbf;
-  font-size: .7rem;
-  font-weight: 710;
-  letter-spacing: .08em;
-  text-transform: uppercase;
+  margin-bottom: 3px;
+  color: var(--soft);
+  font-size: .8rem;
+  font-weight: 700;
 }
 
 .account-avatar {
   display: grid;
   place-items: center;
-  width: clamp(32px, 4vw, 46px);
+  width: clamp(38px, 4.5vw, 52px);
   aspect-ratio: 1;
-  border: 1px solid #83ab95;
+  border: 1px solid var(--account-rule);
   border-radius: 50%;
-  background: #ffffff12;
-  color: var(--acid);
+  background: var(--accent-bg);
+  color: var(--ink);
   font: 680 clamp(1.1rem, 2vw, 1.5rem)/1 var(--retail-font);
 }
 
-.account-session button {
+.account-session .button {
   min-height: 44px;
-  padding-inline: 9px;
-  border-radius: 99px;
-  color: var(--base);
+  padding-inline: clamp(12px, 2vw, 18px);
+  white-space: nowrap;
 }
 
-.account-session button:focus-visible {
-  outline-color: var(--acid);
-}
-
-.account-access {
+#main .account-access {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: 24px;
-  width: min(100%, 28rem);
+  width: min(100%, 29rem);
   justify-self: center;
-  padding: clamp(22px, 5vw, 36px);
+  padding: 0;
   border: 1px solid var(--account-rule);
-  border-radius: 18px;
-  background: var(--base);
+  border-radius: 20px;
+  background: var(--paper);
 }
 
-.account-access h1 {
-  color: var(--deep);
-  font-size: clamp(1.95rem, 4vw, 2.55rem);
-  line-height: 1.1;
-  letter-spacing: -.035em;
+.account-access-intro {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 8px;
+  padding: var(--account-card-inset);
+  border-radius: 19px 19px 0 0;
+  background: var(--account-tint);
+}
+
+.account-access:not(:has(.account-auth:not([hidden]))) .account-access-intro {
+  border-radius: inherit;
+}
+
+#main .account-access h1 {
+  color: var(--ink);
+  font-size: clamp(2.45rem, 4.6vw, 4.2rem);
+  line-height: 1.06;
   overflow-wrap: anywhere;
 }
 
@@ -106,15 +114,37 @@
 .account-access p {
   color: var(--soft);
   font-size: .95rem;
+  line-height: 1.48;
   overflow-wrap: anywhere;
 }
 
-.account-access p:not(:empty) {
-  margin-top: 8px;
+#account-access-copy:empty {
+  display: none;
 }
 
-.account-profile-card input[readonly] {
-  background-color: var(--paper);
+#account-access-status:not(:empty):not(.sr-only) {
+  margin-top: 4px;
+}
+
+@media (min-width: 760px) {
+  #main .account-access:has(.account-auth:not([hidden])) {
+    grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+    width: min(100%, 52rem);
+  }
+
+  .account-access:has(.account-auth:not([hidden])) .account-access-intro {
+    align-content: center;
+    border-radius: 19px 0 0 19px;
+  }
+
+  .account-access-intro::before {
+    content: "";
+    width: 44px;
+    height: 42px;
+    margin-block-end: clamp(16px, 2vw, 26px);
+    background: var(--ink);
+    mask: url("/consumer-preview/assets/mark.svg") center / contain no-repeat;
+  }
 }
 
 .account-layout,
@@ -129,15 +159,21 @@
 .account-tabs {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  border-bottom: 1px solid var(--account-rule);
+  justify-self: start;
+  width: min(100%, 22rem);
+  gap: 5px;
+  padding: 5px;
+  border: 1px solid var(--account-rule);
+  border-radius: 14px;
+  background: var(--account-tint);
 }
 
 .account-tabs button {
   min-width: 0;
-  min-height: 46px;
+  min-height: 44px;
   padding: 8px 12px;
-  border: 0;
-  border-radius: 8px 8px 0 0;
+  border: 1px solid transparent;
+  border-radius: 9px;
   background: transparent;
   color: var(--soft);
   font-size: .91rem;
@@ -148,12 +184,13 @@
 }
 
 .account-tabs button:hover {
-  background: var(--account-tint);
+  background: var(--hover);
 }
 
 .account-tabs button[aria-pressed="true"] {
-  box-shadow: inset 0 -3px var(--forest);
-  color: var(--forest);
+  border-color: var(--account-rule);
+  background: var(--paper);
+  color: var(--ink);
 }
 
 .account-tabs button:focus-visible,
@@ -171,7 +208,7 @@
 .account-empty h3,
 .account-orders-grid > section > h3 {
   color: var(--deep);
-  font-size: clamp(1.32rem, 2.4vw, 1.7rem);
+  font-size: clamp(1.45rem, 2.8vw, 2.08rem);
   letter-spacing: -.024em;
   line-height: 1.15;
   overflow-wrap: anywhere;
@@ -229,23 +266,24 @@
 }
 
 .account-featured-status[data-status="cancelled"] {
-  background: #f5e8de;
-  color: #643727;
+  background: var(--account-error-wash);
+  color: var(--berry);
 }
 
 .account-featured-status[data-status="cancelled"] .button {
-  border-color: #b28a78;
-  color: #643727;
+  border-color: var(--account-rule);
+  color: inherit;
 }
 
 .account-featured-status[data-status="cancelled"] .button:hover {
-  background: #eddbcf;
+  background: var(--hover);
 }
 
 .account-featured-status h4 {
   margin: 0;
   font-size: clamp(1.4rem, 3vw, 1.95rem);
-  font-weight: 690;
+  font-family: var(--display);
+  font-weight: 700;
   line-height: 1.12;
   letter-spacing: -.025em;
   overflow-wrap: anywhere;
@@ -289,9 +327,9 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) max-content 26px;
   align-items: center;
-  gap: 10px;
-  min-height: 52px;
-  padding: 10px clamp(12px, 2vw, 18px);
+  gap: 8px;
+  min-height: 58px;
+  padding: 12px clamp(10px, 2vw, 18px);
   border-radius: 13px;
   cursor: pointer;
   list-style: none;
@@ -315,7 +353,7 @@
 
 .account-order-record[open] > .account-order-summary,
 .account-order-summary:hover {
-  background: #f0f2e7;
+  background: var(--account-tint);
 }
 
 .account-order-record[open] > .account-order-summary {
@@ -380,8 +418,8 @@ details[open] > summary > .account-order-chevron::after {
 
 .account-order-body {
   display: grid;
-  gap: 14px;
-  padding: clamp(12px, 2.3vw, 21px);
+  gap: 16px;
+  padding: clamp(13px, 2.6vw, 25px);
   border-top: 1px solid var(--border);
   animation: account-receipt-in .2s var(--ease) both;
 }
@@ -444,7 +482,7 @@ details[open] > summary > .account-order-chevron::after {
 .account-order-lines img {
   width: 46px;
   aspect-ratio: 1;
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--account-tint);
   object-fit: cover;
 }
@@ -539,7 +577,7 @@ details[open] > summary > .account-order-chevron::after {
   margin-inline-start: -5px;
   padding-inline: 5px;
   color: var(--deep);
-  font: 700 clamp(1.1rem, 2.2vw, 1.32rem)/1.15 var(--retail-font);
+  font: 700 clamp(1.12rem, 2.2vw, 1.4rem)/1.15 var(--display);
   letter-spacing: -.018em;
   overflow-wrap: anywhere;
 }
@@ -550,40 +588,44 @@ details[open] > summary > .account-order-chevron::after {
   line-height: 1.45;
 }
 
-.account-profile-card .field {
-  display: grid;
-  align-content: start;
-  gap: 4px;
-  min-width: 0;
+.account-page .field {
+  gap: 6px;
 }
 
-.account-profile-card label {
+.account-page label {
   color: var(--ink);
-  font-size: .88rem;
+  font-size: .91rem;
   line-height: 1.35;
-  font-weight: 700;
+  font-weight: 730;
 }
 
-.account-profile-card :is(input, select, textarea) {
-  min-width: 0;
-  width: 100%;
-  min-height: 46px;
-  padding: 9px 10px;
-  border: 1px solid #b7c1af;
-  border-radius: 9px;
-  background-color: #fffefa;
-  color: var(--deep);
-  font: inherit;
+.account-page .field :is(input, select) {
+  min-height: 48px;
+  padding-block: 9px;
+  border-color: var(--account-input-border);
+  border-radius: 10px;
+  font-size: 16px;
+}
+
+#main .account-profile-card input[readonly] {
+  border-color: var(--account-rule);
+  background: var(--account-tint);
 }
 
 .account-profile-card select {
-  padding-inline-end: 35px;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
   text-overflow: ellipsis;
 }
 
-.account-profile-card :is(input, select, textarea):focus-visible {
-  border-color: var(--forest);
-  outline-offset: 1px;
+.account-page .field :is(input, select):focus-visible {
+  border-color: var(--accent);
+  outline-offset: 2px;
+}
+
+.account-page input:user-invalid {
+  border-color: var(--berry);
 }
 
 .account-field-row {
@@ -683,10 +725,6 @@ details[open] > summary > .account-order-chevron::after {
 }
 
 @media (min-width: 780px) {
-  .account-tabs {
-    grid-template-columns: repeat(2, minmax(8rem, 10rem)) minmax(0, 1fr);
-  }
-
   .account-profile {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -696,7 +734,7 @@ details[open] > summary > .account-order-chevron::after {
   }
 
   .account-orders-grid {
-    grid-template-columns: minmax(0, 36rem);
+    grid-template-columns: minmax(0, 40rem);
   }
 
   .account-orders-grid:has(> section + section) {
@@ -741,11 +779,21 @@ details[open] > summary > .account-order-chevron::after {
   margin-top: 15px;
 }
 
-.account-auth,
+#main .account-auth {
+  display: grid;
+  align-content: center;
+  min-width: 0;
+  gap: 16px;
+  padding: var(--account-card-inset);
+  border: 0;
+}
+
 .account-auth fieldset {
   display: grid;
   min-width: 0;
-  gap: 16px;
+  gap: 17px;
+  padding: 0;
+  border: 0;
 }
 
 .account-auth form > .button {
@@ -754,44 +802,52 @@ details[open] > summary > .account-order-chevron::after {
   margin-top: 20px;
 }
 
-.account-auth label {
-  color: var(--ink);
-}
-
 .account-auth-links {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0 14px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
-.account-auth form:not([hidden]) + .account-auth-links {
-  padding-top: 5px;
-  border-top: 1px solid var(--border);
+.account-auth-links:has(> :only-child) {
+  grid-template-columns: 1fr;
 }
 
 .account-auth-links a {
-  min-height: 44px;
   display: inline-flex;
+  justify-content: center;
   align-items: center;
-  font-size: .88rem;
-  font-weight: 650;
-  text-decoration: underline;
-  text-underline-offset: 4px;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 1px solid var(--account-rule);
+  border-radius: 10px;
+  color: var(--ink);
+  font-size: .83rem;
+  font-weight: 720;
+  line-height: 1.3;
+  text-align: center;
+  text-decoration: none;
   overflow-wrap: anywhere;
 }
 
-.account-auth-links a {
-  color: var(--forest);
+.account-auth-links a:hover {
+  background: var(--account-tint);
+  border-color: var(--accent);
 }
 
-#account-auth-status,
-.account-password-hint {
-  font-size: .88rem;
+#account-auth-status:not(:empty) {
+  margin-top: 12px;
 }
 
-.account-auth .account-save-error {
-  color: #943d2e;
+#account-auth-status.account-save-error {
+  padding: 11px 12px;
+  border: 1px solid color-mix(in srgb, var(--berry) 35%, var(--paper));
+  border-radius: 10px;
+  background: var(--account-error-wash);
+  color: var(--berry);
+}
+
+.account-auth .account-password-hint {
+  font-size: .84rem;
 }
 
 .account-password-field {
@@ -800,21 +856,26 @@ details[open] > summary > .account-order-chevron::after {
 }
 
 .account-password-field input {
-  padding-inline-end: 80px;
+  padding-inline-end: 76px;
 }
 
 .account-password-field button {
   position: absolute;
-  inset: 0 0 0 auto;
+  inset: 2px 2px 2px auto;
   min-height: 44px;
-  min-width: 64px;
+  min-width: 60px;
   padding: 0 10px;
   border: 0;
-  border-radius: 0 9px 9px 0;
-  background: transparent;
-  color: var(--forest);
+  border-radius: 8px;
+  background: var(--account-tint);
+  color: var(--ink);
   font-size: .83rem;
-  font-weight: 700;
+  font-weight: 750;
+}
+
+.account-password-field button:hover,
+.account-password-field button[aria-pressed="true"] {
+  background: var(--accent-bg);
 }
 
 .account-password-field button:focus-visible {
@@ -828,8 +889,8 @@ details[open] > summary > .account-order-chevron::after {
   gap: 5px;
   padding: 5px 9px;
   border-radius: 99px;
-  background: #e7edd9;
-  color: var(--forest);
+  background: var(--account-tint);
+  color: var(--accent);
   font-size: .77rem;
   font-weight: 725;
   line-height: 1.3;
@@ -846,18 +907,19 @@ details[open] > summary > .account-order-chevron::after {
 }
 
 .account-order-status[data-status="cancelled"] {
-  background: #f3e5dd;
-  color: #763c2b;
+  background: var(--account-error-wash);
+  color: var(--berry);
 }
 
 .account-order-status[data-status="cancelled"]::before {
-  background: #a1563f;
+  background: var(--berry);
 }
 
 .account-order-activity,
 .account-reorder-options {
+  border: 1px solid var(--account-rule);
   border-radius: 11px;
-  background: #f0f2e8;
+  background: var(--account-tint);
   overflow-wrap: anywhere;
 }
 
@@ -905,7 +967,7 @@ details[open] > summary > .account-order-chevron::after {
   width: 7px;
   aspect-ratio: 1;
   border-radius: 50%;
-  background: #879887;
+  background: var(--account-rule);
 }
 
 .account-timeline [aria-current="step"]::before {
@@ -962,8 +1024,8 @@ details[open] > summary > .account-order-chevron::after {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 16px;
-  padding-block-start: 13px;
+  gap: 8px 12px;
+  padding-block-start: 14px;
   border-block-start: 1px solid var(--border);
 }
 
@@ -975,7 +1037,7 @@ details[open] > summary > .account-order-chevron::after {
 }
 
 .account-order-actions .text-button {
-  color: var(--forest);
+  color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 3px;
 }

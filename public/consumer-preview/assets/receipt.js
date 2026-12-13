@@ -2,6 +2,16 @@ import { authChangeKey } from './account-store.js';
 
 const privateReceipt = document.querySelector('[data-private-receipt]');
 const refreshStatus = document.querySelector('#receipt-refresh');
+const schemeKey = 'strangers-storefront-scheme';
+
+function useStorefrontScheme() {
+  let scheme;
+  try { scheme = localStorage.getItem(schemeKey); } catch {}
+  if (scheme === 'light' || scheme === 'dark') document.documentElement.dataset.scheme = scheme;
+  else delete document.documentElement.dataset.scheme;
+}
+
+useStorefrontScheme();
 
 function concealReceipt() {
   privateReceipt.replaceChildren();
@@ -21,4 +31,5 @@ addEventListener('pageshow', event => {
 });
 addEventListener('storage', event => {
   if (event.key === authChangeKey) reloadReceipt();
+  if (event.key === schemeKey || event.key === null) useStorefrontScheme();
 });

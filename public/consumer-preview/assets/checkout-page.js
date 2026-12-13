@@ -98,7 +98,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     const toggle = slot.querySelector('[data-toggle-summary]');
     if (summaryOpen) {
       toggle.setAttribute('aria-expanded', 'true');
-      toggle.closest('aside').classList.add('is-summary-open');
+      toggle.closest('.retail-checkout-summary').classList.add('is-summary-open');
     }
     if (focus?.matches('[data-toggle-summary]')) toggle.focus({ preventScroll: true });
     if (focus?.matches('.retail-checkout-action button')) {
@@ -490,7 +490,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     const control = event.target.closest('button,a');
     if (!control || !root.contains(control)) return;
     if (control.hasAttribute('data-toggle-summary')) {
-      summaryOpen = control.closest('aside').classList.toggle('is-summary-open');
+      summaryOpen = control.closest('.retail-checkout-summary').classList.toggle('is-summary-open');
       control.setAttribute('aria-expanded', String(summaryOpen));
     }
     if (control.hasAttribute('data-checkout-signin')) {
@@ -509,7 +509,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
         dirty.add(name);
       }
       collectForm(form);
-      form.elements.name.focus({ preventScroll: true });
+      form.elements.name.focus();
     }
     if (control.hasAttribute('data-checkout-edit')) {
       renderDetails();
