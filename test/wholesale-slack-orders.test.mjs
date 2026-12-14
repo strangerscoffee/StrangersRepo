@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { startServer, SETUP_CODE } from "./harness.mjs";
 import { slackPostTime, buildSlackOrder } from "../src/slackOrderText.ts";
+import { ukDay } from "../src/insightsMath.ts";
 
 const at = (iso) => Date.parse(iso);
 test("orders post at once 07:45–16:45 UK time (Sunday 10:00–15:30); the rest wait for 07:50 (Sunday 10:00), GMT and BST", () => {
@@ -57,6 +58,13 @@ async function call(method, path, body, cookie = ADMIN) {
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function settle(n, ms = 5000) { const end = Date.now() + ms; while (posts.length < n && Date.now() < end) await wait(100); await wait(300); return posts.length; }
+async function until(check) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (await check()) return;
+    await wait(100);
+  }
+  assert.fail("Expected standing-order recovery state did not settle");
+}
 const cron = () => fetch(srv.base + "/__scheduled?cron=" + encodeURIComponent("*/5 * * * *"), { headers: { connection: "close" } }).then((r) => r.text());
 const row = (id) => srv.sql(`SELECT send_after, sent_at, attempts, last_error FROM slack_order_posts WHERE order_id = '${id}'`)[0];
 async function place(extra = {}) {
@@ -171,4 +179,40 @@ test("a provider timeout after receipt holds the order post for review across fu
   } finally {
     replyAfterReceipt = 0;
   }
+});
+
+test("standing-order recovery rolls back a successor if its Slack intent cannot be saved", async () => {
+  const { order } = await place();
+  await deliver(order.id);
+  posts.splice(0);
+  const scheduled = await call("PATCH", `/api/admin/wholesale/orders/${order.id}`, {
+    ifVersion: order.version, customerId: order.customerId, status: order.status,
+    schedule: { dispatchDate: ukDay(Date.now()), every: 1 },
+  });
+  assert.equal(scheduled.status, 200, scheduled.text);
+  const children = () => srv.sql(`SELECT id FROM wholesale_preview WHERE kind='order' AND json_extract(data,'$.previousRunId')='${order.id}'`);
+  // Model a closed order left for the scheduled repair after an interrupted request.
+  srv.sql(`UPDATE wholesale_preview SET data=json_set(data,'$.status','Cancelled'),version=version+1 WHERE kind='order' AND id='${order.id}'`);
+  srv.sql(`CREATE TRIGGER interrupt_standing_slack BEFORE INSERT ON slack_order_posts
+    WHEN EXISTS (SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=NEW.order_id AND json_extract(data,'$.previousRunId')='${order.id}')
+    BEGIN SELECT RAISE(ABORT,'standing Slack fixture interruption'); END`);
+  try {
+    await cron();
+    await until(async () => (await srv.sqlAsync(`SELECT 1 FROM audit_log WHERE kind IN ('slack_failed','wholesale_standing_failed') AND
+      (instr(text, '${order.id}')>0 OR instr(text, 'standing Slack fixture interruption')>0)`)).length > 0);
+    assert.deepEqual(children(), [], "the successor and alert are one transaction");
+  } finally {
+    srv.sql("DROP TRIGGER interrupt_standing_slack");
+  }
+  srv.sql(`UPDATE wholesale_preview SET data=json_remove(data,'$.standingRetryAt') WHERE kind='order' AND id='${order.id}'`);
+  await Promise.all([cron(), cron()]);
+  await until(() => children().length > 0);
+  const recovered = children();
+  assert.equal(recovered.length, 1);
+  const [{ id }] = recovered;
+  assert.ok(row(id), "recovery persisted the successor's Slack alert");
+  await deliver(id);
+  await cron();
+  assert.equal(posts.filter(post => post.text.includes(id)).length, 1);
+  posts.splice(0);
 });

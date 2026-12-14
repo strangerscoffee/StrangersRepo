@@ -72,7 +72,10 @@ export async function quarterFigures(env: Env, quarterFrom: unknown) {
     });
     const result = accrue(days);
     const row = rows.results.find((r) => r.user_id === p.id) ?? null;
-    const added = row ? (allowanceData(row).accruals ?? []).find((a) => a.key === keyOf(q.from) && !a.reversedAt) ?? null : null;
+    const activeAwards = row ? (allowanceData(row).accruals ?? []).filter(a => !a.reversedAt) : [];
+    // A month-end leave year can yield two ranges with the same close and the same credit day.
+    // Recognize the existing award without changing the dates or amounts stored with it.
+    const added = activeAwards.find(a => a.key === keyOf(q.from)) ?? activeAwards.find(a => a.quarterTo === q.to) ?? null;
     const contract = contractOn(q.to);
     return {
       userId: p.id, name: p.name, contractMin: contract.min, contractMax: contract.max, countedFrom: days[0]?.day ?? null, ...result,
@@ -155,12 +158,13 @@ export async function accrualRoutes(r: RotaRequest): Promise<Response | null> {
  *  approved it (up to three months on). */
 export async function quarterAwaiting(env: Env): Promise<{ from: string; to: string; label: string } | null> {
   const { settings } = await policy(env);
-  const today = londonToday(), last = endedQuarters(today, settings.yearStart, 1)[0];
+  const today = londonToday(), [last, previous] = endedQuarters(today, settings.yearStart, 2);
   if (today < addDays(last.to, 7) || today > addDays(last.to, 90)) return null;
   // Nothing to review for a quarter before the rota was in use.
   const first = await env.DB.prepare("SELECT MIN(week) AS w FROM rota_weeks WHERE published_at IS NOT NULL").first<{ w: string | null }>();
   if (!first?.w || first.w > last.to) return null;
-  const done = await env.DB.prepare("SELECT 1 FROM rota_leave_events WHERE action = 'hours_accrued' AND json_extract(data, '$.quarter') = ? LIMIT 1").bind(last.from).first();
+  const otherStart = previous.to === last.to ? previous.from : last.from;
+  const done = await env.DB.prepare("SELECT 1 FROM rota_leave_events WHERE action = 'hours_accrued' AND json_extract(data, '$.quarter') IN (?, ?) LIMIT 1").bind(last.from, otherStart).first();
   return done ? null : last;
 }
 export { quarterLabel, round2 };

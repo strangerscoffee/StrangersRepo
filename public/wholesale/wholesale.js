@@ -944,8 +944,9 @@ function showReceipt(result) {
   if (newerBasketKept) $("#complete-message").textContent += " A newer basket from another tab has been kept for your next order.";
   $("#complete-dashboard-link").hidden = session.me.role !== "admin";
   if (session.me.role === "admin") $("#complete-dashboard-link").href = session.links.admin + "#wholesale";
-  $("#complete-total-line").hidden = !pricesShown();
-  $("#complete-total").textContent = money(orderTotal(result.order)) + (result.order.deliveryPence ? ` (including ${money(result.order.deliveryPence)} delivery)` : "");
+  const total = orderTotal(result.order);
+  $("#complete-total-line").hidden = !pricesShown() || total === null;
+  $("#complete-total").textContent = total === null ? "" : money(total) + (result.order.deliveryPence ? ` (including ${money(result.order.deliveryPence)} delivery)` : "");
   $("#complete-note").hidden = !result.order.customerNote && result.order.standingRequest?.status !== "requested";
   $("#complete-note").textContent = [result.order.customerNote ? `Your comments: ${result.order.customerNote}` : "",
     result.order.standingRequest?.status === "requested" ? `You asked for this to repeat ${everyLabel(result.order.standingRequest.every)}. We'll email you once the standing order is set up, with the day it's dispatched.` : ""].filter(Boolean).join(" ");
@@ -1006,10 +1007,13 @@ async function placeForSites(source, sites, done) {
 function showMultiReceipt(done, problem) {
   if (done.length > 1) {
     $("#complete-message").textContent = `${done.length} orders have been received by Strangers, one for each site. Follow their progress in My orders.`;
-    $("#complete-orders").innerHTML = done.map(item => `<li><strong>${escape(item.site || "Your account")}</strong><span>${escape(item.order.id)}${pricesShown() ? ` · ${money(orderTotal(item.order))}` : ""}</span></li>`).join("");
+    $("#complete-orders").innerHTML = done.map(item => `<li><strong>${escape(item.site || "Your account")}</strong><span>${escape(item.order.id)}${pricesShown() && orderTotal(item.order) !== null ? ` · ${money(orderTotal(item.order))}` : ""}</span></li>`).join("");
     $("#complete-orders").hidden = false;
     $("#complete-location").hidden = true;
-    $("#complete-total").textContent = money(done.reduce((sum, item) => sum + orderTotal(item.order), 0)) + " for all sites";
+    const totals = done.map(item => orderTotal(item.order));
+    const complete = totals.every(total => total !== null);
+    $("#complete-total-line").hidden = !pricesShown() || !complete;
+    $("#complete-total").textContent = complete ? money(totals.reduce((sum, total) => sum + total, 0)) + " for all sites" : "";
   }
   $("#complete-problem").textContent = problem;
   $("#complete-problem").hidden = !problem;
@@ -1532,7 +1536,7 @@ function renderReviewDelivery(coffeePence = totals(basket).pence) {
     : charge ? `Delivery is ${money(SHIPPING_PENCE)} including VAT. Orders of ${money(FREE_SHIPPING_FROM_PENCE)} or more of coffee are delivered free: add ${money(FREE_SHIPPING_FROM_PENCE - coffeePence)} more.`
     : `Free delivery on orders of ${money(FREE_SHIPPING_FROM_PENCE)} or more of coffee.`;
 }
-const orderTotal = (order) => Number.isSafeInteger(order.totalPence) ? order.totalPence : order.pence;
+const orderTotal = (order) => Number.isSafeInteger(order.totalPence) ? order.totalPence : null;
 function historyCard(order, expanded) {
   const date = new Date(order.createdAt).toLocaleDateString("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short", year: "numeric" });
   const snapshot = order.locationSnapshot || order.customerSnapshot;
@@ -1545,7 +1549,7 @@ function historyCard(order, expanded) {
     : !isDelivery ? "No delivery charge"
     : order.freeDelivery ? "Free delivery for this account"
     : `Free on orders of ${money(FREE_SHIPPING_FROM_PENCE)} or more`;
-  return `<article class="history-card" data-history-order="${escape(order.id)}"><div class="history-card-head"><h3>${date}</h3>${pricesShown() ? `<strong>${money(orderTotal(order))}</strong>` : ""}</div><p class="history-summary">${bagCount(order.packs)} · ${escape(order.delivery)}${locationName ? " · " + escape(locationName) : ""}</p>${order.reference ? `<p class="history-summary">Reference: ${escape(order.reference)}</p>` : ""}${historySchedule(order)}${historyStatus(order)}${order.standingIssue ? `<p class="standing-hint">Your next standing delivery needs a check from Strangers. Please contact us before expecting the next delivery.</p>` : ""}
+  return `<article class="history-card" data-history-order="${escape(order.id)}"><div class="history-card-head"><h3>${date}</h3>${pricesShown() && orderTotal(order) !== null ? `<strong>${money(orderTotal(order))}</strong>` : ""}</div><p class="history-summary">${bagCount(order.packs)} · ${escape(order.delivery)}${locationName ? " · " + escape(locationName) : ""}</p>${order.reference ? `<p class="history-summary">Reference: ${escape(order.reference)}</p>` : ""}${historySchedule(order)}${historyStatus(order)}${order.standingIssue ? `<p class="standing-hint">Your next standing delivery needs a check from Strangers. Please contact us before expecting the next delivery.</p>` : ""}
     ${parcels}
     ${trackingUrl && order.trackingNumbers?.length === 1 ? `<p class="history-reference">Tracking number <strong>${escape(order.trackingNumbers[0])}</strong></p>` : ""}
     ${trackingUrl ? `<a class="button button-outline history-tracking" data-order-tracking="${escape(order.id)}" href="${escape(trackingUrl)}" target="_blank" rel="noopener noreferrer">Track delivery <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg><span class="sr-only">(opens in a new tab)</span></a>` : ""}

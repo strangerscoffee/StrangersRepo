@@ -201,7 +201,7 @@
   const NAV_GROUPS = [
     ["Work", [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["consumer", "Consumer (Preview)", "bag"], ["crm", "Customers", "people"], ["payment-hub", "Payment Hub", "doc"]]],
     ["Team and sites", [["people", "People", "people"], ["sickness", "Sickness", "heart"]]],
-    ["System", [["activity", "Activity", "pulse"], ["settings", "Settings", "tune"]]],
+    ["System", [["system-health", "System health", "shield"], ["activity", "Activity", "pulse"], ["settings", "Settings", "tune"]]],
   ];
   const TABS = [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["people", "People", "people"], ["activity", "Activity", "pulse"], ["more", "More", "more"]];
   const PAGE_LABELS = new Map([...NAV_GROUPS.flatMap(([, items]) => items), TABS.at(-1)].map(([id, title]) => [id, title]));
@@ -874,7 +874,7 @@
     const wholesaleRoute = page === "wholesale" ? { section: section || "orders", view: view || "queue", order, workspace: saved?.wholesale, dispatchFocus } : undefined;
     closeSheet();
     const search = searchBack.get(history.state?.adminEntry);
-    const shown = await show(page, { fromHistory: true, peopleRecord, site, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, paymentHubRoute: hub, paymentHubState: saved?.paymentHub, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, consumerOrder, crm: page === "crm" ? crmRoute({section, view, query}) : undefined, focusContent: ["crm", "settings", "payment-hub"].includes(page) });
+    const shown = await show(page, { fromHistory: true, peopleRecord, site, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, paymentHubRoute: hub, paymentHubState: saved?.paymentHub, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, consumerOrder, crm: page === "crm" ? crmRoute({section, view, query}) : undefined, focusContent: ["crm", "settings", "payment-hub", "system-health"].includes(page) });
     if (shown !== false && search?.hash === location.hash && scrim.hidden) findPage(document.activeElement,search);
   }
   function selectWholesaleRoute(route) {
@@ -977,7 +977,7 @@
     const main = $("#main");
     if (!keepScroll) {
       const inDirectory = nextPage === "settings" && settingsUI?.navigating(settingsTopic);
-      if (!inDirectory) main.replaceChildren(SC.skeleton({ label: "Loading " + S.page + "…", rows: 4 }));
+      if (!inDirectory) main.replaceChildren(SC.skeleton({ label: "Loading " + PAGE_LABELS.get(S.page) + "…", rows: 4 }));
       window.scrollTo(0, 0);
     }
     main.setAttribute("aria-busy", "true");
@@ -1130,6 +1130,10 @@
       }
     } catch (e) {
       if (my !== seq) return false;
+      if (nextPage === "system-health" && keepScroll && $("#systemHealthSnapshot")) {
+        $("#systemHealthRefreshError").textContent = "Refresh failed. The previous snapshot is still shown.";
+        return false;
+      }
       retryPage = () => show(page, { ...options, fromHistory: true });
       put(main, html`${head("Couldn't load this page", "")}<div class="group glass"><div class="item has-action"><span class="ic warn">${svg("warn")}</span><span class="tx"><span>${e.message}</span></span><span class="end"><button class="btn soft" type="button" data-act="${e.reloadAdmin ? "reload-admin" : "retry-page"}">${e.reloadAdmin ? "Reload Admin" : "Try again"}</button></span></div></div>`);
       if (focusContent && document.activeElement === document.body) main.focus({ preventScroll: true });
@@ -1731,6 +1735,58 @@
       </section><section class="group glass iw-panel ph-payroll-detail" aria-labelledby="phPayrollTitle" data-ph-payroll-detail></section></div>`;
   }
 
+  const systemHealthCards = [
+    ["backups", "Backups", "db", [{ label: "View backups", href: "#settings/data" }]],
+    ["orders", "Wholesale orders", "coffee", [{ label: "Open orders", href: "#wholesale/orders/all" }]],
+    ["quickbooks", "QuickBooks invoice sync", "doc", [
+      { label: "Financial health", href: "#payment-hub/reconciliation" },
+      { label: "Connection settings", href: "#settings/quickbooks" },
+    ]],
+    ["receipts", "QuickBooks receipt sync", "dl", [{ label: "Review receipt sync", href: "#payment-hub/payments?tool=receipt-sync" }]],
+    ["notifications", "Notifications", "mail", [{ label: "Review notification delivery", action: "wh-order-emails" }]],
+    ["background", "Background jobs", "pulse", [{ label: "View recorded errors", action: "system-health-errors" }]],
+    ["shipping", "Royal Mail tracking", "bag", [{ label: "Review parcel tracking", href: "#wholesale/royal-mail/tracking" }]],
+  ];
+  const systemHealthStates = {
+    current: ["Current", "ok"],
+    attention: ["Needs attention", "bad"],
+    stale: ["Stale", "warn"],
+    limited: ["Limited evidence", "mut"],
+    unknown: ["Unknown", "mut"],
+    unavailable: ["Unavailable", "warn"],
+  };
+  const systemHealthDate = new Intl.DateTimeFormat("en-GB", { ...LON, dateStyle: "medium", timeStyle: "short" });
+  const systemHealthTime = at => html`<time datetime="${new Date(at).toISOString()}">${systemHealthDate.format(at)}</time>`;
+
+  VIEWS["system-health"] = async read => {
+    const { checkedAt, checks } = await read("/api/admin/system-health");
+    const attention = Object.values(checks).filter(check => check.state === "attention" || check.state === "stale").length;
+    const unavailable = Object.values(checks).filter(check => check.state === "unavailable").length;
+    const priority = { attention: 0, unavailable: 1, stale: 2, unknown: 3, limited: 3, current: 4 };
+    const ordered = [...systemHealthCards].sort(([a], [b]) => priority[checks[a].state] - priority[checks[b].state]);
+    return html`
+      ${head("System health", "Refresh reads saved records. Open a source to investigate.", html`<button class="btn soft health-refresh" type="button" data-act="system-health-refresh">${svg("refresh")}Refresh checks</button>`)}
+      <div class="health-snapshot" id="systemHealthSnapshot">
+        <p role="status">Checked ${systemHealthTime(checkedAt)} UK time${attention ? ` · ${plural(attention, "check")} to review` : ""}${unavailable ? ` · ${plural(unavailable, "source")} unavailable` : ""}</p>
+        <p id="systemHealthRefreshError" role="alert"></p>
+      </div>
+      <div class="health-grid">
+        ${ordered.map(([id, title, icon, links]) => {
+          const { state, detail, evidence } = checks[id];
+          const [status, tone] = systemHealthStates[state];
+          return html`<section class="glass health-card" aria-labelledby="health-${id}">
+            <header><span class="ic ${tone}" aria-hidden="true">${svg(icon)}</span><h2 id="health-${id}">${title}</h2><span class="pill ${tone}">${status}</span></header>
+            <p>${detail}</p>
+            ${evidence ? html`<p class="health-evidence">${evidence.label} · ${systemHealthTime(evidence.at)}</p>` : ""}
+            <div class="health-actions">${links.map(({ label, href, action }) => href
+              ? html`<a class="btn sm soft" href="${href}">${label}${svg("chev")}</a>`
+              : html`<button class="btn sm soft" type="button" data-act="${action}">${label}${svg("chev")}</button>`)}
+            </div>
+          </section>`;
+        })}
+      </div>`;
+  };
+
   VIEWS.data = async read => {
     const d = await read(pageReadPaths.data);
     const today = dayKey(Date.now());
@@ -2146,6 +2202,18 @@
       case "skip-content": $("#main").focus(); return;
       case "reload-admin": location.reload(); return;
       case "retry-page": await retryPage?.(); $("#main").focus({ preventScroll: true }); return;
+      case "system-health-refresh":
+        if ($("#main").getAttribute("aria-busy") === "true") return;
+        el.setAttribute("aria-disabled", "true");
+        $("#systemHealthRefreshError").textContent = "";
+        if (await reload()) toast("System health updated");
+        el.removeAttribute("aria-disabled");
+        return;
+      case "system-health-errors":
+        saveRoute();
+        Object.assign(S, { feed: "errors", fq: "", activityFrom: "", activityTo: "" });
+        await show("activity", {focusContent: true});
+        return;
       case "errors": saveRoute(); S.feed = "errors"; show("activity"); return;
       case "dismiss":
         try { await api("POST", "/api/admin/overview/dismiss", { key: id }); reload(); }
@@ -2456,7 +2524,7 @@
   const typing = () => document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
   function watchAdminChanges() {
     SC.watchChanges(15000, (c) => `${c.accounts}.${c.rota}.${S.page === "overview" || S.page === "activity" ? c.docs : ""}`,
-      () => !!S.me && S.page !== "consumer" && S.page !== "crm" && S.page !== "settings" && $("#scrim").hidden && !$("#iwRecovery, dialog[open]") && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => reload());
+      () => !!S.me && !["consumer", "crm", "settings", "system-health"].includes(S.page) && $("#scrim").hidden && !$("#iwRecovery, dialog[open]") && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => reload());
   }
   // Deadlines and the UK date can change without a write. Never refresh over an open editor.
   setInterval(() => {

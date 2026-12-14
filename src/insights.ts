@@ -10,7 +10,11 @@ import { buildCustomerSummaries, buildInsights, customerKey, type InsightSetting
 
 const DEFAULTS: InsightSettings = { batchKg: 10, yieldKg: 8, historyUntil: null };
 const MAX_ROWS = 500;
-const TYPES = /^(invoice|sales receipt|credit note|credit memo|refund receipt|refund)$/i;
+const HISTORY_KINDS = new Map<string, "purchase" | "adjustment">([
+  ["invoice", "purchase"], ["sales receipt", "purchase"],
+  ["credit note", "adjustment"], ["credit memo", "adjustment"],
+  ["refund receipt", "adjustment"], ["refund", "adjustment"],
+]);
 
 export async function migrateInsights(env: Env) {
   await env.DB.batch([
@@ -62,7 +66,11 @@ async function historyLines(env: Env, until: string | null) {
   for (const r of rows.results) {
     const m = map.get(r.product);
     if (!m || m.pack === "ignore" || !(m.grams > 0)) continue;
-    lines.push({ day: r.date, customer: r.customer, coffee: coffeeKey(m), title: m.title, pack: m.pack, bags: r.qty, grams: Math.round(r.qty * m.grams), pence: r.pence, source: "history", order: `qb:${r.kind}:${r.doc || r.date + r.customer}` });
+    lines.push({
+      day: r.date, customer: r.customer, coffee: coffeeKey(m), title: m.title, pack: m.pack, bags: r.qty,
+      grams: Math.round(r.qty * m.grams), pence: r.pence, source: "history", order: `qb:${r.kind}:${r.doc || r.date + r.customer}`,
+      adjustment: HISTORY_KINDS.get(r.kind.toLowerCase()) === "adjustment",
+    });
   }
   return lines;
 }
@@ -91,7 +99,7 @@ async function calculateInsights(env: Env, today: string, only: string | null) {
 export function refreshInsights(env: Env, only: string | null = null) {
   const today = ukDay(Date.now());
   // Advance the cache namespace when changing the forecast model or response shape.
-  return reportSnapshot(env, "insights-v1:" + (only === null ? "all" : "customer:" + only), today, () => calculateInsights(env, today, only));
+  return reportSnapshot(env, "insights-v2:" + (only === null ? "all" : "customer:" + only), today, () => calculateInsights(env, today, only));
 }
 
 function cleanRow(value: any) {
@@ -100,7 +108,7 @@ function cleanRow(value: any) {
   const date = str(value.date, 10), product = str(value.product, 200), kind = str(value.type, 40) || "Invoice";
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)) || new Date(date + "T12:00:00Z").toISOString().slice(0, 10) !== date) throw invalid("Each history row needs a real date (YYYY-MM-DD).");
   if (!product) throw invalid("Each history row needs a product or service.");
-  if (!TYPES.test(kind)) throw invalid(`History rows must be sales, not "${kind}".`);
+  if (!HISTORY_KINDS.has(kind.toLowerCase())) throw invalid(`History rows must be sales, not "${kind}".`);
   const qty = Number(value.qty), pence = Number(value.pence);
   if (!Number.isFinite(qty) || Math.abs(qty) > 1e6 || !Number.isSafeInteger(pence) || Math.abs(pence) > 1e10) throw invalid("Check the quantities and amounts in the file.");
   // n: which copy of an identical line this is, counted across the whole file by the page, so a report imported

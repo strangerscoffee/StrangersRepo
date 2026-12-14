@@ -71,14 +71,14 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
   const sum = (rows, key) => rows.reduce((t, r) => t + r[key], 0);
   function change(now, before, ok) {
-    if (!ok || !before) return html`<span class="s">${ok ? "nothing in the period before" : period === "all" ? "since the first sale" : "not enough history to compare"}</span>`;
+    if (!ok || !before) return html`<span class="s">${ok ? "nothing in the period before" : period === "all" ? "all recorded history" : "not enough history to compare"}</span>`;
     const p = Math.round(((now - before) / before) * 100);
     return html`<span class="s ins-change ${p > 0 ? "up" : p < 0 ? "down" : ""}">${p > 0 ? "▲ " : p < 0 ? "▼ " : ""}${Math.abs(p)}% on the ${PERIODS.find(([v]) => v === period)[1]} before</span>`;
   }
   function tiles({ now, before, comparable }) {
     const customers = new Set(); // customers ordering in the period: counted from the customer list's last orders
     const from = now[0]?.week;
-    for (const c of data.customers) if (from && c.last >= from) customers.add(c.name);
+    for (const c of data.customers) if (from && c.last && c.last >= from) customers.add(c.name);
     const t = (label, value, sub) => html`<div class="stat glass"><span class="k">${label}</span><span class="v">${value}</span>${sub}</div>`;
     return html`<div class="stats ins-tiles" role="group" aria-label="This period at a glance">
       ${t("Sales", money(sum(now, "pence")), change(sum(now, "pence"), sum(before, "pence"), comparable))}
@@ -112,28 +112,48 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       <div class="ins-cols">${points.map((p, i) => col(p, i, p.partial ? "partial" : ""))}${forecast.map((p, i) => col(p, points.length + i, "fc"))}</div></div>
       ${forecast.length ? html`<figcaption class="ins-key"><span class="ins-key-item"><span class="ins-swatch"></span>Sold</span>${points.some(p => p.partial) ? html`<span class="ins-key-item"><span class="ins-swatch partial"></span>This week so far</span>` : ""}<span class="ins-key-item"><span class="ins-swatch fc"></span>Forecast and estimated range</span></figcaption>` : ""}</figure>`;
   }
-  // The coffee mix: one stacked bar per week (or month), each coffee in its packaging colour, the biggest at the bottom;
-  // up to 7 coffees by name, the rest as Other coffees. The legend gives each coffee's total for the period.
+  // Stack each period's net amounts by coffee, with credits below the zero line.
   const TOP = 7;
   function mix(points, fmt, label, idx) {
-    const totals = coffeeTotals(points.map((p) => ({ byCoffee: p.byCoffee }))), ranked = [...totals.entries()].sort((a, b) => b[1][idx] - a[1][idx]).filter(([, v]) => v[idx] > 0);
-    const keys = ranked.slice(0, TOP).map(([k]) => k), rest = ranked.slice(TOP).map(([k]) => k);
+    const totals = coffeeTotals(points);
+    const ranked = [...totals.keys()].sort((a, b) => Math.abs(totals.get(b)[idx]) - Math.abs(totals.get(a)[idx]));
+    const keys = ranked.slice(0, TOP), rest = ranked.slice(TOP);
     const series = rest.length ? [...keys, OTHER] : keys;
-    const value = (p, k) => k === OTHER ? rest.reduce((t, r) => t + (p.byCoffee[r]?.[idx] || 0), 0) : p.byCoffee[k]?.[idx] || 0;
-    const top = nice(Math.max(...points.map((p) => series.reduce((t, k) => t + value(p, k), 0)), 0));
+    const sides = points.map(point => {
+      const value = (key, sign) => Math.max(0, sign * (point.byCoffee[key]?.[idx] || 0));
+      const stack = sign => series.map(key => [key, key === OTHER
+        ? rest.reduce((total, coffee) => total + value(coffee, sign), 0)
+        : value(key, sign)]).filter(([, amount]) => amount > 0);
+      const above = stack(1), below = stack(-1);
+      return { above, below, positive: above.reduce((total, [, amount]) => total + amount, 0),
+        negative: below.reduce((total, [, amount]) => total + amount, 0) };
+    });
+    const upper = Math.max(0, ...sides.map(point => point.positive)), lower = Math.max(0, ...sides.map(point => point.negative));
+    const top = upper || !lower ? nice(upper) : 0, bottom = lower ? nice(lower) : 0;
+    const position = value => (value + bottom) / (top + bottom) * 100;
+    const zero = position(0);
     const axis = idx === 1 ? (pence) => chartMoney.format(pence / 100) : chartWeight;
     const sumOf = (k) => k === OTHER ? rest.reduce((t, r) => t + totals.get(r)[idx], 0) : totals.get(k)[idx];
+    const marks = [...(top ? [top, top / 2] : []), ...(bottom ? [-bottom / 2, -bottom] : [])];
+    const stack = (entries, total, negative) => entries.length ? html`<span class="ins-stack ${negative ? "negative" : ""}"
+      style="${negative ? "top" : "bottom"}:${negative ? 100 - zero : zero}%;height:${total / (top + bottom) * 100}%">
+      ${entries.map(([key, amount]) => html`<span class="ins-seg" style="flex-grow:${amount};--w-coffee:${fillOf(key, titleOf(key))}"></span>`)}</span>` : "";
     return html`<figure class="ins-chart" aria-label="${label}"><div class="ins-plot">
-      ${[1, 0.5].map((f) => html`<div class="ins-grid" style="bottom:${f * 100}%"><span>${axis(top * f)}</span></div>`)}<div class="ins-grid base" style="bottom:0"><span>0</span></div>
-      <div class="ins-cols">${points.map((p, i) => { const all = series.reduce((t, k) => t + value(p, k), 0);
-        return html`<div class="ins-col" title="${p.tip}: ${fmt(all)}${series.filter((k) => value(p, k) > 0).map((k) => `\n${titleOf(k)}: ${fmt(value(p, k))}`).join("")}"><span class="ins-stack" style="height:${Math.max(all > 0 ? 1.5 : 0, (all / top) * 100)}%">${series.filter((k) => value(p, k) > 0).map((k) => html`<span class="ins-seg" style="flex-grow:${value(p, k)};--w-coffee:${fillOf(k, titleOf(k))}"></span>`)}</span>${tick(p, i, points.length)}</div>`; })}</div></div>
+      ${marks.map(value => html`<div class="ins-grid" style="bottom:${position(value)}%"><span>${axis(value)}</span></div>`)}<div class="ins-grid base" style="bottom:${zero}%"><span>0</span></div>
+      <div class="ins-cols">${points.map((point, index) => {
+        const { above, below, positive, negative } = sides[index];
+        const details = [...above, ...below.map(([key, amount]) => [key, -amount])].map(([key, amount]) => `\n${titleOf(key)}: ${fmt(amount)}`).join("");
+        return html`<div class="ins-col" title="${point.tip}: ${fmt(positive - negative)}${details}">${stack(above, positive, false)}${stack(below, negative, true)}${tick(point, index, points.length)}</div>`;
+      })}</div></div>
       <figcaption class="ins-legend">${series.map((k) => html`<span class="ins-legend-item">${swatch(k, titleOf(k))}<span class="ins-legend-name">${titleOf(k)}</span><b>${fmt(sumOf(k))}</b></span>`)}</figcaption></figure>`;
   }
   function overTime({ now }) {
     const fmt = measure === "pence" ? money : (g) => kg(g, 0);
+    const idx = measure === "pence" ? 1 : 0;
+    const hasAmounts = now.some(w => Object.values(w.byCoffee).some(v => v[idx] !== 0));
     return html`<section class="ins-section glass" aria-labelledby="insTime"><header class="ins-head"><h3 id="insTime">${measure === "pence" ? "Sales" : "Coffee sold"} ${now.length <= 26 ? "by week" : "by month"}, by coffee</h3>
       <div class="seg" data-sc-slider="admin-insights-measure" role="group" aria-label="Show">${[["pence", "£ sales"], ["grams", "kg coffee"]].map(([v, l]) => html`<button type="button" data-act="wh-ins-measure" data-id="${v}" aria-pressed="${measure === v}">${l}</button>`)}</div></header>
-      ${now.some((w) => w.grams || w.pence) ? mix(buckets(now), fmt, `${measure === "pence" ? "Sales" : "Coffee sold"} over the period, by coffee`, measure === "pence" ? 1 : 0) : html`<p class="hint">No sales in this period.</p>`}</section>`;
+      ${hasAmounts ? mix(buckets(now), fmt, `${measure === "pence" ? "Sales" : "Coffee sold"} over the period, by coffee`, idx) : html`<p class="hint">No sales in this period.</p>`}</section>`;
   }
 
   /* ---------- what's moving: the biggest risers and fallers this period, and customers due ---------- */
@@ -148,7 +168,11 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       if (down) card(down.k, "down", `▼ ${Math.round((-down.d / down.b) * 100)}%`, `${kg(down.a, 0)} in the last ${name}`, `${kg(down.b, 0)} the ${name} before`);
     }
     const best = [...cur.entries()].sort((a, b) => b[1][0] - a[1][0])[0];
-    if (best && cards.length < 2) card(best[0], "", kg(best[1][0], 0), `${Math.round((best[1][0] / (sum(now, "grams") || 1)) * 100)}% of all coffee`, money(best[1][1]));
+    if (best && best[1][0] > 0 && cards.length < 2) {
+      const share = [...cur.values()].every(([grams]) => grams >= 0) ? `${Math.round((best[1][0] / sum(now, "grams")) * 100)}% of all coffee` : "";
+      const sales = money(best[1][1]);
+      card(best[0], "", kg(best[1][0], 0), share || sales, share ? sales : "");
+    }
     const due = data.customer ? [] : data.customers.filter((c) => ["due", "overdue", "quiet"].includes(c.status));
     if (due.length) cards.push(html`<article class="ins-move cust"><div><p class="ins-move-k">Customers</p><h4>${due.length} due or overdue</h4><p class="ins-move-s">${due.slice(0, 3).map((c) => c.name).join(", ")}${due.length > 3 ? ` and ${due.length - 3} more` : ""}</p></div></article>`);
     return cards.length ? html`<section class="ins-moves" aria-label="What's moving">${cards}</section>` : "";
@@ -236,17 +260,18 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
 
   /* ---------- by coffee and by customer ---------- */
   function byCoffee({ now, before, comparable }) {
-    const cur = coffeeTotals(now), prev = coffeeTotals(before), total = [...cur.values()].reduce((t, v) => t + v[0], 0) || 1;
+    const cur = coffeeTotals(now), prev = coffeeTotals(before), total = sum(now, "grams");
+    const showShare = total > 0 && [...cur.values()].every(([grams]) => grams >= 0);
     const title = titleOf;
     const rows = [...cur.entries()].sort((a, b) => b[1][0] - a[1][0]);
     return html`<section class="ins-section glass" aria-labelledby="insCoffee"><header class="ins-head"><h3 id="insCoffee">By coffee</h3></header>
-      ${rows.length ? html`<div class="ins-table-wrap" tabindex="0" role="region" aria-label="Sales by coffee"><table class="ins-table"><thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Weight</th><th scope="col" class="num">250 g bags</th><th scope="col" class="num">1 kg bags</th><th scope="col" class="num">Sales</th><th scope="col" class="num">Share</th><th scope="col" class="ins-trend-h">Last 12 weeks</th>${comparable ? html`<th scope="col" class="num">Change</th>` : ""}</tr></thead>
+      ${rows.length ? html`<div class="ins-table-wrap" tabindex="0" role="region" aria-label="Sales by coffee"><table class="ins-table"><thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Weight</th><th scope="col" class="num">250 g bags</th><th scope="col" class="num">1 kg bags</th><th scope="col" class="num">Sales</th>${showShare ? html`<th scope="col" class="num">Share</th>` : ""}<th scope="col" class="ins-trend-h">Last 12 weeks</th>${comparable ? html`<th scope="col" class="num">Change</th>` : ""}</tr></thead>
         <tbody>${rows.map(([k, v]) => { const p = prev.get(k)?.[0] || 0, c = p ? Math.round(((v[0] - p) / p) * 100) : null;
           return html`<tr><th scope="row">${swatch(k, title(k))}${title(k)}</th><td class="num">${kg(v[0])}</td><td class="num">${n(v[2])}</td><td class="num">${n(v[3])}</td><td class="num">${money(v[1])}</td>
-            <td class="num"><span class="ins-share"><span style="width:${(v[0] / total) * 100}%;--w-coffee:${fillOf(k, title(k))}"></span></span>${Math.round((v[0] / total) * 100)}%</td><td class="ins-trend">${spark(k, 12)}</td>${comparable ? html`<td class="num ins-change ${c > 0 ? "up" : c < 0 ? "down" : ""}">${c === null ? "new" : `${c > 0 ? "▲" : c < 0 ? "▼" : ""} ${Math.abs(c)}%`}</td>` : ""}</tr>`; })}</tbody></table></div>`
+            ${showShare ? html`<td class="num"><span class="ins-share"><span style="width:${(v[0] / total) * 100}%;--w-coffee:${fillOf(k, title(k))}"></span></span>${Math.round((v[0] / total) * 100)}%</td>` : ""}<td class="ins-trend">${spark(k, 12)}</td>${comparable ? html`<td class="num ins-change ${c > 0 ? "up" : c < 0 ? "down" : ""}">${c === null ? "new" : `${c > 0 ? "▲" : c < 0 ? "▼" : ""} ${Math.abs(c)}%`}</td>` : ""}</tr>`; })}</tbody></table></div>`
         : html`<p class="hint">No coffee sold in this period.</p>`}</section>`;
   }
-  const STATUS = { due: ["Due now", "warn"], overdue: ["Overdue", "bad"], quiet: ["Gone quiet", "bad"], ok: ["On track", "ok"], new: ["New", ""] };
+  const STATUS = { due: ["Due now", "warn"], overdue: ["Overdue", "bad"], quiet: ["Gone quiet", "bad"], ok: ["On track", "ok"], new: ["New", ""], "no-orders": ["No orders", ""] };
   function customers() {
     const rows = data.customers;
     return html`<section class="ins-section glass" aria-labelledby="insCust"><header class="ins-head"><h3 id="insCust">Customers</h3></header>
@@ -259,15 +284,15 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   /* ---------- one customer ---------- */
   function customerCard(c) {
     return html`<section class="ins-section glass ins-customer" aria-labelledby="insCustTitle"><header class="ins-head"><div><p class="ins-move-k">Customer</p><h3 id="insCustTitle">${privateName(c.name)}</h3></div><span class="pill ${STATUS[c.status][1]}">${STATUS[c.status][0]}</span></header>
-      <div class="kvs ins-cust-kvs"><div class="kv"><span>Last order</span><span>${longDay(c.last)}</span></div><div class="kv"><span>Usually orders</span><span>${c.usualDays ? `every ${c.usualDays} days` : "Not enough orders yet"}</span></div>${c.nextDue ? html`<div class="kv"><span>Next order due</span><span>${longDay(c.nextDue)}</span></div>` : ""}<div class="kv"><span>Orders</span><span>${n(c.orders)} since ${longDay(c.first)}</span></div><div class="kv"><span>All time</span><span>${money(c.pence)} · ${kg(c.grams, 0)}</span></div></div>
+      <div class="kvs ins-cust-kvs"><div class="kv"><span>Last order</span><span>${longDay(c.last)}</span></div><div class="kv"><span>Usually orders</span><span>${c.usualDays ? `every ${c.usualDays} days` : "Not enough orders yet"}</span></div>${c.nextDue ? html`<div class="kv"><span>Next order due</span><span>${longDay(c.nextDue)}</span></div>` : ""}<div class="kv"><span>Orders</span><span>${n(c.orders)}${c.first ? ` since ${longDay(c.first)}` : ""}</span></div><div class="kv"><span>All time</span><span>${money(c.pence)} · ${kg(c.grams, 0)}</span></div></div>
       ${c.top.length ? html`<p class="hint">Usually orders ${c.top.join(", ")}.</p>` : ""}</section>`;
   }
-  // Search the customer list (everyone who has bought, from site orders and QuickBooks history) and pick one.
+  // Search the customer list from site orders and QuickBooks history.
   function openPicker() {
     const all = data.customers;
     const maskedReport = workspace === "sales";
     const list = (q) => { const t = q.trim().toLowerCase(), rows = all.filter((c) => !t || c.name.toLowerCase().includes(t)).slice(0, 100);
-      return rows.length ? html`${rows.map((c) => html`<button class="item ins-pick-row" type="button" data-sheet="pick" data-id="${c.key}"><span class="tx"><b>${maskedReport ? privateName(c.name) : c.name}</b><span class="${maskedReport ? "ins-private-value" : ""}">${kg(c.recentGrams, 0)} in the last 3 months · last order ${longDay(c.last)}</span></span><span class="pill ${STATUS[c.status][1]}">${STATUS[c.status][0]}</span></button>`)}` : html`<p class="hint">No matching customers.</p>`; };
+      return rows.length ? html`${rows.map((c) => html`<button class="item ins-pick-row" type="button" data-sheet="pick" data-id="${c.key}"><span class="tx"><b>${maskedReport ? privateName(c.name) : c.name}</b><span class="${maskedReport ? "ins-private-value" : ""}">${kg(c.recentGrams, 0)} in the last 3 months${c.last ? ` · last order ${longDay(c.last)}` : ""}</span></span><span class="pill ${STATUS[c.status][1]}">${STATUS[c.status][0]}</span></button>`)}` : html`<p class="hint">No matching customers.</p>`; };
     openSheet(html`<div class="w-sheet ins-picker"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Choose a customer</h2><p class="hint">See one customer's sales, coffees and forecast.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
       ${maskedReport ? privateReportNote() : ""}
       <label class="field"><span class="fl">Search customers</span><input id="insCustSearch" type="search" autocomplete="off" placeholder="Business name"></label>

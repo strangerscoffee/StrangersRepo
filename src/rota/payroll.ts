@@ -159,6 +159,15 @@ async function readPayroll(env: Env, period: string) {
   const shifts = shiftRows.map(toShift);
   const inPeriod = (s: Shift) => s.day >= from && s.day <= to;
   const worked = shifts.filter((s) => s.userId && inPeriod(s));
+  const workByPerson = new Map<string, Shift[]>();
+  const contextByPerson = new Map<string, Shift[]>();
+  for (const shift of shifts) {
+    if (!shift.userId) continue;
+    const index = shift.day < from ? contextByPerson : workByPerson;
+    const list = index.get(shift.userId);
+    if (list) list.push(shift);
+    else index.set(shift.userId, [shift]);
+  }
   const histories = weeklyContracts(revisions);
   const decisions = new Map<string, number | null>();
   const review = new Map<string, OvertimeReview[]>();
@@ -216,12 +225,12 @@ async function readPayroll(env: Env, period: string) {
     }
   }
 
-  const ids = new Set<string>([...worked.map((s) => s.userId!), ...absence.keys()]);
+  const ids = new Set<string>([...workByPerson.keys(), ...absence.keys()]);
   const pub = new Set(published.map((r) => r.week));
   const rows = [...ids].map((id) => {
     const p = people.get(id);
     const contractMax = p?.contractMax ?? null;
-    const mine = worked.filter((s) => s.userId === id);
+    const mine = workByPerson.get(id) ?? [];
     const { sites, ...work } = summarizeWork(mine, overtimeMinutes);
     const a = absence.get(id);
     const days = (k: Kind) => round2(a ? [...a[k].days.values()].reduce((t, n) => t + n, 0) : 0);
@@ -269,9 +278,9 @@ async function readPayroll(env: Env, period: string) {
   };
 
   const peopleEvidence = await Promise.all(rows.map(async (row) => {
-    const mine = worked.filter(s => s.userId === row.userId);
+    const mine = workByPerson.get(row.userId) ?? [];
     const firstWeekMatters = mine.some(s => mondayOf(s.day) === loadFrom);
-    const context = firstWeekMatters ? shifts.filter(s => s.day < from && s.userId === row.userId) : [];
+    const context = firstWeekMatters ? contextByPerson.get(row.userId) ?? [] : [];
     const work = mine.map(s => {
       const week = mondayOf(s.day);
       const key = row.userId + "|" + week;

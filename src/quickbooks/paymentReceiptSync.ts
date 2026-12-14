@@ -20,6 +20,10 @@ export interface PaymentSync {
   last_success_at: number; last_error: string; next_at: number; retry_at: number; lease_until: number;
   recent_from?: string; recent_count?: number; recent_position?: number; recent_complete?: number; recent_batch_prefix?: string;
 }
+export function receiptHistoryComplete(row: Pick<PaymentSync, 'phase' | 'covered_through' | 'scan_started_at'> | null) {
+  return Boolean(row?.phase === 'cdc' && row.covered_through > 0 && row.covered_through >= row.scan_started_at);
+}
+
 type ScanCursor = Pick<PaymentSync, 'scan_started_at' | 'snapshot_count' | 'page_size' | 'position'>;
 type RecentScan = ScanCursor & { from_day: string; complete: number; batch_prefix: string };
 type Work = { id: string; key: string; at: number; operation: string; staged?: ReturnType<typeof snapshotPaymentEvidence> };

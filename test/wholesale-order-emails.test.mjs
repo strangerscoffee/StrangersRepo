@@ -5,10 +5,12 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { startServer, SETUP_CODE } from "./harness.mjs";
+import { ukDay } from "../src/insightsMath.ts";
 
 let srv, mock, ADMIN, A;
 const sent = [];
 let collectionResponse = 200, readyResponse = 200, initialResponse = 200, providerId = 0;
+let refusedOrder = "";
 const cookieOf = (r) => (r.headers.getSetCookie().find((v) => /^sf(?:bb|_wholesale)_session=[\w-]/.test(v)) || "").split(";")[0];
 async function call(method, path, body, cookie = ADMIN) {
   const r = await fetch(srv.base + path, { method, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -53,7 +55,7 @@ before(async () => {
     rq.on("data", chunk => body += chunk);
     rq.on("end", () => {
       const mail = JSON.parse(body);
-      const status = mail.subject.startsWith("Collected:") ? collectionResponse : mail.subject.startsWith("Ready to collect:") ? readyResponse : mail.subject.startsWith("Order confirmed:") ? initialResponse : 200;
+      const status = refusedOrder && mail.text.includes(refusedOrder) ? 429 : mail.subject.startsWith("Collected:") ? collectionResponse : mail.subject.startsWith("Ready to collect:") ? readyResponse : mail.subject.startsWith("Order confirmed:") ? initialResponse : 200;
       sent.push({ ...mail, status, deliveryKey: rq.headers["idempotency-key"] });
       rs.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ id: "test-" + ++providerId }));
     });
@@ -510,4 +512,50 @@ test("local bike orders identify the courier in confirmations and dispatch, and 
   assert.match(dispatched.text, /OUT FOR LOCAL BIKE DELIVERY/);
   assert.match(dispatched.html, /Your order is with the local bike courier/);
   assert.doesNotMatch(dispatched.html, /Royal Mail|Track your delivery|&#128666;/);
+});
+
+test("a refused standing-order alert survives rollover and is sent once on the next scheduled retry", async () => {
+  const settings = (await call("GET", EMAIL_SETTINGS)).body;
+  assert.equal((await call("PUT", EMAIL_SETTINGS, {
+    ifVersion: settings.version, enabled: true, to: ["sales@strangerscoffee.com"], confirmCustomers: false,
+  })).status, 200);
+  const reference = "Standing-rollover-retry";
+  const { order } = await place({ delivery: "Roastery collection", reference });
+  assert.equal(await settle(1), 1);
+  take();
+  const path = `/api/admin/wholesale/orders/${order.id}`;
+  const scheduled = await call("PATCH", path, {
+    ifVersion: order.version, customerId: order.customerId, status: order.status,
+    schedule: { dispatchDate: ukDay(Date.now()), every: 1 },
+  });
+  assert.equal(scheduled.status, 200, scheduled.text);
+  refusedOrder = reference;
+  try {
+    const closed = await orderStatus(scheduled.body.order, "Cancelled");
+    assert.match(closed.nextRunId, /^WS-[A-F0-9]{32}$/);
+    assert.equal(await settle(1), 1);
+    const [refused] = take();
+    assert.equal(refused.status, 429);
+    const key = `created:${closed.nextRunId}:0`;
+    const state = () => srv.sql(`SELECT state FROM wholesale_email_outbox WHERE event_key='${key}'`)[0]?.state;
+    assert.equal(state(), "retry", "a refused rollover email has a durable retry");
+    assert.equal(refused.deliveryKey, key);
+    refusedOrder = "";
+    srv.sql(`UPDATE wholesale_email_outbox SET next_attempt_at=0 WHERE event_key='${key}'`);
+    const tick = async () => {
+      const response = await fetch(srv.base + "/__scheduled?cron=" + encodeURIComponent("*/5 * * * *"));
+      assert.equal(response.status, 200, await response.text());
+    };
+    await Promise.all([tick(), tick()]);
+    assert.equal(await settle(1), 1);
+    const [accepted] = take();
+    assert.equal(accepted.status, 200);
+    assert.equal(accepted.deliveryKey, key);
+    assert.deepEqual(accepted.to, ["sales@strangerscoffee.com"]);
+    await until(() => state() === "sent");
+    const successor = await call("GET", `/api/wholesale/orders/${closed.nextRunId}`);
+    assert.equal(successor.body.order.previousRunId, order.id);
+  } finally {
+    refusedOrder = "";
+  }
 });

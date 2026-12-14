@@ -196,6 +196,7 @@ function switchSite(id){
   pendingMaintJob=null;
   subscribeRequestedRecords=undefined;queuedRenders.clear();
   S.site=id;S.rota=null;diaryLoading={ready:new Set(),failed:new Set()};updateDiaryLoading();try{localStorage.setItem("sfbb.site",id)}catch(e){}
+  renderHandoverForm();
   Object.assign(S,{days:{},weeks:{},handover:[],allergens:[],allergenDocs:[],reviews:[],extras:[],cleaning:[],deliveries:[],maintenance:[],fire:[],accidents:[],suppliers:[],contacts:[],plans:[],onboarding:[],inspections:[],staff:[],prove:[],rev:{}});
   S.settings=S.sum[id]&&S.sum[id].ready?S.sum[id].settings:normSettings(null);S.cfg=activeCfg(S.settings);
   diaryFeatures.setup?.clear();
@@ -388,7 +389,9 @@ $("#todayBtn").addEventListener("click",()=>chooseDiaryDate("day",today()));
 $("#dayPrev").addEventListener("click",()=>chooseDiaryDate("day",addDays(S.date,-1)));
 $("#dayNext").addEventListener("click",()=>{if(S.date<today())chooseDiaryDate("day",addDays(S.date,1))});
 $("#handForm").addEventListener("submit",e=>{e.preventDefault();addHandover()});
-for(const b of document.querySelectorAll("[data-hand-kind]"))b.addEventListener("click",()=>setHandKind(b.dataset.handKind));
+$("#handText").addEventListener("input",()=>editHandoverDraft());
+$("#handItems").addEventListener("input",()=>editHandoverDraft());
+for(const b of document.querySelectorAll("[data-hand-kind]"))b.addEventListener("click",()=>editHandoverDraft(b.dataset.handKind));
 $("#wkPrev").addEventListener("click",()=>chooseDiaryDate("week",addDays(S.week,-7)));
 $("#wkNext").addEventListener("click",()=>{if(S.week<monday(today()))chooseDiaryDate("week",addDays(S.week,7))});
 $("#revSave").addEventListener("click",async()=>{
@@ -423,6 +426,7 @@ window.addEventListener("sc:session-invalid",()=>{
   diaryFeatures.contacts?.discard();diaryFeatures.inspect?.clear();diaryFeatures.setup?.clear();
   pendingMaintJob=null;
   problemsNote.clear();weeklyNote.clear();
+  handDrafts.clear();handSaves.clear();
   for(const key of Object.keys(BASE))delete BASE[key];
   closeSheets();
   for(const field of document.querySelectorAll("[data-panel] input,[data-panel] textarea,[data-panel] select")){field.value="";if("checked"in field)field.checked=false;field.disabled=true}

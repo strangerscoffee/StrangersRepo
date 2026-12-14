@@ -180,3 +180,52 @@ test("admins only: staff, customers and signed-out requests can't read or change
     }
   }
 });
+
+test("imported credits and refunds reduce net sales while preserving purchase dates, cadence and order counts", async () => {
+  const path = "/api/admin/wholesale/insights";
+  const scoped = path + "?customer=returns%20fixture";
+  const read = async (url) => {
+    const response = await call("GET", url);
+    assert.equal(response.status, 200, response.text);
+    return response.body;
+  };
+  const settings = await read(path + "/settings");
+  assert.equal((await call("PUT", path + "/settings", { ...settings, ifVersion: settings.version, historyUntil: null })).status, 200);
+  const importRows = async rows => {
+    const response = await call("POST", path + "/history/rows", { importId: crypto.randomUUID(), fileName: "returns-fixture.csv", rows });
+    assert.equal(response.status, 200, response.text);
+    assert.equal(response.body.added, rows.length);
+  };
+  const customer = "Returns Fixture", product = "Campo Santo 1kg";
+  const last = addDays(today, -42), creditDay = addDays(today, -1);
+  await importRows(["Invoice", "Sales Receipt", "Invoice", undefined].map((type, index) => ({
+    date: addDays(last, (index - 3) * 7), type, num: `purchase-${index}`, customer, product, qty: 5, pence: 9500,
+  })));
+  const before = await read(scoped);
+  assert.equal(before.customer.status, "quiet");
+  assert.deepEqual(await read(scoped), before, "the pre-import report is cached");
+  await importRows([
+    { date: creditDay, type: "Credit Note", num: "credit-1", customer, product, qty: -1, pence: -1900 },
+    { date: creditDay, type: "refund receipt", num: "refund-1", customer, product, qty: -1, pence: -1900 },
+    { date: creditDay, type: "Credit Memo", num: "credit-only", customer: "Only Adjustments", product, qty: -2, pence: -3800 },
+  ]);
+  const after = await read(scoped);
+  assert.deepEqual(after.customer, {
+    ...before.customer, pence: 34200, grams: 18000, recentPence: 34200, recentGrams: 18000,
+  });
+  const week = after.weekly.find(row => row.week === mondayOf(creditDay));
+  assert.deepEqual([week.orders, week.grams, week.pence], [0, -2000, -3800]);
+  assert.deepEqual((await read(path)).customers.find(row => row.name === customer), after.customer);
+
+  // A snapshot computed by the previous report version can have the current database revision.
+  await srv.sqlAsync(`INSERT INTO reporting_insights(scope, revision, report_day, data)
+    SELECT 'insights-v1:customer:only adjustments', revision, '${today}', '{"legacyCache":true}' FROM reporting_revision WHERE id=1`);
+  const adjustments = await read(path + "?customer=only%20adjustments");
+  assert.equal(adjustments.firstSale, null);
+  assert.deepEqual(adjustments.customer, {
+    key: "only adjustments", name: "Only Adjustments", orders: 0, pence: -3800, grams: -2000,
+    recentPence: -3800, recentGrams: -2000, first: null, last: null, usualDays: null, nextDue: null, status: "no-orders", top: [],
+  });
+  const adjustmentWeek = adjustments.weekly.find(row => row.week === mondayOf(creditDay));
+  assert.deepEqual([adjustmentWeek.orders, adjustmentWeek.grams, adjustmentWeek.pence], [0, -2000, -3800]);
+});

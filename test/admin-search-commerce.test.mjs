@@ -142,3 +142,54 @@ test("commerce search matches saved names, branches and exact references within 
   assert.deepEqual(await lookup(shopId,"orders"),[]);
   assert.equal((await lookup(orderId,"orders")).find(hit => hit.kind === "order").id,orderId,"wholesale orders have their own admin access");
 });
+
+test("historical wholesale totals agree across order lists, order links, search and ready-to-invoice work", async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await fixture.runtime.getD1Database("DB");
+  const now = Date.now();
+  const request = async (path, body) => {
+    const response = await fixture.request(admin, path, body ? "POST" : "GET", body, fixture.cookie);
+    assert.equal(response.status, 200, path);
+    return response.json();
+  };
+  const amounts = [
+    [{pence:2000, deliveryPence:495}, 2495],
+    [{pence:2000, deliveryPence:495, totalPence:0}, 0],
+    [{pence:2000}, 2000],
+    [{pence:2000, deliveryPence:0}, 2000],
+    [{pence:2000, deliveryPence:"495"}, null],
+    [{deliveryPence:495}, null],
+  ];
+  const orders = amounts.map(([fields, total], index) => ({
+    id: "WS-" + (index + 1).toString().padStart(32, "0"),
+    order: {business:"Legacy Café", customerId:"legacy", reference:"Legacy order " + (index + 1),
+      delivery:"Delivery", status:"Dispatched", preview:false, createdAt:now, dispatchedAt:now, lines:[], ...fields},
+    total,
+  }));
+  const insert = db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES(?,?,?,1,?)");
+  await db.batch([
+    insert.bind("customer", "legacy", JSON.stringify({business:"Legacy Café", status:"Active"}), now),
+    ...orders.map(({id, order}) => insert.bind("order", id, JSON.stringify(order), now)),
+  ]);
+  const list = (await request("/api/admin/wholesale/orders")).orders;
+  const ready = (await request("/api/admin/wholesale/invoicing/today")).ready;
+  for (const {id, total} of orders) {
+    const [shown, hidden, detail] = await Promise.all([
+      request("/api/admin/search", {q:id, scope:"orders"}),
+      request("/api/admin/search", {q:id, scope:"orders", hidden:true}),
+      request("/api/admin/wholesale/orders?q=" + id),
+    ]);
+    const searchHit = shown.results.find(row => row.id === id);
+    assert.ok(searchHit, id);
+    assert.deepEqual([
+      searchHit.amountPence ?? null,
+      list.find(row => row.id === id)?.totalPence,
+      detail.orders.find(row => row.id === id)?.totalPence,
+      ready.find(row => row.id === id)?.totalPence,
+    ], [total, total, total, total], id);
+    const hiddenHit = hidden.results.find(row => row.id === id);
+    assert.ok(hiddenHit, id);
+    assert.equal(Object.hasOwn(hiddenHit, "amountPence"), false, id);
+  }
+});

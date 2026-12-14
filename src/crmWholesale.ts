@@ -3,6 +3,7 @@ import { cleanEmail } from "./email/address";
 import type { Env } from "./http";
 import { ukDay } from "./insightsMath";
 import { LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, UNCONFIRMED_BALANCE_SQL } from "./quickbooks/observations";
+import { wholesaleOrderTotalSql } from "./wholesale/orderAmounts";
 
 interface CustomerRow {
   id: string;
@@ -36,10 +37,7 @@ const orderPageSql = `WITH history AS (
   SELECT ids.value AS customerId,o.id AS reference,
     json_extract(o.data,'$.createdAt') AS at,
     json_extract(o.data,'$.status') AS status,
-    CASE WHEN json_type(o.data,'$.totalPence')='integer' THEN json_extract(o.data,'$.totalPence')
-      WHEN json_extract(o.data,'$.totalPence') IS NULL AND json_type(o.data,'$.pence')='integer'
-        AND (json_extract(o.data,'$.deliveryPence') IS NULL OR json_type(o.data,'$.deliveryPence')='integer')
-      THEN json_extract(o.data,'$.pence')+COALESCE(json_extract(o.data,'$.deliveryPence'),0) END AS totalPence,
+    ${wholesaleOrderTotalSql("o.data")} AS totalPence,
     (json_extract(o.data,'$.status')<>'Cancelled' AND COALESCE(json_extract(o.data,'$.skipped'),0)=0
       AND (json_extract(o.data,'$.previousRunId') IS NULL OR COALESCE(json_extract(o.data,'$.dispatchDate'),'')<=?2)) AS counts
   FROM json_each(?1) ids CROSS JOIN wholesale_preview o

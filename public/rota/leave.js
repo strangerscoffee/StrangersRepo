@@ -454,7 +454,9 @@ export default function createLeaveUI(c) {
         try { data = await get('/api/rota/leave/accrual'); }
         catch (e) { if (visible(trigger)) toast(errorText(e)); return; }
         if (!visible(trigger)) return;
-        const pick = select('accrual_quarter', data.quarters.map(q => [q.from, q.label]), data.quarter.from);
+        const options = data.quarters.map(q => [q.from, data.quarters.some(other => other.from !== q.from && other.label === q.label)
+            ? `${q.label} (${span(q.from, q.to)})` : q.label]);
+        const pick = select('accrual_quarter', options, data.quarter.from);
         const figures = el('div', {}, accrualFigures(data, pick, visible));
         let revision = 0;
         async function loadQuarter() {

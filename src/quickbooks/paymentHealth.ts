@@ -5,7 +5,7 @@ import { reservationIntegrityIssue } from './paymentIntegrity';
 import { verifiedOwnerQuery } from './paymentReservations';
 
 const SAMPLE = 100;
-const healthFreshness = 30 * 60_000;
+export const invoiceSyncFreshness = 30 * 60_000;
 
 export async function migratePaymentHealth(env: Env) {
   await env.DB.batch([
@@ -77,7 +77,7 @@ export async function paymentHealth(env: Env, company: Connection) {
     invoiceSample: invoices.length,
     invoiceSync: {
       checkedAt: Number.isFinite(invoiceCheckedAt) && invoiceCheckedAt >= company.updated_at ? invoiceCheckedAt : null,
-      stale: !Number.isFinite(invoiceCheckedAt) || invoiceCheckedAt < Math.max(company.updated_at, now - healthFreshness),
+      stale: !Number.isFinite(invoiceCheckedAt) || invoiceCheckedAt < Math.max(company.updated_at, now - invoiceSyncFreshness),
       retrying: Boolean(poll?.last_error), oldest: oldestInvoice,
       unconfirmed: issues(invoices, row => Boolean(row.unconfirmed)),
     },

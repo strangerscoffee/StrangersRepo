@@ -26,6 +26,8 @@ function bytes64(value: string) {
 function signingReady(secret: string | undefined) {
   try { return !!secret?.startsWith("whsec_") && bytes64(secret.slice(6)).byteLength >= 16; } catch { return false; }
 }
+export const emailDeliveryFeedbackConfigured = (env: Env) => signingReady(env.RESEND_WEBHOOK_SECRET);
+
 async function verify(req: Request, secret: string, body: Uint8Array) {
   const id = req.headers.get("svix-id") || "", timestamp = req.headers.get("svix-timestamp") || "", signatures = req.headers.get("svix-signature") || "";
   if (!opaqueId(id) || !/^\d{10,12}$/.test(timestamp) || Math.abs(Date.now() - Number(timestamp) * 1000) > 300000 || signatures.length > 2048) throw new ApiError(400, "webhook_invalid", "Invalid webhook signature.");
@@ -44,7 +46,7 @@ async function verify(req: Request, secret: string, body: Uint8Array) {
 export async function handleResendWebhook(req: Request, env: Env, ready: () => Promise<void>): Promise<Response> {
   if (env.ADMIN_HOST && new URL(req.url).hostname.toLowerCase() !== env.ADMIN_HOST.toLowerCase()) throw new ApiError(404,"not_found","Not found.");
   if (req.method !== "POST") return new Response(null,{status:405,headers:{allow:"POST"}});
-  if (!signingReady(env.RESEND_WEBHOOK_SECRET)) throw new ApiError(503,"webhook_off","Email feedback is not configured.");
+  if (!emailDeliveryFeedbackConfigured(env)) throw new ApiError(503,"webhook_off","Email feedback is not configured.");
   const raw = await readBytes(req, 65536, "Webhook payload is too large."), id = await verify(req, env.RESEND_WEBHOOK_SECRET!, raw);
   let payload: any;
   try { payload = JSON.parse(new TextDecoder().decode(raw)); } catch { throw new ApiError(400,"webhook_invalid","Invalid webhook payload."); }
@@ -101,5 +103,5 @@ export async function emailDeliveryStatus(env: Env) {
       .bind(Date.now() - 7 * 86400000).first<{ queued: number; retrying: number; needsReview: number }>(),
   ]);
   const messages = recent.results.map(({ about, ...message }) => ({ ...message, orderReference: /\bWS-[A-F0-9]{32}\b/.exec(about)?.[0] || null }));
-  return {webhookConfigured:signingReady(env.RESEND_WEBHOOK_SECRET),lastWebhookAt:last?.at||null,messages,suppressed:suppressed.results,staff};
+  return {webhookConfigured:emailDeliveryFeedbackConfigured(env),lastWebhookAt:last?.at||null,messages,suppressed:suppressed.results,staff};
 }
