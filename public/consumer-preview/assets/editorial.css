@@ -376,15 +376,32 @@
   background: var(--fill);
 }
 
-.recipe-image,
-.recipe-espresso::before {
+.recipe-image {
   aspect-ratio: 4 / 3;
   border-radius: calc(var(--radius) - 3px);
+  --brew-photo-position: 42%;
+}
+
+.recipe-image .brew-photo-frame {
+  position: absolute;
+  inset: 0;
 }
 
 .recipe-image img {
   object-position: 50% 42%;
 }
+
+.recipe-image.espresso-image img {
+  /* Keep the framing of the original extraction poster at both aspect ratios. */
+  inset: 0 auto auto 78%;
+  width: auto;
+  max-width: none;
+  height: 205%;
+  transform: translateX(-78%);
+}
+
+.recipe-espresso:has(.recipe-video iframe) .espresso-image { display: none }
+.recipe-espresso:has(.recipe-video iframe) .recipe-copy { grid-column: 1 / -1 }
 
 .recipe-copy {
   display: grid;
@@ -474,11 +491,6 @@
   background: var(--accent-bg);
   color: var(--ink);
   font-weight: 760;
-}
-
-.recipe-espresso::before {
-  content: "";
-  background: var(--paper) url("/consumer-preview/assets/extraction.webp") 78% 0 / auto 205% no-repeat;
 }
 
 .recipe-video {
@@ -572,8 +584,7 @@
 }
 
 @media (min-width: 761px) {
-  .recipe-image,
-  .recipe-espresso::before {
+  .recipe-image {
     position: sticky;
     top: calc(var(--header) + 18px);
   }
@@ -614,8 +625,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .recipe-image,
-  .recipe-espresso::before {
+  .recipe-image {
     aspect-ratio: 16 / 8;
   }
 }

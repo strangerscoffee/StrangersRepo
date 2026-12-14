@@ -21,7 +21,40 @@ const labelArt = {
   'roasters-tasting-flight': ['sky', 'brazil-fazenda-bom-jesus-natural', 'ethiopia-rocko-mountain-natural', 'colombia-anserma-natural'],
 };
 
+// The movement sits on the subject of each label. The printed name and
+// photographs stay sharp and in their original positions.
+const labelMotion = {
+  'house-blend': ['ink', 'M2 68q9-19 24-19M75 78q11 0 23 16'],
+  'ethiopia-rocko-mountain-natural': ['light', 'M6 71h5m-2-3v6m80-65h6m-3-3v6m0 60h5m-2-2v4'],
+  'brazil-fazenda-bom-jesus-natural': ['air', 'M0 8q18-4 32 0m37 4q16-4 31-1M2 17q11-2 17 0'],
+  'fine-city-blend': ['city', 'M11 86h3m6 4h2m10-9h2m41 9h3m11-5h3'],
+  'ethiopia-cherry-bomb': ['light', 'M9 32h5m-2-2v4m75-7h6m-3-3v6m2 47h5m-2-2v4M9 88h5m-2-2v4'],
+  'colombia-anserma-natural': ['light', 'M6 13h5m-2-2v4m81 3h5m-2-2v4M8 80h6m-3-3v6m77 9h5m-2-2v4'],
+  'ethiopia-idido-anaerobic-natural': ['air', 'M0 51q8-3 18-1m64-9q7-2 18 1M3 58q9-3 14-2'],
+  'decaf-colombia-san-lorenzo': ['light', 'M3 84h6m-3-3v6m83-2h6m-3-3v6m0 6h5m-2-2v4'],
+  'roasters-blend': ['ink', 'M2 69q10-17 22-20m52 30q11 2 23 16'],
+  'twin-peaks-blend': ['ridge', 'M30 82l9-9 5 5 6-6 10 10m2 1 6-7 9 7'],
+  'half-caff-blend': ['ink', 'M2 71q10-18 22-20m53 26q11 3 22 19'],
+  'colombia-campo-santo-washed': ['ridge', 'M4 34q10-9 16-6m63 34q7-7 17-9m-16 16q9-6 16-5'],
+  'christmas-blend': ['snow', 'M7 15h4m-2-2v4m79 1h5m-2-2v4M5 84h5m-2-2v4m84-10h5m-2-2v4M16 97h5m-2-2v4m70 2h4m-2-2v4'],
+  'boozy-santa-blend': ['snow', 'M8 24h5m-2-2v4m79 4h6m-3-3v6M9 76h6m-3-3v6m76 11h5m-2-2v4M19 98h4m-2-2v4'],
+  'honduras-rosalina-ramos-natural': ['light', 'M7 36h5m-2-2v4m85-4h5m-2-2v4M8 88h5m-2-2v4m69-5h6m-3-3v6'],
+};
+
 const assets = new URL('/consumer-preview/assets/', location.origin);
+const ambientPacks = '.product-image, .home-coffee figure, .retail-product-figure, .shop-gift, .finder-best-photo, .detail-media, .retail-related-card';
+const artVisibility = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+  for (const { target, isIntersecting } of entries) target.classList.toggle('is-in-view', isIntersecting);
+}, { threshold: .15 }) : null;
+const observedArt = new Set();
+
+function watchArt(element) {
+  if (!element || observedArt.has(element)) return;
+  if (artVisibility) {
+    observedArt.add(element);
+    artVisibility.observe(element);
+  } else element.classList.add('is-in-view');
+}
 const pendingPacks = new Map();
 const packObserver = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
   for (const { target, isIntersecting } of entries) {
@@ -98,7 +131,16 @@ function paint(image) {
       face.className = 'norwich-label';
       face.style.backgroundImage = 'url("' + new URL('norwich-label-' + label + '.webp', assets).href + '")';
       pouch.append(face);
+      const motion = labelMotion[label];
+      if (motion && pack.parentElement?.closest(ambientPacks)) {
+        const [effect, path] = motion;
+        face.insertAdjacentHTML('afterend', `<svg class="norwich-label-detail" data-label-effect="${effect}" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><path d="${path}"/></svg>`);
+      }
       pack.append(pouch);
+    }
+    if (pack.querySelector('.norwich-label-detail')) {
+      pack.classList.add('norwich-pack-scene');
+      watchArt(pack);
     }
   }
   image.after(pack);
@@ -109,6 +151,26 @@ function paint(image) {
   } else {
     fillPack();
   }
+}
+
+const voucherPrints = new Set(['in-store-gift-card.webp', 'online-gift-card.webp']
+  .map(filename => new URL(filename, assets).href));
+
+function paintVoucher(image) {
+  const foil = image.nextElementSibling?.matches('.norwich-voucher-foil') && image.nextElementSibling;
+  const original = voucherPrints.has(image.src) && !image.getAttribute('srcset')
+    && !image.hasAttribute('data-consumer-image-hidden') && !navigator.connection?.saveData
+    && !document.documentElement.hasAttribute('data-consumer-canvas');
+  if (!original) {
+    foil?.remove?.();
+    return;
+  }
+  if (foil) return;
+  image.insertAdjacentHTML('afterend', `<svg class="norwich-voucher-foil" viewBox="0 0 750 530" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+    <path d="M337 109l40-30 40 30-15 46h-50Z" />
+    <path class="norwich-voucher-line" d="M224 67c23 48 63 74 108 65m89-13q54-18 124-59" />
+  </svg>`);
+  watchArt(image.nextElementSibling);
 }
 
 function buildShopArt() {
@@ -169,33 +231,33 @@ function buildShopArt() {
     <g class="norwich-shop-sun" fill="none" stroke="var(--shop-sun)" stroke-linecap="round">
       <circle cx="420" cy="91" r="30" fill="var(--shop-sun)" stroke="none"/>
       <circle cx="420" cy="91" r="38" opacity=".74"/>
-      <path d="M420 46v-8m0 106v-8m-45-45h-10m110 0h-10m-78-33-6-6m72 72 6 6m-72-6-6 6m72-72 6-6m-54-6-2-4m35 95-2-4m-60-60-5-2m96 37-6-2m-84 2-6 2m95-36-5 2m-60 61-2 4m36-95-2 4" opacity=".73"/>
+      <path class="norwich-shop-rays shop-art-motion" d="M420 46v-8m0 106v-8m-45-45h-10m110 0h-10m-78-33-6-6m72 72 6 6m-72-6-6 6m72-72 6-6m-54-6-2-4m35 95-2-4m-60-60-5-2m96 37-6-2m-84 2-6 2m95-36-5 2m-60 61-2 4m36-95-2 4" opacity=".73"/>
     </g>
     <g class="norwich-shop-moon" fill="var(--shop-sun)">
       <path d="M433 55a36 36 0 1 0 22 60 33 33 0 0 1-22-60Z"/>
-      <path d="M470 50q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9zm-91-3q1 5 6 6-5 1-6 6-1-5-6-6 5-1 6-6zm123 42q1 4 5 5-4 1-5 5-1-4-5-5 4-1 5-5z"/>
-      <circle cx="354" cy="75" r="1.6"/><circle cx="538" cy="52" r="1.7"/><circle cx="448" cy="81" r="1.3"/><circle cx="563" cy="73" r="1.4"/>
-      <circle cx="262" cy="82" r="1.2"/><circle cx="304" cy="44" r="1.5"/><circle cx="195" cy="47" r="1.3"/><circle cx="591" cy="44" r="1.5"/>
+      <path class="norwich-shop-stars shop-art-motion" d="M470 50q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9zm-91-3q1 5 6 6-5 1-6 6-1-5-6-6 5-1 6-6zm123 42q1 4 5 5-4 1-5 5-1-4-5-5 4-1 5-5z"/>
+      <g class="norwich-shop-stars shop-art-motion" data-shop-stars="distant"><circle cx="354" cy="75" r="1.6"/><circle cx="538" cy="52" r="1.7"/><circle cx="448" cy="81" r="1.3"/><circle cx="563" cy="73" r="1.4"/>
+      <circle cx="262" cy="82" r="1.2"/><circle cx="304" cy="44" r="1.5"/><circle cx="195" cy="47" r="1.3"/><circle cx="591" cy="44" r="1.5"/></g>
     </g>
     <g class="norwich-shop-mobile-sky" fill="var(--shop-sun)">
       <g class="norwich-shop-sun">
         <circle cx="570" cy="55" r="20"/>
-        <path d="M570 25v5m0 50v5m-30-30h5m50 0h5m-51-21 4 4m34 34 4 4m-42 0 4-4m34-34 4-4" stroke="currentColor" color="var(--shop-sun)" stroke-linecap="round"/>
+        <path class="norwich-shop-rays shop-art-motion" data-shop-sky="mobile" d="M570 25v5m0 50v5m-30-30h5m50 0h5m-51-21 4 4m34 34 4 4m-42 0 4-4m34-34 4-4" stroke="currentColor" color="var(--shop-sun)" stroke-linecap="round"/>
       </g>
       <g class="norwich-shop-moon">
-        <path d="M576 34a22 22 0 1 0 13 36 21 21 0 0 1-13-36Zm23-6q1 5 6 6-5 1-6 6-1-5-6-6 5-1 6-6Z"/>
+        <path d="M576 34a22 22 0 1 0 13 36 21 21 0 0 1-13-36Z"/><path class="norwich-shop-stars shop-art-motion" d="M599 28q1 5 6 6-5 1-6 6-1-5-6-6 5-1 6-6Z"/>
       </g>
     </g>
-    <g class="norwich-shop-clouds" fill="var(--shop-cloud)" stroke-linecap="round" stroke="var(--shop-cloud)" stroke-width="1.1">
+    <g class="norwich-shop-clouds shop-art-motion" fill="var(--shop-cloud)" stroke-linecap="round" stroke="var(--shop-cloud)" stroke-width="1.1">
       <path d="M43 86c6-5 15-6 24-5 7-10 18-12 28-8 11-12 33-10 40 2 11-3 25 2 28 7 10-1 22 1 27 4-46 4-115 5-147 0Z" stroke="none"/>
       <path d="M237 100c5-4 14-4 21-5 5-5 11-8 20-7 8 0 14 3 19 8 8-1 20 0 26 4-20 2-61 3-86 0Z" stroke="none"/>
       <path d="M552 89c12-5 18-4 28-5 5-9 18-12 28-6 10-1 17 1 21 5 11-1 21 2 23 5-17 4-76 4-100 1Z" stroke="none"/>
       <path d="M21 57q38 3 71 0m82 9q26 2 44-1m257 23q24 2 40-1m68 22q17 1 32-1M97 104q23 1 49-1"/>
     </g>
-    <g class="norwich-shop-swifts" fill="var(--shop-line)">
-      <use href="#norwich-shop-swift" transform="translate(319 67) scale(.65) rotate(-9)"/>
-      <use href="#norwich-shop-swift" transform="translate(349 54) scale(.85) rotate(12)"/>
-      <use href="#norwich-shop-swift" transform="translate(354 88) scale(.44) rotate(-21)"/>
+    <g class="norwich-shop-swifts shop-art-motion" fill="var(--shop-line)">
+      ${['translate(319 67) scale(.65) rotate(-9)', 'translate(349 54) scale(.85) rotate(12)', 'translate(354 88) scale(.44) rotate(-21)',
+        'translate(547 106) scale(.46) rotate(-9)', 'translate(574 97) scale(.31) rotate(12)'].map((position, index) =>
+        `<g transform="${position}"${index >= 3 ? ' class="norwich-shop-mobile-sky"' : ''}><use href="#norwich-shop-swift" class="norwich-shop-wing shop-art-motion" data-wing="${index}"/></g>`).join('')}
     </g>
     <g stroke="var(--shop-line)" stroke-linecap="round" stroke-linejoin="round">
       <path d="M0 174c42-16 75-12 110-31 41-23 72-50 98-52 55-4 92 48 146 59 37 9 73-1 106 15v155H0Z" fill="var(--shop-ridge)" stroke-width="1.15"/>
@@ -207,6 +269,7 @@ function buildShopArt() {
       <path d="M0 184C72 133 116 151 184 163c72 15 114 43 182 9 113-57 172-21 294-25v173H0Z" fill="var(--shop-field)" stroke-width="1.4"/>
       <g clip-path="url(#norwich-shop-fields)" fill="none">
         <g stroke="var(--shop-row)" stroke-width="5">${terrace}</g>
+        <path class="norwich-shop-field-light shop-art-motion" d="M-18 209Q84 154 198 199Q270 227 342 206 M370 183Q434 141 519 157T671 171 M315 240Q407 171 516 197T674 215" stroke="var(--shop-sun)" stroke-width="2"/>
         <g stroke="var(--shop-line)" stroke-width="2" stroke-dasharray=".8 3.6" opacity=".73">${terrace}</g>
         <g stroke="var(--shop-line)" stroke-width=".85" opacity=".6">
           <path d="M7 202c63-39 124-37 158-23m-127 67c57-41 111-41 164-17m-96 56c24-10 53-12 84-1m101-33c52-28 94-41 147-47m-94 39q41-22 80-24m-8-44q37-13 78-7"/>
@@ -216,12 +279,12 @@ function buildShopArt() {
       <path d="M0 311c64-27 107-37 159-18m-103 21q55-22 91-15m69 6c55 0 96-29 146-34m-6 31q48-20 101-14m74 15q60-10 87-21" fill="none" opacity=".52"/>
     </g>
     <path d="M0 0h660v320H0Z" fill="url(#norwich-shop-grain)"/>
-    <g class="norwich-shop-branch">
+    <g class="norwich-shop-branch shop-art-motion">
       <path d="M286 333c56-23 106-66 157-94 44-24 80-52 117-74 35-21 59-49 101-105" fill="none" stroke="var(--shop-line)" stroke-width="8" stroke-linecap="round"/>
       <path d="M286 333c56-23 106-66 157-94 44-24 80-52 117-74 35-21 59-49 101-105" fill="none" stroke="var(--shop-stem)" stroke-width="4.5" stroke-linecap="round"/>
       <path d="M478 219q7-1 14 21m-6-23 15 9m33-35 16 22m-5-29 11 14m23-46 12 29m0-35 9 23m17-47 3 17m4-26 10 27" fill="none" stroke="var(--shop-line)" stroke-width="2.5" stroke-linecap="round"/>
-      ${leafPositions.map(([x, y, angle, scale, colour]) => `<use href="#norwich-shop-leaf" transform="translate(${x} ${y}) rotate(${angle}) scale(${scale})" fill="var(--shop-leaf-${colour})"/>`).join('')}
-      ${cherries.map(([x, y, size, colour]) => `<g transform="translate(${x} ${y}) scale(${size / 12})"><path d="M-10 2c-2-8 3-13 9-13 7-1 12 4 12 10 0 7-5 12-11 12-5 0-9-3-10-9Z" fill="var(--shop-cherry-${colour})" stroke="var(--shop-line)" stroke-width="1.3"/><path d="M-6-3q2-4 6-4M5 6l1-1" fill="none" stroke="var(--shop-glint)" stroke-width="1.4" stroke-linecap="round"/></g>`).join('')}
+      ${leafPositions.map(([x, y, angle, scale, colour], index) => `<g transform="translate(${x} ${y}) rotate(${angle}) scale(${scale})"><use href="#norwich-shop-leaf" class="norwich-shop-leaf shop-art-motion" data-leaf="${index % 3}" fill="var(--shop-leaf-${colour})"/></g>`).join('')}
+      ${cherries.map(([x, y, size, colour]) => `<g transform="translate(${x} ${y}) scale(${size / 12})"><path d="M-10 2c-2-8 3-13 9-13 7-1 12 4 12 10 0 7-5 12-11 12-5 0-9-3-10-9Z" fill="var(--shop-cherry-${colour})" stroke="var(--shop-line)" stroke-width="1.3"/><path class="norwich-shop-cherry-light shop-art-motion" d="M-6-3q2-4 6-4M5 6l1-1" fill="none" stroke="var(--shop-glint)" stroke-width="1.4" stroke-linecap="round"/></g>`).join('')}
     </g>
   </svg>`;
 }
@@ -247,13 +310,7 @@ function installShopArt() {
     && !Object.hasOwn(fields, 'image-6207f4f988d7') && !Object.hasOwn(fields, 'alt-6207f4f988d7');
   if (defaultPhoto) {
     photo.insertAdjacentHTML('afterend', buildShopArt());
-    if ('IntersectionObserver' in window) {
-      const art = frame.querySelector('.norwich-shop-art');
-      const observer = new IntersectionObserver(([entry]) => {
-        art.classList.toggle('is-in-view', entry.isIntersecting);
-      });
-      observer.observe(art);
-    }
+    watchArt(frame.querySelector('.norwich-shop-art'));
   }
 }
 
@@ -337,6 +394,13 @@ function allowsMotion() {
 
 function refresh() {
   document.querySelectorAll(imageSelectors).forEach(paint);
+  document.querySelectorAll('.shop-gift > img, .retail-product-figure > img').forEach(paintVoucher);
+  watchArt(document.querySelector('.retail-taste-result'));
+  for (const element of observedArt) {
+    if (element.isConnected) continue;
+    artVisibility.unobserve(element);
+    observedArt.delete(element);
+  }
   for (const pack of pendingPacks.keys()) {
     if (pack.isConnected) continue;
     packObserver.unobserve(pack);
@@ -347,7 +411,7 @@ function refresh() {
 const observer = new MutationObserver(records => {
   if (shelf && records.some(record => record.target === shelf)) sortShelf();
   if (records.some(record => record.type === 'attributes' || [...record.addedNodes, ...record.removedNodes].some(node => {
-    return node.nodeType === Node.ELEMENT_NODE && !node.classList.contains('norwich-pack');
+    return node.nodeType === Node.ELEMENT_NODE && !node.matches('.norwich-pack, .norwich-voucher-foil');
   }))) refresh();
   const changedCover = records.find(record => record.attributeName === 'data-gallery-current')?.target;
   if (changedCover && allowsMotion()) {

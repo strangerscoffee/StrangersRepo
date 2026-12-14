@@ -7,7 +7,11 @@ const swash = '<svg class="norwich-swash" viewBox="0 0 340 28" aria-hidden="true
 const finderPrint = `<svg class="norwich-finder-print" viewBox="0 0 540 394" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="4" aria-hidden="true">
 <defs><pattern id="norwich-print-stripes" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(24)"><path d="M0 0v5" stroke-width="2"/></pattern></defs>
 <ellipse cx="273" cy="350" rx="203" ry="12" fill="currentColor" stroke="none"/>
-<g class="norwich-print-steam"><path d="M209 90c-35-35 35-41 7-65M243 88c-36-36 31-40 3-77M275 92c-37-31 36-40 3-69" stroke-width="6"/></g>
+<g class="norwich-print-steam" stroke-width="6">
+<path pathLength="1" d="M209 90c-35-35 35-41 7-65"/>
+<path pathLength="1" d="M243 88c-36-36 31-40 3-77" style="--print-delay:-1.7s"/>
+<path pathLength="1" d="M275 92c-37-31 36-40 3-69" style="--print-delay:-3.1s"/>
+</g>
 <g transform="rotate(-8 230 230)">
 <path d="M313 156c100-23 74 77 48 114l-17-5c18-54 14-90-23-77Z" fill="currentColor"/>
 <path d="m127 139 217 1-44 112H165l-25-85-34-28ZM164 263h130l24 82H140Z" fill="var(--butter)"/>
@@ -15,10 +19,15 @@ const finderPrint = `<svg class="norwich-finder-print" viewBox="0 0 540 394" fil
 <path d="m173 141 17 110-25 1-25-87-32-26ZM167 266l-25 76h39l9-76Z" fill="url(#norwich-print-stripes)"/>
 <path d="m190 266-10 76m89-77 11 79M270 141l-9 105M190 141l7 109"/>
 <path d="m272 143-9 105h34l42-105Zm-2 123 13 76h32l-23-76Z" fill="currentColor"/>
-<path stroke-width="7" d="m217 183 1 6m22-7 1 6"/><path d="M214 200q18 22 34-1"/>
+<path class="norwich-print-eyes" stroke-width="7" d="m217 183 1 6m22-7 1 6"/><path d="M214 200q18 22 34-1"/>
 </g>
 <g fill="var(--butter)"><path d="M331 279q48-14 105 0c-1 93-105 93-105 0Z"/><path d="M437 284c45-21 36 38-9 32m11-20c21-13 16 7-6 10"/><ellipse cx="383" cy="280" rx="52" ry="10"/><ellipse cx="383" cy="284" rx="39" ry="5" fill="currentColor"/></g>
-<g class="norwich-print-glints" fill="currentColor" stroke-width="2"><path d="M88 198q-2 32-23 32 23 2 23 32 1-30 24-32-20 0-24-32Zm310-139q-2 32-24 32 23 3 24 33 1-30 24-32-20 0-24-32ZM458 164q-1 21-17 21 16 2 17 20 2-18 16-20-14 0-16-21Z"/></g>
+<path class="norwich-print-coffee-sheen" pathLength="1" d="M350 284q32 7 65 0" stroke="var(--butter)" stroke-width="1.9"/>
+<g class="norwich-print-glints" fill="currentColor" stroke-width="2">
+<path d="M88 198q-2 32-23 32 23 2 23 32 1-30 24-32-20 0-24-32Z"/>
+<path d="M398 59q-2 32-24 32 23 3 24 33 1-30 24-32-20 0-24-32Z" style="--print-delay:-2.8s"/>
+<path d="M458 164q-1 21-17 21 16 2 17 20 2-18 16-20-14 0-16-21Z" style="--print-delay:-4.7s"/>
+</g>
 <path d="m65 103-31-8m49-12L62 57m51 10-5-29m301 216 8-29m11 33 17-21m2 30 29-10"/>
 </svg>`;
 
@@ -46,7 +55,7 @@ const guideShelf = `<section class="norwich-guides norwich-home-wrap" aria-label
   </header>
   <div class="norwich-guide-grid">
     ${guides.map(([id, name]) => `<a href="/brewguides/#${id}">
-      <img src="/consumer-preview/assets/brew-${id}.webp" width="760" height="760" alt="" loading="lazy" decoding="async">
+      <span class="norwich-guide-picture" data-brew-photo><img src="/consumer-preview/assets/brew-${id}.webp" width="760" height="760" alt="" loading="lazy" decoding="async"></span>
       <h3>${name}</h3>
     </a>`).join('')}
   </div>
@@ -74,12 +83,15 @@ function enhanceHome(home) {
   const visit = home.querySelector('#visit');
   if (visit) visit.insertAdjacentHTML('beforebegin', finder + guideShelf);
   else home.insertAdjacentHTML('beforeend', finder + guideShelf);
+  import('./brew-photo-motion.js')
+    .then(({ enhanceBrewPhotos }) => enhanceBrewPhotos(home.querySelector('.norwich-guide-grid')))
+    .catch(() => {}); // Guide photography and links still work when the optional effects fail to load.
+  const print = home.querySelector('.norwich-finder-print');
+  print.classList.add('norwich-motion-offscreen');
   if ('IntersectionObserver' in window) {
-    const print = home.querySelector('.norwich-finder-print');
-    print.classList.add('norwich-motion-offscreen');
     const observer = new IntersectionObserver(([entry]) => {
       print.classList.toggle('norwich-motion-offscreen', !entry.isIntersecting);
-    });
+    }, { threshold: 0.01 });
     observer.observe(print);
   }
 }

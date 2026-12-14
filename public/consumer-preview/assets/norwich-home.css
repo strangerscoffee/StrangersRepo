@@ -363,15 +363,24 @@ main.norwich-home {
   transition: border-color .18s var(--ease);
 }
 
-.norwich-guide-grid img {
-  width: 100%;
-  height: auto;
+.norwich-guide-picture {
+  position: relative;
+  display: block;
+  min-width: 0;
   aspect-ratio: 1.65;
-  object-fit: cover;
+  overflow: hidden;
   border-start-start-radius: calc(var(--radius) - 1px);
   border-start-end-radius: calc(var(--radius) - 1px);
   border-block-end: 1px solid var(--rule);
   background: var(--fill);
+}
+
+.norwich-guide-picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% var(--brew-photo-position, 50%);
 }
 
 .norwich-home .norwich-guide-grid h3 {
@@ -621,13 +630,13 @@ main.norwich-home {
   }
 
   .norwich-guide-grid a {
-    grid-template-columns: clamp(76px, 24vw, 115px) minmax(0, 1fr);
-    grid-template-rows: 1fr;
+    --guide-thumb-width: clamp(76px, 24vw, 115px);
+    grid-template-columns: var(--guide-thumb-width) minmax(0, 1fr);
+    grid-template-rows: minmax(calc(var(--guide-thumb-width) / 1.25), auto);
   }
 
-  .norwich-guide-grid img {
-    height: 100%;
-    aspect-ratio: 1.25;
+  .norwich-guide-picture {
+    aspect-ratio: auto;
     border-radius: calc(var(--radius) - 1px) 0 0 calc(var(--radius) - 1px);
     border-block-end: 0;
     border-inline-end: 1px solid var(--rule);
@@ -669,6 +678,10 @@ html:not([data-storefront-arrival]) .norwich .saucer-shadow{animation:norwich-gr
 .norwich .left-sprig{transform-origin:218px 593px}
 .norwich .right-sprig{transform-origin:817px 615px;--sway:-1.4deg}
 .norwich .rays{transform-origin:549px 192px}
+.norwich .castle-pennant{transform-origin:69px -21px}
+.norwich .roof-plume{opacity:0;stroke-dasharray:.44 1.1}
+.norwich .under-bridge-light{opacity:.38}
+.norwich-print-coffee-sheen{opacity:0;stroke-dasharray:.28 1}
 @keyframes norwich-reveal-city{from{opacity:.65;translate:0 10px}}
 @keyframes norwich-land{from{opacity:0;transform:translateY(-21px)}75%{opacity:1;transform:translateY(1px)}}
 @keyframes norwich-ground{from{opacity:0;transform:scale(.82)}}
@@ -681,6 +694,10 @@ html:not([data-storefront-arrival]) .norwich .saucer-shadow{animation:norwich-gr
  .norwich .vapour path:nth-child(3){animation-delay:-3.5s}
  html:not([data-scheme="dark"]) .norwich .rays{animation:norwich-turn 100s linear infinite}
  .norwich .swifts{animation:norwich-soar 14s ease-in-out infinite}
+ .norwich .swift-wing{transform-box:fill-box;transform-origin:center;animation:norwich-wingbeat 7.4s var(--wing-delay,0s) ease-in-out infinite}
+ .norwich .castle-pennant{animation:norwich-pennant 3.6s ease-in-out infinite}
+ .norwich .roof-plume{animation:norwich-roof-smoke 8s ease-in-out infinite}
+ .norwich .under-bridge-light{animation:norwich-bridge-glint 6.8s -3.1s ease-in-out infinite}
  html[data-scheme="dark"] .norwich .night-sky use{animation:norwich-twinkle 4s ease-in-out infinite}
  html[data-scheme="dark"] .norwich .night-sky use:nth-child(even){animation-delay:-2s}
  .norwich .wisps{animation:norwich-drift 30s ease-in-out infinite alternate}
@@ -700,6 +717,17 @@ html:not([data-storefront-arrival]) .norwich .saucer-shadow{animation:norwich-gr
 @keyframes norwich-drift{from{transform:translateX(-14px)}to{transform:translateX(38px)}}
 @keyframes norwich-soar{0%,100%{transform:translateY(0)}46%{transform:translate(21px,-13px)}75%{transform:translate(15px,-4px)}}
 @keyframes norwich-twinkle{50%{opacity:.28}}
+@keyframes norwich-wingbeat{0%,34%,42%,100%{scale:1}38%{scale:1 .64}}
+@keyframes norwich-pennant{0%,100%{transform:none}34%{transform:skewY(-10deg) scaleY(.62)}68%{transform:skewY(5deg) scaleY(.88)}}
+@keyframes norwich-roof-smoke{
+  0%,12%{opacity:0;stroke-dashoffset:.46}
+  30%{opacity:.48}
+  76%,100%{opacity:0;stroke-dashoffset:-.93}
+}
+@keyframes norwich-bridge-glint{
+  0%,100%{opacity:.29;translate:-2px 0}
+  48%{opacity:.68;translate:5px 0}
+}
 /* Only the distant layers move with the scroll. Foreground and cup stay anchored. */
 @supports (animation-timeline:view()){
  @media(prefers-reduced-motion:no-preference){
@@ -735,12 +763,23 @@ html:not([data-storefront-arrival]) .norwich .saucer-shadow{animation:norwich-gr
     animation: norwich-reveal-city .48s var(--ease) backwards;
   }
 
-  html:not([data-motion="paused"]) .norwich-home .norwich-print-steam {
-    animation: norwich-billow 3s ease-in-out infinite;
+  html[data-motion="running"] .norwich-home .norwich-print-steam path {
+    stroke-dasharray: .62 1;
+    animation: norwich-print-steam 5.7s var(--print-delay, 0s) ease-in-out infinite;
   }
 
-  html:not([data-motion="paused"]) .norwich-home .norwich-print-glints {
-    animation: norwich-twinkle 4s ease-in-out infinite;
+  html[data-motion="running"] .norwich-home .norwich-print-glints path {
+    animation: norwich-twinkle 6s var(--print-delay, 0s) ease-in-out infinite;
+  }
+
+  html[data-motion="running"] .norwich-home .norwich-print-eyes {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: norwich-print-blink 9s ease-in-out infinite;
+  }
+
+  html[data-motion="running"] .norwich-home .norwich-print-coffee-sheen {
+    animation: norwich-print-sheen 6.9s -3.1s ease-in-out infinite;
   }
 }
 
@@ -748,8 +787,21 @@ html:not([data-storefront-arrival]) .norwich .saucer-shadow{animation:norwich-gr
   from { opacity: 0; transform: translateY(16px); }
 }
 
-@keyframes norwich-billow {
-  50% { transform: translateY(-7px); }
+@keyframes norwich-print-steam {
+  0%, 12% { opacity: .22; stroke-dashoffset: .27; }
+  38%, 53% { opacity: 1; }
+  86%, 100% { opacity: .22; stroke-dashoffset: -.55; }
+}
+
+@keyframes norwich-print-blink {
+  0%, 58%, 62%, 100% { scale: 1; }
+  60% { scale: 1 .14; }
+}
+
+@keyframes norwich-print-sheen {
+  0%, 18% { opacity: 0; stroke-dashoffset: .3; }
+  39% { opacity: .9; }
+  70%, 100% { opacity: 0; stroke-dashoffset: -.75; }
 }
 
 .norwich-home .norwich-city-offscreen .norwich,
@@ -758,6 +810,8 @@ html:not([data-storefront-arrival]) .norwich .saucer-shadow{animation:norwich-gr
   animation-play-state: paused !important;
 }
 
+.norwich-home .norwich-city-still .norwich,
+.norwich-home .norwich-city-still .norwich *,
 html[data-motion="paused"] .norwich-home *,
 html[data-motion="paused"] .norwich-home *::before,
 html[data-motion="paused"] .norwich-home *::after {

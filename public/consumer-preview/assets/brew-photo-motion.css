@@ -1,0 +1,65 @@
+.brew-photo-frame {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  min-width: 0;
+  container-type: size;
+}
+
+/* A covered square follows the same source crop as the photograph behind it. */
+.brew-photo-effect {
+  display: none;
+  position: absolute;
+  top: var(--brew-photo-position, 50%);
+  left: 50%;
+  width: max(100cqi, 100cqb);
+  height: auto;
+  translate: -50% calc(0% - var(--brew-photo-position, 50%));
+  pointer-events: none;
+}
+
+.brew-photo-ready > .brew-photo-effect { display: block; }
+
+.brew-photo-effect > * {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-motion="running"] .brew-photo-ready .brew-bloom {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: brew-bloom-spread 5.6s ease-out infinite;
+  }
+
+  html[data-motion="running"] .brew-photo-ready .brew-pour {
+    stroke-dasharray: .22 .78;
+    animation: brew-pour-fall 2.6s linear infinite;
+  }
+
+  html[data-motion="running"] .brew-photo-ready .brew-foam {
+    stroke-dasharray: .25 .75;
+    animation: brew-foam-settle 7.2s ease-in-out infinite;
+  }
+
+  html[data-motion="running"] .brew-photo-offscreen .brew-photo-effect > * {
+    animation-play-state: paused;
+  }
+}
+
+@keyframes brew-bloom-spread {
+  0%, 15% { opacity: 0; transform: scale(.66); }
+  30% { opacity: .62; }
+  58%, 100% { opacity: 0; transform: scale(1.22); }
+}
+
+@keyframes brew-pour-fall {
+  0% { opacity: 0; stroke-dashoffset: .21; }
+  19%, 58% { opacity: .66; }
+  80%, 100% { opacity: 0; stroke-dashoffset: -.86; }
+}
+
+@keyframes brew-foam-settle {
+  0%, 18% { opacity: 0; stroke-dashoffset: .27; }
+  36% { opacity: .68; }
+  68%, 100% { opacity: 0; stroke-dashoffset: -.7; }
+}
