@@ -39,6 +39,8 @@ export const staticPages = {
 {"id": "text-a9c78ace9309", "label": "Gifts & accessories", "selector": ".shop-hero > .shop-jump > a:nth-of-type(2)", "kind": "text", "default": "Gifts & accessories", "section": "hero"},
 {"id": "link-9ac152cbf0cc", "label": "FAQs · link", "selector": ".shop-hero > .shop-jump > a:nth-of-type(3)", "kind": "link", "default": "#shop-faq-title", "section": "hero"},
 {"id": "text-9ac152cbf0cc", "label": "FAQs", "selector": ".shop-hero > .shop-jump > a:nth-of-type(3)", "kind": "text", "default": "FAQs", "section": "hero"},
+{"id": "link-69eedb039cde", "label": "Restock reminders · link", "selector": ".shop-hero > .shop-jump > .shop-restock-jump", "kind": "link", "default": "#coffee-restock", "section": "hero"},
+{"id": "text-69eedb039cde", "label": "Restock reminders", "selector": ".shop-hero > .shop-jump > .shop-restock-jump", "kind": "text", "default": "Restock reminders", "section": "hero"},
 {"id": "link-e6bf80eeb3a0", "label": "Royal Mail Tracked 48 from £3 · link", "selector": ".shop-hero > .shop-fulfilment > a:nth-of-type(1)", "kind": "link", "default": "/shipping/", "section": "hero"},
 {"id": "text-e6bf80eeb3a0", "label": "Royal Mail Tracked 48 from £3", "selector": ".shop-hero > .shop-fulfilment > a:nth-of-type(1)", "kind": "text", "default": "Royal Mail Tracked 48 from £3", "section": "hero", "inline": [["strong", "Royal Mail Tracked 48"], " from £3"]},
 {"id": "link-c84f7e3c10c6", "label": "Free Norwich collection · link", "selector": ".shop-hero > .shop-fulfilment > a:nth-of-type(2)", "kind": "link", "default": "/location/", "section": "hero"},
@@ -576,6 +578,7 @@ export const staticPages = {
 ]},
 "account": {"label": "My account", "path": "/account/", "root": "#account-page", "seo": {"title": "My account | Strangers Coffee", "description": "View your demo orders and edit your saved contact and delivery details."}, "sections": [{"id": "hero", "label": "Account introduction", "selector": ".account-hero", "locked": true}, {"id": "access", "label": "Sign-in and account access", "selector": "#account-access", "locked": true}, {"id": "dashboard", "label": "Account and orders", "selector": "#account-dashboard", "locked": true}], "fields": [
 {"id": "account-orders-title", "label": "Your orders", "selector": "#account-orders-title", "kind": "text", "default": "Your orders", "section": "dashboard"},
+{"id": "text-f1ce47a79ed3", "label": "Manage coffee restock reminders", "selector": "#account-orders > p:nth-of-type(2) > a", "kind": "text", "default": "Manage coffee restock reminders", "section": "dashboard"},
 {"id": "account-details-title", "label": "Saved details", "selector": "#account-details-title", "kind": "text", "default": "Saved details", "section": "dashboard"},
 {"id": "account-details-copy", "label": "These details are used at checkout for future orders.", "selector": "#account-details-copy", "kind": "text", "default": "These details are used at checkout for future orders.", "section": "dashboard"},
 {"id": "text-6dc647725e73", "label": "Contact details", "selector": "#account-profile > fieldset:nth-of-type(1) > legend", "kind": "text", "default": "Contact details", "section": "dashboard"},

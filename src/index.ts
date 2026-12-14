@@ -252,16 +252,39 @@ function crmQuarterHourTasks(env: Env): JobTask[] {
   ];
 }
 
+// Keep the established Workers Logs messages when a scheduled task gains health evidence.
+const scheduledLogMessages: Partial<Record<ScheduledJobId, { message: string; details?: true }>> = {
+  "quickbooks-history-wake": { message: "QuickBooks historical verification failed", details: true },
+  "royal-mail-tracking": { message: "Scheduled Royal Mail public tracking check failed" },
+  "crm-sync": { message: "Scheduled CRM refresh did not complete" },
+  "crm-triggers": { message: "Scheduled CRM refresh did not complete" },
+  insights: { message: "Insights snapshot refresh failed", details: true },
+  "checkout-diagnostics-retention": { message: "Checkout diagnostics cleanup did not complete" },
+  "receipt-wake": { message: "Scheduled QuickBooks receipt sync did not start", details: true },
+  "crm-delivery": { message: "CRM message delivery check did not complete" },
+};
+
 async function logScheduledFailure(env: Env, id: ScheduledJobId, error: unknown, fiveMinutes: boolean) {
   const [name] = jobs[id];
   const limit = d1CapacityLimit(error);
-  console.error("Scheduled task did not complete", { id, limit, error: id === "quickbooks-payments" ? undefined : redactErrorText(String(error)) });
-  if (!fiveMinutes || id === "receipt-wake" || id === "crm-delivery" || id === "royal-mail-tracking") return;
+  const page = "scheduled / five-minute jobs";
+  const message = `${name} did not complete.`;
+  if (id === "quickbooks-payments") {
+    // The shared reference links Workers Logs to Activity without exposing provider diagnostics.
+    const detail = limit ? `D1 capacity limit: ${limit}.` : undefined;
+    const ref = await recordError(env, { source: "server", app: "worker", page, message, detail });
+    console.error("Scheduled QuickBooks jobs did not complete", { ref, limit });
+    return;
+  }
+  const diagnostic = scheduledLogMessages[id];
+  const reportActivity = fiveMinutes && !diagnostic;
+  console.error(diagnostic?.message ?? (reportActivity ? `Scheduled task failed: ${name}` : "Scheduled task did not complete"), {
+    id, limit, ...(!diagnostic || diagnostic.details ? { error: redactErrorText(String(error)) } : {}),
+  });
+  if (!reportActivity) return;
   const e = error as Error;
-  const detail = id === "quickbooks-payments"
-    ? limit ? `D1 capacity limit: ${limit}.` : undefined
-    : [String(e?.message || e), ...(String(e?.stack || "").split("\n").slice(1, 8))].join("\n");
-  await recordError(env, { source: "server", app: "worker", page: "scheduled / five-minute jobs", message: `${name} did not complete.`, detail });
+  const detail = [String(e?.message || e), ...(String(e?.stack || "").split("\n").slice(1, 8))].join("\n");
+  await recordError(env, { source: "server", app: "worker", page, message, detail });
 }
 
 /** How far out a device's clock must be before the admin section mentions it. */

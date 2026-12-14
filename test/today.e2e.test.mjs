@@ -20,7 +20,15 @@ after(async () => { await b?.close(); await srv?.stop(); });
 const dbPost = (op, data) => fetch(srv.base + "/api/db/" + op, { method: "POST", headers: { "content-type": "application/json", cookie: C }, body: JSON.stringify(data) });
 const set = (path, data) => dbPost("set", { path, data });
 
-test("Today: reminders fold after two; closing checks wait folded on a phone in the morning", async () => {
+function within(promise, description, timeout = 12000) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Timed out waiting for " + description)), timeout);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
+test("Today: reminders fold after two; closing checks wait folded on a phone in the morning", { timeout:90000 }, async () => {
   await set("settings/main", { units: [], opening: [{ id: "o1", t: "Hands" }, { id: "o2", t: "Surfaces" }], closing: [{ id: "c1", t: "Bins" }], weekly: [], closedDays: [] });
   for (let i = 0; i < 5; i++) await set(`cleaning/c${i}`, { name: `Overdue job ${i}`, how: "", freq: "weekly", who: "", createdAt: 1, lastAt: Date.now() - (20 + i) * 864e5, log: [] });
   const nine = new Date(); nine.setHours(9, 0, 0, 0);
@@ -101,18 +109,18 @@ test("A delayed checklist refresh cannot undo a newer tap", { timeout: 30000 }, 
   let held = false;
   try {
     await page.route("**/api/db/poll", async (route) => {
-      if (held) { await releaseFresh.promise; return route.continue(); }
+      if (held) { await within(releaseFresh.promise, "release of the fresh checklist poll", 30000); return route.continue(); }
       const response = await route.fetch();
       const value = await response.json();
       if (Object.values(value.results || {}).some((result) => (result.docs || result.delta || []).some((doc) => doc.id === date && doc.data?.opening?.items?.o1 === true))) {
         held = true;
         oldRead.resolve();
-        await releaseOld.promise;
+        await within(releaseOld.promise, "release of the earlier checklist poll", 30000);
       }
       await route.fulfill({ response });
     });
     await check.tap();
-    await oldRead.promise;
+    await within(oldRead.promise, "the earlier checklist poll");
     assert.equal(await check.isChecked(), true);
     const saved = page.waitForResponse((response) => {
       if (!response.ok() || !/\/api\/db\/(set|update)$/.test(response.url())) return false;
@@ -121,7 +129,7 @@ test("A delayed checklist refresh cannot undo a newer tap", { timeout: 30000 }, 
     }, { timeout: 8000 });
     await check.tap();
     assert.equal(await check.isChecked(), false);
-    await (await saved).finished();
+    await within((await saved).finished(), "the newer checklist save to finish");
     await page.waitForFunction(() => window.checklistPending === 0, null, { timeout: 8000 });
     assert.equal((await (await dbPost("get", { path })).json()).data.opening.items.o1, false);
     const freshRead = page.waitForRequest("**/api/db/poll", { timeout: 8000 });
@@ -162,13 +170,13 @@ test("A lost checklist request cannot reapply an older tap after reconnect", { t
       if (!oldest) {
         oldest = { op: new URL(route.request().url()).pathname.split("/").at(-1), body };
         firstSent.resolve();
-        await breakConnection.promise;
+        await within(breakConnection.promise, "release of the interrupted checklist request", 30000);
         return route.fulfill({ status: 200, contentType: "application/json", body: '{"ok":' });
       }
       await route.fulfill({ status: 504, json: { code: "unavailable", message: "Delayed test connection" } });
     });
     await check.tap();
-    await firstSent.promise;
+    await within(firstSent.promise, "the original checklist write");
     await check.tap();
     await page.waitForFunction(() => window.checklistPending === 2, null, { timeout: 8000 });
     assert.equal(await check.isChecked(), false);
@@ -192,7 +200,7 @@ test("A lost checklist request cannot reapply an older tap after reconnect", { t
   }
 });
 
-test("the diary ignores an earlier Today response after returning to a site and shows whole introductions", async () => {
+test("the diary ignores an earlier Today response after returning to a site and shows whole introductions", { timeout:45000 }, async () => {
   const phone = await b.newContext({ viewport: { width: 320, height: 568 } });
   const held = Promise.withResolvers(), release = Promise.withResolvers();
   try {
@@ -203,28 +211,30 @@ test("the diary ignores an earlier Today response after returning to a site and 
       site, day: new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()),
       published: true, shifts: [{ name, start: "08:00", end: "10:00" }],
     });
-    await page.route("**/api/rota/today?site=*", async (route) => {
-      const site = new URL(route.request().url()).searchParams.get("site");
+    const isToday = url => url.pathname === "/api/rota/today" && url.searchParams.get("handover") === "1" && url.searchParams.has("site");
+    await page.route(isToday, async (route) => {
+      const request = route.request();
+      const site = new URL(request.url()).searchParams.get("site");
       if (site === "roastery" && ++roasteryRequests === 1) {
-        held.resolve();
-        await release.promise;
+        held.resolve(request);
+        await within(release.promise, "release of the earlier Roastery Today response", 30000);
         await route.fulfill({ json: published(site, "Earlier Person") });
       } else {
         await route.fulfill({ json: published(site, site === "roastery" ? "Current Person" : "Cafe Person") });
       }
     });
     await page.goto(srv.base + "/#day", { waitUntil: "domcontentloaded" });
-    await held.promise;
-    await page.evaluate(() => loadRota());
+    const earlier = await within(held.promise, "the first Roastery Today request");
+    await within(page.evaluate(() => loadRota()), "the coalesced Today refresh");
     assert.equal(roasteryRequests, 1, "a second refresh while the first is pending is coalesced");
     await page.evaluate(() => switchSite("cafe"));
     await page.locator("#onShift").waitFor();
     await page.evaluate(() => switchSite("roastery"));
     await page.locator("#onShift button").click();
     await page.getByText("Current Person", { exact: true }).waitFor();
-    const received = page.waitForResponse("**/api/rota/today?site=roastery");
+    const received = page.waitForResponse(response => response.request() === earlier, { timeout:12000 });
     release.resolve();
-    await (await received).finished();
+    await within((await received).finished(), "the earlier Roastery Today response to finish");
     assert.equal(await page.getByText("Current Person", { exact: true }).isVisible(), true);
     await page.evaluate(() => show("accidents"));
     const note = page.locator('[data-panel="accidents"] .note.intro');
