@@ -186,7 +186,9 @@ function receiptQueries(company: Connection, stale: boolean, paymentId: string |
       WHEN ${integrity} THEN 'integrity'
       WHEN p.status IN ('void','deleted') THEN NULL
       WHEN shop.customer_id IS NULL AND p.status='available' AND ${held} THEN 'held'
-      WHEN shop.customer_id IS NULL AND v.local_id IS NULL AND m.local_id IS NULL THEN 'ownership'
+      -- Only money still unapplied in QuickBooks needs an owner (the owner's decision, 14 Dec 2026): a receipt already
+      -- fully applied there can't be put against a wholesale order, so it isn't asked about.
+      WHEN shop.customer_id IS NULL AND v.local_id IS NULL AND m.local_id IS NULL AND p.status='available' THEN 'ownership'
       WHEN p.payment_id IN (${blockedCandidates}) AND ${blockedPaymentEvidence} THEN 'blocked'
       WHEN p.connection_generation<>?3 OR p.connection_version<>?5 OR (?6=1 AND p.observed_at<?7) THEN 'stale'
       WHEN ${pending} THEN 'pending'

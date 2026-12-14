@@ -595,6 +595,10 @@ test('the receipt name match is withheld when the directory, customer or recorde
   sqlite.exec(`UPDATE qb_history_identities SET eligible=1 WHERE remote_id='253';
     UPDATE qb_payment_receipts SET customer_name='' WHERE environment='production' AND payment_id='2530';`);
   assert.equal((await detail()).matchedAccountId,null);
+  // Fully applied in QuickBooks, so no owner is asked for (the owner's decision, 14 Dec 2026)...
+  assert.equal((await detail()).reviewKind,null);
+  // ...until money is left on it.
+  sqlite.exec("UPDATE qb_payment_receipts SET status='available',unapplied_pence=800 WHERE environment='production' AND payment_id='2530'");
   assert.equal((await detail()).reviewKind,'decision');
   sqlite.prepare("UPDATE qb_payment_receipts SET customer_name=? WHERE environment='production' AND payment_id='2530'").run(norfolkName);
   sqlite.prepare("UPDATE qb_history_runs SET realm=? WHERE id='receipt-directory'").run(realm);
@@ -627,6 +631,7 @@ test('a Live receipt name match stays out of Sandbox and yields to the internal 
   await connect('sandbox',realm,'same-realm-sandbox');
   const sandbox = await app.connection(env,'sandbox');
   await app.projectPayment(env,sandbox,payment.Id,payment,Date.now());
+  sqlite.exec("UPDATE qb_payment_receipts SET status='available',unapplied_pence=800 WHERE environment='sandbox' AND payment_id='2530'");
   const sandboxPage = await (await read('?environment=sandbox&status=decision')).json();
   assert.equal(sandboxPage.count,1);
   assert.equal(sandboxPage.receipts[0].matchedAccountId,null);
@@ -1848,6 +1853,8 @@ test('ownership groups are company scoped across pages and one guarded confirmat
   const sandbox = await app.connection(env,'sandbox');
   const sandboxPayment = cash('3098',{CustomerRef:{value:'253',name:tradingName}});
   await app.projectPayment(env,sandbox,sandboxPayment.Id,sandboxPayment,Date.now());
+  // Only receipts with money still unapplied ask for an owner (the owner's decision, 14 Dec 2026).
+  sqlite.exec("UPDATE qb_payment_receipts SET status='available',unapplied_pence=800 WHERE customer_id='253'");
 
   const queue = await (await read('?status=decision')).json();
   assert.equal(queue.count,101);
@@ -1999,4 +2006,18 @@ test('account financial position withholds a published credit when QuickBooks su
     .run(realm,live.generation,now,now,now);
   data = await position();
   assert.equal(data.events.some(event => event.reference === 'CREDIT-6600'),false);
+});
+
+test('Check owner is asked only for receipts with money still unapplied in QuickBooks', async t => {
+  // The owner's decision, 14 Dec 2026: old and QuickBooks-only customers' fully applied payments filled the queue.
+  const {sqlite,read} = await norfolkFixture(t);
+  // No name match either, so nothing links this QuickBooks customer to a wholesale business.
+  sqlite.exec(`UPDATE qb_history_runs SET realm='98765';
+    UPDATE qb_payment_receipts SET customer_name='' WHERE environment='production' AND payment_id='2530';`);
+  const decisions = async () => (await (await read('?status=decision')).json()).count;
+  assert.equal((await (await read('/2530')).json()).receipt.reviewKind,null,'fully applied: nothing to decide');
+  assert.equal(await decisions(),0);
+  sqlite.exec("UPDATE qb_payment_receipts SET status='available',unapplied_pence=800 WHERE environment='production' AND payment_id='2530'");
+  assert.equal((await (await read('/2530')).json()).receipt.reviewKind,'decision','money left on it: Check owner');
+  assert.equal(await decisions(),1);
 });
