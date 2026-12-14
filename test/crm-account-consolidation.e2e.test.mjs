@@ -7,6 +7,7 @@ import { admin, openLocalBrowser, startEditorFixture } from './editor-integratio
 
 const business = 'harbour-layout-qa';
 const businessName = 'Harbour Coffee and Bakery';
+const contactEmail = 'superlongcustomeraccountscontact@harbourcoffeelayout.example';
 const shop = 'layla-layout-qa';
 const shopName = 'Layla Brook';
 const market = '29bc44f0-e1bd-493b-bd67-9ba8d0082751';
@@ -34,7 +35,6 @@ async function seed(fixture) {
     .bind(kind, id, JSON.stringify(data), now).run();
   const riverside = { id: 'primary', name: 'Riverside', address: '2 Harbour Walk', postcode: 'NR1 1AA', contact: 'Drew', phone: '' };
   const branch = { id: market, name: 'Market Hall', address: '18 Market Lane', postcode: 'NR2 1AA', contact: 'Ren', phone: '' };
-  const contactEmail = 'superlongcustomeraccountscontact@harbourcoffeelayout.example';
   await save('customer', business, { business: businessName, status: 'Active', contact: 'Drew', email: contactEmail,
     accountsEmail: contactEmail, address: riverside.address, postcode: riverside.postcode, paymentTerms: 'net-30', locations: [riverside, branch],
     royalMailService: 'TPN24', defaultLocationId: 'primary', autoTab: true });
@@ -128,6 +128,8 @@ test('Customers layout keeps source, branch, and parcel context through phone an
       assert.match(await commercial.innerText(), /Wholesale/i);
       assert.match(await retail.innerText(), /Consumer/i);
       const source = page.getByRole('group', { name: 'Source', exact: true });
+      const allSourceBounds = await source.getByRole('button', { name: 'All', exact: true }).boundingBox();
+      assert.ok(allSourceBounds.width >= 44 && allSourceBounds.height >= 44, 'source controls have a 44 px touch target');
       await source.getByRole('button', { name: 'Consumer', exact: true }).click();
       await retail.waitFor();
       assert.equal(await commercial.count(), 0);
@@ -136,6 +138,30 @@ test('Customers layout keeps source, branch, and parcel context through phone an
       const layouts = await page.evaluate(() => [...document.styleSheets].filter(sheet => sheet.href).map(sheet => new URL(sheet.href).pathname));
       assert.ok(layouts.some(path => path.endsWith('/admin/crm-account-consolidation.css')), layouts.join(', '));
       await fitScreen('directory');
+      const directoryLayout = await commercial.evaluate(row => {
+        const bounds = selector => row.querySelector(selector).getBoundingClientRect();
+        const email = row.querySelector('.crm-directory-email');
+        return {
+          email: email?.textContent,
+          identityWidth: bounds('.crm-directory-identity').width,
+          rowWidth: row.getBoundingClientRect().width,
+          activityWidth: bounds('.crm-directory-activity').width,
+          statusTop: bounds('.crm-directory-status').top,
+          sourceTop: bounds('.crm-directory-source').top,
+          sourceLeft: bounds('.crm-directory-source').left,
+          sourceHeadingLeft: row.closest('.crm-directory').querySelector('.crm-directory-columns > :nth-child(2)').getBoundingClientRect().left,
+        };
+      });
+      assert.equal(directoryLayout.email, contactEmail);
+      if (width === 320) {
+        assert.ok(directoryLayout.identityWidth >= directoryLayout.rowWidth - 12, 'identity spans the row at 320 px');
+        assert.ok(directoryLayout.activityWidth >= 150, 'activity has room for a date at 320 px');
+        assert.ok(Math.abs(directoryLayout.sourceTop - directoryLayout.statusTop) < 8, 'source and status share a line');
+      }
+      if (width >= 1024) {
+        assert.ok(Math.abs(directoryLayout.sourceLeft - directoryLayout.sourceHeadingLeft) < 1, 'source shares a track with its heading');
+      }
+
       await page.locator('.crm-directory-tools summary').click();
       await page.getByRole('link', { name: 'Wholesale customer tools' }).waitFor();
       await fit(page, `${width}px directory tools`);

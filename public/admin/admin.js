@@ -702,7 +702,8 @@
     const params = new URLSearchParams(query);
     const get = (key, pattern) => { const value = params.get(key); return value && pattern.test(value) ? value : undefined; };
     const followupStatus = /^(ready|held|upcoming)$/;
-    const followupCategory = /^(support|billing|access)$/;
+    const followupCategory = /^(orders|care|support|billing|access)$/;
+    const queuePage = get("page", /^(?:[2-9]|[1-9]\d{1,7})$/);
     if (section === "customers") {
       let customerId;
       try { if (view) customerId = decodeURIComponent(view); } catch { /* Open the directory for a malformed account link. */ }
@@ -712,10 +713,10 @@
         order: get("order", /^WS-[a-f0-9]{32}$/i), branch: get("branch", /^[a-z0-9_-]{1,80}$/i),
         from, source: get("source", /^(wholesale|consumer)$/),
         status: get("status", customerId && from === "followups" ? followupStatus : /^(pending|active|disabled|declined|none|overdue)$/),
-        category: get("category", followupCategory) };
+        category: get("category", followupCategory), queuePage: from === "followups" ? queuePage : undefined };
     }
     if (section === "drafts") return { section, segmentId: /^[a-z0-9-]{1,80}$/.test(view || "") ? view : undefined };
-    if (section === "followups") return {section, category:get("category", followupCategory), status:get("status", followupStatus)};
+    if (section === "followups") return {section, category:get("category", followupCategory), status:get("status", followupStatus), queuePage};
     return { section: ["segments", "drafts", "messages", "activity", "health", "settings"].includes(section) ? section : "today" };
   }
   const workPaths = new Map([["all","open"],["packing","prepare"],["dispatch","ready"],["attention","attention"],["history","history"]]);
@@ -747,6 +748,7 @@
       for (const key of ["item","tab","order","branch","from","source","status","category"]) {
         if (target[key]) params.set(key, target[key]);
       }
+      if (target.queuePage) params.set("page", target.queuePage);
       return section === "today" ? "#crm" : "#crm/" + section + (id ? "/" + encodeURIComponent(id) : "") + (params.size ? "?" + params : "");
     }
     if (consumerTool) return "#consumer/" + consumerTool;
@@ -1080,7 +1082,10 @@
             if (!current()) return;
             if (section === "settings" && S.page !== "settings") {
               void show("settings", {settingsSection:"crm", fromHistory:true});
-            } else if (S.page === "crm") history.replaceState(history.state, "", routeHash(undefined, {section, ...filters}));
+            } else if (S.page === "crm") {
+              const hash = routeHash(undefined, {section, ...filters});
+              history.replaceState({...history.state, adminRoute:hash}, "", hash);
+            }
           },
           request: (path, { method, body, signal }) => {
             if (!current()) throw new Error("This page changed before the request started.");
@@ -2562,7 +2567,7 @@
     try {
       const verifiedSession = SC.startSession({ clear: () => {
         checkingStartup = false;
-        seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; customerSidebar = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; paymentHubRoute = undefined; sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); searchBack.clear(); settingsSite = S.peopleRouteId = ""; clearTimeout(routeTimer);
+        seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; customerSidebar = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; paymentHubRoute = undefined; sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); window.AdminCrm?.clearDirectoryReturn(); searchBack.clear(); settingsSite = S.peopleRouteId = ""; clearTimeout(routeTimer);
         paymentHubSyncDispose?.();
         paymentHubSyncDispose = undefined;
         cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;

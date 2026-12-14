@@ -47,7 +47,7 @@
   const menuIcons = { segments: 'people', drafts: 'pen', messages: 'mail', activity: 'pulse', health: 'db', settings: 'tune' };
   const ruleName = rule => rules.find(([value]) => value === rule)?.[1] || label(rule);
   const stateInfo = {
-    waiting: ['Awaiting first sync', 'warn'], syncing: ['Syncing', ''], current: ['Current', 'ok'], error: ['Needs attention', 'bad'],
+    waiting: ['Awaiting first sync', 'warn'], syncing: ['Syncing', ''], current: ['Current', 'ok'], stale: ['Out of date', 'warn'], error: ['Needs attention', 'bad'],
   };
   const sourceBadge = (source, mode) => badge(sourceName(source, mode), source === 'consumer' ? 'retail' : 'wholesale');
   const badge = (text, tone) => el('span', { class: 'crm-badge', 'data-tone': tone }, text);
@@ -66,17 +66,22 @@
   const rowBody = (title, ...children) => el('div', { class: 'crm-row-body' }, el('strong', {}, title), ...children);
   const rowEnd = (...children) => el('div', { class: 'crm-row-end' }, ...children);
   const actions = (...controls) => el('div', { class: 'crm-actions' }, ...controls);
+  // Keep one directory excursion in memory. Search terms can contain contact details.
+  let directoryReturn, followupReturn;
+  const normalLinkClick = event => !event.defaultPrevented && event.button === 0 &&
+    !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
   const profileUrl = (id, params = {}) => {
     const query=new URLSearchParams(Object.entries(params).filter(([,value])=>value));
     return '#crm/customers/'+encodeURIComponent(id)+(query.size?'?'+query:'');
   };
-  const profileBack = ({from, source, status, category}) => {
+  const profileBack = ({from, source, status, category, queuePage}) => {
     if (from==='today') return {href:'#crm',label:'Today'};
     const followups=from==='followups';
     const params=new URLSearchParams();
     if (!followups && source) params.set('source',source);
     if (status) params.set('status',status);
     if (followups && category) params.set('category',category);
+    if (followups && queuePage) params.set('page',queuePage);
     return {href:'#crm/'+(followups?'followups':'customers')+(params.size?'?'+params:''),label:followups?'Follow-ups':'Directory'};
   };
   let fieldId = 0;
@@ -277,15 +282,15 @@
       }
     }
 
-    function load(path, render) {
-      content.replaceChildren(skeleton({ rows: 3, label: 'Loading customer data…' }));
+    function load(path, render, title = 'Customer data') {
+      content.replaceChildren(skeleton({ rows: 3, label: `Loading ${title}…` }));
       return fetchData(path).then(value => {
         if (current()) render(value);
       }).catch(error => {
         if (!current() || refreshFeatureAfterError(error)) return;
         const note = message();
         setMessage(note, error.message || 'Couldn’t load the CRM. Try again.', true);
-        content.replaceChildren(card(el('h2', {}, 'Customer data unavailable'), note, button('Try again', () => load(path, render))));
+        content.replaceChildren(card(el('h2', {}, `${title} unavailable`), note, button('Try again', () => load(path, render, title))));
       });
     }
 
@@ -297,45 +302,109 @@
     }
 
     function today(data) {
-      const items = enabled('followups') && Array.isArray(data.followUps) ? data.followUps : [];
+      const followupsEnabled = enabled('followups');
+      const customersEnabled = enabled('customers');
+      const supportEnabled = enabled('account.support') && followupsEnabled;
+      const applicationsEnabled = enabled('account.access');
+      const items = followupsEnabled && Array.isArray(data.followUps) ? data.followUps : [];
+      const applicationCount = applicationsEnabled ? data.pending?.count || 0 : 0;
+      const approvals = applicationsEnabled ? (data.pending?.items || []).map(person => ({
+        ...person, type: 'application', reason: 'New wholesale application', dueAt: person.appliedAt,
+      })) : [];
       const availableSources = (data.sources || []).filter(source => enabled(`sources.${source.id}`));
-      const needsSync = availableSources.some(source => source.state === 'waiting' || source.state === 'error');
+      const needsSync = availableSources.some(source => ['waiting', 'stale', 'error'].includes(source.state));
       const cohort = enabled('insights') && enabled('sources.consumer') ? data.cohort : null;
-      const supportEnabled = enabled('account.support') && enabled('followups');
-      const approvals = (data.pending?.items || []).map(person=>({...person, type:'application',reason:'New wholesale application',dueAt:person.appliedAt,status:'ready'}));
-      const attention = enabled('followups') || enabled('account.access') ? el('section', {class:'crm-card crm-attention','aria-labelledby':'crmAttentionTitle'}) : null;
-      function drawAttention(supportRows=[], problem='') {
-        if (!attention) return;
+
+      const attentionTitle = el('h2', { id: 'crmAttentionTitle', tabindex: -1 }, 'Needs attention');
+      const queue = el('div', { class: 'crm-attention-results' });
+      const supportStatus = el('div', { class: 'crm-today-feedback' });
+      const applicationsUrl = enabled('sources.wholesale')
+        ? '#crm/customers?source=wholesale&status=pending' : '#crm/customers?status=pending';
+      const attentionActions = el('div', { class: 'crm-attention-actions' },
+        applicationCount ? link(`${formatCount(applicationCount)} pending wholesale ${applicationCount === 1 ? 'application' : 'applications'}`, applicationsUrl, { class: 'btn soft crm-applications-action' }) : null,
+        followupsEnabled ? link('Ready follow-ups', '#crm/followups?status=ready') : null,
+        followupsEnabled && enabled('sources.wholesale')
+          ? link('Upcoming orders', '#crm/followups?category=orders&status=upcoming') : null);
+      const attention = followupsEnabled || applicationsEnabled
+        ? el('section', { class: 'crm-card crm-attention', 'aria-labelledby': attentionTitle.id },
+          el('header', {}, attentionTitle), attentionActions, queue, supportStatus)
+        : null;
+
+      const calendar = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'numeric', year: 'numeric', timeZone: 'Europe/London' });
+      function calendarDay(timestamp) {
+        const parts = Object.fromEntries(calendar.formatToParts(timestamp).map(({ type, value }) => [type, value]));
+        return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day)) / 86_400_000;
+      }
+
+      function attentionTiming(item, today) {
+        const timestamp = item.receivedAt ?? item.dueAt;
+        if (!Number.isFinite(timestamp) || !Number.isFinite(new Date(timestamp).getTime())) return { priority: 2 };
+        const offset = calendarDay(timestamp) - today;
+        if (item.type === 'invoice' || item.type === 'standing_order') {
+          if (offset < 0) return { priority: 0, cue: 'Overdue', tone: 'bad', timestamp };
+          if (offset === 0) return { priority: 1, cue: 'Due today', tone: 'warn', timestamp };
+          if (offset === 1) return { priority: 3, cue: 'Due tomorrow', tone: 'warn', timestamp };
+          return { priority: 3, cue: offset <= 7 ? 'Due soon' : 'Scheduled', timestamp };
+        }
+        const context = { application: 'Applied', consumer_support: 'Received', support: 'Received',
+          care_case: 'Opened', missed_order: 'Expected', refill: 'Estimated', second_order: 'Estimated' };
+        return { priority: 2, cue: context[item.type], timestamp };
+      }
+
+      function drawAttention(supportRows = [], supportChecked = !supportEnabled) {
         const active = document.activeElement;
-        const previousLink = attention.contains(active) && active.closest('a[href]')?.getAttribute('href');
-        const queue=[...items,...approvals,...supportRows];
-        queue.sort((left,right)=>(left.dueAt||0)-(right.dueAt||0));
-        const visible=queue.slice(0,8);
-        const destination=enabled('followups')?'#crm/followups':'#crm/customers?source=wholesale&status=pending';
-        attention.replaceChildren(...kids(
-          el('header',{},el('h2',{id:'crmAttentionTitle',tabindex:-1},'Needs attention'),el('span',{class:'crm-attention-count'},
-            queue.length>visible.length?`${formatCount(visible.length)} of ${formatCount(queue.length)}`:formatCount(queue.length))),
-          visible.length?list('Customers needing attention',visible.map(item=>row(accountCaseUrl(item,'today'),avatar(item.name),
-            rowBody(item.name,sub([item.reason,item.locationName].filter(Boolean).join(' · '))),
-            item.dueAt?rowEnd(date(item.dueAt)):null))):empty('No follow-ups need attention.'),
-          problem?el('p',{class:'crm-sub',role:'status'},'Support enquiries could not be checked. ',link('Open support inbox','#consumer/support')):null,
-          link(enabled('followups')?'View all follow-ups':'Review applications',destination,{class:'crm-all-followups'})));
-        attention.querySelector('.crm-list')?.classList.add('crm-attention-list');
-        if (previousLink) {
-          const replacement = [...attention.querySelectorAll('a[href]')].find(link=>link.getAttribute('href')===previousLink);
-          (replacement || attention.querySelector('#crmAttentionTitle')).focus({preventScroll:true});
+        const focusedLink = queue.contains(active) && active.closest('a[href]')?.getAttribute('href');
+        const today = calendarDay(Date.now());
+        const shortlist = [...items, ...approvals, ...supportRows]
+          .map(item => ({ item, ...attentionTiming(item, today) }))
+          .sort((left, right) => left.priority - right.priority ||
+            (left.timestamp ?? Infinity) - (right.timestamp ?? Infinity)).slice(0, 8);
+        queue.replaceChildren(...kids(shortlist.length
+          ? list('Customers needing attention', shortlist.map(({ item, cue, tone, timestamp }) =>
+            row(accountCaseUrl(item, 'today'), avatar(item.name),
+              rowBody(item.name, sub([item.reason, item.locationName].filter(Boolean).join(' · '))),
+              timestamp !== undefined ? rowEnd(
+                cue ? el('span', { class: 'crm-attention-cue', 'data-tone': tone }, cue) : null, date(timestamp)) : null)))
+          : supportChecked && !applicationCount ? empty(followupsEnabled ? 'No follow-ups need attention.' : 'No wholesale applications are pending.') : null));
+        queue.querySelector('.crm-list')?.classList.add('crm-attention-list');
+        if (focusedLink) {
+          const replacement = [...queue.querySelectorAll('a[href]')].find(link => link.getAttribute('href') === focusedLink);
+          (replacement || attentionTitle).focus({ preventScroll: true });
         }
       }
-      drawAttention();
-      if (supportEnabled) fetchData('/support/followups').then(result=>{
-        if (current()) drawAttention(result.followUps||[]);
-      }).catch(error=>{if(current()) drawAttention([],error.message||'Unavailable');});
-      const profiles = el('div', {class:'crm-number'}, el('dt', {}, 'Profiles'), el('dd', {class:'num'},
-        enabled('customers') ? el('a', {class:'crm-stat-link', href:'#crm/customers', 'aria-label': 'Browse ' + formatCount(data.totalProfiles) + ' customer profiles'}, formatCount(data.totalProfiles))
-          : formatCount(data.totalProfiles)));
-      const overview = el('section', {class:'crm-card crm-overview'}, el('h2', {}, 'Customer overview'),
-        stats(profiles, ...availableSources.map(source=>stat(sourceName(source.id,source.mode),formatCount(source.count))),
-          stat('Live buyers · 30 days', formatCount(data.recentAccounts ?? data.recentOrders))));
+
+      async function loadSupport() {
+        const restoreFocus = supportStatus.contains(document.activeElement);
+        const feedback = message();
+        feedback.tabIndex = -1;
+        setMessage(feedback, 'Checking support enquiries…');
+        supportStatus.replaceChildren(feedback);
+        if (restoreFocus) feedback.focus({ preventScroll: true });
+        try {
+          const result = await fetchData('/support/followups');
+          if (!current()) return;
+          if (!Array.isArray(result?.followUps)) throw new Error('Incomplete support response');
+          drawAttention(result.followUps, !result.nextCursor);
+          if (document.activeElement === feedback) attentionTitle.focus({ preventScroll: true });
+          supportStatus.replaceChildren(...kids(result.nextCursor
+            ? link('Browse support follow-ups', '#crm/followups?category=support&status=ready') : null));
+        } catch {
+          if (!current()) return;
+          setMessage(feedback, 'Couldn’t check support enquiries.', true);
+          supportStatus.append(button('Retry support enquiries', loadSupport));
+        }
+      }
+
+      function profileCount(title, value, href, source = title) {
+        const count = formatCount(value);
+        return stat(title, customersEnabled && Number.isFinite(value)
+          ? el('a', { class: 'crm-stat-link', href, 'aria-label': `Browse ${count} ${source} profiles` }, count)
+          : count);
+      }
+      const overview = el('section', { class: 'crm-card crm-overview' }, el('h2', {}, 'Customer overview'),
+        stats(profileCount('Profiles', data.totalProfiles, '#crm/customers', 'customer'),
+          ...availableSources.map(source => profileCount(sourceName(source.id, source.mode), source.count, '#crm/customers?source=' + source.id)),
+          stat('Live buyers in the last 30 days', formatCount(data.recentAccounts))));
       const repeat = cohort ? el('details', {class:'crm-card crm-repeat', open:wide.matches},
         el('summary', {}, 'Second paid order'),
         cohort.eligibleCount ? sub(`First-time consumer buyers who returned within ${formatCount(cohort.windowDays)} days.`)
@@ -344,46 +413,85 @@
           stat('Repeat-purchase rate', cohort.eligibleCount && Number.isFinite(cohort.rate) ? percent.format(cohort.rate) : '—')),
         sub(`${formatCount(cohort.pendingCount)} still in the observation window · ${formatCount(cohort.incompleteCount)} excluded for incomplete histories.`)) : null;
       if (repeat) wide.addEventListener('change', () => { repeat.open = wide.matches; }, {signal:controller.signal});
-      const recent=enabled('activity')?el('div',{class:'crm-today-activity'}):null;
+      const activityTitle = el('h2', { tabindex: -1 }, 'Recent customer activity');
+      const recent = el('div', { class: 'crm-today-feedback' });
+      const activityCard = card(el('header', {}, activityTitle, link('View activity', '#crm/activity')), recent);
       content.replaceChildren(...kids(
-        needsSync ? el('p', { class: 'crm-notice', 'data-tone': 'warn' }, 'Some source data may be missing or out of date. ', el('a', { href: '#crm/health' }, 'Review data health')) : null,
-        el('div', {class:'crm-today-grid'}, attention, overview),recent, repeat));
-      if (recent) fetchData('/activity').then(({activity})=>{
-        if (!current()) return;
-        const items=activity.filter(item=>item.customerId).slice(0,4);
-        if (items.length) recent.append(card(heading('Recent customer activity',null,link('View activity','#crm/activity')),activityRows(items,true)));
-      }).catch(()=>{ /* Activity remains available in the customer menu with its own retry. */ });
+        needsSync ? el('p', { class: 'crm-notice', 'data-tone': 'warn' }, 'Some source data may be missing or out of date. ',
+          el('a', { href: '#crm/health' }, 'Review data health')) : null,
+        el('div', { class: 'crm-today-grid' }, attention, overview), enabled('activity') ? activityCard : null, repeat));
+      if (attention) drawAttention();
+      if (supportEnabled) void loadSupport();
+      if (enabled('activity')) void loadActivity();
+
+      async function loadActivity() {
+        const restoreFocus = recent.contains(document.activeElement);
+        const feedback = message();
+        feedback.tabIndex = -1;
+        setMessage(feedback, 'Loading recent customer activity…');
+        recent.replaceChildren(feedback);
+        if (restoreFocus) feedback.focus({ preventScroll: true });
+        try {
+          const { activity } = await fetchData('/activity');
+          if (!current()) return;
+          const recentItems = activity.filter(item => item.customerId).slice(0, 4);
+          if (document.activeElement === feedback) activityTitle.focus({ preventScroll: true });
+          recent.replaceChildren(activityRows(recentItems, true));
+        } catch {
+          if (!current()) return;
+          setMessage(feedback, 'Couldn’t load recent customer activity.', true);
+          recent.append(button('Retry activity', loadActivity));
+        }
+      }
     }
 
     function customers() {
+      let returning = directoryReturn?.href === location.hash &&
+        (directoryReturn.entry === history.state?.adminEntry || directoryReturn.explicit) ? directoryReturn : null;
+      directoryReturn = undefined;
       const input = el('input', { type: 'search', name: 'q', maxlength: 120, autocomplete: 'off', spellcheck: 'false', placeholder: 'Name or email address' });
+      if (returning) input.value = returning.search;
       const access=enabled('account.access'), billing=enabled('account.billing');
       let sourceValue=enabled('sources.'+route.source)?route.source:'all';
       const sourceButtons=[['all','All'],['wholesale','Wholesale'],['consumer','Consumer']]
         .filter(([id])=>id==='all'||enabled('sources.'+id)).map(([id,name])=>button(name,()=>{
-          sourceValue=id; sourceButtons.forEach(([value,b])=>b.setAttribute('aria-pressed',String(value===id)));
+          if (id === sourceValue) return;
+          setSource(id);
           read();
         },{class:'crm-filter-option','aria-pressed':String(sourceValue===id),'data-value':id})).map(b=>[b.dataset.value,b]);
       const sourcePicker=el('div',{class:'crm-source-switch',role:'group','aria-label':'Source'},...sourceButtons.map(([,b])=>b));
       const status=window.AdminCrmAccountDirectory.statusFilter({el,value:route.status,access,billing,onChange:()=>read()});
       const statusControl=access||billing?field('Status',status):null;
       input.setAttribute('aria-label','Search customers');
+      const clearSearch = el('button', {type:'button', class:'crm-directory-clear', 'aria-label':'Clear search', hidden:true, onclick:() => {
+        input.value = '';
+        input.focus();
+        read();
+      }}, icon('x'));
       const form = el('form', { class:'crm-directory-controls crm-search',role:'search','aria-label':'Find customers' },
-        el('label',{class:'crm-directory-search'},icon('search'),input),el('div',{class:'crm-directory-filters'},sourcePicker,statusControl));
+        el('div',{class:'crm-directory-search'},icon('search'),input,clearSearch),
+        el('div',{class:'crm-directory-filters'},sourcePicker,statusControl));
       const results = list('Customers');
       results.classList.add('crm-directory-list');
       const feedback = message();
       const next = button('Load more customers', event => read({append:true, trigger:event.currentTarget}), { hidden: true });
-      const again = button('Try again', event => read({append:nextCursor !== null, trigger:event.currentTarget}), { hidden: true });
-      const clearSearch = button('Clear search', () => {
+      const again = button('Try again', event => read({append:nextCursor !== null, trigger:event.currentTarget, restore:true}), { hidden: true });
+      const reset = button('Reset filters', () => {
         input.value = '';
+        setSource('all');
+        status.value = 'all';
         input.focus();
         read();
-      }, { hidden: true });
+      }, { class:'btn soft crm-directory-reset', hidden:true });
+      function setSource(id) {
+        sourceValue = id;
+        for (const [value, control] of sourceButtons) control.setAttribute('aria-pressed', String(value === id));
+      }
       const labels=el('div',{class:'crm-directory-columns','aria-hidden':'true'},
         ...['Account','Source','Latest activity','Status'].map(name=>el('span',{},name)));
       const supportNotice=message();
-      const directory=card(form,el('header',{class:'crm-directory-heading'},el('h2',{},'Accounts'),feedback),labels,results,supportNotice,actions(clearSearch,next,again));
+      const directory = card(form, el('div',{class:'crm-directory-heading'},feedback,reset),
+        labels,results,supportNotice,actions(next,again));
       const tools=el('details',{class:'crm-directory-tools'},el('summary',{},'Directory tools'),
         enabled('account.access')?link('Wholesale customer tools','#wholesale/customers/tools'):null,
         enabled('sources.consumer')?link('Find a saved consumer phone number','#consumer/contacts'):null);
@@ -391,6 +499,8 @@
       directory.classList.add('crm-directory');
       content.replaceChildren(directory);
       let nextCursor = null;
+      let pages = 0;
+      let returnRow;
       let loading;
       let enquiryChecks = new AbortController();
       let timer;
@@ -406,11 +516,20 @@
         const tone=item.overdue?'bad':item.accessStatus==='pending'?'warn':item.accessStatus==='active'?'ok':'';
         const destination=profileUrl(item.id,{source:sourceValue!=='all'?sourceValue:null,status:status.value!=='all'?status.value:null,
           tab:item.accessStatus==='pending'?'people':null});
-        return el('a',{href:destination,class:'crm-directory-row'},el('div',{class:'crm-directory-identity'},avatar(item.name),
-          rowBody(item.name,item.email?sub(item.email):null)),el('span',{class:'crm-directory-source'},sourceBadge(item.source,item.mode)),
-          el('span',{class:'crm-directory-activity'},item.lastOrderAt?el('span',{},'Last order ',date(item.lastOrderAt)):
-            item.accessStatus==='pending'?'Wholesale application':item.synced===false?'Awaiting order sync':'No recorded orders'),
-          el('span',{class:'crm-directory-status'},badge(accountLabel(rowStatus),tone)));
+        const open = event => {
+          if (!normalLinkClick(event)) return;
+          directoryReturn = {href:location.hash, entry:history.state?.adminEntry, customerId:item.id,
+            search:input.value, pages, top:event.currentTarget.getBoundingClientRect().top};
+        };
+        const activity = item.lastOrderAt ? el('span',{},'Last order ',date(item.lastOrderAt)) :
+          item.accessStatus === 'pending' ? 'Wholesale application' : item.synced === false ? 'Awaiting order sync' : 'No recorded orders';
+        return el('a',{href:destination,class:'crm-directory-row',onclick:open},
+          el('div',{class:'crm-directory-identity'},avatar(item.name),
+            rowBody(item.name,item.email ? el('span',{class:'crm-directory-email'},item.email) : null)),
+          el('div',{class:'crm-directory-meta'},
+            el('span',{class:'crm-directory-source'},sourceBadge(item.source,item.mode)),
+            el('span',{class:'crm-directory-activity'},activity),
+            el('span',{class:'crm-directory-status'},badge(accountLabel(rowStatus),tone))));
       }
 
       async function lookupEnquiries(entries,signal) {
@@ -433,7 +552,7 @@
           entry.href='#crm/customers/'+encodeURIComponent(status.customerId)+'?'+filters;
         }
       }
-      function read({append = false, trigger, debounce = false} = {}) {
+      function read({append = false, trigger, debounce = false, restore = false} = {}) {
         clearTimeout(timer);
         // The paging/retry button disappears during a read. Return focus only while it is still ours.
         const activated = trigger && document.activeElement === trigger;
@@ -445,6 +564,15 @@
         loading?.abort();
         const { signal } = loading = new AbortController();
         if (!append) {
+          if (!restore) returning = null;
+          pages = 0;
+          returnRow = null;
+          const source = sourceValue === 'all' ? undefined : sourceValue;
+          const directoryStatus = (access || billing) && status.value !== 'all' ? status.value : undefined;
+          const filters = new URLSearchParams(location.hash.split('?')[1]);
+          if ((filters.get('source') || undefined) !== source || (filters.get('status') || undefined) !== directoryStatus) {
+            replaceRoute('customers', {source, status:directoryStatus});
+          }
           enquiryChecks.abort();
           enquiryChecks = new AbortController();
           nextCursor = null;
@@ -457,7 +585,9 @@
         if (sourceValue !== 'all') query.set('source', sourceValue);
         if ((access||billing) && status.value!=='all') query.set('status',status.value);
         if (append && nextCursor) query.set('cursor', nextCursor);
-        next.hidden = again.hidden = clearSearch.hidden = true;
+        clearSearch.hidden = !query.has('q');
+        reset.hidden = !query.has('source') && !query.has('status');
+        next.hidden = again.hidden = true;
         if (!results.hasAttribute('aria-busy')) {
           results.setAttribute('aria-busy', 'true');
           setMessage(feedback, 'Finding customers…');
@@ -477,6 +607,7 @@
             seen.add(customer.id);
             const entry = customerRow(customer);
             firstRow ||= entry;
+            if (customer.id === returning?.customerId) returnRow = entry;
             if (customer.source==='consumer') consumers.set(customer.id,{entry,lastOrderAt:customer.lastOrderAt});
             results.append(el('li', {}, entry));
           }
@@ -485,11 +616,26 @@
             if (!enquirySignal.aborted && current()) supportNotice.textContent='Open enquiries could not be checked.';
           });
           nextCursor = data.nextCursor || null;
+          pages++;
+          if (returning && nextCursor && pages < returning.pages) {
+            query.set('cursor', nextCursor);
+            await loadPage(query, signal, restoreFocus);
+            return;
+          }
+          if (returning) {
+            const active = document.activeElement;
+            if (active === document.body || active === content.closest('main') || active === again) {
+              (returnRow || input).focus({preventScroll:true});
+              if (returnRow) window.scrollBy(0, returnRow.getBoundingClientRect().top - returning.top);
+            }
+            returning = null;
+          }
           next.hidden = !nextCursor;
           const filtered = query.has('q') || query.has('source') || query.has('status');
-          clearSearch.hidden = seen.size > 0 || !query.has('q');
-          setMessage(feedback, seen.size ? `${numbers.format(seen.size)} ${seen.size === 1 ? 'customer' : 'customers'} shown` :
-            filtered ? 'No customers match. Try another name or filter.' : 'No customer records are available yet.');
+          const emptyMessage = !filtered ? 'No customer records are available yet.' : reset.hidden ?
+            'No matching customers. Try a broader search or clear the search.' :
+            'No matching customers. Try a broader search or reset the filters.';
+          setMessage(feedback, seen.size ? `${numbers.format(seen.size)} ${seen.size === 1 ? 'customer' : 'customers'} shown` : emptyMessage);
           restoreFocus(firstRow || (!next.hidden ? next : input));
         } catch (error) {
           if (signal.aborted || !current() || refreshFeatureAfterError(error)) return;
@@ -502,12 +648,20 @@
       }
       form.addEventListener('submit', event => { event.preventDefault(); read(); });
       input.addEventListener('input', () => read({debounce:true}));
-      read();
+      read({restore:true});
     }
 
     function profile({ customer }) {
       const { insights } = customer;
       const back=profileBack(route);
+      const excursion = route.from==='followups' ? followupReturn : directoryReturn;
+      if (excursion?.customerId === customer.id && excursion.href === back.href) {
+        content.addEventListener('click', event => {
+          if (normalLinkClick(event) && event.target.closest('a')?.getAttribute('href') === back.href) {
+            excursion.explicit = true;
+          }
+        }, {signal:controller.signal});
+      }
       const timeline = customer.orders.map(order => row(null,
         rowBody(order.reference || 'Order', sub(date(order.at)), el('div', { class: 'crm-row-tags' },
           badge(orderLabel(order.status)), order.test ? badge('Test order', 'warn') : badge(paymentLabel(order.payment), order.payment === 'paid' ? 'ok' : null))),
@@ -518,18 +672,26 @@
           actions(sourceBadge(customer.source, customer.mode), badge(accountLabel(customer.status)))),
         stats(stat('Orders', formatCount(customer.orderCount)), stat(customer.source === 'wholesale' ? 'Applied to invoices' : 'Recorded net paid', formatMoney(customer.netPaidPence)), stat('Recorded outstanding', formatMoney(customer.outstandingPence))),
         customer.mode === 'preview' ? sub('Consumer preview orders are separate from live wholesale activity.') : null);
+      const accountScope = customer.source === 'wholesale' ? 'Across all account locations.' : '';
       const nextWindow = insights?.nextOrderWindow;
-      const forecast = insights ? card(heading('Purchase pattern', 'Based on the order history available for this customer.'),
-        stats(stat('Average net paid', formatMoney(insights.averageOrderValuePence)),
-          stat('Average interval', Number.isFinite(insights.averageOrderIntervalDays) ? `${formatCount(insights.averageOrderIntervalDays)} days` : '—'),
-          stat('Expected next order', date(insights.nextOrderAt))),
+      const expectedDate = date(insights?.nextOrderAt);
+      const patternStats = insights ? [
+        Number.isFinite(insights.averageOrderValuePence) ? stat('Average net paid', formatMoney(insights.averageOrderValuePence)) : null,
+        Number.isFinite(insights.averageOrderIntervalDays) ? stat('Average interval', `${formatCount(insights.averageOrderIntervalDays)} days`) : null,
+        expectedDate !== '—' ? stat('Expected next order', expectedDate) : null,
+      ].filter(Boolean) : [];
+      const forecast = insights ? el('section', { class: 'crm-card crm-purchase-pattern' },
+        heading('Purchase pattern', accountScope),
+        patternStats.length ? stats(...patternStats) : null,
         nextWindow ? sub('Expected window ', date(nextWindow.start), ' to ', date(nextWindow.end)) : null,
         Number.isFinite(insights.projected90DayRevenuePence) ? sub('Estimated next 90 days ', formatMoney(insights.projected90DayRevenuePence)) : null,
-        el('details', { class: 'crm-history' }, el('summary', {}, 'How this is calculated'),
-          sub(insights.confidence && insights.confidence !== 'none' ? `${label(insights.confidence)} confidence. ` : '', insights.reason || 'More recorded orders may be needed to estimate a repeat purchase.'))) : null;
+        sub(insights.confidence && insights.confidence !== 'none' ? `${label(insights.confidence)} confidence. ` : '',
+          insights.reason || 'More recorded orders may be needed to estimate a repeat purchase.')) : null;
       const customerActivity = enabled('followups') ? el('div', { class: 'crm-stack' }) : null;
+      const onAccountLocationChange = customerActivity ? customerFollowups(customer, customerActivity) : undefined;
       const delivery = enabled('messages') && enabled(`sources.${customer.source}`) ? el('div', { class: 'crm-stack' }) : null;
-      const orderActivity = enabled('activity') ? card(heading('Order activity', 'Up to 10 of the most recent orders.'),
+      const orderActivity = enabled('activity') ? el('section', { class: 'crm-card crm-order-history' },
+        heading('Order activity', [accountScope, timeline.length ? 'Up to 10 of the most recent orders.' : ''].filter(Boolean).join(' ')),
         timeline.length ? list('Customer orders', timeline) : empty('There are no recorded orders for this customer.')) : null;
       const original = kids(
         el('div', { class: 'crm-actions' }, link('‹ '+back.label,back.href)),
@@ -544,7 +706,7 @@
           if (!current()) return;
           content.closest('.admin-crm').classList.add('crm-account-page');
           window.AdminCrmAccount.mount(content, { customer, data, accountRequest, signal: controller.signal,
-            item: route.item, route, back, history: kids(orderActivity, forecast, customerActivity, delivery) });
+            item: route.item, route, back, onAccountLocationChange, history: kids(orderActivity, forecast, customerActivity, delivery) });
         } catch (error) {
           if (current()) content.replaceChildren(...original,card(heading('Account management unavailable'), sub(error.message),
             button('Reload profile', () => location.reload())));
@@ -553,62 +715,188 @@
       const accountTools = customer.source === 'wholesale' ? ['tasks','prices','standing','billing','people','onboarding','service','access','ledger','shipping','tab','rules','buying'] : ['tasks','preferences','support'];
       if (accountTools.some(id => enabled('account.' + id))) openAccount();
       else content.replaceChildren(...original);
-      if (customerActivity) customerFollowups(customer, customerActivity);
       if (delivery) customerDelivery(customer, delivery);
     }
 
     function accountCaseUrl(item, from='followups', filters) {
       if (!enabled('customers')) return null;
       const tab=item.type==='application'?'people':item.type==='invoice'&&enabled('account.billing')?'billing':
-        item.type==='support'||item.item?.startsWith('HELP-')?'history':null;
+        'history';
       return profileUrl(item.id,{tab,from,branch:item.locationId,item:item.item,...filters});
     }
     function followupRow(item, filters) {
       const source = sourceBadge(item.source, item.mode);
       const tone = { ready: 'ok', held: 'warn', upcoming: '' };
-      return row(accountCaseUrl(item,'followups',filters), avatar(item.name),
-        rowBody(item.name, sub(item.locationName ? `${item.locationName} · ` : '', item.reason), item.detail ? sub(item.detail) : null,
+      const entry = row(accountCaseUrl(item,'followups',filters), avatar(item.name),
+        rowBody(item.name, sub(item.locationName ? `${item.locationName} · ` : '', item.reason), item.detail ? sub(item.detail) : null, item.blockedReason ? sub(item.blockedReason) : null,
           el('div', { class: 'crm-row-tags' }, source, item.status ? badge(label(item.status), tone[item.status]) : null)),
         item.dueAt ? rowEnd(sub('Due'), date(item.dueAt)) : item.lastOrderAt ? rowEnd(sub('Last order'), date(item.lastOrderAt)) : null);
+      entry.classList.add('crm-followup-row');
+      return entry;
+    }
+
+    function followupQueueCategory() {
+      if (route.category === 'support' && !enabled('account.support')) return null;
+      if (route.category === 'access' && !enabled('account.access')) return null;
+      return route.category || null;
+    }
+
+    function followupPath({ category, status }, page = 0, casesOnly = false) {
+      const params = new URLSearchParams({ page });
+      if (category) params.set('category', category);
+      if (status) params.set('status', status);
+      if (casesOnly) params.set('casesOnly', '1');
+      return '/followups?' + params;
     }
 
     function followups(data) {
       const status = select('status', [['all', 'All statuses'], ['ready', 'Ready'], ['held', 'Held'], ['upcoming', 'Upcoming']], route.status || 'all');
-      const choices=[['all','All follow-ups'],['billing','Billing']];
+      const choices=[['all','All follow-ups'],['orders','Orders'],['billing','Billing'],['care','Care cases']];
       if (enabled('account.access')) choices.push(['access','Applications']);
       if (enabled('account.support')) choices.push(['support','Support']);
-      const category=select('category',choices,choices.some(([id])=>id===route.category)?route.category:'all');
-      const results = el('div', {class:'crm-stack'});
+      const category=select('category',choices,followupQueueCategory() || 'all');
+      const results=el('div',{class:'crm-stack',tabindex:'-1'});
+      const applicationArea=el('div',{class:'crm-stack'});
       const supportArea=el('div',{class:'crm-stack'});
       const feedback=message();
-      const allApplications=data.applicationCount>(data.applications||[]).length?
+      const applications=(data.applications||[]).map(person=>({...person,type:'application',status:'ready',reason:'New wholesale application',dueAt:person.appliedAt}));
+      const allApplications=data.applicationCount>applications.length?
         link('All pending applications','#crm/customers?source=wholesale&status=pending'):null;
-      let generation=0;
-      async function draw() {
+      const requestedPage=Number(route.queuePage || 1)-1;
+      let returning=followupReturn?.href===location.hash &&
+        (followupReturn.entry===history.state?.adminEntry || followupReturn.explicit) ? followupReturn : null;
+      followupReturn=undefined;
+      let filters, page=requestedPage, generation=0, showSupport=false, supportLoading=false;
+      const previous=button('Previous page',()=>draw(page-1));
+      const next=button('Next page',()=>draw(page+1));
+      const pager=el('nav',{class:'crm-followup-pager','aria-label':'Follow-up pages'},previous,next);
+      const filterFields=el('div',{class:'crm-followup-filters'},field('Type',category),field('Status',status));
+      const updateControls=(loading,hasMore=false)=>{
+        pager.hidden=page===0&&!hasMore;
+        previous.disabled=loading||page===0;
+        next.disabled=loading||!hasMore;
+      };
+      const renderRow=item=>followupRow(item,filters);
+      const rowKey=item=>JSON.stringify([item.id,item.type,item.locationId,item.dueAt,item.item]);
+      const focusRow=(target,top)=>{
+        target.focus({preventScroll:top!=null});
+        if (top!=null) window.scrollBy(0,target.getBoundingClientRect().top-top);
+      };
+      const syncUrl=target=>{
+        const queuePage=target>0 ? target+1 : null;
+        filters.page=queuePage;
+        replaceRoute?.('followups',{status:filters.status,category:filters.category,queuePage});
+      };
+      function resetFilters() {
+        category.value=status.value='all';
+        category.focus({preventScroll:true});
+        void draw();
+      }
+
+      async function mountSupport() {
+        if (supportLoading || supportArea.firstChild) return;
+        supportLoading=true;
+        try {
+          await window.SCAdminAssets.load('crm-support');
+          if(current()&&showSupport) supportArea.append(window.AdminCrmAccountSupport.queue({el,request:fetchData,renderRow,signal:controller.signal}));
+        } catch(error) {
+          if(current()&&showSupport) supportArea.append(card(heading('Support enquiries unavailable'),sub(error.message),
+            button('Try again',()=>{supportArea.replaceChildren();void mountSupport();}),link('Open support inbox','#consumer/support')));
+        } finally {supportLoading=false;}
+      }
+
+      function updateExtras(showApplications) {
+        if (!showSupport) supportArea.replaceChildren();
+        for (const rowLink of supportArea.querySelectorAll('a.crm-followup-row')) {
+          const url=new URL(rowLink.href);
+          const params=new URLSearchParams(url.hash.split('?')[1]);
+          for (const [key,value] of Object.entries(filters)) {
+            if (value) params.set(key,value);
+            else params.delete(key);
+          }
+          rowLink.hash=url.hash.split('?')[0]+'?'+params;
+        }
+        if (showSupport) void mountSupport();
+        applicationArea.replaceChildren(...kids(showApplications&&applications.length ?
+          card(heading('Pending wholesale applications',null,allApplications),list('Pending wholesale applications',applications.map(renderRow))) : null));
+        applicationArea.hidden=!applicationArea.firstChild;
+      }
+
+      async function draw(target=0, prefetched) {
         const ticket=++generation;
         const kind=category.value;
         const state=status.value;
-        const filters={status:state==='all'?null:state,category:kind==='all'?null:kind};
-        replaceRoute?.('followups',filters);
-        supportArea.replaceChildren();
-        const showSupport=enabled('account.support')&&(kind==='all'||kind==='support')&&(state==='all'||state==='ready');
-        const candidates=[...(data.followUps||[]),...(data.applications||[]).map(person=>({...person,type:'application',status:'ready',reason:'New wholesale application',dueAt:person.appliedAt}))];
-        const matches=item=>(kind==='all'||kind==='access'&&item.type==='application'||kind==='billing'&&item.type==='invoice')&&(state==='all'||item.status===state);
-        const items=candidates.filter(matches);
-        if (allApplications) allApplications.hidden=!matches({type:'application',status:'ready'});
-        const renderRow=item=>followupRow(item,filters);
-        results.replaceChildren(...kids(items.length?list('Customer follow-ups',items.map(renderRow)):!showSupport?empty('No follow-ups match this view.'):null));
-        setMessage(feedback,kind==='support'?'':formatCount(items.length)+' '+(items.length===1?'follow-up':'follow-ups'));
-        if (!showSupport) return;
+        filters={status:state==='all'?null:state,category:kind==='all'?null:kind};
+        const hasCases=kind!=='access'&&kind!=='support';
+        if (!hasCases) target=0;
+        syncUrl(target);
+
+        const showReady=state==='all'||state==='ready';
+        const showApplications=showReady&&(kind==='all'||kind==='access');
+        showSupport=enabled('account.support')&&showReady&&(kind==='all'||kind==='support');
+        updateExtras(showApplications);
+        const restoreFocus=pager.contains(document.activeElement);
+        updateControls(true,!next.disabled);
+        results.setAttribute('aria-busy','true');
+        if (!prefetched && hasCases) {
+          results.replaceChildren();
+          setMessage(feedback,'Loading follow-ups…');
+        }
         try {
-          await window.SCAdminAssets.load('crm-support');
-          if(current()&&generation===ticket) supportArea.replaceChildren(window.AdminCrmAccountSupport.queue({el,request:fetchData,renderRow,signal:controller.signal}));
-        } catch(error) {if(current()&&generation===ticket) supportArea.replaceChildren(card(heading('Support enquiries unavailable'),sub(error.message),link('Open support inbox','#consumer/support')));}
+          const readPage=index=>fetchData(followupPath(filters,index,true));
+          let queueData=prefetched || (hasCases ? await readPage(target) : {followUps:[],hasMore:false});
+          const originalTarget=target;
+          if (hasCases && !queueData.followUps.length && target>0 && current() && generation===ticket) {
+            queueData=await readPage(--target);
+            if (!queueData.followUps.length && target>0 && current() && generation===ticket) queueData=await readPage(target=0);
+          }
+          if (!current()||generation!==ticket) return;
+          const {followUps:items,hasMore}=queueData;
+          page=target;
+          if (target!==originalTarget) {
+            syncUrl(page);
+            updateExtras(showApplications);
+          }
+          const displayed=items.map((item,index)=>{
+            const entry=renderRow(item);
+            if (entry.matches('a[href]')) entry.addEventListener('click',event=>{
+              if (!normalLinkClick(event)) return;
+              followupReturn={href:location.hash,entry:history.state?.adminEntry,customerId:item.id,
+                key:rowKey(item),index,top:entry.getBoundingClientRect().top};
+            });
+            return entry;
+          });
+          const emptyView=el('div',{class:'crm-followup-empty'},empty('No follow-ups match this view.'),
+            filters.category || filters.status ? button('Clear filters',resetFilters) : null);
+          results.replaceChildren(...kids(items.length ? list('Customer follow-ups',displayed) :
+            !showSupport&&!(showApplications&&applications.length) ? emptyView : null));
+          setMessage(feedback,items.length ? `Page ${formatCount(page+1)} · ${formatCount(items.length)} ${items.length===1?'follow-up':'follow-ups'}` : '');
+          updateControls(false,hasMore);
+          if (returning && (document.activeElement===document.body || document.activeElement===host.closest('main'))) {
+            const match=items.findIndex(item=>rowKey(item)===returning.key);
+            const index=match>=0 ? match : target<originalTarget ? displayed.length-1 : Math.min(returning.index,displayed.length-1);
+            const targetRow=displayed[index];
+            focusRow(targetRow?.matches('a[href]') ? targetRow : results, targetRow ? returning.top : null);
+          } else if (restoreFocus && document.activeElement===document.body) {
+            focusRow(displayed[0]?.matches('a[href]') ? displayed[0] : results);
+          }
+          returning=null;
+        } catch(error) {
+          if (!current()||generation!==ticket||refreshFeatureAfterError(error)) return;
+          setMessage(feedback,error.message || 'Couldn’t load follow-ups.',true);
+          pager.hidden=true;
+          const retry=button('Try again',()=>draw(target));
+          results.replaceChildren(retry);
+          if (restoreFocus && document.activeElement===document.body) retry.focus();
+        } finally {
+          if (generation===ticket) results.removeAttribute('aria-busy');
+        }
       }
-      status.addEventListener('change',draw);
-      category.addEventListener('change',draw);
-      content.replaceChildren(card(heading('Customer follow-ups'),el('div',{class:'crm-form'},field('Type',category),field('Status',status),feedback,results,allApplications)),supportArea);
-      draw();
+      const changeFilters=()=>{returning=null;void draw();};
+      status.addEventListener('change',changeFilters);
+      category.addEventListener('change',changeFilters);
+      content.replaceChildren(card(heading('Customer follow-ups'),el('div',{class:'crm-form'},filterFields,feedback,results,pager)),applicationArea,supportArea);
+      void draw(requestedPage,data);
     }
 
     function activityRows(items, showCustomer = false) {
@@ -623,6 +911,9 @@
 
     function customerFollowups(customer, panel) {
       const path = `/customers/${encodeURIComponent(customer.id)}/followups`;
+      let selected = customer.source === 'wholesale' ? route.branch || '' : '';
+      const remember = branch => { selected = branch; return true; };
+      let changeLocation = remember;
       panel.append(skeleton({ rows: 2, label: 'Loading customer follow-ups…' }));
       async function read(settings = {}) {
         try {
@@ -630,37 +921,67 @@
           if (current()) draw(data, settings);
         } catch (error) {
           if (!current() || refreshFeatureAfterError(error)) return;
+          changeLocation = settings.draft ? branch => branch === selected : remember;
           const note = message();
           setMessage(note, settings.notice ? 'Change saved. Reload these follow-ups to see the new status.' : error.message || 'Couldn’t load customer follow-ups.', true);
-          panel.replaceChildren(card(heading('Customer follow-ups'), note, button('Try again', () => read())));
+          panel.replaceChildren(card(heading('Customer follow-ups'), note, button('Try again', event => { event.currentTarget.disabled = true; void read(settings); })));
         }
       }
 
-      function draw({ locations = [], followUps = [], activity: records = [], holds = [] }, { notice = '', selectedLocation = '' } = {}) {
-        const locationOptions = [['', 'Whole account'], ...locations.map(item => [item.id, item.name])];
-        const location = select('locationId', locationOptions, selectedLocation);
-        if (location.selectedIndex === -1) location.value = '';
+      function draw({ locations = [], followUps = [], activity: records = [], holds = [] }, { notice = '', reopen = false, restoreFocus = false, draft } = {}) {
+        const available = new Map([['', 'Whole account'], ...locations.map(item => [item.id, item.name])]);
+        const locationOptions = new Map(available);
+        for (const item of [...followUps, ...holds, ...records]) {
+          if (item.locationId && !locationOptions.has(item.locationId)) {
+            const name = item.locationName || 'Former location';
+            locationOptions.set(item.locationId, name + ' (' + item.locationId + ')');
+          }
+        }
+        if (!locationOptions.has(selected)) locationOptions.set(selected, 'Location unavailable');
+        const location = select('locationId', [...locationOptions], selected);
         const type = select('type', [['contact', 'Record a conversation'], ['snooze', 'Snooze follow-ups'],
           ...(customer.source === 'wholesale' ? [['close_season', 'Seasonal closure']] : []), ['hold_care', 'Open a customer care case']]);
         const until = el('input', { type: 'date', name: 'until' });
         const note = el('textarea', { name: 'note', maxlength: 600, rows: 3 });
+        if (draft) {
+          type.value = draft.type;
+          until.value = draft.until;
+          note.value = draft.note;
+        }
         const dateField = field('Through date (inclusive)', until);
         const submit = el('button', { class: 'btn', type: 'submit' }, 'Save follow-up');
         const scope = el('div', { class: 'crm-stack' });
         const feedback = message();
-        const form = el('form', { class: 'crm-form' }, field('Action', type), dateField, field('Internal note', note), actions(submit));
+        const discard = button('Discard draft', () => {
+          form.reset();
+          type.value = 'contact';
+          updateFields();
+          setMessage(feedback);
+          type.focus();
+        }, {hidden:true});
+        const form = el('form', { class: 'crm-form' }, field('Action', type), dateField, field('Internal note', note), actions(submit, discard));
+        const update = el('details', { class: 'crm-history', open: reopen }, el('summary', {}, 'Update follow-ups'), form);
+        const unavailable = sub('This location is no longer available for new follow-up actions.');
         let saving = false;
+        const hasDraft = () => Boolean(note.value.trim() || until.value);
         setMessage(feedback, notice);
 
         function drawScope() {
           const entries = followUps.filter(item => (item.locationId || '') === location.value);
           const activeHolds = holds.filter(item => (item.locationId || '') === location.value);
           const careHold = hold => hold.type === 'care' || hold.type === 'hold_care' || hold.type === 'customer_care';
-          const results = entries.map(item => row(null, rowBody(item.reason, item.detail ? sub(item.detail) : null),
-            rowEnd(item.status ? badge(label(item.status), item.status === 'held' ? 'warn' : 'ok') : null, item.dueAt ? date(item.dueAt) : null)));
+          const results = entries.map(item => {
+            const entry = row(null, rowBody(item.reason, item.detail ? sub(item.detail) : null, item.blockedReason ? sub(item.blockedReason) : null,
+              item.status ? el('div', {class:'crm-row-tags'}, badge(label(item.status), item.status === 'held' ? 'warn' : 'ok')) : null),
+              item.dueAt ? rowEnd(sub('Due'), date(item.dueAt)) : null);
+            entry.classList.add('crm-followup-row');
+            return entry;
+          });
           const holdActions = activeHolds.map(hold => el('details', { class: 'crm-history' }, el('summary', {}, careHold(hold) ? 'Customer care case' : label(hold.type)),
             sub(hold.until ? `Through ${hold.until}` : 'Open'), hold.note ? sub(hold.note) : null,
             button(careHold(hold) ? 'Resolve case' : 'Clear hold', () => save({ type: careHold(hold) ? 'resolve_care' : 'clear_hold', holdId: hold.id }))));
+          update.hidden = !available.has(location.value);
+          unavailable.hidden = !update.hidden;
           scope.replaceChildren(results.length ? list('Follow-ups for the selected location', results) : empty('No follow-ups for this selection.'), ...holdActions);
         }
 
@@ -669,31 +990,58 @@
           until.disabled = dateField.hidden;
           until.required = ['snooze', 'close_season'].includes(type.value);
           note.required = ['contact', 'hold_care'].includes(type.value);
+          discard.hidden = !hasDraft();
         }
 
         async function save(values) {
           if (saving) return;
           saving = true;
           const chosenLocation = location.value;
-          const controls = panel.querySelectorAll('button, input, select, textarea');
+          const draft = values.holdId && hasDraft() ? {type:type.value, until:until.value, note:note.value} : undefined;
+          const focus = document.activeElement;
+          const restoreFocus = panel.contains(focus);
+          const controls = [location, type, until, note, submit, discard, ...scope.querySelectorAll('button')];
           for (const control of controls) control.disabled = true;
           setMessage(feedback, 'Saving follow-up…');
           try {
             await fetchData(path, { method: 'POST', body: { ...values, ...(chosenLocation ? { locationId: chosenLocation } : {}) } });
-            if (current()) await read({ notice: 'Follow-up updated.', selectedLocation: chosenLocation });
+            if (current()) await read({ notice: 'Follow-up updated.', reopen: update.open, restoreFocus, draft });
           } catch (error) {
             if (current() && !refreshFeatureAfterError(error)) setMessage(feedback, error.message || 'Couldn’t save the follow-up.', true);
           } finally {
             saving = false;
             for (const control of controls) control.disabled = false;
             updateFields();
+            if (restoreFocus && focus.isConnected && document.activeElement === document.body) focus.focus({preventScroll: true});
           }
         }
 
-        location.addEventListener('change', drawScope);
+        function switchLocation(value) {
+          if (value === selected) return true;
+          if (saving || hasDraft()) {
+            location.value = selected;
+            setMessage(feedback, saving ? 'Wait for the current save before changing location.' :
+              'Save or discard the follow-up draft before changing location.', true);
+            return false;
+          }
+          selected = value;
+          if (!locationOptions.has(value)) {
+            locationOptions.set(value, 'Location unavailable');
+            location.append(option(value, 'Location unavailable'));
+          }
+          location.value = value;
+          setMessage(feedback);
+          drawScope();
+          drawActivity();
+          return true;
+        }
+
+        location.addEventListener('change', () => switchLocation(location.value));
         type.addEventListener('change', updateFields);
+        form.addEventListener('input', updateFields);
         form.addEventListener('submit', event => {
           event.preventDefault();
+          if (!available.has(location.value)) return;
           const values = { type: type.value };
           if (!until.disabled && until.value) values.until = until.value;
           if (note.value.trim()) values.note = note.value.trim();
@@ -703,17 +1051,21 @@
         function drawActivity() {
           activityForLocation.replaceChildren(activityRows(records.filter(item => (item.locationId || '') === location.value)));
         }
-        location.addEventListener('change', drawActivity);
+        changeLocation = switchLocation;
         panel.replaceChildren(card(heading('Customer follow-ups', 'Record conversations and manage follow-up holds.'),
           el('div', { class: 'crm-form crm-message-controls' }, field('Account or location', location), scope,
-            el('details', { class: 'crm-history' }, el('summary', {}, 'Update follow-ups'), form), feedback)),
+            unavailable, update, feedback)),
         ...(enabled('activity') ? [card(heading('Account activity', 'Changes made for the selected account or location.'), activityForLocation)] : []));
         drawScope();
         drawActivity();
         updateFields();
+        if (restoreFocus && document.activeElement === document.body) {
+          (update.open && !update.hidden ? type : location).focus({preventScroll: true});
+        }
       }
 
       void read();
+      return branch => changeLocation(branch === 'all' ? '' : branch);
     }
 
     function segments({ segments: initial }) {
@@ -1120,12 +1472,18 @@
           if (!Array.isArray(data.recipients) || data.recipients.length > 10
             || (data.eligibleCount > 0 ? typeof data.reviewId !== 'string' : data.reviewId !== null)
             || data.channel !== requested.channel || data.occasion !== 'general'
-            || data.eligibleCount !== data.recipients.filter(item => item.eligible === true).length) {
+            || data.matchedCount !== data.recipients.length
+            || data.recipients.some(item => typeof item.eligible !== 'boolean' || typeof item.alreadyQueued !== 'boolean'
+              || item.eligible && item.alreadyQueued)
+            || data.eligibleCount !== data.recipients.filter(item => item.eligible).length
+            || data.alreadyQueuedCount !== data.recipients.filter(item => item.alreadyQueued).length
+            || data.heldCount !== data.matchedCount - data.eligibleCount - data.alreadyQueuedCount) {
             throw new Error('The audience could not be verified. Review it again.');
           }
           review = data;
-          drawReview();
-          setMessage(feedback, `${formatCount(data.matchedCount)} matched · ${formatCount(data.eligibleCount)} eligible · ${formatCount(data.heldCount)} held`);
+          drawReview(after);
+          const alreadyQueued = data.alreadyQueuedCount ? ` · ${formatCount(data.alreadyQueuedCount)} already queued` : '';
+          setMessage(feedback, `${formatCount(data.matchedCount)} matched · ${formatCount(data.eligibleCount)} eligible${alreadyQueued} · ${formatCount(data.heldCount)} held`);
         } catch (error) {
           if (!current() || !wrapper.isConnected || refreshFeatureAfterError(error)) return;
           setMessage(feedback, error.message || 'Couldn’t review the audience.', true);
@@ -1137,10 +1495,10 @@
         }
       }
 
-      function drawReview() {
+      function drawReview(after) {
         const data = review;
         const members = data.recipients.map(item => row(null, rowBody(item.name, item.reason ? sub(item.reason) : null),
-          rowEnd(badge(item.eligible ? 'Eligible' : 'Held', item.eligible ? 'ok' : 'warn'))));
+          rowEnd(badge(item.eligible ? 'Eligible' : item.alreadyQueued ? 'Already queued' : 'Held', item.eligible ? 'ok' : item.alreadyQueued ? undefined : 'warn'))));
         const next = data.nextCursor ? button('Review next page', () => readReview(data.nextCursor)) : null;
         const confirmation = el('input', { type: 'checkbox', required: true });
         const enqueue = el('button', { class: 'btn', type: 'submit', disabled: true },
@@ -1148,6 +1506,7 @@
         const approval = el('form', { class: 'crm-form' },
           el('label', { class: 'checkrow' }, confirmation, el('span', {}, 'I approve this draft for the eligible customers shown on this page.')),
           actions(enqueue));
+        const reviewPage = () => button('Review this page again', () => readReview(after));
         const approvalSlot = el('div', { class: 'crm-stack' }, data.eligibleCount ? approval : null, actions(next));
         preview.replaceChildren(members.length ? list('Reviewed customers', members) : empty('No customers matched on this page.'),
           data.expiresAt ? sub('Review expires ', date(data.expiresAt, true)) : sub(''), approvalSlot);
@@ -1156,8 +1515,9 @@
           event.preventDefault();
           if (loading || !confirmation.checked || review !== data || !data.eligibleCount) return;
           if (Number.isFinite(data.expiresAt) && data.expiresAt <= Date.now()) {
-            enqueue.disabled = true;
-            setMessage(feedback, 'This review expired. Review the audience again before queueing.', true);
+            review = null;
+            approvalSlot.replaceChildren(actions(reviewPage(), next));
+            setMessage(feedback, 'This review expired. Review this page again before queueing.', true);
             return;
           }
           loading = true;
@@ -1167,16 +1527,29 @@
           try {
             const result = await fetchData(path + '/queue', { method: 'POST', body: { reviewId: data.reviewId, confirmed: true } });
             if (!current() || !wrapper.isConnected) return;
+            const counts = [result?.queued, result?.alreadyQueued, result?.held];
+            if (!counts.every(count => Number.isSafeInteger(count) && count >= 0)
+              || counts.reduce((total, count) => total + count, 0) !== data.eligibleCount) {
+              throw new Error('Incomplete queue acknowledgment');
+            }
             review = null;
-            approvalSlot.replaceChildren(actions(next));
+            preview.replaceChildren(actions(reviewPage(), next));
             setMessage(feedback, `${formatCount(result.queued)} queued · ${formatCount(result.alreadyQueued)} already queued · ${formatCount(result.held)} held`);
           } catch (error) {
             if (current() && wrapper.isConnected && !refreshFeatureAfterError(error)) {
-              setMessage(feedback, error.message || 'Couldn’t confirm queueing. Retry this review to check it safely.', true);
+              if (error.code === 'review_expired') {
+                review = null;
+                approvalSlot.replaceChildren(actions(reviewPage(), next));
+                setMessage(feedback, error.message, true);
+              } else {
+                enqueue.textContent = 'Retry queueing approved messages';
+                setMessage(feedback, 'The queue outcome could not be confirmed. Retry to check it without queueing duplicates.', true);
+              }
             }
           } finally {
             loading = false;
-            confirmation.disabled = enqueue.disabled = channel.disabled = false;
+            confirmation.disabled = channel.disabled = false;
+            enqueue.disabled = !confirmation.checked;
             run.disabled = !channel.value;
             if (next) next.disabled = false;
           }
@@ -1210,12 +1583,13 @@
       const subjectField = field('Subject override (optional)', subject);
       const body = el('textarea', { name: 'body', maxlength: 6000, rows: 6 });
       const submit = el('button', { class: 'btn', type: 'submit' }, 'Update preview');
+      const reset = button('Use default template', resetOverrides, { class: 'btn soft', disabled: true });
       const feedback = message();
       const output = el('div', { class: 'crm-stack' });
       const form = el('form', { class: 'crm-form crm-message-controls' },
         field('Occasion', occasion), occasionNote, field('Channel', channel),
         sub('Leave the override fields blank to use the template.'), subjectField,
-        field('Message override (optional)', body), actions(submit));
+        field('Message override (optional)', body), actions(submit, reset));
       content.replaceChildren(el('div', { class: 'crm-columns crm-message-workspace' },
         card(heading('Message templates', 'Review the copy a customer would see.'), form),
         card(heading('Message preview', 'Previewing does not send a message.'), feedback, output)));
@@ -1228,6 +1602,8 @@
         '/admin/crm-media/brew-v60.jpg',
       ];
       const imageData = new Map();
+      const overrides = new Map();
+      const selectionKey = () => JSON.stringify([occasion.value, channel.value]);
       let pending;
       controller.signal.addEventListener('abort', () => pending?.abort(), { once: true });
 
@@ -1322,10 +1698,26 @@
         }
       }
 
+      function overrideValues() {
+        const values = {};
+        if (channel.value === 'email' && subject.value.trim()) values.subject = subject.value.trim();
+        if (body.value.trim()) values.body = body.value.trim();
+        return Object.keys(values).length ? values : undefined;
+      }
+
       function selectChannel() {
-        subject.value = body.value = '';
+        const draft = overrides.get(selectionKey());
+        subject.value = draft?.subject || '';
+        body.value = draft?.body || '';
+        reset.disabled = !draft;
         subjectField.hidden = channel.value !== 'email';
-        readPreview();
+        readPreview(overrideValues());
+      }
+
+      function resetOverrides() {
+        overrides.delete(selectionKey());
+        selectChannel();
+        body.focus();
       }
 
       function selectOccasion() {
@@ -1342,16 +1734,17 @@
       channel.addEventListener('change', selectChannel);
       form.addEventListener('input', event => {
         if (event.target !== subject && event.target !== body) return;
+        const draft = { subject: subject.value, body: body.value };
+        if (draft.subject || draft.body) overrides.set(selectionKey(), draft);
+        else overrides.delete(selectionKey());
+        reset.disabled = !overrides.has(selectionKey());
         clearPreview();
         setMessage(feedback, 'Update the preview to see your edits.');
       });
       form.addEventListener('submit', event => {
         event.preventDefault();
         if (pending) return;
-        const values = {};
-        if (channel.value === 'email' && subject.value.trim()) values.subject = subject.value.trim();
-        if (body.value.trim()) values.body = body.value.trim();
-        readPreview(Object.keys(values).length ? values : undefined);
+        readPreview(overrideValues());
       });
       selectOccasion();
     }
@@ -1363,10 +1756,19 @@
       const feedback = message();
       const view = el('div', { class: 'crm-stack' });
       const editor = el('div', { class: 'crm-stack' });
-      const refresh = button('Refresh delivery', () => { if (!saving) void read(); });
-      const isActive = () => current() && panel.isConnected && enabled('messages') && enabled(`sources.${customer.source}`);
+      const refresh = button('Refresh delivery', () => { void read(); });
+      const isCurrent = () => current() && enabled('messages') && enabled(`sources.${customer.source}`);
+      const isActive = () => isCurrent() && panel.isConnected;
+      const refreshFeaturesIfVisible = error => isActive() && refreshFeatureAfterError(error);
       let contact, destinations = [], outbox = [], channels = [], occasions = [], cursor;
-      let available = false, loading = false, saving = false, editTrigger;
+      let available = false, loading = false, saving = false, stale = false, editTrigger;
+      const editorOpen = () => editor.childElementCount > 0;
+      const syncActions = () => {
+        refresh.disabled = loading || saving || editorOpen();
+        for (const control of view.querySelectorAll('button')) {
+          if (!editor.contains(control)) control.disabled = refresh.disabled || stale;
+        }
+      };
       const eligible = () => available && contact?.mode === 'live' && contact.current === true && !contact.held
         && String(contact.status).toLowerCase() === 'active';
       const channelName = channel => channels.find(item => item.id === channel)?.label || label(channel);
@@ -1389,34 +1791,43 @@
         const submit = el('button', { class: 'btn', type: 'submit' }, title);
         const cancel = button('Close', () => {
           editor.replaceChildren();
+          syncActions();
           if (editTrigger?.isConnected) editTrigger.focus();
         });
         const form = el('form', { class: 'crm-form' }, ...children, actions(submit, cancel), note);
+        form.addEventListener('input', () => { cancel.textContent = 'Discard and close'; });
         form.addEventListener('submit', async event => {
           event.preventDefault();
           if (!isActive() || saving || loading || !form.reportValidity()) return;
           saving = true;
-          submit.disabled = cancel.disabled = true;
+          const controls = [...form.elements].filter(control => !control.disabled);
+          // Collect the payload before disabling fields because queue approval checks the form values.
+          let request;
+          try { request = send(); }
+          catch (error) { request = Promise.reject(error); }
+          for (const control of controls) control.disabled = true;
           setMessage(note, 'Saving…');
           try {
-            await send();
-            if (!isActive()) return;
+            await request;
+            if (!isCurrent()) return;
             editor.replaceChildren();
             await read(false, done);
-            if (isActive()) refresh.focus({ preventScroll: true });
           } catch (error) {
-            if (isActive() && !refreshFeatureAfterError(error)) setMessage(note, error.message || 'Couldn’t save this change. Try again.', true);
+            if (isCurrent() && !refreshFeaturesIfVisible(error)) setMessage(note, error.message || 'Couldn’t save this change. Try again.', true);
           } finally {
             saving = false;
-            submit.disabled = cancel.disabled = false;
+            for (const control of controls) control.disabled = false;
+            syncActions();
+            if (isActive() && !editorOpen() && document.activeElement === document.body) refresh.focus({ preventScroll: true });
           }
         });
         return { form, submit };
       };
       const showEditor = form => {
-        if (saving || loading) return;
+        if (saving || loading || stale || editorOpen()) return;
         editTrigger = document.activeElement;
         editor.replaceChildren(form);
+        syncActions();
         form.querySelector('input, select, button')?.focus();
       };
       const post = (action, body) => fetchData(`${path}/${action}`, { method: 'POST', body });
@@ -1497,7 +1908,7 @@
           setMessage(note, 'Preparing this customer’s message…');
           try {
             const data = await fetchData(`${path}/preview?${new URLSearchParams(values)}`);
-            if (!isActive() || !form.isConnected || revision !== previewRevision) return;
+            if (!isCurrent() || !editor.contains(form) || revision !== previewRevision) return;
             if (typeof data.text !== 'string' || !data.text.trim() || data.text.length > 12000
               || typeof data.reviewToken !== 'string' || !data.reviewToken.trim() || data.reviewToken.length > 1200
               || typeof data.destination !== 'string' || !data.destination.trim() || data.destination.length > 320) {
@@ -1512,7 +1923,7 @@
             checked.label.hidden = false;
             setMessage(note, 'Review this message and its verified destination before queueing.');
           } catch (error) {
-            if (isActive() && form.isConnected && revision === previewRevision && !refreshFeatureAfterError(error)) {
+            if (isCurrent() && editor.contains(form) && revision === previewRevision && !refreshFeaturesIfVisible(error)) {
               setMessage(note, error.message || 'Couldn’t prepare the message.', true);
             }
           } finally {
@@ -1588,7 +1999,7 @@
               ? button('Record consent', () => consent(item.channel, true), { class: 'btn soft sm' }) : null,
             item.scopes?.length ? button('Withdraw consent', () => consent(item.channel, false), { class: 'btn soft sm' }) : null)));
         const sent = outbox.map(item => el('li', {}, el('div', { class: 'crm-row' }, el('div', { class: 'crm-row-body' },
-          el('strong', {}, item.subject || occasionName(item.occasion)), sub(channelName(item.channel), ' · ', label(item.purpose), ' · ', date(item.createdAt, true)),
+          el('strong', { tabindex: '-1', 'data-outbox-id': item.id }, item.subject || occasionName(item.occasion)), sub(channelName(item.channel), ' · ', label(item.purpose), ' · ', date(item.createdAt, true)),
           item.sentAt ? sub('Sent ', date(item.sentAt, true)) : null, item.lastError ? sub(item.lastError) : null),
           badge(label(item.state), item.state === 'sent' ? 'ok' : ['failed', 'blocked', 'unknown'].includes(item.state) ? 'warn' : null)),
           actions(eligible() && occasions.some(occasion => occasion.id === item.occasion && canDeliver(item.channel, occasion))
@@ -1603,55 +2014,81 @@
               eligibleChannels.length ? button('Review and queue', queue, { class: 'btn' }) : null) : null,
             eligible() && !eligibleChannels.length ? sub('Queueing requires an enabled, configured channel and a verified destination.') : null),
           editor,
-          el('div', { class: 'crm-stack' }, el('h3', {}, 'Outbox'),
+          el('div', { class: 'crm-stack' }, el('h3', { tabindex: '-1', 'data-outbox-heading': true }, 'Outbox'),
             sent.length ? el('ul', { class: 'crm-list', 'aria-label': 'Customer outbox' }, ...sent) : empty('There are no messages in this outbox.'),
-            cursor ? actions(button('Load earlier messages', () => { if (!saving) void read(true); })) : null)));
+            cursor ? actions(button('Load earlier messages', event => { void read(true, '', event.currentTarget); }, { 'data-outbox-page': true })) : null)));
       }
 
-      async function read(append = false, success = '') {
-        if (!isActive() || loading || append && !cursor) return;
+      async function read(append = false, success = '', pageControl) {
+        if (!isCurrent() || (!panel.isConnected && !success) || loading || editorOpen() || append && (!cursor || stale)) return;
+        let appendFocus;
         loading = true;
-        refresh.disabled = true;
+        syncActions();
         view.setAttribute('aria-busy', 'true');
         setMessage(feedback, append ? 'Loading earlier messages…' : 'Refreshing message delivery…');
         try {
           const query = append ? `?${new URLSearchParams({ cursor })}` : '';
           const [snapshot, capabilities, catalogue] = await Promise.all([fetchData(path + query),
             append ? null : fetchData('/delivery/capabilities'), append ? null : fetchData('/messages')]);
-          if (!isActive()) return;
+          if (!isCurrent()) return;
           if (!snapshot?.contact || !Array.isArray(snapshot.destinations) || !Array.isArray(snapshot.outbox)) {
             throw new Error('The delivery information is unavailable.');
           }
-          if (capabilities && catalogue) {
-            channels = Array.isArray(capabilities.channels) ? capabilities.channels : [];
-            occasions = Array.isArray(catalogue.occasions) ? catalogue.occasions : [];
-            available = capabilities.enabled === true;
+          if (!append) {
+            if (typeof capabilities?.enabled !== 'boolean' || !Array.isArray(capabilities.channels) || !Array.isArray(catalogue?.occasions)) {
+              throw new Error('Message delivery settings are unavailable.');
+            }
+            channels = capabilities.channels;
+            occasions = catalogue.occasions;
+            available = capabilities.enabled;
+            stale = false;
           }
           contact = snapshot.contact;
           destinations = snapshot.destinations;
+          const existingIds = new Set(outbox.map(item => item.id));
+          const newlyLoaded = append ? snapshot.outbox.find(item => !existingIds.has(item.id)) : null;
           outbox = append ? [...new Map([...outbox, ...snapshot.outbox].map(item => [item.id, item])).values()] : snapshot.outbox;
           cursor = snapshot.nextCursor;
-          if (!append) editor.replaceChildren();
           render();
-          setMessage(feedback, success);
+          if (panel.isConnected && pageControl && (document.activeElement === pageControl || document.activeElement === document.body)) {
+            appendFocus = newlyLoaded
+              ? view.querySelector(`[data-outbox-id="${CSS.escape(newlyLoaded.id)}"]`)
+              : (view.querySelector('[data-outbox-page]') || view.querySelector('[data-outbox-heading]'));
+          }
+          setMessage(feedback, append ? (newlyLoaded ? 'Earlier messages loaded.' : 'No additional messages on this page.') : success);
         } catch (error) {
-          if (isActive() && !refreshFeatureAfterError(error)) {
-            if (!append) {
-              available = false;
-              editor.replaceChildren();
-              render();
-            }
-            setMessage(feedback, success ? `${success} Refresh delivery to check the current state.` : error.message || 'Couldn’t load delivery information.', true);
+          if (isCurrent() && !refreshFeaturesIfVisible(error)) {
+            if (!append) stale = true;
+            if (pageControl && document.activeElement === document.body) appendFocus = pageControl;
+            const detail = success ? `${success} Refresh delivery to check the current state.`
+              : contact && !append ? 'Couldn’t refresh delivery. The last loaded information is shown. Refresh delivery to try again.'
+              : error.message || 'Couldn’t load delivery information.';
+            setMessage(feedback, detail, true);
           }
         } finally {
           loading = false;
-          refresh.disabled = false;
+          syncActions();
           view.removeAttribute('aria-busy');
+          if (isActive()) appendFocus?.focus();
         }
       }
 
       panel.append(heading('Message delivery', 'Verify how to contact this customer, review messages and check the outbox.', refresh), feedback, view);
-      queueMicrotask(() => { void read(); });
+      queueMicrotask(() => {
+        if (!current()) return;
+        if (panel.isConnected) {
+          void read();
+          return;
+        }
+        // Account history attaches this panel only when staff open the History tab.
+        const observer = new IntersectionObserver(entries => {
+          if (!entries.some(entry => entry.isIntersecting)) return;
+          observer.disconnect();
+          void read();
+        });
+        observer.observe(panel);
+        controller.signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+      });
     }
 
     function health(data) {
@@ -1690,13 +2127,13 @@
 
     function showSection(notice) {
       if (section === 'settings') return settings(notice);
-      if (section === 'today') return load('/overview', today);
+      if (section === 'today') return load('/overview', today, 'Today');
       if (section === 'customers') return route.customerId ? load(`/customers/${encodeURIComponent(route.customerId)}`, profile) : customers();
       if (section === 'segments') return load('/segments', segments);
       if (section === 'drafts') return load('/drafts', campaignDrafts);
       if (section === 'messages') return load('/messages', messages);
       if (section === 'activity') return load('/activity', activity);
-      if (section === 'followups') return load('/followups', followups);
+      if (section === 'followups') return load(followupPath({category:followupQueueCategory(),status:route.status},Number(route.queuePage||1)-1), followups);
       if (section === 'health') return load('/health', health);
     }
     void readFeatures();
@@ -1706,5 +2143,5 @@
     };
   }
 
-  window.AdminCrm = Object.freeze({ mount });
+  window.AdminCrm = Object.freeze({ mount, clearDirectoryReturn: () => { directoryReturn = followupReturn = undefined; } });
 })();

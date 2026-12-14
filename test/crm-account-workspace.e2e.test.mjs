@@ -43,8 +43,17 @@ test('Admin manages one branch-scoped account, previews schedule changes and kee
   }
   const task='Confirm the winter espresso order';
   await record('task',task,{owner:'Mara Ellis',branch:second,due:dayAt(0),detail:'Confirm the opening-week volume with the buyer.'});
+  const overdueTask='Confirm delivery instructions for the opening-week coffee order';
+  const laterTask='Plan the spring coffee tasting';
+  const completedTask='Record the first dispatch';
+  await record('task',overdueTask,{owner:'Jules Reed',branch:second,due:dayAt(-2)});
+  await record('task',laterTask,{owner:'Mara Ellis',due:dayAt(15)});
+  await record('task',completedTask,{branch:'primary',complete:true});
   await record('contact','Mara Ellis',{role:'Purchasing',email:'mara@northquay.example',locations:['all']});
-  await record('contact','Jules Reed',{role:'Delivery',email:'jules@northquay.example',locations:[second]});
+  const jules=await record('contact','Jules Reed',{role:'Delivery',email:'jules@northquay.example',locations:[second],detail:'Call before a delivery exception.'});
+  const retired='456c5a12-c96a-4e32-9bf8-8fe6e2fe397c';
+  await db.prepare("UPDATE crm_account_records SET extra=json_set(extra,'$.locations',json(?)) WHERE id=?")
+    .bind(JSON.stringify([second,retired]),jules).run();
   await record('contact','Robin Gray',{role:'Billing',email:b.accountsEmail,locations:['all']});
   await record('onboarding','Market Hall espresso programme',{stage:'Tasting',sample:'Brazil Fazenda Bom Jesus Natural',feedback:'Sweet with milk. The team preferred the shorter espresso recipe.',owner:'Alex Hart',due:dayAt(3),branch:second,detail:'Agree the opening blend and weekly volume.'});
   await record('equipment','La Marzocco Linea PB',{owner:'Alex Hart',due:dayAt(21),lastService:dayAt(-160),serial:'NQ-018',branch:second,detail:'Two-group espresso machine'});
@@ -89,6 +98,44 @@ test('Admin manages one branch-scoped account, previews schedule changes and kee
     }
     await go('wholesale:'+business);await page.locator('.ac-workspace').waitFor();
     await page.getByText(task,{exact:true}).waitFor();await snap('account');
+    if(layout==='phone'){
+      await page.setViewportSize({width:320,height:844});
+      await snap('account-320');
+      await page.setViewportSize({width,height});
+    }
+    const dueActions=page.getByRole('list',{name:'Due in the next seven days or overdue'});
+    assert.deepEqual(await dueActions.locator('strong').allTextContents(),[overdueTask,task,'Market Hall espresso programme','Dialling in the house espresso']);
+    await dueActions.getByText('Overdue',{exact:true}).waitFor();
+    await dueActions.getByText('Due today',{exact:true}).waitFor();
+    const onboarding=dueActions.getByRole('listitem').filter({hasText:'Market Hall espresso programme'});
+    await onboarding.getByText('Onboarding',{exact:true}).waitFor();
+    await page.getByRole('list',{name:'Later tasks'}).getByText(laterTask,{exact:true}).waitFor();
+    const completed=page.locator('.ac-completed-tasks summary');
+    assert.equal(await page.getByRole('button',{name:'View '+completedTask}).count(),0);
+    await completed.click();
+    await page.getByRole('button',{name:'View '+completedTask}).waitFor();
+    await page.getByLabel('Location',{exact:true}).selectOption(second);
+    assert.equal(await completed.count(),0);
+    await page.getByLabel('Location',{exact:true}).selectOption('all');
+    await page.getByRole('button',{name:'View '+completedTask}).waitFor();
+    await completed.click();
+    const review=page.getByRole('button',{name:'Review '+overdueTask,exact:true});
+    await review.click();
+    const taskDialog=page.getByRole('dialog',{name:'Edit task'});
+    assert.equal(await taskDialog.getByLabel('Task',{exact:true}).inputValue(),overdueTask);
+    await snap('account-review');
+    if(layout==='phone'){
+      await taskDialog.getByLabel('Mark complete').check();
+      await taskDialog.getByRole('button',{name:'Save changes'}).click();
+      await page.getByText('Changes saved.',{exact:true}).waitFor();
+      assert.equal(await completed.evaluate(node=>node===document.activeElement),true);
+      assert.equal(await review.count(),0);
+      await completed.click();
+      await page.getByRole('button',{name:'View '+overdueTask,exact:true}).waitFor();
+    }else{
+      await taskDialog.getByRole('button',{name:'Cancel',exact:true}).click();
+      assert.equal(await review.evaluate(node=>node===document.activeElement),true);
+    }
     for(const [label,name] of [['Coffee & orders','coffee'],['Billing & delivery','billing'],['People','people'],['Onboarding','onboarding'],['Service & training','service'],['History','history']]){
       await chooseTab(label);await snap(name);
       if(name==='coffee'){
@@ -112,8 +159,49 @@ test('Admin manages one branch-scoped account, previews schedule changes and kee
         }
       }
       if(name==='people'){
+        const contact=page.locator('.ac-row').filter({hasText:'Jules Reed'});
+        await contact.getByText('Market Hall · Former location',{exact:true}).waitFor();
+        assert.equal(await contact.getByText('Call before a delivery exception.',{exact:true}).count(),1);
+        assert.equal(await contact.getByRole('link',{name:'jules@northquay.example'}).getAttribute('href'),'mailto:jules%40northquay.example');
+        await contact.getByRole('button',{name:'Edit'}).click();
+        const dialog=page.getByRole('dialog',{name:'Edit contact'});
+        const removeFormer=dialog.getByRole('checkbox',{name:'Remove former location assignments'});
+        await dialog.getByLabel('Notes').fill('Call the branch about delivery exceptions.');
+        await dialog.getByRole('button',{name:'Save changes'}).click();
+        assert.equal(await removeFormer.evaluate(input=>input.validity.valueMissing),true);
+        assert.deepEqual((await ok(account)).records.find(r=>r.id===jules).extra.locations,[second,retired]);
+        const whole=dialog.getByRole('checkbox',{name:'Whole account'});
+        const market=dialog.getByRole('checkbox',{name:'Market Hall'});
+        const riverside=dialog.getByRole('checkbox',{name:'Riverside'});
+        await whole.check();assert.equal(await market.isChecked(),false);
+        await riverside.check();assert.equal(await whole.isChecked(),false);
+        await market.check();assert.equal(await riverside.isChecked(),true);
+        if(layout==='phone'){
+          await riverside.uncheck();
+          await removeFormer.check();
+          await dialog.getByRole('button',{name:'Save changes'}).click();
+          await contact.getByText('Call the branch about delivery exceptions.',{exact:true}).waitFor();
+          assert.deepEqual((await ok(account)).records.find(r=>r.id===jules).extra.locations,[second]);
+        }else await dialog.getByRole('button',{name:'Cancel'}).click();
         await page.getByLabel('Location',{exact:true}).selectOption('primary');
         assert.equal(await page.getByText('Jules Reed',{exact:true}).count(),0);
+        const title='Weekend buyer ('+layout+')';
+        await page.getByRole('button',{name:'Add contact'}).click();
+        const add=page.getByRole('dialog',{name:'Add contact'});
+        const primary=add.getByRole('checkbox',{name:'Riverside'});
+        assert.equal(await primary.isChecked(),true);
+        await add.getByLabel('Full name').fill(title);
+        await primary.uncheck();
+        await add.getByRole('button',{name:'Save changes'}).click();
+        assert.equal(await add.getByRole('checkbox',{name:'Whole account'}).evaluate(input=>input.validity.customError),true);
+        assert.equal(await add.getByLabel('Full name').inputValue(),title);
+        await primary.check();
+        await add.getByRole('button',{name:'Save changes'}).click();
+        const savedContact=page.locator('.ac-row').filter({hasText:title});
+        await savedContact.getByText('No email recorded',{exact:true}).waitFor();
+        assert.deepEqual((await ok(account)).records.find(r=>r.title===title).extra.locations,['primary']);
+        await page.getByLabel('Location',{exact:true}).selectOption(second);
+        assert.equal(await savedContact.count(),0);
         await page.getByLabel('Location',{exact:true}).selectOption('all');
       }
     }

@@ -91,3 +91,21 @@
  .ac-mobile-nav select {width:auto;font-weight:650;color:var(--fg)}
  .ac-workspace[data-overview=false] .ac-metrics {display:none}
 }
+
+.ac-contact-email {color:var(--accent);text-decoration:underline;overflow-wrap:anywhere}
+.ac-contact-notes {white-space:pre-wrap;overflow-wrap:anywhere}
+
+.ac-next-actions {list-style:none;padding:0;margin:0}
+.ac-next-action {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 0}
+.ac-next-action + .ac-next-action {border-top:1px solid var(--line)}
+.ac-next-action-body {display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
+.ac-next-action-body strong {font-size:.96rem;line-height:1.35}
+.ac-next-action-body small,.ac-next-action-meta {font-size:.8rem;color:var(--muted);line-height:1.35}
+.ac-next-action-body small:empty {display:none}
+.ac-next-action-meta {display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
+.ac-next-action-meta > span:first-child {font-weight:650}
+.ac-next-action-meta time {white-space:nowrap;font-variant-numeric:tabular-nums}
+.ac-task-group {border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
+.ac-panel .ac-task-group h3,.ac-task-group summary {font-size:.89rem;letter-spacing:normal;font-weight:650;margin:0}
+.ac-task-group summary {cursor:pointer;width:fit-content;min-height:44px;align-content:center}
+.ac-task-group summary:focus-visible {outline:3px solid var(--accent);outline-offset:2px;border-radius:4px}

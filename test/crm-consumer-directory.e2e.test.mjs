@@ -138,6 +138,27 @@ test('Consumer Customers opens the matching preview directory and keeps a search
   await sections.selectOption('customers');
   await phonePage.waitForURL(inDirectory);
   await phonePage.getByRole('link',{name:new RegExp(previewCustomer)}).waitFor();
+  const mobileRow = phonePage.getByRole('link',{name:new RegExp(previewCustomer)});
+  assert.equal(await mobileRow.locator('.crm-directory-activity').isVisible(),true);
+  await db.batch(Array.from({length:31},(_,index)=>{
+    const suffix=String(index).padStart(2,'0');
+    const name=previewCustomer+' Branch '+suffix;
+    return db.prepare(`INSERT INTO crm_profiles (source,generation,external_id,name,sort_name,status,order_count,orders_json)
+      VALUES ('consumer',1,?,?,?,'active',0,'[]')`).bind('robin-branch-'+suffix,name,name.toLowerCase());
+  }));
+  const customerSearch=phonePage.getByRole('searchbox',{name:'Search customers'});
+  await customerSearch.fill('robin bean');
+  await phonePage.getByRole('button',{name:'Load more customers',exact:true}).click();
+  const lastBranch=phonePage.getByRole('link',{name:/Robin Bean Branch 30/});
+  await lastBranch.tap();
+  await phonePage.getByRole('heading',{name:'Robin Bean Branch 30',exact:true}).waitFor();
+  await phonePage.getByRole('link',{name:/^‹\s+Directory$/}).tap();
+  await lastBranch.waitFor();
+  assert.equal(await customerSearch.inputValue(),'robin bean');
+  assert.equal(await phonePage.locator('.crm-directory-list > li').count(),32);
+  assert.equal(await lastBranch.evaluate(row=>row===document.activeElement),true);
+  assert.equal(await phonePage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+
   await phonePage.locator('summary').filter({hasText:'Directory tools'}).click();
   await phonePage.getByRole('link',{name:'Find a saved consumer phone number'}).click();
   await phonePage.waitForURL(url => url.hash === '#consumer/contacts');

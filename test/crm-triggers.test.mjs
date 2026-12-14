@@ -119,6 +119,39 @@ test("the local D1 schedule fences feature epochs, scope, consent, concurrency a
   assert.equal(await verifyCrmCandidate(env, winback), false); // Due now, but purchased during an off period.
 });
 
+test("the schedule caps a crowded profile and resumes past suppressed dispatch candidates", async t => {
+  const db = await localDatabase(t);
+  const env = { DB: db, CRM_CONSUMER_LIVE: "1", CRM_EMAIL_FROM: "Test <crm@example.invalid>", RESEND_API_KEY: "local-fixture",
+    ADMIN_HOST: "admin.example.invalid" };
+  const ddl = [...CRM_SCHEMA, ...CRM_FEATURE_SCHEMA, ...CRM_FOLLOWUP_SCHEMA, ...CRM_DELIVERY_SCHEMA, ...CRM_TRIGGER_SCHEMA,
+    "CREATE TABLE audit_log(at INTEGER,kind TEXT,actor TEXT,text TEXT)", "CREATE TABLE email_suppressions(email TEXT PRIMARY KEY,active INTEGER)"];
+  await db.batch(ddl.map(sql => db.prepare(sql)));
+  const epoch = now - DAY;
+  await db.prepare("UPDATE crm_sources SET mode='live',active_generation=1,generation=1,last_sync_at=? WHERE id='consumer'").bind(now).run();
+  for (const flag of ["workspace", "messages", "delivery", "automations", "sources.consumer", "channel.email", "occasion.dispatch"])
+    await db.prepare("INSERT OR REPLACE INTO crm_features VALUES(?,1,?,1)").bind(flag, epoch).run();
+  for (const [id, length] of [["first", 10], ["middle", 10], ["tail", 1]]) {
+    const orders = Array.from({ length }, (_, i) => order("SC-" + id + "-" + i, 1,
+      { status: "dispatched", carrierAcceptedAt: now - 300_000 - i * 1000 }));
+    const email = id + "@crm-fixture.home.arpa";
+    await db.prepare(`INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,email,status,order_count,
+      last_order_at,orders_json) VALUES('consumer',1,?,'Fixture','fixture',?,'active',?,?,?)`)
+      .bind(id, email, length, orders[0].at, JSON.stringify(orders)).run();
+    await db.prepare("INSERT INTO crm_delivery_contacts VALUES('consumer',?,'email',?,?,?,?,'admin','local proof')")
+      .bind(id, email, "hash-" + id, "rev-" + id, epoch).run();
+  }
+  await db.prepare("INSERT INTO email_suppressions VALUES('middle@crm-fixture.home.arpa',1)").run();
+  const outbox = async () => (await db.prepare("SELECT external_id, event_key FROM crm_delivery_outbox ORDER BY external_id,event_key").all()).results;
+  for (const expected of [6, 10, 10, 11, 11]) {
+    await runCrmTriggers(env);
+    assert.equal((await outbox()).length, expected);
+  }
+  assert.deepEqual(await outbox(), [
+    ...Array.from({ length: 10 }, (_, i) => ({ external_id: "first", event_key: "order:SC-first-" + i })),
+    { external_id: "tail", event_key: "order:SC-tail-0" },
+  ]);
+});
+
 test("the signed shop feed preserves verified live facts, rejects contradictory evidence and strips preview facts", async t => {
   const db = await localDatabase(t);
   const env = { DB: db, CRM_CONSUMER_LIVE: "1" };
