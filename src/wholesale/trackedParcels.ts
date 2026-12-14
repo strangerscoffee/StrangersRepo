@@ -6,7 +6,7 @@ import { royalMailCustodyJoin, royalMailDeliveredFields, royalMailParcelEvidence
 import { currentRoyalMailConsignment, shipmentOrderJoin } from "../royalMailShipmentOrder";
 import { royalMailOrderChanged } from "../wholesaleRoyalMail";
 import { eligibleRoyalMailParcel, monitoredRoyalMailOrders, publicTrackingNumberSql } from "./deliveryAttention";
-import { publicTrackingSchedule } from "./publicTrackingMonitor";
+import { publicTrackingSchedule, readPublicTrackingPause } from "./publicTrackingSchedule";
 import { publicTrackingEnabled } from "./royalMailDispatchView";
 import { trackingCheckFailureSource } from "./trackingCheckHistory";
 
@@ -41,19 +41,22 @@ const disabledMonitor: MonitorState = {enabled:false,pauseUntil:null,pauseReason
 
 async function monitorState(env:Env,now:number): Promise<MonitorState> {
   if (!publicTrackingEnabled(env)) return disabledMonitor;
-  const {interval} = publicTrackingSchedule(env);
-  const nextSlot = Math.floor(now / interval) * interval + interval;
-  // The worker also writes pause_until to reserve the next cron slot, sometimes with an old reason.
-  const pause = await env.DB.prepare(`SELECT pause_until,pause_reason FROM wholesale_royal_mail_public_monitor
-    WHERE id=1 AND pause_until>? AND nullif(trim(pause_reason),'') IS NOT NULL`)
-    .bind(nextSlot).first<{pause_until:number;pause_reason:string}>();
-  return {enabled:true,pauseUntil:pause?.pause_until ?? null,pauseReason:pause?.pause_reason ?? null};
+  const pause = await readPublicTrackingPause(env,now);
+  return {enabled:true,pauseUntil:pause?.until ?? null,pauseReason:pause?.reason ?? null};
 }
 
-function earliestCheck(row:Row,monitor:MonitorState) {
-  if (!monitor.enabled || !row.next_at || row.public_status === "delivered" || row.return_delivered_at !== null) return null;
-  const until = Math.max(row.next_at, row.lease_until ?? 0, monitor.pauseUntil ?? 0);
-  return until <= row.label_downloaded_at + windowMs ? until : null;
+function checkSchedule(row:Row,monitor:MonitorState,interval:number,awaitingFirstCheck:boolean) {
+  if (!monitor.enabled || row.public_status === "delivered" || row.return_delivered_at !== null)
+    return {nextCheckAt:null,firstCheckAt:null};
+  const limit = row.label_downloaded_at + windowMs;
+  const heldUntil = Math.max(row.lease_until ?? 0, monitor.pauseUntil ?? 0);
+  const next = row.next_at ? Math.max(row.next_at,heldUntil) : null;
+  // A new label can enter the worker queue before a check record exists.
+  const first = awaitingFirstCheck ? Math.ceil(Math.max(row.label_downloaded_at,next ?? heldUntil) / interval) * interval : null;
+  return {
+    nextCheckAt:next !== null && next <= limit ? next : null,
+    firstCheckAt:first !== null && first <= limit ? first : null,
+  };
 }
 
 async function digest(parts:(string|number)[]) {
@@ -128,21 +131,38 @@ export async function listTrackedParcels(req:Request,env:Env,now=Date.now()) {
   const ctx = {account:await bookingConnection(booking.key),version:policy.version,now};
   if (params.has("shipmentId")) return history(params,env,ctx,params.get("shipmentId") || "");
   const limit = pageSize(params,30);
-  const search = (params.get("q") ?? "").trim().toUpperCase();
-  const orderSearch = orderId.test(search);
-  if (search && !orderSearch && globalThis.SCWholesalePreparation.royalMailTrackingNumber(search) !== search)
-    throw invalid("Enter the complete order number or tracking reference.");
+  const rawSearch = (params.get("q") ?? "").trim().toUpperCase();
+  const orderSearch = orderId.test(rawSearch);
+  const search = !rawSearch || orderSearch ? rawSearch : globalThis.SCWholesalePreparation.royalMailTrackingNumber(rawSearch);
+  if (search === null) throw invalid("Enter the complete order number or tracking reference.");
   const scope = (await digest(["list",ctx.account,search])).slice(0,20);
   const cursor = params.get("cursor"), match = cursor === null ? null : /^(\d{1,16}):([^:]+):([a-f0-9]{20})$/.exec(cursor);
   if (cursor !== null && (!match || !physicalId.test(match[2]) || match[3] !== scope)) throw invalid("Reload the parcel list before loading more.");
   const monitor = await monitorState(env,now);
-  let after = match ? {at:timestamp(match[1]),id:match[2]} : null;
+  const {interval} = publicTrackingSchedule(env);
   const searchSql = orderSearch ? " AND substr(s.order_id,1,35)=?" : search ? " AND s.tracking_number=?" : "";
   const searchArgs = search ? [search] : [];
+  const result = (nextCursor:string|null) => json({connected:true,parcels,nextCursor,monitor,scope});
+  type Parcel = NonNullable<Awaited<ReturnType<typeof validated>>>;
+  const parcels: (Parcel & ReturnType<typeof checkSchedule>)[] = [];
+  const withSchedule = (parcel:Parcel,row:Row) =>
+    ({...parcel,...checkSchedule(row,monitor,interval,parcel.checkedAt === null)});
+  const refreshIds = params.getAll("refreshShipmentId");
+  if (refreshIds.length) {
+    if (cursor !== null || refreshIds.length > 50 || refreshIds.some(id => !physicalId.test(id)))
+      throw invalid("Refresh up to 50 parcels from the tracking list.");
+    const {results} = await env.DB.prepare(selection() + searchSql + ` AND s.order_id IN (${refreshIds.map(() => "?").join(",")})`)
+      .bind(...bounds(ctx),...searchArgs,...refreshIds).all<Row>();
+    for (const row of results) {
+      const parcel = await validated(row,ctx);
+      if (parcel) parcels.push(withSchedule(parcel,row));
+    }
+    return result(null);
+  }
+  let after = match ? {at:timestamp(match[1]),id:match[2]} : null;
   // On D1 the date sort can otherwise win over an exact tracking / order lookup.
   const source = selection("INDEXED BY " + (orderSearch ? "wholesale_royal_mail_scan_parent" : search ?
     "wholesale_royal_mail_tracking_number" : "wholesale_royal_mail_tracked_parcels"));
-  const parcels: (NonNullable<Awaited<ReturnType<typeof validated>>> & {nextCheckAt:number|null})[] = [];
   const batchSize = Math.max(limit+1,24);
   const pageCursor = () => after && after.at + ":" + after.id + ":" + scope;
   // Bound each request even if many old fingerprints no longer match the customer's active order.
@@ -152,11 +172,11 @@ export async function listTrackedParcels(req:Request,env:Env,now=Date.now()) {
     const {results} = await env.DB.prepare(sql).bind(...bounds(ctx),...searchArgs,...(after ? [after.at,after.id] : []),batchSize).all<Row>();
     for (const row of results) {
       const parcel = await validated(row,ctx);
-      if (parcel && parcels.length === limit) return json({connected:true,parcels,nextCursor:pageCursor(),monitor});
+      if (parcel && parcels.length === limit) return result(pageCursor());
       after = {at:row.label_downloaded_at,id:row.shipment_id};
-      if (parcel) parcels.push({...parcel,nextCheckAt:earliestCheck(row,monitor)});
+      if (parcel) parcels.push(withSchedule(parcel,row));
     }
-    if (results.length < batchSize) return json({connected:true,parcels,nextCursor:null,monitor});
+    if (results.length < batchSize) return result(null);
   }
-  return json({connected:true,parcels,nextCursor:pageCursor(),monitor});
+  return result(pageCursor());
 }

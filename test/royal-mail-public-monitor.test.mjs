@@ -273,6 +273,20 @@ test("a challenged multi-box lookup honours the carrier wait, then checks each c
   assert.deepEqual(calls, [number(1)], "a challenge also stops the remainder of this collection");
   const retryAt = await sql("SELECT pause_until FROM wholesale_royal_mail_public_monitor WHERE id=1").first("pause_until");
   assert.ok(retryAt >= now + 48 * hour);
+  assert.deepEqual(await requestPublicTrackingCheck(env, parent), {
+    queued: 0, checking: 0, delay: { count: 2, reason: "tracking-pause", retryAt },
+  }, "a shared pause applies even to the box with no first observation");
+  assert.deepEqual(await requestPublicTrackingCheck(env, parent+"-B2"), {
+    queued: 0, checking: 0, delay: { count: 1, reason: "tracking-pause", retryAt },
+  });
+  const clock = t.mock.method(Date, "now", () => retryAt);
+  const boxDue = at => sql("UPDATE wholesale_royal_mail_public_tracking SET next_at=? WHERE shipment_id=?", at, parent+"-B1").run();
+  await boxDue(retryAt + hour);
+  assert.deepEqual(await requestPublicTrackingCheck(env, parent), {
+    queued: 1, checking: 0, delay: { count: 1, reason: "failed-check", retryAt: retryAt + hour },
+  }, "the other box is due once the shared pause ends");
+  await boxDue(retryAt);
+  clock.mock.restore();
   const observe = async (_browser, ref) => { calls.push(ref); return { kind: "observed", status: "delivered" }; };
   await check(observe, retryAt - 1);
   assert.equal(calls.length, 1);
@@ -710,7 +724,7 @@ test("one unreadable parcel backs off independently and mismatches cannot open a
 });
 
 test("browser restrictions get a distinct retry window, honour long waits, and recover with one metered probe", async t => {
-  const { order, observation, check, sql } = await setup(t);
+  const { env, order, observation, check, sql } = await setup(t);
   for (const n of [1,2,3,4]) await order(n);
   const control = () => sql("SELECT pause_reason,pause_until,lookup_count,matched_count,browser_ms_total,metered_count FROM wholesale_royal_mail_public_monitor WHERE id=1").first();
   let calls = 0;
@@ -725,6 +739,9 @@ test("browser restrictions get a distinct retry window, honour long waits, and r
   assert.equal(calls, 2);
   const next = first.pause_until + longWait;
   assert.equal((await control()).pause_until, next);
+  assert.deepEqual(await requestPublicTrackingCheck(env, orderId(4)), {
+    queued: 0, checking: 0, delay: { count: 1, reason: "browser-pause", retryAt: next },
+  });
   await check(read({kind:"observed", status:"awaiting"}), next-1);
   assert.equal(calls, 2);
   await check(read({kind:"observed", status:"awaiting", browserMs:900}), next);
@@ -801,6 +818,8 @@ test("a late callback leaves due work unclaimed for the next full slot", async t
 
 test("a manual request queues an eligible booking within the normal budget and respects individual backoff", async t => {
   const { check, env, order, observation, sql } = await setup(t);
+  let clickAt = now + 1000;
+  t.mock.method(Date, "now", () => clickAt);
   await order(1);
   await order(2, {}, { fingerprint: "stale-order" });
   await order(3, {}, { booking: "unrelated-connection" });
@@ -810,18 +829,45 @@ test("a manual request queues an eligible booking within the normal budget and r
   assert.equal(await observation(1), null, "a request never reads the carrier directly");
   await check(async () => ({kind:"observed",status:"awaiting"}));
   assert.equal((await observation(1)).next_at, now + 2 * hour);
-  assert.equal(await requestPublicTrackingCheck(env, orderId(1)), "scheduled");
-  assert.equal(await requestPublicTrackingCheck(env, orderId(1)), "scheduled");
+  for (let click = 0; click < 2; click++) {
+    assert.deepEqual(await requestPublicTrackingCheck(env, orderId(1)), {
+      queued: 0, checking: 0, delay: { count: 1, reason: "recent-check", retryAt: now + hour / 2 },
+    });
+  }
   assert.equal((await observation(1)).next_at, now + hour / 2, "repeat clicks preserve a minimum interval");
-  await check(async () => ({kind:"unavailable",reason:"reference-mismatch"}), now + hour / 2);
-  const failed = await observation(1);
+  clickAt = now + hour;
+  await sql("UPDATE wholesale_royal_mail_public_tracking SET next_at=?,lease=?,lease_until=? WHERE shipment_id=?",
+    now + 2 * hour, "interrupted-check", clickAt + 1000, orderId(1)).run();
+  assert.deepEqual(await requestPublicTrackingCheck(env, orderId(1)), { queued: 0, checking: 1 });
+  assert.equal((await observation(1)).next_at, now + 2 * hour, "a live claim is left intact");
+  clickAt += 1000;
   assert.equal(await requestPublicTrackingCheck(env, orderId(1)), "scheduled");
+  assert.equal((await observation(1)).next_at, clickAt, "an expired claim does not prevent making a stale successful check due");
+  await check(async () => ({kind:"unavailable",reason:"reference-mismatch"}), clickAt);
+  const failed = await observation(1);
+  assert.deepEqual(await requestPublicTrackingCheck(env, orderId(1)), {
+    queued: 0, checking: 0, delay: { count: 1, reason: "failed-check", retryAt: failed.next_at },
+  });
   assert.equal((await observation(1)).next_at, failed.next_at);
+  clickAt = failed.next_at;
+  assert.equal(await requestPublicTrackingCheck(env, orderId(1)), "scheduled", "a failed check is due only once its backoff expires");
   await check(async () => ({kind:"observed",status:"delivered"}), failed.next_at);
   assert.equal(await requestPublicTrackingCheck(env, orderId(1)), "ineligible");
   env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING = "no";
   assert.equal(await requestPublicTrackingCheck(env, orderId(1)), "unavailable");
   assert.equal(await sql("SELECT count(*) FROM wholesale_royal_mail_custody").first("count(*)"),0);
+});
+
+test("a manual request reports the saved retry time after a failed first observation", async t => {
+  const { check, env, order, observation } = await setup(t);
+  t.mock.method(Date, "now", () => now + 1000);
+  await order(1);
+  await check(async () => ({kind:"unavailable",reason:"reference-mismatch"}));
+  const failed = await observation(1);
+  assert.deepEqual(await requestPublicTrackingCheck(env, orderId(1)), {
+    queued: 0, checking: 0, delay: { count: 1, reason: "failed-check", retryAt: failed.next_at },
+  });
+  assert.equal((await observation(1)).next_at, failed.next_at);
 });
 
 test("three unrecognised matched labels stay local while the next parcel can dispatch", async t => {

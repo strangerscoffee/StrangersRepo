@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { hkdfSync } from "node:crypto";
+import { createHash, hkdfSync } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { build } from "esbuild";
@@ -59,11 +59,20 @@ function shipPath(index) {
 }
 
 const bundle = await build({
-  absWorkingDir: root, entryPoints: ["src/index.ts"], bundle: true, write: false,
+  absWorkingDir: root, stdin: { resolveDir: root, contents: `
+    import site from "./src/index.ts";
+    export { LiveHub } from "./src/index.ts";
+    export default { ...site, fetch(req, env, ctx) {
+      if (env.TRACKING_FIXTURE === "bound") env = { ...env, ROYAL_MAIL_BROWSER: {
+        quickAction() { throw new Error("Settings must not check a tracking page"); },
+      } };
+      return site.fetch(req, env, ctx);
+    } };
+  ` }, bundle: true, write: false,
   format: "esm", platform: "browser", target: "es2022", external: ["cloudflare:*"],
 });
 
-async function fixture(t, secret = encryptionKey, workerBookingKey = existing.booking.key) {
+async function fixture(t, secret = encryptionKey, workerBookingKey = existing.booking.key, tracking = "off") {
   const requests = [];
   const records = new Map();
   let onCreate;
@@ -89,6 +98,8 @@ async function fixture(t, secret = encryptionKey, workerBookingKey = existing.bo
           WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_ID: binding(existing.tracking.clientId),
           WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_SECRET: binding(existing.tracking.clientSecret),
           WHOLESALE_ROYAL_MAIL_TRACKING_TERMS_ACCEPTED: binding("yes"),
+          WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: binding(tracking === "off" ? "no" : "yes"),
+          TRACKING_FIXTURE: binding(tracking),
         },
       },
       dev: { outboundService: { type: "fetcher", handler: async request => {
@@ -171,6 +182,64 @@ async function fixture(t, secret = encryptionKey, workerBookingKey = existing.bo
   return { call, db, interceptLookup, interceptCreate, policy, requests, save, seedOrder, sessionCookie, settings };
 }
 
+const trackingHealth = (state, lastCheckedAt = null, lastMatchedAt = null, pauseUntil = null, pauseReason = null) => ({
+  state, lastCheckedAt, lastMatchedAt, pauseUntil, pauseReason,
+});
+
+test("tracking settings report one account's recent attempts and matches independently of monitor reservations", async t => {
+  const { db, requests, save, settings } = await fixture(t, encryptionKey, existing.booking.key, "bound");
+  const now = Date.now(), day = 86_400_000, interval = 15 * 60_000;
+  const matchAt = now - 20_000, failedAt = now - 10_000;
+  const nextSlot = Math.floor(now / interval) * interval + interval;
+  const bookingConnection = key => createHash("sha256").update(key).digest("base64");
+  const record = (key, at, result) => db.prepare(`INSERT INTO wholesale_royal_mail_tracking_checks_history
+    (booking_connection, shipment_id, booking_operation, provider_id, number, checked_at, last_result, customer_name)
+    VALUES (?, ?, 'fixture-booking', 23, ?, ?, ?, 'Example Coffee Bar')`)
+    .bind(bookingConnection(key), shipPath(1).id, trackingNumber, at, result).run();
+
+  await record(existing.booking.key, now - 8 * day, "observed");
+  await record(savedBooking.key, now - 1000, "observed");
+  const before = await settings();
+  assert.equal(before.enabled, false, "new postage can be off while parcel tracking is active");
+  assert.equal(before.publicTrackingEnabled, true);
+  assert.deepEqual(before.publicTrackingHealth, trackingHealth("waiting"));
+  await record(existing.booking.key, now - 30_000, "unavailable");
+  assert.deepEqual((await settings()).publicTrackingHealth, trackingHealth("check-failed", now - 30_000));
+  await record(existing.booking.key, matchAt, "observed");
+  assert.deepEqual((await settings()).publicTrackingHealth, trackingHealth("matched", matchAt, matchAt));
+  await record(existing.booking.key, failedAt, "unavailable");
+  await db.prepare("UPDATE wholesale_royal_mail_public_monitor SET pause_until=?,pause_reason='carrier-blocked' WHERE id=1").bind(nextSlot).run();
+  const failed = await settings();
+  assert.deepEqual(failed.publicTrackingHealth, trackingHealth("check-failed", failedAt, matchAt));
+  assert.doesNotMatch(JSON.stringify(failed), /Example Coffee Bar|AB123456789GB|fixture-booking/);
+
+  const cooldown = now + 2 * interval;
+  await db.prepare("UPDATE wholesale_royal_mail_public_monitor SET pause_until=?,pause_reason='browser-rate-limited' WHERE id=1").bind(cooldown).run();
+  assert.deepEqual((await settings()).publicTrackingHealth, trackingHealth("paused", failedAt, matchAt, cooldown, "browser-rate-limited"));
+  await db.prepare("UPDATE wholesale_royal_mail_public_monitor SET pause_until=? WHERE id=1").bind(now - 1).run();
+  const replaced = await save({ ...savedBooking, key: replacements[0] });
+  assert.deepEqual(replaced.publicTrackingHealth, trackingHealth("waiting"));
+  await db.prepare("DROP INDEX wholesale_royal_mail_tracking_history_age").run();
+  const savedWithoutHealth = await save({ ...savedBooking, key: "", serviceCode: "TPS48" });
+  assert.equal(savedWithoutHealth.serviceCode, "TPS48");
+  assert.equal(savedWithoutHealth.version, replaced.version + 1);
+  assert.deepEqual(savedWithoutHealth.publicTrackingHealth, trackingHealth("unavailable"));
+  await db.prepare("UPDATE wholesale_royal_mail_settings SET booking_config='unreadable' WHERE id=1").run();
+  const unreadable = await settings();
+  assert.equal(unreadable.publicTrackingEnabled, false);
+  assert.deepEqual(unreadable.publicTrackingHealth, trackingHealth("unreadable-key"));
+  assert.deepEqual(requests, []);
+});
+
+test("tracking settings distinguish a missing Click & Drop key from a missing browser binding", async t => {
+  const missingKey = await fixture(t, encryptionKey, "", "bound");
+  const missingBrowser = await fixture(t, encryptionKey, existing.booking.key, "unbound");
+  const unavailable = await missingKey.settings();
+  assert.equal(unavailable.publicTrackingEnabled, false);
+  assert.deepEqual(unavailable.publicTrackingHealth, trackingHealth("missing-key"));
+  assert.deepEqual((await missingBrowser.settings()).publicTrackingHealth, trackingHealth("browser-unavailable"));
+});
+
 test("Royal Mail credential settings protect booking secrets and retire tracking credentials", async t => {
   const { call, db, policy, requests, save, seedOrder, sessionCookie, settings } = await fixture(t);
 
@@ -183,6 +252,7 @@ test("Royal Mail credential settings protect booking secrets and retire tracking
     assert.equal(state.serviceCode, existing.booking.serviceCode);
     assert.equal(state.bookingConfigured, true);
     assert.equal(state.publicTrackingEnabled, false);
+    assert.deepEqual(state.publicTrackingHealth, trackingHealth("off"));
     assert.equal("trackingConfigured" in state, false);
     assert.equal(state.credentialSetup.storageReady, true);
     assert.equal(state.credentialSetup.bookingSource, "worker");

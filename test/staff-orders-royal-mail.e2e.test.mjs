@@ -508,6 +508,165 @@ test("staff and Admin refresh the printed Parcelforce label through the public m
     .map(prefix => prefix + order.id + "/shipping/refresh-tracking"));
 });
 
+for (const role of ["staff", "Admin"]) {
+  test(role + " sees fresh saved scans after a failed tracking check without refreshing again", async t => {
+    const checkedAt = Date.now() - 60_000;
+    const shipment = { ...labelled(eligible()).shipment, labelDownloadedAt: checkedAt - 60_000 };
+    shipment.trackingUrl = "https://www.royalmail.com/track-your-item#/tracking-results/" + shipment.trackingNumber;
+    const base = { ...eligible(), trackingEnabled: true, canCreate: false, canDownloadLabel: true, shipment };
+    const dispatched = { ...order, status: "Dispatched", version: order.version + 1, trackingUrl: shipment.trackingUrl };
+    const scan = (progress, page) => ({
+      state: progress ? "dispatched" : "unavailable", confirmed: progress ? 1 : 0, total: 1,
+      ...(progress === "delivered" ? { deliveryProgress: { delivered: 1, total: 1 } } : {}),
+      ...(progress ? { source: "royal_mail_scan", dispatchedAt: checkedAt + 30_000 } : {}),
+      parcels: [{ number: 1, state: progress ? "received" : "unavailable", publicTracking: page }],
+    });
+    let state = { ...base, scanDispatch: scan(null, { checkedAt, result: "blocked", source: "carrier" }) };
+    const warning = "Parcel tracking is scheduled for the next eligible check.";
+    const requests = [];
+    let failed = false;
+    const details = route => {
+      requests.push(route.request().method());
+      if (route.request().method() === "POST") {
+        assert.ok(route.request().url().endsWith("/shipping/refresh-tracking"));
+        return route.fulfill({ json: { ...state, trackingWarning: warning } });
+      }
+      if (failed) return route.fulfill({ status: 503, json: { message: "Could not read saved tracking." } });
+      return route.fulfill({ json: state });
+    };
+    const staff = role === "staff";
+    const { page, dialog, action } = staff ? await staffPage(t, phone, details) : await adminDispatchPage(t, desktop,
+      { stage: "tracking", stageLabel: "Tracking needs attention", action: "shipping", actionLabel: "View tracking" }, details);
+    await page.clock.install();
+    const path = (staff ? "/api/staff-orders/orders/" : "/api/admin/wholesale/orders/") + order.id + "/shipping";
+    if (staff) {
+      await page.route("**/api/staff-orders/orders/" + order.id, route => route.fulfill({ json: { order: dispatched } }));
+      await page.route("**/api/staff-orders/orders?**", async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.orders = json.orders.map(row => row.id === order.id ? { ...row, ...dispatched } : row);
+        if (json.detail?.id === order.id) json.detail = { ...json.detail, ...dispatched };
+        await route.fulfill({ response, json });
+      });
+    } else {
+      await page.route("**" + path + "/refresh-tracking", details);
+      await page.route(url => url.pathname === path && url.searchParams.get("trackingOnly") === "1", details);
+      await action.click();
+    }
+    const panel = dialog || page.locator("#wRoyalMailForm");
+    const refresh = panel.getByRole("button", { name: "Refresh tracking" });
+    await panel.getByText(/Royal Mail paused automated access/).waitFor();
+    await refresh.click();
+    await panel.getByText(warning, { exact: true }).waitFor();
+    const link = panel.getByRole("link", { name: /^Track (with|on) Royal Mail$/ });
+    if (!staff) await panel.getByText("Order details", { exact: true }).click();
+    await link.focus();
+    const scrollHost = panel.locator(staff ? ".dialog-body" : ".w-editor-body");
+    const scrollTop = await scrollHost.evaluate(node => {
+      node.scrollTop = 40;
+      return node.scrollTop;
+    });
+    const read = async status => {
+      const response = page.waitForResponse(res => res.url().endsWith(path + "?trackingOnly=1") && res.request().method() === "GET" &&
+        res.status() === status, { timeout: 4000 });
+      await page.clock.fastForward(60_000);
+      await (await response).finished();
+      await page.clock.runFor(32);
+    };
+    failed = true;
+    await read(503);
+    assert.equal(await panel.getByText(warning, { exact: true }).count(), 1);
+    assert.equal(await link.evaluate(node => node === document.activeElement), true);
+    assert.equal(await scrollHost.evaluate(node => node.scrollTop), scrollTop);
+    failed = false;
+    state = { ...base, shipment: { ...shipment, orderId: "99999" },
+      scanDispatch: scan("delivered", { checkedAt: checkedAt + 30_000, observedAt: checkedAt + 30_000, status: "delivered", result: "observed" }) };
+    await read(200);
+    assert.equal(await panel.getByRole("heading", { name: "Delivered", exact: true }).count(), 0, "another booking cannot update an open parcel");
+    state = { ...base, orderVersion: dispatched.version,
+      scanDispatch: scan("in-transit", { checkedAt: checkedAt + 30_000, observedAt: checkedAt + 30_000, status: "in-transit", result: "observed" }) };
+    await read(200);
+    await panel.getByText(/^In transit · Seen/).waitFor();
+    assert.equal(await panel.getByText(/Royal Mail paused automated access|scheduled for the next eligible check/).count(), 0);
+    assert.equal(await link.evaluate(node => node === document.activeElement), true);
+    assert.equal(await scrollHost.evaluate((node, earlier) => node.scrollTop === Math.min(earlier, node.scrollHeight - node.clientHeight), scrollTop), true);
+    if (!staff) assert.equal(await panel.locator(".w-shipping-order-ref").evaluate(node => node.open), true);
+    await page.screenshot({ path: `${process.env.SHOT_DIR || "/tmp"}/tracking-live-${role}.png` });
+    state = { ...base, orderVersion: dispatched.version,
+      scanDispatch: scan("in-transit", { checkedAt, result: "blocked", source: "carrier" }) };
+    await read(200);
+    await panel.getByText(/^In transit · Seen/).waitFor();
+    assert.equal(await panel.getByText(/Royal Mail paused automated access/).count(), 0);
+    state = { ...base, orderVersion: dispatched.version,
+      scanDispatch: scan("delivered", { checkedAt: checkedAt + 60_000, observedAt: checkedAt + 60_000, status: "delivered", result: "observed" }) };
+    await read(200);
+    await panel.getByRole("heading", { name: "Delivered", exact: true }).waitFor();
+    const done = requests.length;
+    await page.clock.fastForward(120_000);
+    assert.equal(requests.length, done, "completed delivery stops background checks");
+    await panel.getByRole("button", { name: staff ? "Close Royal Mail" : "Back to dispatch queue" }).click();
+    await panel.waitFor({ state: "hidden" });
+    await page.clock.fastForward(120_000);
+    assert.deepEqual(requests.filter(method => method !== "GET"), ["POST"], "only the user queued a check");
+  });
+}
+
+test("Admin tracking pauses while hidden and drops a read after the user switches orders", async t => {
+  const first = Date.now() - 60_000;
+  const state = labelled({ ...eligible(), trackingEnabled: true });
+  state.shipment.labelDownloadedAt = first;
+  state.shipment.trackingUrl = "https://www.royalmail.com/track-your-item#/tracking-results/" + state.shipment.trackingNumber;
+  state.scanDispatch = { state: "unavailable", confirmed: 0, total: 1, parcels: [{ number: 1, state: "unavailable",
+    publicTracking: { checkedAt: first, result: "blocked" } }] };
+  const finish = Promise.withResolvers();
+  let reads = 0;
+  const { page, action } = await adminDispatchPage(t, phone,
+    { stage: "tracking", stageLabel: "Tracking needs attention", action: "shipping", actionLabel: "View tracking" },
+    route => route.fulfill({ json: state }));
+  const path = "/api/admin/wholesale/orders/" + order.id + "/shipping?trackingOnly=1";
+  await page.route(url => url.pathname + url.search === path, async route => {
+    assert.equal(route.request().method(), "GET");
+    reads++;
+    await finish.promise;
+    const update = { ...state, scanDispatch: { ...state.scanDispatch, state: "confirming", confirmed: 1,
+      parcels: [{ number: 1, state: "received",
+        publicTracking: { checkedAt: first + 30_000, observedAt: first + 30_000, status: "in-transit", result: "observed" } }] } };
+    await route.fulfill({ json: update }).catch(() => {});
+  });
+  await page.clock.install();
+  await action.click();
+  const sheet = page.locator("#wRoyalMailForm");
+  await sheet.getByText("Tracking needs attention", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.fastForward(120_000);
+  assert.equal(reads, 0);
+  try {
+    const reading = page.waitForRequest(req => req.url().endsWith(path), { timeout: 4000 });
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.clock.runFor(1);
+    await reading;
+    await sheet.getByRole("button", { name: "Back to dispatch queue" }).click();
+    await action.waitFor();
+    await page.evaluate(() => { location.hash = "#wholesale/orders"; });
+    await page.route("**/api/admin/wholesale/orders/" + heavy.id + "/shipping", route =>
+      route.fulfill({ json: { ...eligible(), orderVersion: heavy.version } }));
+    await page.locator(`[data-act="wh-order"][data-id="${heavy.id}"]`).click();
+    await page.locator("#wAdminJourney[data-loaded]").waitFor();
+  } finally {
+    finish.resolve();
+  }
+  await page.clock.fastForward(120_000);
+  assert.equal(await sheet.count(), 0);
+  assert.equal(await page.getByText(/^In transit · Seen/).count(), 0);
+  assert.equal(reads, 1, "the old shipment timer cannot run on another order");
+});
+
 test("Admin and staff can resolve a label generation problem on the existing booking", async t => {
   const problem = "Royal Mail accepted this order but could not generate its label. Check the recipient postcode.";
   const state = { ...eligible(), canCreate: false, trackingEnabled: true, shipment: {

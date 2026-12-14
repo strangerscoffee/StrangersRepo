@@ -967,6 +967,23 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     }
   }
 
+  const trackingHealthCopy = {
+    off: ["Off", "Scheduled parcel checks are switched off."],
+    "browser-unavailable": ["Needs setup", "The browser service for scheduled tracking is unavailable."],
+    "missing-key": ["Needs setup", "Add a Click & Drop key to start scheduled parcel checks."],
+    "unreadable-key": ["Needs setup", "Replace the saved Click & Drop credentials to resume scheduled parcel checks."],
+    unavailable: ["Status unavailable", "Recent checks could not be loaded."],
+    waiting: ["Awaiting checks", "No completed checks have been recorded for this connection in the past 7 days."],
+    matched: ["Match recorded", "The latest check matched a parcel on Royal Mail’s tracking page."],
+    "check-failed": ["Check unsuccessful", "The latest check did not confirm a Royal Mail tracking status."],
+    paused: ["Paused", "Scheduled checks are waiting after repeated tracking failures or an access restriction."],
+  };
+  const trackingPauseCopy = {
+    "browser-rate-limited": "The browser service reached a usage limit.",
+    "browser-blocked": "The browser service blocked tracking checks.",
+    "carrier-rate-limited": "Royal Mail limited scheduled tracking checks.",
+    "carrier-blocked": "Royal Mail blocked scheduled tracking checks.",
+  };
   function checkedRoyalMailConfig(value) {
     if (!value || typeof value.enabled !== "boolean" || !Number.isSafeInteger(value.version) || value.version < 0 ||
       typeof value.bookingConfigured !== "boolean" || typeof value.publicTrackingEnabled !== "boolean" ||
@@ -975,6 +992,14 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     if (setup && (typeof setup.storageReady !== "boolean" || typeof setup.bookingReadable !== "boolean" ||
       !["admin", "worker", null].includes(setup.bookingSource) ||
       !(setup.serviceRegisterCode === null || typeof setup.serviceRegisterCode === "string") || !(setup.shippingAccountName === null || typeof setup.shippingAccountName === "string"))) throw new Error("Royal Mail credential setup could not be confirmed. Reload settings before changing it.");
+    const health = value.publicTrackingHealth;
+    if (!health || typeof health.state !== "string" || !Object.hasOwn(trackingHealthCopy, health.state) ||
+      ![health.lastCheckedAt, health.lastMatchedAt, health.pauseUntil].every(at => at === null || (Number.isSafeInteger(at) && at > 0 && at <= 8.64e15)) ||
+      (health.state === "matched" && (health.lastMatchedAt === null || health.lastMatchedAt !== health.lastCheckedAt)) ||
+      ((health.state === "paused") !== (health.pauseUntil !== null)) ||
+      !(health.pauseReason === null || typeof health.pauseReason === "string")) return { ...value, publicTrackingHealth: {
+        state: "unavailable", lastCheckedAt: null, lastMatchedAt: null, pauseUntil: null, pauseReason: null,
+      } };
     return value;
   }
   function shippingPanel() {
@@ -991,6 +1016,20 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   function royalMailSettings() {
     return html`<section id="wRoyalMailSettings" class="w-rm-settings" aria-label="Royal Mail setup" aria-busy="${String(royalMailBusy)}">${royalMailSettingsContent()}</section>`;
   }
+  function royalMailTrackingHealth(health) {
+    const { state, pauseReason, pauseUntil, lastCheckedAt, lastMatchedAt } = health;
+    const [title, detail] = trackingHealthCopy[state];
+    const color = state === "matched" ? "ok" : state === "off" || state === "waiting" ? "" : "warn";
+    const summary = state === "paused" && Object.hasOwn(trackingPauseCopy, pauseReason) ? trackingPauseCopy[pauseReason] : detail;
+    const time = at => html`<time datetime="${new Date(at).toISOString()}">${date(at)}</time>`;
+    return html`<section class="group glass w-rm-card w-rm-connection" aria-labelledby="wRoyalMailTrackingTitle"><div class="w-rm-card-head"><span class="ic acc" aria-hidden="true">${svg("pulse")}</span><h2 id="wRoyalMailTrackingTitle">Strangers parcel tracking</h2><span class="pill ${color}">${title}</span></div>
+      <p>${summary}</p>
+      ${pauseUntil === null ? "" : html`<div class="kv"><span>Checks can resume from</span><strong>${time(pauseUntil)}</strong></div>`}
+      ${lastCheckedAt === null ? "" : html`<p class="hint">Past 7 days for this Click &amp; Drop connection</p><div class="kv"><span>Last attempted check</span><strong>${time(lastCheckedAt)}</strong></div>
+        <div class="kv"><span>Last matched check</span><strong>${lastMatchedAt === null ? "No match recorded" : time(lastMatchedAt)}</strong></div>`}
+      <button class="btn soft" type="button" data-act="wh-royal-mail-view" data-id="tracking">View tracked parcels</button>
+    </section>`;
+  }
   function royalMailSettingsContent() {
     const config = royalMailConfig;
     if (!config) return html`<section class="group glass w-rm-card"><h2>Royal Mail setup</h2><p id="wRoyalMailSettingsError" class="err" role="alert">${royalMailIssue || "Royal Mail settings are unavailable."}</p><button class="btn soft" type="button" data-act="wh-royal-mail-reload" ${royalMailBusy ? raw("disabled") : ""}>Reload settings</button></section>`;
@@ -1003,10 +1042,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       ${royalMailNeedsReload ? html`<p class="err" id="wRoyalMailSettingsError" role="alert">${royalMailIssue}</p><button class="btn soft" type="button" data-act="wh-royal-mail-reload" ${royalMailBusy ? raw("disabled") : ""}>Reload settings</button>` : html`<p id="wRoyalMailSettingsError" class="err" role="alert"></p>`}<p class="hint w-rm-feedback" role="status">${royalMailBusy ? "Saving settings…" : royalMailFeedback}</p></section>
       ${setup?.storageReady ? "" : html`<section class="group glass w-rm-card w-rm-storage"><h2>Secure storage needs setup</h2><p>Before credentials can be saved in Admin, configure the site’s existing encryption key, QUICKBOOKS_TOKEN_KEY, once in the deployment settings. Existing server connections remain available.</p></section>`}
       <div class="w-rm-setup-grid"><section class="group glass w-rm-card w-rm-connection"><div class="w-rm-card-head"><span class="ic acc" aria-hidden="true">${svg("doc")}</span><h2>Click &amp; Drop</h2><span class="pill ${config.bookingConfigured ? "ok" : "warn"}">${config.bookingConfigured ? "Configured" : "Needs setup"}</span></div><p>${config.bookingConfigured ? "The postage connection and booking service are configured." : "A Click & Drop connection and a booking service are required before new bookings can be enabled."}</p><div class="kv"><span>Booking service</span><strong>${config.serviceCode || "Not set"}</strong></div><p class="hint">${bookingSource} Saved keys are never displayed.</p><button class="btn soft" type="button" data-act="wh-royal-mail-credentials" data-id="booking" ${locked ? raw("disabled") : ""}>${setup?.bookingSource === "admin" ? "Edit Click & Drop" : "Set up Click & Drop"}</button></section>
-      <section class="group glass w-rm-card w-rm-connection"><div class="w-rm-card-head"><span class="ic acc" aria-hidden="true">${svg("pulse")}</span><h2>Strangers parcel tracking</h2><span class="pill ${config.publicTrackingEnabled ? "ok" : ""}">${config.publicTrackingEnabled ? "Enabled" : "Off"}</span></div>
-        <p>${config.publicTrackingEnabled ? "Strangers checks Royal Mail’s public tracking page for each labelled parcel. Dispatch completes when tracking confirms Royal Mail has received every box." : "Scheduled parcel checks are switched off. Open the tracking link on a label to see Royal Mail’s latest update."}</p>
-        <button class="btn soft" type="button" data-act="wh-royal-mail-view" data-id="tracking">View tracked parcels</button>
-      </section></div>
+      ${royalMailTrackingHealth(config.publicTrackingHealth)}</div>
       <section class="group glass w-rm-card"><h2>From packing to dispatch</h2><ol class="w-rm-steps"><li><b>Pack the coffee</b><span>Check the customer’s instructions and tick each coffee as it goes into the parcel.</span></li><li><b>Label each box</b><span>Check its address, sealed weight and service. Request the label in Click &amp; Drop, then print and attach it.</span></li><li><b>Follow the first scan</b><span>Tracking confirms dispatch after Royal Mail receives every box. Delayed or unavailable scans appear in Delivery issues.</span></li></ol>
         <div class="row"><button class="btn soft" type="button" data-act="wh-royal-mail-view" data-id="queue">Dispatch queue</button><button class="btn soft" type="button" data-act="wh-tab" data-id="orders">Open orders</button></div></section>`;
   }

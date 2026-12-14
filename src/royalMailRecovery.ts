@@ -1,7 +1,7 @@
 import { audit } from "./audit";
 import { HELD_FAILED_SHIPMENT } from "./royalMailBookingState";
 import type { Env } from "./http";
-import { findRoyalMailOrder, findRoyalMailOrderById, findSubmittedRoyalMailOrder, RoyalMailError, RoyalMailManualLookupError,
+import { bookingConnection, findRoyalMailOrder, findRoyalMailOrderById, findSubmittedRoyalMailOrder, RoyalMailError, RoyalMailManualLookupError,
   type RoyalMailBookingParcel, type RoyalMailOrder } from "./royalMail";
 import { loadRoyalMailConnections, readRoyalMailPolicy } from "./royalMailAppSettings";
 import { repairConsignmentMirrors, syncConsignmentStatement } from "./royalMailConsignment";
@@ -53,10 +53,7 @@ interface PendingBooking extends StoredParcel {
   recovery_due_at: number | null;
 }
 
-export async function bookingConnection(key: string) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
-  return btoa(String.fromCharCode(...new Uint8Array(digest)));
-}
+export { bookingConnection } from "./royalMail";
 
 /** Bind evidence to the exact named shipping account without storing its name on the shipment. */
 export function bookingAccountScope(key: string, accountName: string) {

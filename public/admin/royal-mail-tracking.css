@@ -2,12 +2,13 @@
 #wTrackingBack .i {transform:rotate(180deg)}
 #wTrackedParcels {display:grid; gap:var(--workspace-panel-gap,12px); min-width:0; max-width:1120px}
 #wTrackedParcels [hidden] {display:none!important}
-.rt-toolbar,.rt-search-actions,.rt-message {display:flex; gap:10px; align-items:center}
-.rt-toolbar {align-items:end; justify-content:space-between; flex-wrap:wrap; background:var(--surface); border:1px solid var(--line); border-radius:17px; padding:var(--workspace-inset,16px)}
-.rt-search {display:grid; gap:6px; flex:1; max-width:36rem; min-width:0}
+.rt-search-actions,.rt-message {display:flex; gap:10px; align-items:center}
+.rt-toolbar {background:var(--surface); border:1px solid var(--line); border-radius:17px; padding:var(--workspace-inset,16px)}
+.rt-search {display:grid; gap:6px; max-width:36rem; min-width:0}
 .rt-search label {font-size:.85rem; font-weight:650}
 .rt-search-actions input {min-width:0; flex:1; width:100%; min-height:44px; appearance:none; background:var(--sunk); border:1px solid var(--line); border-radius:var(--workspace-radius-control,10px); padding:8px 12px; color:var(--fg); font:inherit}
-.rt-toolbar .btn,.rt-history .btn {min-height:44px;border-radius:var(--workspace-radius-control,10px);white-space:normal}
+.rt-toolbar .btn,.rt-history .btn,.rt-carrier-link {min-height:44px;border-radius:var(--workspace-radius-control,10px);white-space:normal}
+.rt-carrier-link {margin-bottom:10px}
 .rt-monitor {padding:11px 14px; border:1px solid var(--line); border-radius:12px; background:var(--sunk); font-size:.9rem; line-height:1.45}
 .rt-monitor[data-tone="warn"] {background:var(--warn-bg); border-color:color-mix(in srgb,var(--warn) 25%,transparent)}
 .rt-monitor[data-tone="warn"] strong {color:var(--warn)}
@@ -38,9 +39,9 @@
 .rt-checks+.hint:not(:empty),.rt-history .btn {margin-top:8px}
 #wTrackedParcels>.btn {justify-self:start; min-height:44px}
 @media(max-width:560px){
-  .rt-toolbar {gap:8px}
-  .rt-search {flex-basis:100%;max-width:none}
-  .rt-search-actions {gap:8px}
+  .rt-search {max-width:none}
+  .rt-search-actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .rt-search-actions input {grid-column:1/-1}
   .rt-metadata {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px}
   .rt-order-ref {font-size:.78rem}
   .rt-checks li {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}

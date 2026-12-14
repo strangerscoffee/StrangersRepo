@@ -1,10 +1,11 @@
 // The Royal Mail shipping sheet is opened by Orders, packing and the dispatch queue.
 window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMail, dispatchOrder, editorHead, field,
   finishParcelPreparation, getPackingSession, html, openSheet, packing, preparation, put, raw, saveForm, svg, toast, weight }) {
+  const { royalMailTrackingComplete, canWatchRoyalMailTracking, sameRoyalMailTracking, royalMailTrackingUpdate, royalMailTrackingFastWindow, watchRoyalMailTracking } = preparation;
   // Labels and physical dispatch are separate: booking never confirms that a box has left the roastery.
   return async function royalMailShipping(row, returnToOrder, backLabel = "Back to order", targetBox, hasDraft = !!$("#wPackSheet[data-unsaved-order]")) {
     if (!canShipRoyalMail(row)) return;
-    const path = `/api/admin/wholesale/orders/${row.id}/shipping`, session = getPackingSession();
+    const path = `/api/admin/wholesale/orders/${row.id}/shipping`, session = getPackingSession(), route = location.hash;
     let shipping = null, uncertain = false, changed = false, needsReload = false, reviewing = false, reviewReadyAt = 0, cleanup = () => {};
     const snapshot = row.locationSnapshot || row.customerSnapshot || {};
     const estimate = preparation.parcelEstimate(row);
@@ -24,7 +25,7 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
       const next = recipientForLabel();
       return !original || ["line1", "line2", "city", "county", "postcode"].some(key => next[key] !== (original[key] || ""));
     };
-    let trackingFeedback = "";
+    let trackingFeedback = "", trackingUntil = Date.now() + royalMailTrackingFastWindow, trackingDelay;
     function receive(result) {
       trackingFeedback = "";
       linkOpen = false;
@@ -91,7 +92,14 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
         if (warning) toast(warning);
       });
     };
-    function draw(error = "") {
+    function shippingViewState(form, active = document.activeElement) {
+      const focus = active?.id ? "#" + CSS.escape(active.id) : active?.dataset.sheet ? `[data-sheet="${CSS.escape(active.dataset.sheet)}"]`
+        : active?.matches("a[href]") ? `a[href="${CSS.escape(active.getAttribute("href"))}"]`
+        : active?.matches("summary") ? "." + CSS.escape(active.parentElement.classList[0]) + " > summary" : "";
+      return { focus: form.contains(active) ? focus : "", scroll: form.querySelector(".w-editor-body").scrollTop,
+        details: [...form.querySelectorAll("details")].map(node => [node.className, node.open]) };
+    }
+    function draw(error = "", viewState = null) {
       cleanup();
       const completed = shipping?.scanDispatch?.state === "dispatched";
       const shipment = shipping?.shipment, recorded = !!shipment && shipment.state !== "failed";
@@ -103,7 +111,8 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
       const streetLines = [recipient.line1, recipient.line2, recipient.city, recipient.county, recipient.postcode].filter(Boolean);
       const canVerify = shipment?.reviewRequired && !shipment.orderChanged && !stale && shipment.orderId;
       const trackingUrl = bookedTrackingUrl(shipment);
-      const canRefreshTracking = safeShipment && !archived && shipping?.trackingEnabled && labelReady && !!shipment?.labelDownloadedAt && !!trackingUrl;
+      const canRefreshTracking = safeShipment && !archived && shipping?.trackingEnabled && labelReady && !!shipment?.labelDownloadedAt &&
+        !!trackingUrl && !royalMailTrackingComplete(shipping.scanDispatch);
       const refreshText = shipment?.orderId && safeShipment ? "Check shipment" : "Check label request";
       const needsLabelReview = recorded && !safeShipment;
       const recovery = !stale ? shipment?.recovery : null;
@@ -406,11 +415,27 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
           return;
         }
         if (action === "tracking-refresh" && canRefreshTracking) {
+          const before = shipping, viewState = shippingViewState(form, element);
           await saveForm(form, async () => {
-            const result = await api("POST", path + "/refresh-tracking", {});
-            if (session !== getPackingSession() || !form.isConnected) return;
-            receive(result); trackingFeedback = result.trackingWarning; changed = true; draw();
+            try {
+              const result = await api("POST", path + "/refresh-tracking", {}, AbortSignal.timeout(35_000));
+              if (session !== getPackingSession() || route !== location.hash || !form.isConnected) return;
+              if (royalMailTrackingUpdate(before, result)) {
+                shipping = result;
+                trackingFeedback = "";
+              } else if (sameRoyalMailTracking(before, result) && result.orderVersion === before.orderVersion) {
+                trackingFeedback = result.trackingWarning || "";
+              }
+            } catch (error) {
+              if (session !== getPackingSession() || route !== location.hash || !form.isConnected) return;
+              trackingFeedback = error.message;
+            }
           });
+          if (session === getPackingSession() && route === location.hash && form.isConnected) {
+            trackingUntil = Date.now() + royalMailTrackingFastWindow;
+            trackingDelay = 15_000;
+            draw("", viewState);
+          }
           return;
         }
         if (!["submit", "shipping-refresh"].includes(action)) return;
@@ -525,9 +550,33 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
       if (reviewing && performance.now() < reviewReadyAt) setTimeout(() => {
         if (form.isConnected && !form.dataset.whBusy) form.querySelector('button[type="submit"]')?.removeAttribute("disabled");
       }, reviewReadyAt - performance.now());
-      const observer = new MutationObserver(() => { if (!form.isConnected) cleanup(); });
-      cleanup = () => { controller.abort(); observer.disconnect(); };
+      const current = () => session === getPackingSession() && route === location.hash && form.isConnected && !scrim.hidden;
+      const stopTracking = !stale && canWatchRoyalMailTracking(shipping) && watchRoyalMailTracking({
+        current, quickUntil: trackingUntil, delay: trackingDelay, check: async signal => {
+          const before = shipping;
+          const canApply = () => current() && !signal.aborted && !form.dataset.whBusy && !replaceState.open &&
+            !linkOpen && !reviewing && shipping === before;
+          if (!canApply()) return;
+          const result = await api("GET", path + "?trackingOnly=1", undefined, signal);
+          if (!canApply() || !royalMailTrackingUpdate(before, result)) return;
+          shipping = result;
+          trackingFeedback = "";
+          draw(form.querySelector("#wErr").textContent, shippingViewState(form));
+        },
+      });
+      trackingDelay = undefined;
+      const observer = new MutationObserver(() => { if (!current()) cleanup(); });
+      cleanup = () => { stopTracking && stopTracking(); controller.abort(); observer.disconnect(); };
       observer.observe($("#sheet"), { childList: true });
+      window.addEventListener("hashchange", () => { if (!current()) cleanup(); }, { signal: controller.signal });
+      if (viewState) {
+        for (const [name, open] of viewState.details) {
+          const detail = [...form.querySelectorAll("details")].find(node => node.className === name);
+          if (detail) detail.open = open;
+        }
+        form.querySelector(".w-editor-body").scrollTop = viewState.scroll;
+        if (viewState.focus) form.querySelector(viewState.focus)?.focus({ preventScroll: true });
+      }
       document.addEventListener("keydown", event => { if (event.key !== "Escape" || !form.isConnected) return; event.preventDefault(); event.stopImmediatePropagation(); back(); }, { capture: true, signal: controller.signal });
       scrim.addEventListener("click", event => { if (event.target !== scrim || !form.isConnected) return; event.preventDefault(); event.stopImmediatePropagation(); back(); }, { capture: true, signal: controller.signal });
     }

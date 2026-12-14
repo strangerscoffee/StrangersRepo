@@ -230,7 +230,9 @@ test('uses the opted-in form script for one lookup and records only a matched st
     assert.equal(calls[0][2].library, 'playwright');
     assert.equal(calls[0][2].keepAlive, 10000);
     assert.equal(calls[0][2].recording, false);
-    assert.ok(calls[0][2].timeout > 0 && calls[0][2].timeout < 55_000);
+    assert.equal(calls[0][2].timeout, 40_000);
+    const input = JSON.parse(calls[0][1].split('\n')[1].slice('const input = '.length, -1));
+    assert.ok(input.timeoutMs > 0 && input.timeoutMs < calls[0][2].timeout);
     assert.deepEqual(calls[1], ['close', sessionId]);
   }
 });

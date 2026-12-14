@@ -9,6 +9,7 @@ import { dispatchIssue, publicTrackingEnabled } from "./royalMailDispatchView";
 import { royalMailOrderChanged } from "../wholesaleRoyalMail";
 import { currentRoyalMailConsignment, WHOLESALE_SHIPMENT_REFERENCE } from "../royalMailShipmentOrder";
 import { elapsedCutoff } from "./collectionCutoff";
+import { royalMailTrackingNumberSql, savedRoyalMailTrackingLinkMatchesSql } from "./royalMailTrackingLink";
 
 const DAY = 86_400_000;
 const kinds = ["booking","collection","no_scan","exception","returned","delivery_review"] as const;
@@ -32,8 +33,7 @@ const currentParcel = `((s.order_id=o.id AND NOT EXISTS(SELECT 1 FROM wholesale_
     WHERE p.order_id=o.id AND s.order_id=o.id||'-B'||(box.key+1) AND s.weight_grams=box.value
     AND s.shipping_fingerprint=p.shipping_fingerprint))`;
 // A manually dispatched order may use a different carrier even after a Royal Mail label was booked.
-const handedToRoyalMail = `(${currentParcel} AND ((s.order_id=o.id AND json_extract(o.data,'$.trackingUrl')=
-    'https://www.royalmail.com/track-your-item#/tracking-results/'||s.tracking_number)
+const handedToRoyalMail = `(${currentParcel} AND ((s.order_id=o.id AND ${savedRoyalMailTrackingLinkMatchesSql("json_extract(o.data,'$.trackingUrl')", "s.tracking_number")})
   OR (s.order_id<>o.id AND coalesce(json_extract(o.data,'$.trackingUrl'),'')='')))`;
 const ready = `(${status}='Ready' AND ${currentParcel} AND (coalesce(json_extract(o.data,'$.trackingUrl'),'')=''
   OR (s.order_id=o.id AND json_extract(o.data,'$.trackingUrl')='https://www.royalmail.com/track-your-item#/tracking-results/'||s.tracking_number)))`;
@@ -41,8 +41,7 @@ const monitored = `(${ready} OR (${status}='Dispatched' AND ${handedToRoyalMail}
 // The monitor and review queue use the same live order, booking and parcel identity.
 export const monitoredRoyalMailOrders = `wholesale_royal_mail_shipments s ${joinOrder}`;
 export const eligibleRoyalMailParcel = `${confirmed} AND ${realDelivery} AND ${monitored} AND ${unambiguous}`;
-export const publicTrackingNumberSql = `length(s.tracking_number) IN (9,11,13,14,16,21) AND s.tracking_number NOT GLOB '*[^0-9A-Z]*'
-  AND (s.tracking_number GLOB '*[0-9]*' OR (length(s.tracking_number)=21 AND s.tracking_number NOT GLOB '*[^A-F]*'))`;
+export const publicTrackingNumberSql = royalMailTrackingNumberSql("s.tracking_number");
 const scanProblem = `CASE
   WHEN ${ambiguousRoyalMailBooking("s")} THEN 'duplicate'
   WHEN inputs.enabled=0 OR s.booking_connection IS NOT inputs.account THEN 'connection'
