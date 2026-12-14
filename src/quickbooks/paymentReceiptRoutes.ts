@@ -12,7 +12,7 @@ import { object, version } from '../wholesaleStore';
 import { receiptChanged, receiptReservationQuery, receiptReservations, revalidatePaymentReservations, savedPaymentReceipt, verifiedOwnerQuery, type ReceiptReservationRow } from './paymentReservations';
 import { receiptApplicationIssue, receiptCustomerEvidenceConflict, receiptInvoices, receiptNameCandidate, receiptNameMatches, receiptReservationIssue,
   receiptReviewedAliasCandidate, receiptTradingCandidate } from './paymentReceiptMatches';
-import { paymentSyncRow, RECEIPT_STALE_AFTER, requestPaymentReceiptSync } from './paymentReceiptSync';
+import { paymentSyncRow, receiptHistoryComplete, RECEIPT_STALE_AFTER, requestPaymentReceiptSync } from './paymentReceiptSync';
 import { blockedPaymentEvidence, pendingPaymentEvidence, recheckPayment, type PaymentReceipt } from './paymentReceipts';
 import { allocationDetails, receiptSplitSuggestion, reviewSplit, setEvidenceHold } from './paymentSplit';
 import { pendingSplit, receiptEvidenceHeld, splitReceiptBusy } from './paymentSplitSchema';
@@ -81,7 +81,7 @@ async function syncStatus(env: Env, company: Connection) {
   ]);
   const connected = company.status === 'connected';
   const current = row?.connection_generation === company.generation && row.connection_version === company.version ? row : null;
-  const historyComplete = Boolean(current?.phase === 'cdc' && current.covered_through > 0 && current.covered_through >= current.scan_started_at);
+  const historyComplete = receiptHistoryComplete(current);
   const stale = !connected || !historyComplete || (current?.covered_through ?? 0) < now - RECEIPT_STALE_AFTER;
   const pending = connected && Boolean(!historyComplete || events?.pending);
   const running = (current?.lease_until ?? 0) > now || events?.running;

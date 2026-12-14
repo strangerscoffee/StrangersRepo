@@ -70,6 +70,10 @@
     // reapplying after its retry and newer taps. Merge the same items onto a newer row on a real conflict.
     const guard = body.ifVersion === undefined && isChecklistEdit(op, body);
     if (guard) body = { ...body, ifVersion: vers.get(body.path) ?? 0 };
+    // Handover creation uses a fresh document ID. Keep old journal entries insert-only as well, so a
+    // recovered response cannot replace checklist progress or reopen a note someone has cleared.
+    const handover = isHandoverCreate(op, body);
+    if (handover) body = { ...body, ifVersion: 0 };
     for (let retries = 0; ; retries++) {
       try {
         const r = await api(op, body);
@@ -84,6 +88,10 @@
       } catch (e) {
         if (e?.code !== "conflict" || !e.current) throw e;
         seen(body.path, e.current.ver);
+        if (handover && e.current.exists && e.current.data?.by === body.data.by && e.current.data.at === body.data.at &&
+            e.current.data.day === body.data.day && e.current.data.kind === body.data.kind) {
+          return { ok: true, ver: e.current.ver };
+        }
         if (!guard || retries >= 4 || !e.current.exists || !(e.current.ver > body.ifVersion)) throw e;
         body = { ...body, ifVersion: e.current.ver };
       }
@@ -99,6 +107,9 @@
   // Day and week pages normally merge without a version. Checklist requests use the guard in send().
   const isPage = (path) => /(^|\/)(days|weeks)\/[^/]+$/.test(path);
   const isPlanSet = (op, path) => op === "set" && /^(?:sites\/[^/]+\/)?plans\/[^/]+$/.test(path);
+  const isHandoverCreate = (op, body) => op === "set" && (body.ifVersion === undefined || body.ifVersion === 0) &&
+    /^(?:sites\/[^/]+\/)?handover\/[^/]+$/.test(body.path) && body.data?.cleared === null &&
+    typeof body.data.by === "string" && typeof body.data.at === "number" && typeof body.data.day === "string";
   const isTaskFormWrite = (op, body) => (op === "set" ? body.data : body.patch)?.linkId &&
     /^(?:sites\/[^/]+\/)?(?:extras|cleaning|fire)\/[^/]+$/.test(body.path);
   function isChecklistEdit(op, body) {
@@ -283,7 +294,7 @@
         queue = queue.filter(entry => entry.id !== w.id);
         syncQueue();
         announce();
-        if (isPage(w.path) || isPlanSet(w.op, w.path) || isTaskFormWrite(w.op, w)) redeliver();
+        if (isPage(w.path) || isPlanSet(w.op, w.path) || isTaskFormWrite(w.op, w) || isHandoverCreate(w.op, w)) redeliver();
         settleChecklistReport(w.id, refused ? { status: "refused" } :
           { status: "saved", version: result?.ver, baseVersion: result?.checklistBaseVersion });
       }
@@ -399,7 +410,7 @@
   const parentOf = (path) => path.slice(0, path.lastIndexOf("/"));
   const idOf = (path) => path.slice(path.lastIndexOf("/") + 1);
   function applyWrite(data,w) {
-    if(w.op==="set")return merge(isPage(w.path)?data:{},w.data);
+    if(w.op==="set")return data&&isHandoverCreate(w.op,w)?data:merge(isPage(w.path)?data:{},w.data);
     let patch=w.patch;
     if (/(^|\/)(cleaning|extras|fire)\/[^/]+$/.test(w.path) && patch &&
         (Object.hasOwn(patch,"taskIfLatest")||Object.hasOwn(patch,"taskIfNotNewer"))) {

@@ -7,7 +7,7 @@ import { audit } from "./audit";
 import { browserMessagingNoise, deviceOf, errorCode, type ErrorReport, FILE_RECHECK_NOTE, FILE_SERVED, redactErrorText, safeErrorReport, whereOf } from "./errors";
 import { emailReady, prefsOf, weeklySitesOf } from "./email/send";
 import { User, nameKey } from "./auth";
-import { listBackups } from "./backup";
+import { backupFreshness, listBackups } from "./backup";
 import { setDoc } from "./docs";
 import { ApiError, Env, invalid, json, readJson } from "./http";
 import { addDays, isDay, londonToday, mondayOf, rotaWeekSummary } from "./rota";
@@ -212,10 +212,9 @@ export async function overview(env: Env, links: { rota: string; diary: string })
   const worked = thisW.shifts.filter((s) => s.userId);
   const open = diaryToday.filter((s) => s.setUp && !s.closed);
   const operational = dailyOperations(today, now, thisW, diaryToday, links.rota);
-  const backupGrace = 36 * 3600000;
   const provisionedAt = users.reduce((first, user) => Math.min(first, user.created_at), now);
   const latestBackup = backups[0];
-  if (now - (latestBackup?.at ?? provisionedAt) > backupGrace) {
+  if (now - (latestBackup?.at ?? provisionedAt) > backupFreshness) {
     operational.alerts.unshift({
       tone: "bad", icon: "db",
       title: latestBackup ? "Nightly backup is overdue" : "No completed backup recorded",
@@ -551,6 +550,12 @@ async function dismiss(env: Env, user: User, body: any) {
 /** The admin section's routes. Returns null for routes it doesn't handle (accounts and backups are elsewhere). */
 export async function handleAdminView(req: Request, env: Env, route: string, user: User, links: { rota: string; diary: string }): Promise<Response | null> {
   const m = req.method;
+  if (route === "system-health") {
+    if (env.ADMIN_HOST && new URL(req.url).hostname !== env.ADMIN_HOST) throw new ApiError(404, "not_found", "Open System health on the Admin site.");
+    if (m !== "GET") throw new ApiError(405, "method_not_allowed", "Use GET for System health.");
+    const { systemHealth } = await import("./systemHealth");
+    return json(await systemHealth(env));
+  }
   if (route === "overview" && m === "GET") return json(await overview(env, links));
   if (route === "overview/dismiss" && m === "POST") return json(await dismiss(env, user, await readJson<any>(req, 1024)));
   if (route === "settings/team" && m === "GET") {

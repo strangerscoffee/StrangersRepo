@@ -44,7 +44,12 @@ export function quarterContaining(day: string, yearStart = "04-01"): { from: str
 export function endedQuarters(today: string, yearStart = "04-01", n = 8) {
   const out: { from: string; to: string; label: string }[] = [];
   let q = quarterContaining(today, yearStart);
-  for (let i = 0; i < n; i++) { q = quarterContaining(addDays(q.from, -1), yearStart); out.push(q); }
+  while (out.length < n) {
+    q = quarterContaining(addDays(q.from, -1), yearStart);
+    // A month-end anchor can produce overlapping ranges at the leave-year boundary.
+    // Preserve their historical dates for existing awards, but only list finished ranges.
+    if (q.to < today) out.push(q);
+  }
   return out;
 }
 

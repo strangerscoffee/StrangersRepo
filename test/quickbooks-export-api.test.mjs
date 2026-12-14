@@ -215,6 +215,95 @@ const retryRecovery = (recovery, confirmed = true, cookie = ADMIN) =>
   call("POST", recoveryPath(recovery.exportId, "-retry"), { ifVersion: recovery.version, confirmed }, cookie, live);
 const accountingWrites = () => provider.state.calls.filter(call => call.method === "POST" && /\/invoice(?:\/\d+\/send)?$/.test(call.path));
 
+test("A buyer's dispatched legacy delivery keeps its exact total through invoicing and a replayed QuickBooks payment", async () => {
+  const orderPath = "/api/wholesale/orders";
+  const session = (await ok("GET", "/api/wholesale/session", undefined, BUYER)).body;
+  const placed = {
+    requestId: crypto.randomUUID(), orderingIdentity: session.me.id, customerVersion: session.customer.version,
+    delivery: "Delivery", reference: "TEST-DELIVERY-TO-RECEIPT",
+    lines: [{ productId: "brazil", pack: "kilo", grind: "beans", quantity: 2, price: 1800 }],
+  };
+  const firstSubmission = await ok("POST", orderPath, placed, BUYER);
+  const { order } = firstSubmission.body;
+  assert.equal(firstSubmission.status, 201);
+  assert.deepEqual([order.pence, order.deliveryPence, order.totalPence], [3600, 744, 4344]);
+
+  // Model a restored order from before the grand total was stored.
+  await srv.sqlAsync(`UPDATE wholesale_preview SET data=json_remove(data,'$.totalPence') WHERE kind='order' AND id='${order.id}'`);
+  const replay = await ok("POST", orderPath, placed, BUYER);
+  assert.equal(replay.status, 200);
+  assert.deepEqual([replay.body.order.id, replay.body.order.totalPence], [order.id, 4344]);
+  assert.equal((await ok("GET", orderPath, undefined, BUYER)).body.orders.find(row => row.id === order.id).totalPence, 4344);
+
+  const staff = (await ok("GET", "/api/auth/me", undefined, STAFF)).body.user;
+  await ok("PUT", `/api/admin/users/${staff.id}/orders-access`, { ifVersion: 0, enabled: true });
+  const packing = `/api/staff-orders/orders/${order.id}`;
+  const preparing = (await ok("PATCH", packing, { ifVersion: order.version, status: "Preparing" }, STAFF)).body.order;
+  assert.equal("totalPence" in preparing, false, "packing permissions do not expose financial amounts");
+  const premature = await call("PATCH", packing, { ifVersion: preparing.version, status: "Ready", requirePacked: true }, STAFF);
+  assert.equal(premature.body.code, "packing_incomplete");
+  const packed = (await ok("PATCH", packing + "/packing", { ifVersion: preparing.version, packedLines: [0] }, STAFF)).body.order;
+  const ready = (await ok("PATCH", packing, { ifVersion: packed.version, status: "Ready", requirePacked: true }, STAFF)).body.order;
+
+  const adminOrder = `/api/admin/wholesale/orders/${order.id}`;
+  const dispatch = { ifVersion: ready.version, status: "Dispatched", customerId: order.customerId,
+    manualHandover: true, trackingUrl: "PK006165419GB" };
+  const dispatched = (await ok("PATCH", adminOrder, dispatch)).body.order;
+  assert.equal((await call("PATCH", adminOrder, dispatch)).status, 409);
+  assert.deepEqual(dispatched.trackingNumbers, ["PK006165419GB"]);
+  assert.equal((await srv.sqlAsync(`SELECT count(*) AS n FROM wholesale_email_outbox WHERE event_key='dispatch:${order.id}'`))[0].n, 1);
+  const readyToInvoice = (await ok("GET", todayPath + "?q=" + placed.reference)).body.ready;
+  assert.deepEqual(readyToInvoice.map(row => [row.id, row.totalPence]), [[order.id, 4344]]);
+
+  const draft = (await ok("GET", adminOrder + "/invoice")).body;
+  const config = (await ok("GET", "/api/admin/wholesale/invoice-settings")).body;
+  const reviewed = { orderVersion: dispatched.version, settingsVersion: config.version, billingRevision: draft.billing.revision,
+    invoiceDate: order.date, supplyDate: order.date, deliveryCharge: { pence: 744, vatRateId: "standard" },
+    lineVatRateIds: ["standard"] };
+  const issuedOnce = (await ok("POST", adminOrder + "/invoice", reviewed)).body.invoice;
+  assert.deepEqual(issuedOnce.totals, { netPence: 3620, vatPence: 724, grossPence: 4344 });
+  assert.equal((await ok("POST", adminOrder + "/invoice", reviewed)).body.invoice.id, issuedOnce.id);
+
+  const writes = posts(live).length;
+  const sent = await send(issuedOnce, live);
+  const linked = await settled(sent.body.export.id, live);
+  assert.equal(linked.state, "linked", JSON.stringify(linked));
+  assert.equal(posts(live).length, writes + 1);
+  const tracked = (await ok("GET", `${orderPath}/${order.id}`, undefined, BUYER)).body.order;
+  assert.equal(tracked.totalPence, 4344);
+  assert.deepEqual(tracked.trackingNumbers, ["PK006165419GB"]);
+
+  const paymentId = "9921";
+  provider.state.payments.production.set(paymentId, {
+    Id: paymentId, CustomerRef: { value: "3", name: customer.business }, CurrencyRef: { value: "GBP" },
+    SyncToken: "0", TotalAmt: 12, UnappliedAmt: 0, TxnDate: order.date, PaymentRefNum: "TEST-DELIVERY-RECEIPT",
+    MetaData: { LastUpdatedTime: new Date().toISOString() },
+    Line: [{ Amount: 12, LinkedTxn: [{ TxnType: "Invoice", TxnId: linked.remoteId }] }],
+  });
+  provider.state.pay(live, linked.remoteId, 31.44);
+  const notice = event("buyer-to-payment-journey", paymentId, "payment", "created");
+  for (let i = 0; i < 2; i++) assert.equal((await webhook(live, notice)).status, 200);
+  const buyerInvoice = await waitBalance(issuedOnce.id, 3144);
+  assert.deepEqual([buyerInvoice.payment.status, buyerInvoice.payment.paidPence], ["part-paid", 1200]);
+  assert.equal((await srv.sqlAsync("SELECT count(*) AS n FROM quickbooks_events WHERE event_key LIKE 'production:%:buyer-to-payment-journey'"))[0].n, 1);
+  const receiptPath = root + "/receipts/" + paymentId;
+  let receipt;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const response = await call("GET", receiptPath, undefined, ADMIN, live);
+    if (response.status === 200) { receipt = response.body.receipt; break; }
+    assert.equal(response.status, 404, response.text);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.ok(receipt, "Payment Hub sees the same provider receipt");
+  assert.equal(receipt.accountId, customer.id);
+  assert.deepEqual([receipt.totalPence, receipt.unappliedPence, receipt.availablePence], [1200, 0, 0]);
+  assert.deepEqual(receipt.allocations.map(row => [row.invoiceId, row.orderIds, row.amountPence]), [[issuedOnce.id, [order.id], 1200]]);
+  assert.equal((await call("GET", receiptPath, undefined, BUYER, live)).status, 401);
+  const other = (await ok("POST", "/api/wholesale/auth/login", { username: "other.buyer", password: "other-buyer-password" }, null)).cookie;
+  assert.equal((await call("GET", orderPath + "/" + order.id, undefined, other)).status, 404);
+  assert.equal((await call("GET", orderPath + "/" + order.id + "/invoice", undefined, other)).status, 404);
+});
+
 test("Live posting recovery links the accepted invoice through a read-only check and leaves its automatic customer email pending", async () => {
   const autoPath = "/api/admin/wholesale/auto-invoicing";
   const switches = (await ok("GET", autoPath)).body;

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { startServer, SETUP_CODE } from "./harness.mjs";
+import { addDays, ukDay } from "../src/insightsMath.ts";
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -329,4 +330,76 @@ test("only the current QuickBooks file selection can be previewed and imported",
       await ctx.close();
     }
   });
+});
+
+test("a credit-only account shows its net adjustment and zero orders on desktop and phone", async () => {
+  const date = addDays(ukDay(Date.now()), -1);
+  const seeded = await call("POST", "/api/admin/wholesale/insights/history/rows", {
+    importId: crypto.randomUUID(), fileName: "fixture-return.csv",
+    rows: [{ date, type: "Refund Receipt", num: "refund-only", customer: "Credit-only Fixture", product: "Campo Santo 1kg", qty: -2, pence: -3800 }],
+  });
+  assert.equal(seeded.status, 200, seeded.text);
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    const { ctx, p, errors } = await adminPage(viewport);
+    try {
+      await openSalesReports(p);
+      await p.getByRole("button", { name: "By customer", exact: true }).click();
+      await p.locator('[data-act="wh-ins-pick"]').click();
+      await p.locator("#insCustSearch").fill("Credit-only Fixture");
+      const account = p.locator(".ins-pick-row", { hasText: "Credit-only Fixture" });
+      await account.getByText("No orders", { exact: true }).waitFor();
+      await account.click();
+      const report = p.locator(".ins-customer");
+      await report.getByText("No orders", { exact: true }).waitFor();
+      const orderCount = report.locator(".kv", { has: p.getByText("Orders", { exact: true }) });
+      assert.equal(await orderCount.locator("span").last().innerText(), "0");
+      assert.match(await report.locator(".kv", { hasText: "All time" }).textContent(), /-£38[\s\S]*-2 kg/);
+      assert.deepEqual(errors, []);
+    } finally {
+      await ctx.close();
+    }
+  }
+});
+
+test("mixed sales and refunds show signed coffee amounts around zero without invalid shares", async () => {
+  const date = addDays(ukDay(Date.now()), -1), customer = "Mixed Sales Fixture";
+  const seeded = await call("POST", "/api/admin/wholesale/insights/history/rows", {
+    importId: crypto.randomUUID(), fileName: "mixed-sales-fixture.csv",
+    rows: [
+      { date, customer, type: "Invoice", num: "mixed-sale", product: "Campo Santo 1kg", qty: 5, pence: 9500 },
+      { date, customer, type: "Refund Receipt", num: "mixed-refund", product: "Rosalina 250g", qty: -40, pence: -47500 },
+    ],
+  });
+  assert.equal(seeded.status, 200, seeded.text);
+  const { ctx, p, errors } = await adminPage({ width: 1440, height: 900 });
+  try {
+    await openSalesReports(p);
+    await p.locator('[data-act="wh-ins-pick"]').click();
+    await p.locator("#insCustSearch").fill(customer);
+    await p.locator(".ins-pick-row", { hasText: customer }).click();
+    await p.getByRole("button", { name: "By coffee", exact: true }).click();
+    const chart = p.locator('section[aria-labelledby="insTime"]');
+    const bar = chart.locator('.ins-col[title*="-£380"]');
+    await bar.waitFor({ timeout: 10000 });
+    assert.match(await bar.getAttribute("title"), /Campo Santo Washed: £95[\s\S]*Rosalina Ramos Natural: -£475/);
+    assert.equal(await bar.locator(".ins-stack.negative .ins-seg").count(), 1);
+    assert.ok(await bar.evaluate(column => {
+      const zero = column.closest(".ins-plot").querySelector(".ins-grid.base").getBoundingClientRect().top;
+      const positive = column.querySelector(".ins-stack:not(.negative)").getBoundingClientRect();
+      const negative = column.querySelector(".ins-stack.negative").getBoundingClientRect();
+      return positive.top < zero && negative.bottom > zero;
+    }));
+    const table = p.locator('[aria-label="Sales by coffee"] table');
+    await table.waitFor();
+    assert.match(await table.getByRole("row", { name: /Rosalina/ }).innerText(), /-10 kg[\s\S]*-£475/);
+    assert.equal(await table.getByRole("columnheader", { name: "Share" }).count(), 0);
+    assert.doesNotMatch(await p.locator(".ins-moves").innerText(), /% of all coffee/);
+    const [download] = await Promise.all([p.waitForEvent("download"), p.locator('[data-act="wh-ins-csv"]').click()]);
+    const csv = Buffer.concat(await (await download.createReadStream()).toArray()).toString();
+    assert.match(csv, /Rosalina Ramos Natural,-10,-40,0,-475/);
+    assert.match(csv, /Campo Santo Washed,5,0,5,95/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await ctx.close();
+  }
 });

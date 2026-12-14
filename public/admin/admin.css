@@ -102,6 +102,19 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stro
 .label .count{letter-spacing:0;text-transform:none;font-weight:600}
 .hint{font-size:13px;color:var(--muted);padding:0 6px}
 
+.health-snapshot{padding-inline:2px;color:var(--muted);font-size:var(--workspace-control-font)}
+#systemHealthRefreshError:not(:empty){color:var(--bad);margin-block-start:5px}
+.health-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:var(--workspace-gap)}
+.health-refresh[aria-disabled="true"]{cursor:wait;opacity:.65}
+.health-card{border-radius:var(--workspace-radius-panel);display:flex;flex-direction:column;gap:12px;min-width:0;padding:16px}
+.health-card header{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.health-card h2{flex:1 1 120px;font-size:17px;line-height:1.24;font-weight:650;letter-spacing:-.012em}
+.health-card p{font-size:14px;line-height:1.5}
+.health-card .health-evidence{color:var(--muted);font-size:var(--workspace-control-font)}
+.health-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto}
+.health-actions .btn{min-height:44px;white-space:normal;text-align:left}
+
+
 /* More on compact screens */
 .more-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .more-link{position:relative;display:flex;align-items:center;gap:9px;min-height:56px;min-width:0;text-align:left;overflow-wrap:anywhere;

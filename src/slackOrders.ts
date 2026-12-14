@@ -86,7 +86,7 @@ export async function retrySlackPosts(env: Env, actor: string, acknowledgeUnknow
   return queued;
 }
 
-/** Checkout stores the new-order Slack intent atomically with its order. */
+/** Stores the new-order Slack intent atomically with its order. */
 export function checkoutSlackEvent(env: Env, order: SlackOrder, diaryBase: string, record: string) {
   if (!slackReady(env)) return null;
   const sendAfter = slackPostTime(order.createdAt);
@@ -94,22 +94,6 @@ export function checkoutSlackEvent(env: Env, order: SlackOrder, diaryBase: strin
   return env.DB.prepare(`INSERT OR IGNORE INTO slack_order_posts(order_id,payload,send_after,created_at,attempts)
     SELECT ?,?,?,?,0 WHERE EXISTS (SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=1 AND data=?)`)
     .bind(order.id,payload,sendAfter,order.createdAt,order.id,record);
-}
-
-/** Persists the Slack post for a new customer order before scheduling delivery. Never throws. */
-export async function notifySlackNewOrder(env: Env, ctx: ExecutionContext | undefined, order: SlackOrder, diaryBase: string) {
-  if (!slackReady(env)) return;
-  try {
-    const sendAfter = slackPostTime(order.createdAt);
-    const payload = JSON.stringify(buildSlackOrder(order, `${diaryBase.replace(/\/$/, "")}/orders`, sendAfter > order.createdAt));
-    await env.DB.prepare("INSERT OR IGNORE INTO slack_order_posts (order_id, payload, send_after, created_at, attempts) VALUES (?, ?, ?, ?, 0)").bind(order.id, payload, sendAfter, Date.now()).run();
-    if (sendAfter <= Date.now()) {
-      const delivery = wakeIntegration(env.SLACK_ORDERS_QUEUE, { key: order.id }, () => deliverSlackPosts(env, order.id));
-      if (ctx) ctx.waitUntil(delivery.catch(error => console.error("Slack delivery", error))); else await delivery;
-    }
-  } catch (error) {
-    await audit(env, "slack_failed", null, `Couldn't post wholesale order ${order.id} to Slack: ${String((error as Error)?.message || error).slice(0, 160)}`).catch(() => {});
-  }
 }
 
 /** Queues (and in business hours sends) a post when a customer changes or skips a standing delivery themselves.

@@ -7,6 +7,7 @@ import { ApiError, Env, json } from "./http";
 
 const PREFIX = "backup:";
 const KEEP = 30;
+export const backupFreshness = 36 * 60 * 60_000;
 
 export interface BackupInfo {
   id: string; // Timestamp and unique suffix. Older copies have only the timestamp.
@@ -41,6 +42,7 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
     { key: "qb.installation", sql: "SELECT id,namespace FROM quickbooks_installation" },
     { key: "qb.mappings", sql: "SELECT environment,realm_id,data,version,updated_at FROM quickbooks_environment_mappings" },
     { key: "qb.companies", sql: "SELECT environment,realm_id,company_name,country,currency,vat_number FROM quickbooks_connections" },
+    { key: "qb.exportSequence", sql: "SELECT seq FROM sqlite_sequence WHERE name = 'quickbooks_exports'" },
     { key: "qb.exports", sql: `SELECT id,environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,payload_hash,source_hash,created_by,
       preview,profiles,connection_generation,mapping_version,CASE WHEN state='linked' THEN 'linked' ELSE 'review' END AS state,remote_id,number_conflict,
       sync_token,created_remote,sandbox_eligible,write_started_at,write_attempted_at,attempts,retry_at,last_error,version,created_at,updated_at,auto,manual_retry,
@@ -106,6 +108,10 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
     { key: "email.suppressions", sql: "SELECT * FROM email_suppressions ORDER BY email" },
     { key: "dispatchOutbox", sql: "SELECT event_key,order_id,payload,CASE WHEN state IN ('sent','skipped') THEN state ELSE 'unknown' END AS state,attempts,created_at,next_attempt_at,attempted_at,first_attempt_at,NULL AS lease_until,NULL AS claim_token,CASE WHEN state IN ('sent','skipped') THEN uncertain ELSE 1 END AS uncertain,sent_at,last_error FROM wholesale_email_outbox ORDER BY created_at,event_key" },
     { key: "staffOutbox", sql: "SELECT event_key,batch_key,scope,user_id,kind,CASE WHEN state IN ('sent','skipped','failed') THEN state ELSE 'unknown' END AS state,attempts,created_at,sent_at,last_error FROM staff_email_outbox ORDER BY created_at,event_key" },
+    { key: "slackOrderDelivery", sql: `SELECT p.order_id,CASE WHEN p.sent_at IS NULL THEN 'unknown' ELSE 'sent' END AS state,
+      p.attempts,p.created_at,p.sent_at,d.attempted_at,COALESCE(d.updated_at,p.sent_at,p.created_at) AS updated_at
+      FROM slack_order_posts p LEFT JOIN slack_order_delivery d ON d.order_id=p.order_id
+      WHERE p.order_id GLOB 'WS-*' ORDER BY p.created_at,p.order_id` },
     { key: "weeklyEmailRun", sql: "SELECT v FROM meta WHERE k='weekly_sent'" },
     ...rotaTables.map(t => ({ key: "rota:" + t, sql: `SELECT * FROM ${t}` })),
   ];
@@ -141,6 +147,7 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
       companies: rows("qb.companies"),
       // Credentials, OAuth nonces, leases and Live approval are intentionally excluded.
       settings: { active_environment: "sandbox", live_approval: null },
+      exportSequence: rows("qb.exportSequence")[0]?.seq ?? 0,
       exports: rows("qb.exports"),
       historyLinks: rows("qb.historyLinks"),
       historyAliases: rows("qb.historyAliases"),
@@ -184,9 +191,10 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
     wholesaleAnnouncement: rows("announcement"),
     wholesaleTabs: rows("tabs"),
     wholesaleEmailOutbox: rows("dispatchOutbox"),
+    slackOrderDelivery: rows("slackOrderDelivery"),
     emailDelivery: { messages: rows("email.messages"), events: rows("email.events"), suppressions: rows("email.suppressions"),
       staffJobs: rows("staffOutbox"), weeklyRun: rows("weeklyEmailRun")[0]?.v ?? null },
-    notificationRestorePolicy: "Review unsent dispatch and staff email records after restore. Staff job history excludes email content and active leases.",
+    notificationRestorePolicy: "Review unsent dispatch, staff email and wholesale Slack records after restore. Staff email and Slack history excludes message bodies and active leases.",
     salesHistory: {
       settings: rows("history.settings"),
       imports: rows("history.imports"),

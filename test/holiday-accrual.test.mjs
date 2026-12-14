@@ -210,3 +210,55 @@ test("year end: nothing carries over unless an admin agrees it, with a reason", 
   assert.equal(after1.carry, 5);
   assert.ok((await ok("GET", "events?userId=" + ids.alice)).events.some((e) => e.action === "carry_over_agreed"));
 });
+
+test("an existing award still uses its original quarter and credit date for a month-end leave year", async () => {
+  const policy = await ok("GET", "admin");
+  await ok("PUT", "settings", { ...policy.settings, yearStart: "01-31", ifVersion: policy.version });
+  const from = "2020-01-31", to = "2021-01-30", quarter = "2020-10-30", quarterTo = "2021-01-29";
+  await allowance("alice", from, to);
+  const award = { key: "hours:" + quarter, quarter, quarterTo, label: "Oct 2020–Jan 2021", units: 30,
+    workedHours: 40, sickHours: 0, holidayHours: 0, countedHours: 40, minimumHours: 20, extraHours: 20,
+    dayHours: 8, rateBp: 1207, accruedHours: 2.41, at: Date.parse("2021-01-31T10:00:00Z"), by: ids.will };
+  const row = `FROM rota_leave_allowances WHERE user_id='${ids.alice}' AND from_day='${from}'`;
+  await srv.sqlAsync(`UPDATE rota_leave_allowances SET data=json_set(data,'$.accruals',json('${JSON.stringify([award])}')) WHERE user_id='${ids.alice}' AND from_day='${from}'`);
+
+  const review = await ok("GET", "accrual?quarter=" + quarter);
+  assert.deepEqual(review.quarter, { from: quarter, to: quarterTo, label: award.label });
+  assert.equal(review.creditDay, to);
+  assert.equal(review.people.find(p => p.userId === ids.alice).added.units, award.units);
+  const duplicate = await ok("POST", "accrual", { quarter, people: [{ userId: ids.alice, units: award.units }], ifVersion: review.version });
+  assert.equal(duplicate.added, 0);
+  const [after] = await srv.sqlAsync(`SELECT json_extract(data,'$.accruals') AS awards ${row}`);
+  assert.deepEqual(JSON.parse(after.awards), [award]);
+});
+
+test("two historical quarter starts with the same end cannot credit holiday twice", async () => {
+  const policy = await ok("GET", "admin");
+  await ok("PUT", "settings", { ...policy.settings, yearStart: "01-31", ifVersion: policy.version });
+  const from = "2021-01-31", to = "2022-01-30", quarterTo = "2021-04-29";
+  const quarters = ["2021-01-30", "2021-01-31"];
+  const users = ["alice", "beth"];
+  for (const [index, user] of users.entries()) {
+    await allowance(user, from, to);
+    const makeAward = (quarter, units) => ({ key: "hours:" + quarter, quarter, quarterTo, label: "Jan–Apr 2021", units,
+      workedHours: 40, sickHours: 0, holidayHours: 0, countedHours: 40, minimumHours: 20, extraHours: 20,
+      dayHours: 8, rateBp: 1207, accruedHours: 2.41, at: Date.parse("2021-05-01T10:00:00Z"), by: ids.will });
+    const active = makeAward(quarters[index], 30 + index);
+    const reversed = { ...makeAward(quarters[1 - index], 5), reversedAt: Date.parse("2021-05-02T10:00:00Z"), reversalReason: "Correction" };
+    await srv.sqlAsync(`UPDATE rota_leave_allowances SET data=json_set(data,'$.accruals',json('${JSON.stringify([reversed, active])}')) WHERE user_id='${ids[user]}' AND from_day='${from}'`);
+  }
+  const query = `SELECT user_id,version,data FROM rota_leave_allowances WHERE from_day='${from}' ORDER BY user_id`;
+  const before = await srv.sqlAsync(query);
+  for (const quarter of quarters) {
+    const review = await ok("GET", "accrual?quarter=" + quarter);
+    assert.equal(review.quarter.to, quarterTo);
+    assert.equal(review.creditDay, "2021-04-30");
+    const people = users.map((user, index) => {
+      const p = review.people.find(p => p.userId === ids[user]);
+      assert.equal(p.added.units, 30 + index);
+      return { userId: p.userId, units: p.added.units };
+    });
+    assert.equal((await ok("POST", "accrual", { quarter, people, ifVersion: review.version })).added, 0);
+  }
+  assert.deepEqual(await srv.sqlAsync(query), before, "both original records and reversal histories are intact");
+});

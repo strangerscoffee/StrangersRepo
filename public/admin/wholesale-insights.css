@@ -86,7 +86,8 @@
 
 /* Coffee colours: the coffee mix (stacked bars), the legend, what's moving, and a 12-week line per coffee. Each coffee
    is its packaging colour (--w-coffee, from public/shared/wholesale-preparation.js) and always sits beside its name. */
-.ins-stack{display:flex;flex-direction:column-reverse;gap:1px;width:min(100%,28px);border-radius:4px 4px 0 0;overflow:hidden}
+.ins-stack{position:absolute;left:50%;transform:translateX(-50%);display:flex;flex-direction:column-reverse;gap:1px;width:min(100%,28px);border-radius:4px 4px 0 0;overflow:hidden}
+.ins-stack.negative{flex-direction:column;border-radius:0 0 4px 4px}
 .ins-seg{display:block;flex:1 1 0;min-height:1px;background:var(--w-coffee);print-color-adjust:exact;-webkit-print-color-adjust:exact}
 .ins-legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--muted)}
 .ins-legend-item{display:inline-flex;align-items:center;gap:0;min-width:0}

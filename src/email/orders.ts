@@ -145,10 +145,10 @@ ${kv(deliveryLabel, where)}${order.reference ? kv("Your reference", order.refere
   return { subject, html, text };
 }
 
-/** Build new-order email intents for the same transaction that commits checkout. */
-export async function prepareCheckoutEmails(env: Env, order: MailOrder, opts: {
-  showPrices: boolean; ordersUrl: string; diaryBase: string; emailCustomer: boolean;
-}) {
+/** Build email intents to commit with a new order. */
+export async function prepareCheckoutEmails(env: Env, order: MailOrder, opts: { diaryBase: string } & (
+  { emailCustomer: false } | { emailCustomer: boolean; showPrices: boolean; ordersUrl: string }
+)) {
   const messages: {key: string; outgoing: import("./outbox").OrderOutboxMail}[] = [];
   if (!emailReady(env)) return messages;
   const [settings, email] = await Promise.all([orderEmailSettings(env), orderEmailAddress(env, order.customerId)]);
@@ -388,23 +388,6 @@ export async function standingChangeToCustomer(env: Env, ctx: ExecutionContext |
 
 /** The staff Wholesale orders page (diary host, /orders), opened on this order. */
 const ordersPageUrl = (diaryBase: string, id?: string) => `${diaryBase.replace(/\/$/, "")}/orders${id ? `#${encodeURIComponent(id)}` : ""}`;
-
-/** Emails the new order to Strangers in the background of the checkout request. Never throws. */
-export async function notifyNewOrder(env: Env, ctx: ExecutionContext | undefined, order: MailOrder, diaryBase: string) {
-  if (!emailReady(env)) return;
-  const run = (async () => {
-    try {
-      const settings = await orderEmailSettings(env);
-      if (!settings.enabled) return;
-      const mail = buildOrderEmail(order, ordersPageUrl(diaryBase, order.id));
-      const replyTo = await orderEmailAddress(env, order.customerId) || undefined;
-      for (const to of settings.to) await send(env, { to: { id: "orders", name: to, email: to, email_prefs: "{}", active: 1 }, kind: "order", mail, about: `new wholesale order ${order.id} (${order.business || "customer"})`, from: FROM(env), replyTo });
-    } catch (error) {
-      await audit(env, "wholesale_email_failed", null, `Couldn't email new wholesale order ${order.id}: ${String((error as Error)?.message || error).slice(0, 160)}`).catch(() => {});
-    }
-  })();
-  if (ctx) ctx.waitUntil(run); else await run;
-}
 
 /** When a customer changes or skips a standing delivery themselves, the Order alerts addresses hear about it (the
  *  roastery may already be planning it). Runs in the background. */

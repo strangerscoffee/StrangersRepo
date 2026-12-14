@@ -8,6 +8,7 @@ import type { ExportOperation } from "../quickbooks/operationTypes";
 import { originalRetryCompany, recoveryDTO, recoveryPending } from "../quickbooks/recoveryState";
 import { digest } from "../quickbooks/crypto";
 import { object, text } from "../wholesaleStore";
+import { wholesaleOrderTotalSql } from "../wholesale/orderAmounts";
 import type { InvoiceDocument } from "../wholesaleInvoices";
 import { day, DISPATCHED, midnight, month, OUTSIDE_TAB, periodOf, UNBILLED_ORDERS } from "./billingData";
 
@@ -70,7 +71,7 @@ export async function todayWorkspace(env: Env, recoveryAfter: number | null = nu
       .bind(period.from, period.until).first<{ count: number }>(),
     postingRecovery(env, recoveryAfter, midnight(day()), q, focusRecovery),
     env.DB.prepare(`SELECT o.id,c.id AS customerId,COALESCE(json_extract(c.data,'$.business'),json_extract(o.data,'$.business')) AS business,
-      json_extract(o.data,'$.reference') AS reference,json_extract(o.data,'$.totalPence') AS totalPence,
+      json_extract(o.data,'$.reference') AS reference,${wholesaleOrderTotalSql("o.data")} AS totalPence,
       ${DISPATCHED} AS dispatchedAt,COALESCE(a.cadence,'dispatch') AS cadence
       ${UNBILLED_ORDERS} AND ${OUTSIDE_TAB} AND ${DISPATCHED}>0 AND ${DISPATCHED}<?
       AND (COALESCE(a.cadence,'dispatch')='dispatch' OR ${DISPATCHED}<?)

@@ -338,6 +338,16 @@ test("PDF upload, serve and delete", async () => {
 
 test("backups: admins make, list and download them; the daily job keeps 30", async () => {
   await db("set", { path: "sites/cafe/days/2026-10-02", data: { date: "2026-10-02", problems: { text: "Backed up" } } });
+  await srv.sqlAsync(`
+    INSERT INTO sqlite_sequence (name,seq) VALUES ('quickbooks_exports',37);
+    INSERT INTO slack_order_posts (order_id,payload,send_after,created_at,sent_at,attempts) VALUES
+      ('WS-ACK','{"text":"private fixture message"}',10,5,15,1),
+      ('WS-INTERRUPTED','{"text":"private fixture message"}',10,5,NULL,1),
+      ('WS-QUEUED','{"text":"private fixture message"}',10,5,NULL,0),
+      ('courier-reply:provider-fixture','{"text":"private fixture message"}',10,5,NULL,0);
+    INSERT INTO slack_order_delivery (order_id,state,claim_token,lease_until,attempted_at,updated_at) VALUES
+      ('WS-INTERRUPTED','sending','fixture-claim',130000,11,12);
+  `);
   assert.equal((await admin("POST", "backups", undefined, STAFF)).status, 403, "staff can't make backups");
   const made = await admin("POST", "backups");
   assert.equal(made.status, 200);
@@ -353,6 +363,12 @@ test("backups: admins make, list and download them; the daily job keeps 30", asy
   assert.deepEqual(backup.docs.find((d) => d.path === "sites/cafe/days/2026-10-02").data.problems, { text: "Backed up" });
   assert.ok(backup.users.some((u) => u.username === "alex"));
   assert.ok(!JSON.stringify(backup).includes("pin_hash") && !JSON.stringify(backup.users).includes("hash"), "no password hashes");
+  assert.equal(backup.quickbooks.exportSequence, 37, "the export ID high-water mark survives an empty ledger");
+  assert.deepEqual(backup.slackOrderDelivery, [
+    { order_id: "WS-ACK", state: "sent", attempts: 1, created_at: 5, sent_at: 15, attempted_at: null, updated_at: 15 },
+    { order_id: "WS-INTERRUPTED", state: "unknown", attempts: 1, created_at: 5, sent_at: null, attempted_at: 11, updated_at: 12 },
+    { order_id: "WS-QUEUED", state: "unknown", attempts: 0, created_at: 5, sent_at: null, attempted_at: null, updated_at: 5 },
+  ], "preserve delivery evidence without message bodies, leases or courier reply identifiers");
   assert.equal((await fetch(`${srv.base}/api/admin/backups/2000-01-01T00-00-00Z`, { headers: { cookie: ADMIN } })).status, 404);
 
   // An unrelated trigger must not run retention or take a full snapshot.

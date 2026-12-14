@@ -43,6 +43,7 @@ import { handleCollectionHandovers, type CollectionDispatch } from "./wholesale/
 import { customerParcelDeliveries, customerDeliveryFields, wholesaleDeliveryProgress } from "./wholesale/customerParcels";
 import { bikeCourierEvent, drainBikeCourier, keepBikePickup, listBikeCourierNotifications, withdrawBikePickup } from "./wholesale/bikeCourierOutbox";
 import { orderTrackingNumbers } from "./wholesale/orderTracking";
+import { wholesaleOrderTotal } from "./wholesale/orderAmounts";
 import { resolveScannedHandover } from "./wholesale/carrierDispatch";
 import { handleTrackingReconciliation } from "./wholesale/trackingReconciliation";
 import { listDeliveryAttention } from "./wholesale/deliveryAttention";
@@ -139,7 +140,8 @@ export async function tellCustomerStandingChange(env: Env, ctx: ExecutionContext
 }
 const denied = () => new ApiError(403, "permission_denied", "Only admins can manage wholesale ordering.");
 export function visibleOrder(order: Order & Versioned, admin = false) {
-  const { requestKey, note, tab, tabClearedId, amendedBy, packedLines, lastCarrierDispatchAt, manualDispatch, trackingNumbers, courierChanged, ...visible } = order;
+  const { requestKey, note, tab, tabClearedId, amendedBy, packedLines, lastCarrierDispatchAt, manualDispatch, trackingNumbers, courierChanged, ...fields } = order;
+  const visible = { ...fields, totalPence: wholesaleOrderTotal(order) };
   // Customers receive only references from the links shared with them for this dispatch.
   // Stored references can include withdrawn or held boxes that remain visible to staff.
   const refs = admin ? orderTrackingNumbers({ trackingNumbers, trackingUrl: order.trackingUrl }) :

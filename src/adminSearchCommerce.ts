@@ -7,6 +7,7 @@ import type { Env } from "./http";
 import { currentRoyalMailConsignment, matchesShippingPlan, shipmentOrderJoin, WHOLESALE_SHIPMENT_REFERENCE } from "./royalMailShipmentOrder";
 import { validLocationId } from "./wholesaleCustomers";
 import { eligibleRoyalMailParcel, publicTrackingNumberSql } from "./wholesale/deliveryAttention";
+import { wholesaleOrderTotalSql } from "./wholesale/orderAmounts";
 
 const limit = 6;
 const exactWholesale = /^WS-[A-F0-9]{32}$/;
@@ -163,7 +164,7 @@ interface WholesaleMatch {
 }
 const wholesaleProjection = (hidden: boolean) => `o.id,o.data->>'$.business' name,o.data->>'$.reference' reference,
   o.data->>'$.locationSnapshot.name' location,o.data->>'$.delivery' delivery,o.data->>'$.status' status,
-  ${hidden ? "NULL" : "COALESCE(o.data->>'$.totalPence',o.data->>'$.pence')"} price`;
+  ${hidden ? "NULL" : wholesaleOrderTotalSql("o.data")} price`;
 
 function wholesaleHit(row: WholesaleMatch, reason: string, score: number, hidden: boolean): SearchHit {
   return {

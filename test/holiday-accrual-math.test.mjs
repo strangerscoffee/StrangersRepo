@@ -17,6 +17,20 @@ test("quarters follow the leave year: April–June, July–September, October–
   assert.equal(addMonths("2027-03-31", -1), "2027-02-28");
 });
 
+test("quarter history skips a range that still includes today without moving earlier award dates", () => {
+  const lastCompleted = [
+    { from: "2026-10-30", to: "2027-01-29", label: "Oct 2026–Jan 2027" },
+    { from: "2026-07-30", to: "2026-10-29", label: "Jul–Oct 2026" },
+  ];
+  for (const today of ["2027-01-30", "2027-01-31", "2027-02-01", "2027-04-29"]) {
+    assert.deepEqual(endedQuarters(today, "01-31", 2), lastCompleted, today);
+    assert.equal(quarterContaining(lastCompleted[0].from, "01-31").to, lastCompleted[0].to);
+  }
+  assert.deepEqual(endedQuarters("2026-04-01", "04-01", 1), [
+    { from: "2026-01-01", to: "2026-03-31", label: "Jan–Mar 2026" },
+  ]);
+});
+
 test("12.07% of the hours above the minimum, turned into days with the average working day", () => {
   // 5 × 8 hours = 40 against a 20-hour minimum: 20 extra × 12.07% = 2.41 hours ÷ 8 = 0.3 days.
   const r = accrue(week("2026-09-07", 8));

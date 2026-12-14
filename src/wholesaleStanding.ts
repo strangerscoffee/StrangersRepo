@@ -17,8 +17,10 @@ import { autoTabFor } from "./wholesaleTabs";
 import { canOrder, isCustomCoffee, recipeText } from "./wholesaleWhiteLabel";
 import { ApiError, type Env, invalid } from "./http";
 import { INVOICED_SQL } from "./wholesaleInvoices";
-import { notifyNewOrder } from "./email/orders";
-import { notifySlackNewOrder } from "./slackOrders";
+import { prepareCheckoutEmails } from "./email/orders";
+import { checkoutEmailEvent, deliverDispatchEmails } from "./email/outbox";
+import { wakeIntegration } from "./integrationSignals";
+import { checkoutSlackEvent, deliverSlackPosts } from "./slackOrders";
 import { isDay } from "./rota/util";
 import { HELD_ROYAL_MAIL_OPERATION } from "./royalMailBookingState";
 import { pauseBikePickup } from "./wholesale/bikeCourierOutbox";
@@ -117,6 +119,14 @@ export async function rollStanding(env: Env, saved: AnyOrder, actor: string, ctx
     standing: { ...saved.standing, run: (saved.standing.run || 1) + 1 }, previousRunId: saved.id,
     ...autoTabFor(customer), // on the customer's tab if they're set to use one
   };
+  // The roastery gets the same alerts as for a new order. Customers get their own email when this run is dispatched.
+  const record = JSON.stringify(next), made = { ...next, id } as any;
+  const diary = `https://${env.COOKIE_DOMAIN || "staffstrangerscoffee.com"}/`;
+  const email = await prepareCheckoutEmails(env, made, { diaryBase: diary, emailCustomer: false });
+  const slack = checkoutSlackEvent(env, made, diary, record);
+  const intents = email.map(({ key, outgoing }) => checkoutEmailEvent(env, id, record, key, outgoing, now));
+  if (slack) intents.push(slack);
+
   // D1 batches are atomic: an insertion failure rolls the claim back too. The
   // exact parent JSON and revision tie the INSERT to this update, even in a race.
   const parentData = strip(saved); delete parentData.standingIssue; delete parentData.standingRetryAt;
@@ -134,15 +144,20 @@ export async function rollStanding(env: Env, saved: AnyOrder, actor: string, ctx
       WHERE EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=? AND data=?)
       AND NOT EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=?)
       AND ${currentInputs}`)
-      .bind(id, JSON.stringify(next), now, saved.id, saved.version + 1, parent, id, ...inputs),
+      .bind(id, record, now, saved.id, saved.version + 1, parent, id, ...inputs),
+    ...intents,
   ]);
   if (!results[1].meta.changes) return null;
   await audit(env, "wholesale_standing_run", actor, `Standing order ${saved.standing.seriesId}: ${saved.skipped?.by || actor} ${saved.status === "Cancelled" ? "skipped" : "dispatched"} ${saved.id}; next run ${id} is due for dispatch on ${next.dispatchDate}.`);
-  // The Order alerts addresses and the orders Slack channel hear about the next delivery, like a new order (the
-  // owner's decision, 17 Nov 2026). Never the customer: they get their own email when it's dispatched.
-  const made = { ...next, id } as any, diary = `https://${env.COOKIE_DOMAIN || "staffstrangerscoffee.com"}/`;
-  await notifyNewOrder(env, ctx, made, diary).catch(() => {});
-  await notifySlackNewOrder(env, ctx, made, diary).catch(() => {});
+  if (intents.length) {
+    const wake = async () => {
+      for (const { key } of email) {
+        await wakeIntegration(env.DISPATCH_EMAIL_QUEUE, { key }, () => deliverDispatchEmails(env, key)).catch(() => {});
+      }
+      if (slack) await wakeIntegration(env.SLACK_ORDERS_QUEUE, { key: id }, () => deliverSlackPosts(env, id)).catch(() => {});
+    };
+    if (ctx) ctx.waitUntil(wake()); else await wake();
+  }
   return id;
 }
 
