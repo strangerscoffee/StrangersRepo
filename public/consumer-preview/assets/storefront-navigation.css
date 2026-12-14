@@ -1,63 +1,161 @@
 @media (prefers-reduced-motion: no-preference) {
   html:active-view-transition {
     --page-turn: 260ms;
-    --page-travel: 24px;
-    --page-exit: -12px;
-  }
-  html:active-view-transition-type(backward) {
-    --page-travel: -24px;
-    --page-exit: 12px;
+    --page-leave: 205ms;
+    --page-enter-x: 22px;
+    --page-exit-x: -14px;
+    --page-enter-y: 0px;
+    --page-exit-y: 0px;
+    --page-enter-scale: 1;
+    --page-exit-scale: 1;
   }
 
-  /* Keep the sticky chrome out of the moving viewport snapshot. */
+  html:active-view-transition-type(backward) {
+    --page-enter-x: -22px;
+    --page-exit-x: 14px;
+  }
+
+  /* Detail and list changes have a little depth; sibling sections share a quieter dissolve. */
+  html:active-view-transition-type(detail) {
+    --page-turn: 280ms;
+    --page-enter-y: 15px;
+    --page-exit-y: -6px;
+    --page-enter-scale: .994;
+    --page-exit-scale: .996;
+  }
+
+  html:active-view-transition-type(detail):active-view-transition-type(backward) {
+    --page-enter-y: -8px;
+    --page-exit-y: 13px;
+    --page-enter-scale: 1;
+    --page-exit-scale: .989;
+  }
+
+  html:active-view-transition-type(lateral, fragment) {
+    --page-turn: 205ms;
+    --page-leave: 175ms;
+    --page-enter-x: 0px;
+    --page-exit-x: 0px;
+    --page-enter-y: 6px;
+  }
+
+  html:active-view-transition-type(lateral, fragment)::view-transition-old(root) {
+    animation-timing-function: ease-out;
+  }
+
+  html:active-view-transition-type(fragment) {
+    --page-turn: 155ms;
+    --page-leave: 140ms;
+    --page-enter-y: 0px;
+  }
+
+  /* Keep the sticky chrome and the phone menu separate from the moving viewport. */
   html[data-motion="running"]:active-view-transition .storefront-header {
     view-transition-name: storefront-header;
   }
+
   html[data-motion="running"]:active-view-transition .site-header .brand {
     view-transition-name: storefront-brand;
+  }
+
+  html[data-motion="running"]:active-view-transition .mobile-menu:not([hidden]) {
+    view-transition-name: storefront-menu;
   }
 
   ::view-transition {
     pointer-events: none;
     background: var(--paper);
   }
+
   ::view-transition-group(root) {
     animation-duration: var(--page-turn);
   }
+
   ::view-transition-old(root) {
     mix-blend-mode: normal;
-    animation: storefront-leave 190ms ease-out both;
+    animation: storefront-leave var(--page-leave) cubic-bezier(.45, 0, .55, 1) both;
   }
+
   ::view-transition-new(root) {
     mix-blend-mode: normal;
-    animation: storefront-enter var(--page-turn) cubic-bezier(.18, .75, .2, 1) both;
+    animation: storefront-enter var(--page-turn) cubic-bezier(.18, .7, .22, 1) both;
   }
+
   ::view-transition-group(storefront-header),
   ::view-transition-group(storefront-brand) {
-    animation-duration: 210ms;
+    animation-duration: 170ms;
     animation-timing-function: var(--ease);
   }
 
+  ::view-transition-group(storefront-menu) {
+    animation-duration: 100ms;
+  }
+
+  ::view-transition-old(storefront-menu):only-child {
+    animation: storefront-menu-dismiss 100ms cubic-bezier(.22, .7, .25, 1) both;
+  }
+
+  /* Keep the wordmark sharp at the same position while the nearby links crossfade. */
+  ::view-transition-old(storefront-brand):not(:only-child) {
+    animation: none;
+    opacity: 0;
+  }
+
+  ::view-transition-new(storefront-brand):not(:only-child) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+
+  html[data-motion="running"] .retail-product-intro[data-storefront-hydrated] {
+    animation: storefront-product-arrival 215ms var(--ease) both;
+  }
+
+  html[data-motion="running"] .product-image > :is(img, .norwich-pack) {
+    transition: scale 170ms var(--ease), transform .5s var(--ease);
+  }
+
+  html[data-motion="running"] .product:has(.product-open:active) .product-image > :is(img, .norwich-pack) {
+    scale: .982;
+    transition-duration: 80ms;
+  }
+
   @media (max-width: 760px) {
-    html:active-view-transition {
-      --page-travel: 15px;
-      --page-exit: -8px;
-      --page-turn: 210ms;
+    html:active-view-transition:not(:active-view-transition-type(lateral, fragment)) {
+      --page-enter-x: 15px;
+      --page-exit-x: -8px;
+      --page-turn: 220ms;
+      --page-leave: 185ms;
     }
-    html:active-view-transition-type(backward) {
-      --page-travel: -15px;
-      --page-exit: 8px;
+
+    html:active-view-transition-type(backward):not(:active-view-transition-type(lateral, fragment)) {
+      --page-enter-x: -15px;
+      --page-exit-x: 8px;
+    }
+
+    html:active-view-transition-type(detail) {
+      --page-enter-y: 10px;
     }
   }
 }
 
 @keyframes storefront-leave {
   0% { opacity: 1; }
-  100% { opacity: 0; transform: translateX(var(--page-exit)); }
+  45% { opacity: .76; }
+  100% { opacity: 0; transform: translate(var(--page-exit-x), var(--page-exit-y)) scale(var(--page-exit-scale)); }
 }
 
 @keyframes storefront-enter {
-  0% { opacity: 0; transform: translateX(var(--page-travel)); }
-  55% { opacity: 1; }
-  100% { transform: translateX(0); }
+  0% { opacity: .16; transform: translate(var(--page-enter-x), var(--page-enter-y)) scale(var(--page-enter-scale)); }
+  58% { opacity: 1; }
+  100% { transform: none; }
+}
+
+@keyframes storefront-menu-dismiss {
+  from { opacity: 1; }
+  to { opacity: 0; transform: translateY(-9px); }
+}
+
+@keyframes storefront-product-arrival {
+  from { opacity: .62; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
 }

@@ -35,11 +35,14 @@ html[data-scheme=dark] .norwich-pack {
   transition: transform .65s var(--ease);
 }
 
-.norwich-label {
+.norwich-label, .norwich-label-detail {
   position: absolute;
   inset: 25% auto auto 10%;
   width: 80%;
   aspect-ratio: 1;
+}
+
+.norwich-label {
   background-color: white;
   background-position: center;
   background-size: cover;
@@ -80,6 +83,110 @@ img[data-norwich-painted]:has(+ .norwich-pack) { opacity: 0; }
     transform: translateY(-1.4%) rotate(-4deg) scale(1.035);
   }
   .retail-product-figure:hover .norwich-pack:not([data-norwich-art=roasters-tasting-flight]) .norwich-pouch { transform: scale(1.09); }
+}
+
+.norwich-label-detail {
+  color: #fff9dc;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+}
+.norwich-label-detail[data-label-effect="city"] { color: #fff1ae; stroke-width: 2; }
+.norwich-label-detail[data-label-effect="snow"] { color: #8ec3be; }
+.norwich-label-detail[data-label-effect="ridge"] { color: #fff5cb; stroke-width: 1.8; }
+.norwich-pack-scene .norwich-pouch::after {
+  position: absolute;
+  inset: 3% 10% auto;
+  height: 7%;
+  background: linear-gradient(108deg, transparent 15%, #fff8 48%, transparent 73%) 120% 0 / 48% 100% no-repeat;
+  opacity: 0;
+  content: "";
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-pouch::after {
+    animation: norwich-pouch-seal 2.9s .12s ease-out both;
+  }
+  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-label-detail {
+    animation: norwich-label-light 4s .14s ease-in-out infinite;
+  }
+  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-label-detail[data-label-effect="air"] {
+    animation: norwich-label-air 7s ease-in-out infinite;
+  }
+  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-label-detail[data-label-effect="snow"] {
+    animation: norwich-label-snow 7.5s ease-in-out infinite;
+  }
+  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-label-detail[data-label-effect="ink"] {
+    animation: norwich-label-ink 6s ease-in-out infinite;
+  }
+  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-label-detail[data-label-effect="ridge"] {
+    animation: norwich-label-ridge 5.6s ease-in-out infinite;
+  }
+  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-pouch:nth-child(2) .norwich-label-detail {
+    animation-delay: -1.1s;
+  }
+  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-pouch:nth-child(3) .norwich-label-detail {
+    animation-delay: -2.6s;
+  }
+}
+@keyframes norwich-pouch-seal {
+  0%, 100% { opacity: 0; }
+  15%, 48% { opacity: .6; }
+  48%, 100% { background-position-x: -40%; }
+}
+@keyframes norwich-label-light {
+  0%, 19%, 60%, 100% { opacity: 0; }
+  32% { opacity: .85; }
+  42% { opacity: .24; }
+  47% { opacity: .48; }
+}
+@keyframes norwich-label-air {
+  0%, 100% { opacity: 0; transform: translateX(-5%); }
+  30% { opacity: .54; }
+  74% { opacity: .16; transform: translateX(5%); }
+}
+@keyframes norwich-label-snow {
+  0%, 100% { opacity: 0; transform: translateY(-6%); }
+  26%, 55% { opacity: .88; }
+  75% { opacity: 0; transform: translateY(8%); }
+}
+@keyframes norwich-label-ink {
+  0%, 12%, 79%, 100% { opacity: 0; stroke-dashoffset: 25; }
+  32%, 50% { opacity: .79; stroke-dashoffset: 0; }
+}
+.norwich-label-detail[data-label-effect="ink"] { stroke-dasharray: 25 45; }
+@keyframes norwich-label-ridge {
+  0%, 22%, 63%, 100% { opacity: 0; }
+  40% { opacity: .83; }
+}
+
+/* Trace the ink already on the two voucher designs without moving the artwork. */
+.retail-product-figure:has(> .norwich-voucher-foil) { display: grid; }
+.retail-product-figure:has(> .norwich-voucher-foil) > img,
+:is(.retail-product-figure, .shop-gift) > .norwich-voucher-foil { grid-area: 1 / 1; }
+.norwich-voucher-foil {
+  width: 100%;
+  height: 100%;
+  contain: size;
+  pointer-events: none;
+  z-index: 1;
+  fill: none;
+  stroke: #c89a4f;
+  stroke-width: 3.3;
+  opacity: 0;
+}
+.norwich-voucher-line { stroke: #f7d791; stroke-width: 3; stroke-linecap: round; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-voucher-foil.is-in-view {
+    animation: norwich-voucher-foil 2.3s .2s ease-out both;
+  }
+}
+@keyframes norwich-voucher-foil {
+  0%, 100% { opacity: 0; }
+  39% { opacity: 1; }
 }
 
 /* Catalogue */
@@ -141,13 +248,39 @@ html[data-scheme=dark] .norwich-shop-moon { display: inline; }
   transform-origin: 286px 333px;
   animation: norwich-branch-sway 8s ease-in-out infinite alternate;
 }
-.norwich-shop-art:not(.is-in-view) :is(.norwich-shop-clouds, .norwich-shop-swifts, .norwich-shop-branch),
-html[data-motion=paused] .norwich-shop-art :is(.norwich-shop-clouds, .norwich-shop-swifts, .norwich-shop-branch) {
+.norwich-shop-rays {
+  transform-origin: 420px 91px;
+  animation: norwich-shop-ray-turn 26s ease-in-out infinite alternate;
+}
+.norwich-shop-rays[data-shop-sky=mobile] { transform-origin: 570px 55px; }
+.norwich-shop-stars { animation: norwich-shop-star-light 6s ease-in-out infinite alternate; }
+.norwich-shop-stars[data-shop-stars=distant] { animation-delay: -3s; }
+.norwich-shop-wing { animation: norwich-shop-wingbeat 4.8s ease-in-out infinite; }
+.norwich-shop-wing:is([data-wing="1"], [data-wing="3"]) { animation-delay: -1.7s; }
+.norwich-shop-wing:is([data-wing="2"], [data-wing="4"]) { animation-delay: -3.2s; }
+.norwich-shop-leaf { animation: norwich-shop-leaf-tip 5.7s ease-in-out infinite alternate; }
+.norwich-shop-leaf[data-leaf="1"] { animation-delay: -2.3s; }
+.norwich-shop-leaf[data-leaf="2"] { animation-delay: -4.1s; }
+.norwich-shop-cherry-light { animation: norwich-shop-cherry-light 7.3s ease-in-out infinite alternate; }
+.norwich-shop-field-light { opacity: .12; animation: norwich-shop-field-light 12s ease-in-out infinite alternate; }
+.norwich-shop-art:not(.is-in-view) .shop-art-motion,
+html:is([data-motion=paused], [data-consumer-canvas]) .norwich-shop-art .shop-art-motion {
   animation-play-state: paused;
 }
+html[data-motion=paused] .norwich-shop-art .shop-art-motion { animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  .norwich-shop-art :is(.norwich-shop-clouds, .norwich-shop-swifts, .norwich-shop-branch) { animation: none; }
+  .norwich-shop-art .shop-art-motion { animation: none; }
 }
+@keyframes norwich-shop-ray-turn { to { transform: rotate(9deg); opacity: .38; } }
+@keyframes norwich-shop-star-light { from { opacity: .43; } to { opacity: .95; } }
+@keyframes norwich-shop-wingbeat {
+  0%, 8%, 16%, 23%, 100% { transform: scaleY(1); }
+  4%, 12% { transform: scaleY(.58); }
+  20% { transform: scaleY(.76); }
+}
+@keyframes norwich-shop-leaf-tip { to { transform: rotate(5deg); } }
+@keyframes norwich-shop-cherry-light { to { opacity: .44; } }
+@keyframes norwich-shop-field-light { from { opacity: .05; } to { opacity: .29; } }
 @keyframes norwich-cloud-drift { to { transform: translateX(13px); } }
 @keyframes norwich-swift-flight { to { transform: translate(36px, -9px); } }
 @keyframes norwich-branch-sway { to { transform: rotate(-1.3deg); } }
@@ -391,6 +524,36 @@ html:has(#dialog[open]) { overflow: hidden; }
   background: var(--sky);
 }
 #dialog .finder-visual img { width: 100%; height: 100%; object-fit: cover; object-position: center 50%; }
+#dialog .finder-visual-detail {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: #fff9df;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  pointer-events: none;
+  opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion=paused], [data-consumer-canvas]) #dialog[open] .finder-steam {
+    animation: norwich-finder-steam 4.2s .18s ease-in-out infinite;
+  }
+  html:not([data-motion=paused], [data-consumer-canvas]) #dialog[open] .finder-cherry-light {
+    animation: norwich-finder-cherry-light 5.2s ease-in-out infinite;
+  }
+}
+@keyframes norwich-finder-steam {
+  0%, 100% { opacity: 0; transform: translateY(6px); }
+  32% { opacity: .65; }
+  73% { opacity: 0; transform: translate(-4px, -13px); }
+}
+@keyframes norwich-finder-cherry-light {
+  0%, 12%, 69%, 100% { opacity: 0; }
+  39% { opacity: .65; }
+}
 #dialog :is(.finder-content, .finder-result) { padding: 16px var(--drawer-edge) 20px; }
 #dialog .finder-progress {
   display: grid;
@@ -705,3 +868,16 @@ html[data-storefront-arrival] #main .retail-product-figure { animation: none; }
 }
 
 .comparison-photo .norwich-pouch { width: 45%; }
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion=paused], [data-consumer-canvas]) #dialog[open] .empty-bag .drawer-state-icon path + path {
+    transform-origin: center bottom;
+    transform-box: fill-box;
+    animation: norwich-cart-handle 1.05s .2s var(--ease) both;
+  }
+}
+@keyframes norwich-cart-handle {
+  0% { scale: 1 .54; }
+  54% { scale: 1 1.12; }
+  100% { scale: 1; }
+}

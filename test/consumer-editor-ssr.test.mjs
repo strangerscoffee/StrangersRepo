@@ -13,6 +13,8 @@ test('the initial retail HTML includes published policy edits, native photos and
       return item.id;
     };
     current.draft.pages = {
+      about:{fields:{'image-d93c50cbcf04':'asset:roastery.webp', 'alt-d93c50cbcf04':'Our original about photo edit'}},
+      contact:{fields:{'image-a6e7c9964db1':'asset:all-saints-green.webp', 'alt-a6e7c9964db1':'Our original contact photo edit'}},
       privacy:{fields:{[field('privacy','text','.support-policy-layout > .support-policy-copy > div:nth-of-type(1) > p')]:'We handle <coffee> data.'}},
       shipping:{fields:{
         [field('shipping','text','.support-policy-heading > h1')]:'Delivery from our roastery',
@@ -40,6 +42,8 @@ test('the initial retail HTML includes published policy edits, native photos and
       return (await reply.text()).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
     };
     assert.match(await read('/privacy-policy/'),/<p>We handle &lt;coffee&gt; data\.<\/p>/);
+    assert.match(await read('/about/'), /data-editorial-scene="dove"><img src="\/consumer-preview\/assets\/roastery\.webp"[^>]+alt="Our original about photo edit"/);
+    assert.match(await read('/contact/'), /data-editorial-scene="pottergate"><img src="\/consumer-preview\/assets\/all-saints-green\.webp"[^>]+alt="Our original contact photo edit"/);
     const shipping = await read('/shipping/');
     assert.match(shipping,/<h1[^>]*>Delivery from our roastery<\/h1>/);
     assert.match(shipping,/<(?:div|nav) class="support-quick-links"[^>]*>\s*<a[^>]*href="\/contact\/"/);

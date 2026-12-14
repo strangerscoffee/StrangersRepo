@@ -82,7 +82,9 @@ function scene(cupPath){
  ${repeat(15,i=>tree(64+i*56,341+(i%3)*5,.55+(i%4)*.094,'shadow'))}
  </g>
  <g fill="@bird" class="swifts">
- <use href="#swift" transform="translate(167 146) rotate(-9) scale(.86)"/><use href="#swift" transform="translate(216 111) rotate(9) scale(.57)"/><use href="#swift" transform="translate(125 115) rotate(-17) scale(.42)"/>
+ <g transform="translate(167 146) rotate(-9) scale(.86)"><use class="swift-wing" href="#swift"/></g>
+ <g transform="translate(216 111) rotate(9) scale(.57)"><use class="swift-wing" href="#swift" style="--wing-delay:-2.2s"/></g>
+ <g transform="translate(125 115) rotate(-17) scale(.42)"><use class="swift-wing" href="#swift" style="--wing-delay:-4.7s"/></g>
  </g>
  <g class="landmarks">
  <!-- Norwich Cathedral -->
@@ -104,6 +106,8 @@ function scene(cupPath){
  </g>
  <!-- Castle keep -->
  <g transform="translate(654 213)">
+ <path d="M69 3v-27" stroke="@slate" stroke-width="2"/>
+ <path class="castle-pennant" d="M69-23q8-4 18 1l-3 8q-7-6-15-2Z" fill="@tile"/>
  <path d="M0 79V13l86-8 57 14v60Z" fill="@stone"/><path d="M86 5 143 19v62H86Z" fill="@shade"/>
  <path fill="@wall" d="m-3 9 92-9 58 15v10L88 11-3 19Z"/>
  ${repeat(9,i=>`<rect x="${i*10-2}" y="${i*-1+3}" width="6" height="10" fill="@wall"/>`)}
@@ -116,7 +120,11 @@ function scene(cupPath){
  <path d="M65 377Q228 289 367 332Q515 324 731 270L864 251V420H65Z" fill="@fore"/>
  ${[135,181,198,270,417,448,505,602,791,817,851].map((x,i)=>tree(x,357, .74+((i*13)%5)*.08,i%2?'teal':'wood')).join('')}
  ${[[111,355,38,60,'wall','lowtile'],[162,340,42,70,'rose','tile',1],[216,350,37,63,'sunlit','lowtile',2],[260,334,51,75,'house','tile',1],[317,345,42,67,'rose','slate'],[370,334,49,74,'house','tile',2],[432,339,38,68,'sunlit','tile'],[488,324,60,82,'wall','slate'],[556,336,43,70,'rose','tile',2],[610,327,44,80,'house','slate'],[660,312,50,89,'sunlit','tile',1],[717,321,56,85,'house','tile',2],[779,317,42,86,'rose','slate']].map(h=>house(...h)).join('')}
+ <g fill="none" stroke="@cloud" stroke-linecap="round">
+ <path class="roof-plume" pathLength="1" d="M145 331c-1-8 13-7 11-16s7-11 12-19" stroke-width="3.1"/>
+ </g>
  <path d="M105 405h765v188H0Q11 470 105 405Z" fill="@river"/>
+ <path class="under-bridge-light" d="M159 454q20-2 43-4m10 7 26-2m61-12 29-2" fill="none" stroke="@glint" stroke-linecap="round" stroke-width="2.3"/>
  <g class="reflections" stroke-linecap="round">
  ${repeat(4,band=>`<g style="--ripple:-${band*1.45}s">${repeat(band<2?6:5,index=>{
    const i=index*4+band;
@@ -161,15 +169,17 @@ export function showNorwichCover(figure, fallback, cupPath) {
   const colours = document.createElement('style');
   colours.textContent = `.norwich-home .norwich{${palette}} html[data-scheme="dark"] .norwich-home .norwich{${dusk}}`;
   document.head.append(colours);
+  const tracksVisibility = 'IntersectionObserver' in window;
+  figure.classList.add(tracksVisibility ? 'norwich-city-offscreen' : 'norwich-city-still');
   figure.insertAdjacentHTML('beforeend', city);
   fallback.classList.add('norwich-hero-fallback');
 
-  if ('IntersectionObserver' in window) {
+  if (tracksVisibility) {
     const observer = new IntersectionObserver(entries => {
       for (const { target, isIntersecting } of entries) {
         target.classList.toggle('norwich-city-offscreen', !isIntersecting);
       }
-    }, { rootMargin: '48px' });
+    }, { threshold: 0.01 });
     observer.observe(figure);
   }
 }

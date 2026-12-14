@@ -15,6 +15,71 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await fixture?.stop(); });
 
+async function artworkMotion(page, selector, running) {
+  await page.waitForFunction(({ selector, running }) => {
+    const artwork = document.querySelector(selector);
+    return artwork && artwork.getAnimations({ subtree: true }).some(animation => animation.playState === 'running') === running;
+  }, { selector, running }, { timeout: 5000 });
+}
+
+test('About artwork stops offscreen and respects the motion control and device preference', async () => {
+  const context = await openLocalBrowser(fixture, browser, { width: 1360, height: 880 });
+  try {
+    const page = await context.newPage();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.goto(retail + '/about/');
+    const roastery = '[data-editorial-scene="roastery"]';
+    const scene = page.locator(roastery);
+    const visibleScene = page.locator(`${roastery}[data-editorial-visible]`);
+    const heat = `${roastery} .editorial-heat`;
+    await scene.scrollIntoViewIfNeeded({ timeout: 5000 });
+    await artworkMotion(page, heat, true);
+
+    await page.locator('.site-footer').scrollIntoViewIfNeeded();
+    assert.ok(await scene.evaluate(node => node.getBoundingClientRect().bottom <= 0));
+    await artworkMotion(page, heat, false);
+    await scene.scrollIntoViewIfNeeded();
+    await artworkMotion(page, heat, true);
+
+    await page.getByRole('button', { name: 'Pause motion', exact: true }).click();
+    await scene.scrollIntoViewIfNeeded();
+    await visibleScene.waitFor({ timeout: 5000 });
+    await artworkMotion(page, heat, false);
+    await page.getByRole('button', { name: 'Resume motion', exact: true }).click();
+    await scene.scrollIntoViewIfNeeded();
+    await artworkMotion(page, heat, true);
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await artworkMotion(page, heat, false);
+    assert.ok(await scene.locator('img').isVisible(), 'the photograph stays visible with motion disabled');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await artworkMotion(page, heat, true);
+  } finally { await context.close(); }
+});
+
+test('new skyline, shop and brew artwork animate when brought into view on a phone', async () => {
+  const context = await openLocalBrowser(fixture, browser, { width: 393, height: 852 }, false, { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    for (const [path, scenes] of [
+      ['/', [
+        ['.home-hero-image', '.norwich .castle-pennant'],
+        ['.norwich-finder-print', '.norwich-print-coffee-sheen'],
+      ]],
+      ['/coffee/', [['.norwich-shop-art', '.norwich-shop-art .norwich-shop-leaf']]],
+      [cherry, [['.retail-product-figure', '.retail-product-figure .norwich-label-detail']]],
+      ['/brewguides/#aeropress', [['#aeropress .recipe-image', '#aeropress .brew-bloom']]],
+    ]) {
+      await page.goto(retail + path);
+      for (const [stage, artwork] of scenes) {
+        await page.locator(stage).scrollIntoViewIfNeeded({ timeout: 5000 });
+        await artworkMotion(page, artwork, true);
+      }
+    }
+  } finally { await context.close(); }
+});
+
 for (const width of [390, 1440]) {
   test(`tasting, origin, bag preview and recipe remain usable when stock refreshes at ${width}px`, async () => {
     const context = await openLocalBrowser(fixture, browser, { width, height: 880 });

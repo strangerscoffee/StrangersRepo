@@ -16,6 +16,9 @@
   const deviceScheme = matchMedia('(prefers-color-scheme: dark)');
   const deviceMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const connection = navigator.connection;
+  const privatePage = path => /^\/(?:account|checkout)(?:\/|$)/.test(path);
+  const editorialRoutes = new Set(['/brewguides/', '/location/', '/about/']);
+  const productPage = path => path.startsWith('/coffee/p/');
   let manualScheme = null;
   let manualPause = false;
   let scheme;
@@ -55,9 +58,10 @@
     const paused = manualPause || deviceMotion.matches || connection?.saveData || root.hasAttribute('data-consumer-canvas');
     root.dataset.scheme = dark ? 'dark' : 'light';
     root.dataset.motion = paused ? 'paused' : 'running';
-    if (transitionSheet && transitionsEnabled !== !paused) {
-      transitionsEnabled = !paused;
-      transitionSheet.replaceSync(paused ? '@view-transition { navigation: none; }' : '@view-transition { navigation: auto; }');
+    const animateNavigation = !paused && !privatePage(location.pathname);
+    if (transitionSheet && transitionsEnabled !== animateNavigation) {
+      transitionsEnabled = animateNavigation;
+      transitionSheet.replaceSync(animateNavigation ? '@view-transition { navigation: auto; }' : '@view-transition { navigation: none; }');
     }
     if (paused) activeTransition?.skipTransition();
 
@@ -323,17 +327,67 @@
     window.addEventListener('pagehide', () => clearTimeout(timer), options);
   }
 
-  function setTransitionDirection(transition, activation) {
+  function transitionContext(activation) {
     const from = activation?.from;
     const to = activation?.entry;
-    if (!from?.url || !to?.url) return;
+    if (!from?.url || !to?.url) return null;
     const previous = new URL(from.url);
     const next = new URL(to.url);
-    const canCompareHistory = activation.navigationType === 'traverse' && from.index >= 0 && to.index >= 0;
+    return { previous, next, from, to, history: activation.navigationType === 'traverse' };
+  }
+
+  function prepareTransition(transition, activation) {
+    const context = transitionContext(activation);
+    if (root.dataset.motion === 'paused' || privatePage(location.pathname) || (context &&
+        (privatePage(context.previous.pathname) || privatePage(context.next.pathname)))) {
+      transition.skipTransition();
+      return false;
+    }
+    if (!context) return true;
+    const { previous, next, from, to, history } = context;
+    const canCompareHistory = history && from.index >= 0 && to.index >= 0;
     const returnsToShop = next.pathname === '/coffee/' &&
-      (previous.pathname.startsWith('/coffee/p/') || previous.pathname === '/checkout/');
+      productPage(previous.pathname);
     const backwards = canCompareHistory ? to.index < from.index : returnsToShop;
     transition.types?.add(backwards ? 'backward' : 'forward');
+    if (productPage(next.pathname) || productPage(previous.pathname)) {
+      if (!next.hash || returnsToShop) transition.types?.add('detail');
+      else transition.types?.add('fragment');
+    } else if (next.hash) {
+      transition.types?.add('fragment');
+    } else if (!history && editorialRoutes.has(previous.pathname) && editorialRoutes.has(next.pathname)) {
+      transition.types?.add('lateral');
+    }
+    return true;
+  }
+
+  function revealLateProduct(transition) {
+    if (!productPage(location.pathname) || location.hash) return;
+    const selector = '.retail-product-intro';
+    let observer;
+    let leaving = false;
+    const leave = () => { leaving = true; observer?.disconnect(); };
+    window.addEventListener('pagehide', leave, { once: true });
+    transition.ready.then(async () => {
+      if (document.querySelector(selector)) {
+        window.removeEventListener('pagehide', leave);
+        return;
+      }
+      await transition.finished;
+      if (leaving || root.dataset.motion === 'paused') return;
+      const reveal = () => {
+        const intro = document.querySelector(selector);
+        if (!intro) return;
+        observer?.disconnect();
+        window.removeEventListener('pagehide', leave);
+        if (root.dataset.motion === 'running' && !intro.contains(document.activeElement)) {
+          intro.dataset.storefrontHydrated = '';
+        }
+      };
+      observer = new MutationObserver(reveal);
+      observer.observe(document.querySelector('[data-retail-product]') ?? root, { childList: true, subtree: true });
+      reveal();
+    }).catch(() => { window.removeEventListener('pagehide', leave); });
   }
 
   refreshPreferences();
@@ -348,23 +402,26 @@
   });
   window.addEventListener('pageswap', event => {
     if (!event.viewTransition) return;
-    if (root.dataset.motion === 'paused') event.viewTransition.skipTransition();
-    else setTransitionDirection(event.viewTransition, event.activation);
+    prepareTransition(event.viewTransition, event.activation);
   });
   window.addEventListener('pagereveal', event => {
     refreshPreferences();
     const transition = event.viewTransition;
     if (!transition) return;
-    if (root.dataset.motion === 'paused') {
+    // A streamed document can reach its first reveal before the sticky chrome is present.
+    // An ordinary reveal avoids fading a lone outgoing header and leaves the parser free to continue.
+    if (!document.querySelector('.storefront-header:not([hidden]) .brand')) {
       transition.skipTransition();
       return;
     }
+    if (!prepareTransition(transition, window.navigation?.activation)) return;
     root.dataset.storefrontArrival = '';
-    setTransitionDirection(transition, window.navigation?.activation);
     activeTransition = transition;
-    transition.finished.then(() => {
+    const clearTransition = () => {
       if (activeTransition === transition) activeTransition = undefined;
-    });
+    };
+    transition.finished.then(clearTransition, clearTransition);
+    revealLateProduct(transition);
   });
 
   // Hydrate the shared chrome as the parser completes it, before the app's module graph runs.

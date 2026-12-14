@@ -468,6 +468,34 @@
   mask-image: linear-gradient(90deg, transparent 4%, #000 65%);
   content: "";
 }
+.retail-taste-illustration {
+  position: absolute;
+  z-index: -1;
+  inset: 50% 4% auto auto;
+  width: min(31%, 206px);
+  transform: translateY(-50%) rotate(-9deg);
+  pointer-events: none;
+  fill: none;
+  stroke: var(--taste-dot);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: .35;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion=paused], [data-consumer-canvas]) .retail-taste-result.is-in-view::before {
+    animation: norwich-taste-rings 12s ease-in-out infinite alternate;
+  }
+  html:not([data-motion=paused], [data-consumer-canvas]) .retail-taste-result.is-in-view .retail-taste-illustration {
+    animation: norwich-taste-aroma 5.8s ease-in-out infinite alternate;
+  }
+}
+@keyframes norwich-taste-rings {
+  to { transform: translateX(5%) rotate(-18deg); opacity: .33; }
+}
+@keyframes norwich-taste-aroma {
+  to { transform: translateY(-56%) rotate(-4deg); opacity: .57; }
+}
 .retail-taste-result h3 { font-size: clamp(2.15rem, 4vw, 4.4rem); line-height: .99; }
 .retail-taste-result > p:not(.eyebrow) { max-width: 33ch; font-weight: 650; }
 

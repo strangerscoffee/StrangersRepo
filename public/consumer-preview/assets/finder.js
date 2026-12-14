@@ -115,11 +115,20 @@ function progress(step) {
     `<li ${index < current ? 'class="is-complete"' : ''} ${index === current ? 'aria-current="step"' : ''}>${label}</li>`).join('')}</ol>`;
 }
 
+const finderArt = {
+  brew: `<svg class="finder-visual-detail finder-steam" viewBox="0 0 620 349" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+    <path d="M273 78c-9-7 11-13 3-22s-1-16 5-23"/><path d="M292 76c-6-8 11-14 5-23s-3-16 4-25"/>
+  </svg>`,
+  taste: `<svg class="finder-visual-detail finder-cherry-light" viewBox="0 0 462 299" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+    <path d="M85 101q7-11 18-11m60 53q5-8 12-8m53-14q6-8 16-7m33 81q7-8 17-8m53-17q4-7 12-8"/>
+  </svg>`,
+};
+
 function question(step, answers) {
   const brew = step === 'brew';
   const heading = brew ? 'How do you brew?' : 'What flavours do you enjoy?';
   return `<div class="finder"><div class="finder-stage" data-step="${step}">
-    <figure class="finder-visual"><img src="/consumer-preview/assets/${brew ? 'finder-brew' : 'finder-taste'}.webp" alt="" width="620" height="420"></figure>
+    <figure class="finder-visual"><img src="/consumer-preview/assets/${brew ? 'finder-brew' : 'finder-taste'}.webp" alt="" width="620" height="420">${finderArt[step]}</figure>
     <div class="finder-content">
       ${progress(step)}
       <h3 class="finder-heading" id="finder-heading" tabindex="-1">${heading}</h3>

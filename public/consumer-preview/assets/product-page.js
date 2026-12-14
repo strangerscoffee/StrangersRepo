@@ -115,6 +115,19 @@ function tastingFamily(note) {
     ?? ['other', 'Tasting note', 'Taste again as the coffee cools. Notice whether this note is clearest in the aroma, the sip or the finish.'];
 }
 
+const tastingIllustrations = {
+  citrus: 'M22 70a28 28 0 0 1 56 0H22Zm8-5a20 20 0 0 1 40 0M50 50v15m-13-9 13 9 13-9',
+  berry: 'M51 20q15 10 16 26m-16-26q-14 8-18 25m18-25q1-10 15-11-1 9-15 11ZM43 62a12 12 0 1 1-24 0 12 12 0 0 1 24 0Zm34 2a13 13 0 1 1-26 0 13 13 0 0 1 26 0Z',
+  orchard: 'M52 37c18-21 37-7 34 12-2 16-19 31-32 31-17 0-34-9-36-25-3-18 15-31 34-18Zm0 0q4-14 17-18-13-8-21 6m4 12c6 10-1 24-4 31',
+  tropical: 'M36 39q-19-14-13-21 14 2 23 14-1-22 6-28 9 11 6 28 8-10 23-13 2 10-14 21m6 22c0 17-9 25-23 25s-23-8-23-25 8-27 23-27 23 10 23 27ZM32 53l28 28m-18-39 27 28M38 78l28-28M31 66l23-23',
+  dried: 'M48 26q-2-7 9-12m11 23c22 15 19 34 0 43-25 13-50-3-43-20 4-10 15-12 16-24q1-12 8-10 9 11 19 11ZM38 61q7-11 17-1m4 7q10-6 13 3',
+  cocoa: 'M22 38l40-16 17 46-41 16-16-46Zm14-5 18 45m-6-50 18 45M28 53l40-16M33 68l40-16',
+  nut: 'M22 59c-1-15 12-30 31-32 19 22 18 41-1 49-12 5-29-4-30-17Zm25 10q-9-8-5-25m19 30c18 4 26-5 26-15s-14-22-27-22',
+  sweet: 'M24 62q-12-20 3-35c12-9 35-7 46 4 11 13 8 31-5 40s-34 5-44-9Zm13-20h1m22 3h1m-12 18h1m-15-7h1m25 4h1',
+  floral: 'M48 75V49m0 21q-9-10-19-10 3 13 19 10m1-6q10-10 20-10-1 12-20 10m-6-23c-18 2-19-15-3-13-7-12 10-19 14-5 10-9 22 5 10 11 13 8 1 21-9 13-3 12-18 6-12-6Z',
+  other: 'M24 67h51m-45-5h30q11 0 11-19H30v19Zm41-15h7q10 0 3 10l-11 3M44 36q-9-8 2-16m11 17q-6-9 5-15',
+};
+
 function tastingMarkup(product) {
   if (!product.notes.length) return '';
   const first = product.notes[0];
@@ -128,6 +141,7 @@ function tastingMarkup(product) {
         `<li><button type="button" data-taste-note="${index}" data-taste-tone="${tastingFamily(note)[0]}" aria-pressed="${index === 0}" aria-controls="retail-taste-result">${html(note)}</button></li>`).join('')}</ul>
     </div>
     <div class="retail-taste-result" id="retail-taste-result" data-taste-tone="${tone}" aria-live="polite" aria-atomic="true">
+      <svg class="retail-taste-illustration" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><path d="${tastingIllustrations[tone]}"/></svg>
       <p class="eyebrow" data-taste-family>${family}</p>
       <h3 data-taste-title>${html(first)}</h3>
       <p data-taste-tip>${tip}</p>
@@ -293,12 +307,16 @@ function setupTasting(page, selected, focused) {
   const title = result.querySelector('[data-taste-title]');
   const family = result.querySelector('[data-taste-family]');
   const tip = result.querySelector('[data-taste-tip]');
+  const illustration = result.querySelector('.retail-taste-illustration path');
   let active;
   function select(button) {
     active = button;
     const [tone, label, guidance] = tastingFamily(button.textContent);
     buttons.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
-    result.dataset.tasteTone = tone;
+    if (result.dataset.tasteTone !== tone) {
+      result.dataset.tasteTone = tone;
+      illustration.setAttribute('d', tastingIllustrations[tone]);
+    }
     if (title.textContent !== button.textContent) title.textContent = button.textContent;
     if (family.textContent !== label) family.textContent = label;
     if (tip.textContent !== guidance) tip.textContent = guidance;

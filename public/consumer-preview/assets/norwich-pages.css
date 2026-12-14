@@ -228,3 +228,95 @@ html[data-motion="paused"] .storefront-reading .recipe-timer progress::-webkit-p
 @media (prefers-reduced-motion: reduce) {
   .storefront-reading .recipe-timer progress::-webkit-progress-value { transition-duration: 0s }
 }
+
+.storefront-reading :is(.about-roastery, .support-visit) [data-editorial-scene] {
+  position: relative;
+  overflow: hidden;
+}
+
+.editorial-scene-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-motion="running"] [data-editorial-visible] .editorial-scene-art { visibility: visible }
+
+  html[data-motion="running"] [data-editorial-visible] .editorial-heat {
+    animation: editorial-heat-lift 5.6s ease-in-out infinite;
+    animation-delay: var(--scene-delay, 0s);
+  }
+
+  html[data-motion="running"] [data-editorial-visible] .editorial-grain {
+    animation: editorial-grain-fall 1.32s cubic-bezier(.42,.05,.8,.56) infinite;
+    animation-delay: var(--scene-delay, 0s);
+  }
+
+  html[data-motion="running"] [data-editorial-visible] .editorial-reflection {
+    animation: editorial-reflection-pass 7.8s ease-in-out infinite;
+    animation-delay: var(--scene-delay, 0s);
+  }
+
+  html[data-motion="running"] [data-editorial-visible] .editorial-extraction {
+    animation: editorial-extraction-flow 1.8s linear infinite;
+    animation-delay: var(--scene-delay, 0s);
+  }
+
+  html[data-motion="running"] [data-editorial-visible] .editorial-ripple {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: editorial-crema-spread 2.3s ease-out infinite;
+    animation-delay: var(--scene-delay, 0s);
+  }
+
+  html[data-motion="running"] .storefront-reading .support-quick-link.reading-arrow::after {
+    transition: transform .24s var(--ease);
+  }
+
+  html[data-motion="running"] .storefront-reading .support-quick-link.reading-arrow:focus-visible::after {
+    transform: translateX(3px) rotate(45deg);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  html[data-motion="running"] .storefront-reading .support-quick-link.reading-arrow:hover::after {
+    transform: translateX(3px) rotate(45deg);
+  }
+}
+
+@keyframes editorial-heat-lift {
+  0% { opacity: 0; transform: translate(0, 0) }
+  24% { opacity: .46 }
+  72% { opacity: .16 }
+  90%, 100% { opacity: 0; transform: translate(13px, -38px) }
+}
+
+@keyframes editorial-grain-fall {
+  0% { opacity: 0; transform: translate(0, 0) }
+  18% { opacity: .8 }
+  78% { opacity: .58 }
+  92%, 100% { opacity: 0; transform: translate(24px, 105px) }
+}
+
+@keyframes editorial-reflection-pass {
+  0%, 100% { opacity: 0; stroke-dashoffset: 140 }
+  21% { opacity: 0 }
+  39% { opacity: .60 }
+  66% { opacity: 0; stroke-dashoffset: -84 }
+}
+
+@keyframes editorial-extraction-flow {
+  0% { opacity: 0; stroke-dashoffset: 0 }
+  20%, 65% { opacity: .68 }
+  100% { opacity: 0; stroke-dashoffset: -150 }
+}
+
+@keyframes editorial-crema-spread {
+  0% { opacity: 0; transform: scale(.42) }
+  18% { opacity: .66 }
+  75%, 100% { opacity: 0; transform: scale(1.24) }
+}

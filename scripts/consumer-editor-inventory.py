@@ -110,10 +110,18 @@ def walk(n, selector, section, fields, page, product_anchor=None):
     value = ' '.join(n.text().split())
     def add(kind, default, name):
         explicit = n.attrs.get('id') if kind == 'text' else None
-        id = explicit or kind + '-' + sha256(selector.encode()).hexdigest()[:12]
-        # Historical IDs come from the original markup. Target the product itself
-        # on live shelves, whose position changes whenever the catalogue changes.
-        target = selector.replace(*product_anchor, 1) if product_anchor else selector
+        image_key = n.attrs.get('data-consumer-image-key') if kind in ('image', 'alt') else None
+        # An explicit image key preserves saved edits when decorative wrappers change.
+        if image_key is not None:
+            if not re.fullmatch('[a-f0-9]{12}', image_key):
+                raise ValueError(f'{page}: invalid image key {image_key!r}')
+            id = kind + '-' + image_key
+            target = f'img[data-consumer-image-key="{image_key}"]'
+        else:
+            id = explicit or kind + '-' + sha256(selector.encode()).hexdigest()[:12]
+            # Historical IDs come from the original markup. Target the product itself
+            # on live shelves, whose position changes whenever the catalogue changes.
+            target = selector.replace(*product_anchor, 1) if product_anchor else selector
         descriptor = dict(id=id, label=name, selector=target, kind=kind, default=default, section=section)
         if kind == 'text' and n.elements():
             formatting = inline_template(n)

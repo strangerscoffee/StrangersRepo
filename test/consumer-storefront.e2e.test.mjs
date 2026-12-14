@@ -61,6 +61,7 @@ test('storefront links and Browser Back animate across documents and keep keyboa
         assert.ok(forward.snapshots?.includes(snapshot), `Missing ${snapshot} in ${JSON.stringify(forward)}`);
       }
       assert.ok(forward.types?.includes('forward'), JSON.stringify(forward));
+      assert.ok(forward.types?.includes('lateral'), JSON.stringify(forward));
     }
 
     await page.goBack();
@@ -76,6 +77,63 @@ test('storefront links and Browser Back animate across documents and keep keyboa
     const search = page.getByRole('searchbox', { name: 'Search coffees' });
     await search.waitFor();
     assert.equal(await search.evaluate(node => node === document.activeElement), true);
+    const targeted = await storefrontNavigation(page);
+    if (targeted) assert.ok(targeted.types?.includes('fragment'), JSON.stringify(targeted));
+
+    await page.getByRole('link', { name: 'My account', exact: true }).press('Enter');
+    await page.waitForURL(server.base + '/account/');
+    const account = await storefrontNavigation(page);
+    if (account) assert.equal(account.snapshots, undefined, 'Account does not join a document transition');
+    await page.goBack();
+    await page.waitForURL(server.base + '/coffee/#search');
+    const fromAccount = await storefrontNavigation(page);
+    if (fromAccount) assert.equal(fromAccount.snapshots, undefined, 'Account is not captured when leaving it');
+  } finally { await context.close(); }
+});
+
+test('a phone can follow another link during the menu-to-page transition', async () => {
+  const context = await browser.newContext({ viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true, reducedMotion: 'no-preference' });
+  try {
+    await observeStorefrontNavigation(context);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(server.base + '/about/');
+    await page.getByRole('button', { name: 'Menu' }).click();
+    await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'Visit us' }).click({ noWaitAfter: true });
+    await page.waitForURL(server.base + '/location/', { waitUntil: 'commit' });
+    await page.getByRole('link', { name: 'Search for coffee' }).press('Enter', { noWaitAfter: true });
+    await page.waitForURL(server.base + '/coffee/#search');
+    const search = page.getByRole('searchbox', { name: 'Search coffees' });
+    assert.equal(await search.evaluate(node => node === document.activeElement), true);
+    assert.equal(await page.getByRole('button', { name: 'Menu' }).getAttribute('aria-expanded'), 'false');
+    const navigation = await storefrontNavigation(page);
+    if (navigation && !navigation.skipped) assert.ok(navigation.types?.includes('fragment'), JSON.stringify(navigation));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('a reveal before the new header is ready falls back to native navigation', async () => {
+  const context = await browser.newContext({ reducedMotion: 'no-preference' });
+  try {
+    await observeStorefrontNavigation(context);
+    await context.addInitScript(() => {
+      window.addEventListener('pagereveal', () => {
+        if (location.pathname !== '/location/') return;
+        // Model a streamed response whose header has not arrived at snapshot time.
+        const header = document.querySelector('.storefront-header');
+        if (header) header.hidden = true;
+      });
+    });
+    const page = await context.newPage();
+    await page.goto(server.base + '/about/');
+    await page.getByRole('link', { name: 'Our locations', exact: true }).press('Enter');
+    await page.waitForURL(server.base + '/location/');
+    await page.getByRole('heading', { name: 'Strangers Coffee Shop Locations' }).waitFor();
+    const navigation = await storefrontNavigation(page);
+    if (navigation) assert.equal(navigation.snapshots, undefined, JSON.stringify(navigation));
+    await page.locator('.storefront-header').evaluate(header => { header.hidden = false; });
+    await page.getByRole('link', { name: 'Search for coffee' }).waitFor();
   } finally { await context.close(); }
 });
 
@@ -919,6 +977,7 @@ test('retail finder stock retry stays cancellable and ignores duplicate activati
 
 test('the mobile coffee catalogue sorts by the cheapest bag and restores filters after viewing coffee', { timeout: 60000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 320, height: 700 }, hasTouch: true, reducedMotion: 'no-preference' });
+  const releaseProductModule = Promise.withResolvers();
   try {
     await observeStorefrontNavigation(context);
     const coffee = id => products.find(product => product.id === id);
@@ -935,6 +994,10 @@ test('the mobile coffee catalogue sorts by the cheapest bag and restores filters
       contentType: 'text/html; charset=utf-8',
       body: template,
     }));
+    await context.route(/\/product-page\.js(?:\?.*)?$/, async route => {
+      await releaseProductModule.promise;
+      await route.continue();
+    });
     const page = await context.newPage();
     await page.goto(server.base + '/coffee/');
     const shelf = page.locator('#coffee');
@@ -966,11 +1029,18 @@ test('the mobile coffee catalogue sorts by the cheapest bag and restores filters
     await search.fill('blueberry, café');
     assert.equal(await status.textContent(), '1 coffee');
     await rocko.getByRole('link').click();
+    await page.waitForURL(/\/coffee\/p\/ethiopia-rocko-mountain-natural\//);
     const product = page.locator('[data-retail-product]');
     const form = product.locator('#retail-product-options');
-    await form.waitFor();
     const forward = await storefrontNavigation(page);
-    if (forward) assert.ok(forward.snapshots?.includes('::view-transition-new(root)'), JSON.stringify(forward));
+    if (forward) {
+      assert.ok(forward.snapshots?.includes('::view-transition-new(root)'), JSON.stringify(forward));
+      assert.ok(forward.types?.includes('detail'), JSON.stringify(forward));
+      assert.equal(await form.count(), 0, 'A delayed gallery and form do not hold the native transition');
+    }
+    releaseProductModule.resolve();
+    await form.waitFor();
+    if (forward) await product.locator('.retail-product-intro[data-storefront-hydrated]').waitFor();
     await form.locator('input[name="size"][value="500g"]').check();
     await form.getByLabel('Grind').selectOption('Filter / Medium');
     assert.equal(await form.locator('[data-product-total]').textContent(), '£11.00');
@@ -999,7 +1069,11 @@ test('the mobile coffee catalogue sorts by the cheapest bag and restores filters
     await product.getByRole('link', { name: 'Back to results' }).click();
     await rocko.waitFor();
     const back = await storefrontNavigation(page);
-    if (back) assert.ok(back.types?.includes('backward'), JSON.stringify(back));
+    if (back && !back.skipped) {
+      assert.ok(back.types?.includes('backward'), JSON.stringify(back));
+      assert.ok(back.types?.includes('detail'), JSON.stringify(back));
+      assert.ok(back.snapshots?.includes('::view-transition-new(storefront-header)'), JSON.stringify(back));
+    }
     assert.equal(await search.inputValue(), 'blueberry, café');
     assert.equal(await sort.inputValue(), 'price-asc');
     assert.equal(await fruity.getAttribute('aria-pressed'), 'true');
@@ -1013,7 +1087,7 @@ test('the mobile coffee catalogue sorts by the cheapest bag and restores filters
     assert.equal(await search.inputValue(), '');
     assert.equal(await stock.isChecked(), false);
     assert.equal(await status.textContent(), '3 coffees');
-  } finally { await context.close(); }
+  } finally { releaseProductModule.resolve(); await context.close(); }
 });
 
 async function stubStoredRetailProfile(context, { beforeWrite, loseResponseFor } = {}) {
