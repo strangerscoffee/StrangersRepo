@@ -13,6 +13,7 @@ import { computeProblems } from "./problems";
 import { meRoutes } from "./routes/me";
 import { peopleRoutes } from "./routes/people";
 import { requestRoutes } from "./routes/requests";
+import { staffingPlanRoutes } from "./routes/staffingPlan";
 import { planningSignalsRoutes } from "./routes/planningSignals";
 import { fortnightRoutes } from "./routes/fortnight";
 import { routineRoutes } from "./routes/routines";
@@ -62,7 +63,7 @@ export async function handleRota(req: Request, env: Env, ctx: ExecutionContext, 
 
   const mailLinks = { rota: new URL(links.rota, url.origin).href, diary: new URL(links.diary, url.origin).href };
   const r: RotaRequest = { mailLinks, env, exec: ctx, user, route, seg, m, q, mgr, admin, needMgr, needAdmin, adminWrite, needSiteManager, body, withProblems, links };
-  for (const handle of [sicknessRoutes, leaveRoutes, weekRoutes, routineRoutes, planningSignalsRoutes, fortnightRoutes, shiftRoutes, meRoutes, peopleRoutes, timeOffRoutes, requestRoutes]) {
+  for (const handle of [sicknessRoutes, leaveRoutes, weekRoutes, routineRoutes, planningSignalsRoutes, staffingPlanRoutes, fortnightRoutes, shiftRoutes, meRoutes, peopleRoutes, timeOffRoutes, requestRoutes]) {
     const res = await handle(r);
     if (res) return res;
   }

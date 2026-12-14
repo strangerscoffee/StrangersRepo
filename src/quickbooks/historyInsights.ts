@@ -88,6 +88,19 @@ async function accountingAccounts(env: Env, run: Published, params: URLSearchPar
   return json({ accounts: accounts.slice(0, pageSize), more: accounts.length > pageSize });
 }
 
+export const historyCoffeeItems = (realm: "?4" | "?7") => `packs(pack,grams,suffix) AS (VALUES ('quarter',250,'250G'),('half',500,'500G'),('kilo',1000,'1KG')),
+    unique_items AS (
+      SELECT item_id,MIN(product_key) AS product_key,MIN(sku) AS sku FROM quickbooks_product_items
+      WHERE environment='production' AND realm_id=${realm} GROUP BY item_id HAVING COUNT(*)=1
+    ),
+    exact_items AS (
+      SELECT i.item_id,p.product_id,b.pack,b.grams FROM unique_items i
+      JOIN wholesale_product_numbers p ON p.product_id=substr(i.product_key,1,instr(i.product_key,':')-1)
+      JOIN packs b ON i.product_key=p.product_id||':'||b.pack AND i.sku='SC'||p.number||'-'||b.suffix
+      WHERE NOT EXISTS (SELECT 1 FROM quickbooks_environment_mappings q WHERE q.environment='production' AND q.realm_id=${realm}
+        AND (i.item_id=json_extract(q.data,'$.coffeeItemId') OR i.item_id=json_extract(q.data,'$.deliveryItemId')))
+    )`;
+
 async function accountingReport(env: Env, run: Published, params: URLSearchParams) {
   const year = yearFor(params, run), account = params.get("account");
   if (account !== null && !accountId.test(account)) throw invalid("Choose a wholesale account.");
@@ -107,18 +120,7 @@ async function accountingReport(env: Env, run: Published, params: URLSearchParam
       SELECT c.id,${businessName} AS name FROM wholesale_preview c WHERE c.kind='customer' AND c.id=?4
         AND EXISTS (SELECT 1 FROM matched WHERE local_id=c.id)
     ),
-    packs(pack,grams,suffix) AS (VALUES ('quarter',250,'250G'),('half',500,'500G'),('kilo',1000,'1KG')),
-    unique_items AS (
-      SELECT item_id,MIN(product_key) AS product_key,MIN(sku) AS sku FROM quickbooks_product_items
-      WHERE environment='production' AND realm_id=?7 GROUP BY item_id HAVING COUNT(*)=1
-    ),
-    exact_items AS (
-      SELECT i.item_id,p.product_id,b.pack,b.grams FROM unique_items i
-      JOIN wholesale_product_numbers p ON p.product_id=substr(i.product_key,1,instr(i.product_key,':')-1)
-      JOIN packs b ON i.product_key=p.product_id||':'||b.pack AND i.sku='SC'||p.number||'-'||b.suffix
-      WHERE NOT EXISTS (SELECT 1 FROM quickbooks_environment_mappings q WHERE q.environment='production' AND q.realm_id=?7
-        AND (i.item_id=json_extract(q.data,'$.coffeeItemId') OR i.item_id=json_extract(q.data,'$.deliveryItemId')))
-    ),
+    ${historyCoffeeItems("?7")},
     products AS (
       SELECT i.product_id AS productId,i.pack,SUM(json_extract(j.value,'$.qty')) AS bags,
         SUM(json_extract(j.value,'$.qty') * i.grams) AS grams,SUM(json_extract(j.value,'$.net')) AS netPence

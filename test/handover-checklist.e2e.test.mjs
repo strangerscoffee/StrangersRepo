@@ -6,7 +6,8 @@ import { test, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { startServer, SETUP_CODE } from "./harness.mjs";
+import { shiftEndTimestamp } from "../public/rota/staffing.js";
+import { reviewedWeekWrite, startServer, SETUP_CODE } from "./harness.mjs";
 const { chromium } = createRequire(import.meta.url)("playwright");
 
 let srv, browser, ADMIN, STAFF;
@@ -276,3 +277,48 @@ for (const [label, viewport] of [["phone", { width: 390, height: 844 }], ["deskt
     } finally { await ctx.close(); }
   });
 }
+
+test("the next published shift carries only this shop's unfinished handover and keeps the same checklist", { timeout: 90000 }, async () => {
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format();
+  const midnight = shiftEndTimestamp({ day, end: "00:00" }) * 1000;
+  const elapsed = Date.now() - midnight;
+  const week = new Date(Date.parse(day + "T12:00:00Z") - ((new Date(day + "T12:00:00Z").getUTCDay() + 6) % 7) * DAY).toISOString().slice(0, 10);
+  const person = (await call("GET", "/api/rota/me")).body.user.id;
+  const note = { day, by: "web:Will Owner", at: elapsed > 60000 ? midnight : midnight - 1, cleared: null };
+  await call("POST", "/api/db/set", { path: "sites/cafe/settings/main", data: settings });
+  await call("POST", "/api/db/set", { path: "handover/carried", data: { ...note, text: "Restock by closing", kind: "checklist", items: {
+    a: { t: "Lids", n: 0, done: { by: note.by, at: note.at } }, b: { t: "Cups", n: 1, done: null },
+  } } });
+  await call("POST", "/api/db/set", { path: "sites/cafe/handover/carried", data: { ...note, text: "Only at Cafe" } });
+  await call("POST", "/api/rota/shifts", { site: "roastery", day, start: elapsed > 60000 ? "00:01" : "00:00", end: "23:59", userId: person });
+  await reviewedWeekWrite((method, path, body) => call(method, "/api/" + path, body), "rota/week/publish", { week });
+  const read = async site => (await call("GET", "/api/rota/today?handover=1&site=" + site, undefined, STAFF)).body;
+  const result = await read("roastery");
+  assert.deepEqual(result.carriedHandovers, ["carried"]);
+  assert.deepEqual(result.shifts, []);
+  assert.deepEqual((await read("cafe")).carriedHandovers, []);
+
+  for (const width of [390, 1440]) {
+    const ctx = await staffContext({ width, height: 844 }, width < 1024, "light");
+    try {
+      const page = await ctx.newPage();
+      await page.goto(srv.base + "/");
+      const list = page.locator("#handCard");
+      const checklist = list.locator("[data-note=carried]");
+      await checklist.getByText(/Carried forward/).waitFor();
+      assert.equal(await checklist.getByRole("checkbox", { name: "Lids" }).isChecked(), true);
+      assert.equal(await checklist.getByRole("checkbox", { name: "Cups" }).isChecked(), false);
+      assert.equal(await list.getByText("Only at Cafe").count(), 0);
+      if (process.env.SHOT_DIR) await list.screenshot({ path: join(process.env.SHOT_DIR, `handover-carried-${width}.png`) });
+      if (width === 1440) {
+        await checklist.getByRole("checkbox", { name: "Cups" }).check();
+        await checklist.getByText("2 of 2 complete").waitFor();
+        await checklist.getByRole("button", { name: "Clear checklist: Restock by closing" }).click();
+        await checklist.waitFor({ state: "detached" });
+      }
+    } finally { await ctx.close(); }
+  }
+  assert.deepEqual((await read("roastery")).carriedHandovers, []);
+  const other = (await call("POST", "/api/db/get", { path: "sites/cafe/handover/carried" }, STAFF)).body;
+  assert.equal(other.data.cleared, null);
+});

@@ -53,6 +53,7 @@ let stockNotice;
 let stockViewRevision = 0;
 let cartStock;
 let cartCheck;
+let renderShopExtras;
 
 function bagCount() {
   const count = store.selectionCount();
@@ -408,6 +409,7 @@ function refreshStockView() {
       gifts.insertAdjacentHTML('beforeend', giftProducts(products.filter(item => item.category)));
     }
   }
+  renderShopExtras?.();
   if (home) void import('./home.js').then(({ showHighlights }) => showHighlights(products));
   renderProductPage?.();
   refreshFinderMatch();
@@ -664,6 +666,37 @@ if (shelf) {
     if (event.target.closest('.product-open')) saveShelfFilters();
   });
   window.addEventListener('popstate', restoreShelfFilters);
+  if (!document.documentElement.hasAttribute('data-consumer-canvas')) {
+    void Promise.all([import('./coffee-recommendations.js'), import('./coffee-restock.js')]).then(([picks, restock]) => {
+      const recommendations = document.querySelector('[data-shop-recommendations]');
+      const restockSection = document.querySelector('#coffee-restock');
+      if (!recommendations || !restockSection) return;
+      const restockPlan = restock.setupCoffeeRestock(restockSection, {
+        products, availability, refresh: () => checkStock(true),
+        addToCart({ id, size, grind, qty }, product, opener) {
+          if (!store.add(id, size, grind, qty)) return false;
+          rememberCoffeeSelection(product, size, grind);
+          showBag(opener, `${product.name} added at the current price.`);
+          return true;
+        },
+      });
+      document.querySelector('[data-restock-jump]').hidden = false;
+      function updatePicks() {
+        if (availability.known) picks.renderRecommendations(recommendations, products);
+        else recommendations.hidden = true;
+      }
+      renderShopExtras = () => {
+        updatePicks();
+        restockPlan();
+      };
+      document.addEventListener('retail-coffee-preferences-updated', updatePicks);
+      document.addEventListener('retail-coffee-preferences-cleared', updatePicks);
+      window.addEventListener('storage', updatePicks);
+      window.addEventListener('pageshow', updatePicks);
+      renderShopExtras();
+      if (location.hash === '#coffee-restock') restockSection.scrollIntoView();
+    });
+  }
 }
 
 document.addEventListener('click', event => {
@@ -833,6 +866,7 @@ async function checkStock(force = false) {
     document.querySelectorAll('[data-catalogue-gifts] [data-catalogue-id]').forEach(card => card.remove());
     if (home) document.querySelector('#home-roasting-grid')?.replaceChildren();
     refreshCheckoutCart?.();
+    renderShopExtras?.();
     if (status && retry) {
       status.textContent = 'We couldn’t check coffee availability.';
       retry.hidden = false;

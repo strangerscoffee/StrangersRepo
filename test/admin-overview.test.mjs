@@ -29,6 +29,23 @@ test('draft and finished shifts never produce a live cover alert',()=>{
  assert.equal(multiple.alerts[0].detail,'Today, 16:00–20:00 · 3 unassigned shifts today');
 });
 
+test("An unavailable order summary leaves other Admin sources and sign-off state usable", async () => {
+  await srv.sqlAsync("ALTER TABLE reporting_order_totals RENAME TO overview_order_totals_unavailable");
+  try {
+    const { status, body } = await get("/api/admin/overview");
+    assert.equal(status, 200);
+    assert.equal(body.daily.sources.orders, false);
+    assert.equal(body.daily.roast.available, false);
+    assert.equal(body.daily.sources.approvals, true);
+    assert.equal(body.daily.sources.invoices, true);
+    assert.equal(body.daily.pendingAccounts, 1);
+    assert.equal(body.daily.invoices.overdueCount, 1);
+    assert.ok(body.daily.sites.some(site => site.id === "roastery" && site.done));
+  } finally {
+    await srv.sqlAsync("ALTER TABLE overview_order_totals_unavailable RENAME TO reporting_order_totals");
+  }
+});
+
 test('Overview counts all pending time off, shows three requests and only counts contact addresses', async () => {
   const before = (await get('/api/admin/overview')).body;
   const existing = before.daily.leave.annual + before.daily.leave.other;

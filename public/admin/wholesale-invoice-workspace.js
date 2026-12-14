@@ -19,7 +19,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   let todayData, todayRequest = 0, recoveryReview, receipts, todayFilter = "all", todaySelection;
   const done = async () => { closeSheet(); await reload(); };
   const accountEndpoint = (id) => root + "/accounts/" + encodeURIComponent(id);
-  const crmBillingPath = (id) => "#payment-hub/invoices?" + new URLSearchParams({ tool: "account", customer: id, branch: "all" });
+  const crmBillingPath = (id, branch = "all") => "#payment-hub/invoices?" + new URLSearchParams({ tool: "account", customer: id, branch });
   const crmDirectory = "#crm/customers?source=wholesale";
   const workspaceAccountsPath = (search, after = "") => root + "/accounts?workspace=1&includeDirectory=1&q=" + encodeURIComponent(search) +
     (after ? "&after=" + encodeURIComponent(after) : "");
@@ -1241,8 +1241,9 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     const scope = { env: company.environment, realmId: company.realmId };
     const receiptLink = (id, queue) => link("payments", id ? { payment: id, ...scope } : { queue, ...scope });
     const invoiceLink = id => company.environment === "production" ? link("invoices", { invoice: id }) : reconciliationLink("quickbooks");
-    const findings = (issue, sample) => !sample ? "Awaiting evidence" : issue.count
-      ? healthFigure(issue.count.toLocaleString("en-GB") + " to review", "Review needed") : "None found in sample";
+    const findings = (issue, sample) => issue.count
+      ? healthFigure(issue.count.toLocaleString("en-GB") + " to review", "Review needed")
+      : sample ? "None found in sample" : "Awaiting evidence";
     const finding = (issue, sample, label, href) => [
       label, findings(issue, sample), !!issue.count, issue.firstId != null ? href(issue.firstId) : null,
     ];
@@ -1272,11 +1273,71 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       `Up to ${health.sampleLimit} recent receipts and linked invoices. ${health.receiptVerified} of ${health.receiptSample} sampled receipts have current cash evidence.`,
       "Recent receipts and linked invoices sampled.")}</p>`;
   }
+  const dailyIssues = {
+    "invoice-not-linked": ["Invoice lacks a Live link", "Strangers invoice register", "Review posting or a recorded QuickBooks link"],
+    "invoice-connection": ["Invoice link needs verification after reconnection", "Saved QuickBooks link", "Review the current invoice connection"],
+    "invoice-owner": ["Customer ownership needs verification", "Saved account and QuickBooks customer links", "Check the customer recorded on the invoice"],
+    "invoice-held": ["Payment action needs confirmation", "Receipt reservations or QuickBooks payment operations", "Review the open action before using this balance"],
+    "invoice-difference": ["Invoice evidence disagrees", "QuickBooks invoice and Strangers invoice", "Compare the invoice and payment details"],
+    "invoice-check": ["Invoice balance needs a fresh check", "QuickBooks invoice observation", "Open the invoice to verify its status"],
+    "receipt-check": ["Invoice records a receipt that needs checking", "QuickBooks invoice payment link", "Check the receipt register and the original invoice"],
+  };
+  function dailyReview(result, expanded) {
+    const { daily, company } = result || {};
+    if (company?.environment !== "production" || company.status !== "connected") return "";
+    if (!daily) return html`<section class="ph-daily-review" aria-labelledby="phDailyTitle">
+      <h4 id="phDailyTitle">Daily reconciliation</h4>${note("Daily checks are unavailable. Refresh checks to try again.")}</section>`;
+    const { unbilled, exceptions, due, overdue, late } = daily;
+    const invoice = row => html`<a href="${link("invoices", { invoice: row.id })}">${privateValue(row.number)}</a>`;
+    const context = row => {
+      if (!row.business && !row.location) return "";
+      const business = row.business ? privateValue(row.business) : "";
+      return html`<span>${row.accountId && business ? html`<a href="${crmBillingPath(row.accountId)}">${business}</a>` : business}${row.location ? html`${business ? " · " : ""}${privateValue(row.location)}` : ""}</span>`;
+    };
+    const order = (id, reference) => html`<a href="${"#wholesale/orders?order=" + query(id)}">${privateValue(reference || id)}</a>`;
+    const section = (id, title, rows, capped, details, empty) => html`<details class="ph-daily-section" data-ph-daily-section="${id}" ${(expanded ? expanded.has(id) : id === "exceptions") ? raw("open") : ""}>
+      <summary>${title}${rows.length ? healthFigure(` (${rows.length}${capped ? "+" : ""})`, "") : ""}</summary>
+      ${rows.length ? html`<ul>${rows.map(details)}</ul>` : note(empty)}
+    </details>`;
+    const issueRows = [
+      ...unbilled.map(row => ({ ...row, issue: "unbilled" })), ...exceptions,
+    ];
+    const issueDetails = row => {
+      if (row.issue === "unbilled") return html`<li><strong>Dispatched order awaiting an invoice</strong>
+        ${context(row)}<span>Source: Strangers dispatch and invoice coverage · ${checked(row.dispatchedAt)}</span>
+        <span>Review billing for order ${order(row.id, row.reference)}</span></li>`;
+      const [reason, source, action] = dailyIssues[row.issue] || dailyIssues["invoice-check"];
+      return html`<li><strong>${reason}</strong>${context(row)}<span>Source: ${source}</span>
+        ${row.detail ? html`<span>${privateValue(row.detail)}</span>` : ""}
+        <span>${action} · ${invoice(row)}${row.orderId ? html` · Order ${order(row.orderId, row.orderReference)}` : ""}
+          ${row.paymentId ? html` · <a href="${link("payments", { env: company.environment, realmId: company.realmId, tool: "receipt-sync" })}">Check receipt sync for ${privateValue(row.paymentId)}</a>` : ""}</span></li>`;
+    };
+    const balanceDetails = row => html`<li><strong>${invoice(row)} · ${privateValue(money(row.balancePence))}</strong>${context(row)}
+      <span>Due ${privateValue(date(row.due))} · QuickBooks balance checked ${checked(row.observedAt)}</span>
+      ${row.estimatedReceipt ? html`<span>Estimated receipt ${privateValue(date(row.estimatedReceipt.day))} · Median timing on
+        ${healthFigure(row.estimatedReceipt.count + " earlier invoices", "earlier invoices")}${row.estimatedReceipt.day < daily.today ? ". The estimated date passed and the balance is still open." : ""}</span>` : ""}</li>`;
+    return html`<section class="ph-daily-review" aria-labelledby="phDailyTitle"><h4 id="phDailyTitle">Daily reconciliation</h4>
+      <p class="hint">Dispatches since ${date(daily.since)} and up to ${daily.invoiceLimit} Strangers invoices issued since ${date(daily.invoiceSince)}.${daily.invoiceCapped ? " Invoice sample limit reached." : ""}</p>
+      ${section("exceptions", "Exceptions", issueRows, daily.unbilledCapped || daily.exceptionsCapped, issueDetails, "No dispatch, invoice or receipt exceptions found in this check.")}
+      ${section("due", "Payments due through " + date(daily.dueThrough), due, daily.dueCapped, balanceDetails,
+        daily.receiptCoverage ? "No confirmed upcoming balances found." : "Receipt coverage is incomplete. Upcoming balances are unavailable.")}
+      ${section("overdue", "Confirmed overdue balances", overdue, daily.overdueCapped, balanceDetails,
+        daily.receiptCoverage ? "No overdue balances confirmed in this sample." : "Receipt coverage is incomplete. Overdue balances are unavailable.")}
+      ${section("late", "Accounts paying later", late, false, row => html`<li><strong>${invoice(row)} · Due ${privateValue(date(row.due))}</strong>${context(row)}
+        <span>At least seven days overdue. Two prior invoices had confirmed cash receipts on or before their due dates.</span>
+        <span>${row.previous.map(previous => html`<span class="ph-daily-prior">${invoice(previous)} · received ${privateValue(date(previous.paidDay))} (due ${privateValue(date(previous.due))})</span>`)}</span></li>`,
+        daily.receiptCoverage ? "No account met the late-payment criteria in this sample." : "Receipt coverage is incomplete. Payment timing is unavailable.")}
+    </section>`;
+  }
+  function matchingDaily(result, expected, expanded) {
+    if (expected && (result?.company?.environment !== expected.environment || result?.company?.realmId !== expected.realmId)) return "";
+    return dailyReview(result, expanded);
+  }
   function healthPanel(result, expectedCompany) {
     return html`<section class="glass group iw-panel ph-financial-health" aria-labelledby="phHealthTitle">
       <div class="ph-work-head"><h3 id="phHealthTitle">Financial health</h3>
         ${action("Refresh checks", "health-refresh")}</div>
-      <div class="iw-panel-body" data-ph-health-results aria-live="polite">${healthContents(result, expectedCompany)}</div>
+      <div class="iw-panel-body" data-ph-health-results aria-live="polite">${healthContents(result, expectedCompany)}${matchingDaily(result, expectedCompany)}</div>
     </section>`;
   }
   async function reconciliationView(read, search = "") {
@@ -1739,10 +1800,11 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       const company = reviewPresentation?.receiptReview?.company;
       trigger.setAttribute("aria-disabled", "true");
       results.setAttribute("aria-busy", "true");
+      const expanded = new Set([...results.querySelectorAll("[data-ph-daily-section][open]")].map(item => item.dataset.phDailySection));
       put(results, note("Checking financial health…"));
       try {
         const result = await api("GET", healthPath(company)).catch(() => null);
-        if (results.isConnected) put(results, healthContents(result, company));
+        if (results.isConnected) put(results, html`${healthContents(result, company)}${matchingDaily(result, company, expanded)}`);
       } finally {
         results.removeAttribute("aria-busy");
         trigger.removeAttribute("aria-disabled");

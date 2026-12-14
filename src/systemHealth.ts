@@ -5,13 +5,20 @@ import type { Env } from "./http";
 import { invoiceSyncFreshness } from "./quickbooks/paymentHealth";
 import { receiptHistoryComplete, RECEIPT_STALE_AFTER, type PaymentSync } from "./quickbooks/paymentReceiptSync";
 import { slackReady } from "./slackOrders";
+import { scheduledJobChecks } from "./scheduledJobHealth";
 
 const day = 24 * 60 * 60_000;
 const notificationDelay = 15 * 60_000;
 const errorSampleSize = 100;
 
 type HealthState = "current" | "attention" | "stale" | "limited" | "unknown" | "unavailable";
-type Check = { state: HealthState; detail: string; evidence?: { label: string; at: number } };
+type Check = {
+  state: HealthState;
+  detail: string;
+  evidence?: { label: string; at: number };
+  jobs?: Awaited<ReturnType<typeof scheduledJobChecks>>;
+  needsReview?: boolean;
+};
 
 function timestamp(value: number | null | undefined, now: number) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 && value <= now ? value : null;
@@ -45,7 +52,7 @@ async function orders(env: Env, now: number): Promise<Check> {
   };
 }
 
-async function quickbooks(env: Env, now: number): Promise<Check> {
+export async function quickbooks(env: Env, now: number): Promise<Check> {
   const row = await env.DB.prepare(`SELECT s.active_environment AS environment, c.status, c.updated_at AS connectedAt,
     q.checkpoint, q.last_error<>'' AS retrying
     FROM quickbooks_settings s LEFT JOIN quickbooks_connections c ON c.environment=s.active_environment
@@ -62,7 +69,7 @@ async function quickbooks(env: Env, now: number): Promise<Check> {
   return { state: row.environment === "production" ? "current" : "limited", detail: `${mode} invoice sync was confirmed within the last 30 minutes.`, evidence };
 }
 
-async function receipts(env: Env, now: number): Promise<Check> {
+export async function receipts(env: Env, now: number): Promise<Check> {
   type Coverage = Pick<PaymentSync, "phase" | "covered_through" | "scan_started_at">;
   const row = await env.DB.prepare(`SELECT s.active_environment AS environment, c.status, r.phase, r.covered_through, r.scan_started_at,
     r.last_error<>'' AS retrying, EXISTS (SELECT 1 FROM quickbooks_events e WHERE e.environment=c.environment
@@ -78,10 +85,10 @@ async function receipts(env: Env, now: number): Promise<Check> {
   const evidence = at ? { label: "Receipt changes covered through", at } : undefined;
   if (row.retrying) return { state: "attention", detail: `${mode} receipt sync recorded an error.`, evidence };
   if (!at) return row.phase
-    ? { state: "limited", detail: `${mode} receipt history is still being checked.` }
+    ? { state: "limited", detail: `${mode} receipt history is still being checked.`, needsReview: true }
     : { state: "unknown", detail: `No receipt coverage is recorded for the current ${mode.toLowerCase()} connection.` };
   if (now - at > RECEIPT_STALE_AFTER) return { state: "stale", detail: `${mode} receipt coverage is more than 30 minutes old.`, evidence };
-  if (row.pending) return { state: "limited", detail: `${mode} receipt coverage is recent. Payment checks are still outstanding.`, evidence };
+  if (row.pending) return { state: "limited", detail: `${mode} receipt coverage is recent. Payment checks are still outstanding.`, evidence, needsReview: true };
   return { state: row.environment === "production" ? "current" : "limited", detail: `${mode} receipt coverage was confirmed within the last 30 minutes.`, evidence };
 }
 
@@ -121,20 +128,33 @@ async function notifications(env: Env, now: number): Promise<Check> {
 }
 
 async function background(env: Env, now: number): Promise<Check> {
-  const row = await env.DB.prepare(`WITH recent AS (
+  const [jobs, row] = await Promise.all([scheduledJobChecks(env, now), env.DB.prepare(`WITH recent AS (
     SELECT source,app,page,last_at FROM errors WHERE last_at>? ORDER BY last_at DESC LIMIT ?
   )
   SELECT COUNT(*) AS sampled, COUNT(*) FILTER (WHERE source='server' AND app='worker' AND page LIKE 'scheduled / %') AS reports,
     MAX(last_at) FILTER (WHERE source='server' AND app='worker' AND page LIKE 'scheduled / %') AS lastAt
-  FROM recent`).bind(now - day, errorSampleSize).first<{ sampled: number; reports: number; lastAt: number | null }>();
+  FROM recent`).bind(now - day, errorSampleSize).first<{ sampled: number; reports: number; lastAt: number | null }>()]);
   if (!row) throw new Error("Background errors unavailable");
   const at = timestamp(row.lastAt, now);
   const window = row.sampled === errorSampleSize ? "among the latest 100 error records" : "in the last 24 hours";
+  const failures = jobs.filter(job => job.state === "attention").length;
+  const stale = jobs.filter(job => job.state === "stale").length;
+  const overdue = jobs.filter(job => job.state === "overdue").length;
+  const missing = jobs.filter(job => job.state === "missing").length;
+  const findings = [
+    failures ? `${failures} job${failures === 1 ? "" : "s"} failed on the latest recorded run.` : "",
+    stale ? `${stale} job${stale === 1 ? " is" : "s are"} past the expected run interval.` : "",
+    overdue ? `${overdue} job${overdue === 1 ? " has" : "s have"} passed the first expected run interval without a record.` : "",
+    missing ? `${missing} job${missing === 1 ? " has" : "s have"} no observed run yet.` : "",
+  ].filter(Boolean);
   return {
-    state: row.reports ? "attention" : "limited",
-    detail: row.reports
-      ? `${row.reports} distinct scheduled error ${row.reports === 1 ? "report" : "reports"} ${window}.`
-      : `No recorded scheduled errors ${window}. Job completion is unverified here.`,
+    state: failures || row.reports ? "attention" : stale || overdue ? "stale" : missing ? "limited" : "current",
+    detail: [
+      ...findings,
+      row.reports ? `${row.reports} distinct scheduled error ${row.reports === 1 ? "report" : "reports"} ${window}.` : "",
+      findings.length || row.reports ? "" : "All expected jobs have recent completion or skip evidence.",
+    ].filter(Boolean).join(" "),
+    jobs,
     ...(at ? { evidence: { label: "Last recorded error", at } } : {}),
   };
 }

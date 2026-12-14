@@ -1,3 +1,4 @@
+import { CHECKOUT_DIAGNOSTICS_PATH, handleCheckoutDiagnostics } from "./checkoutDiagnostics";
 import { sectionStylesheet } from "../public/consumer-preview/assets/editor-layout.js";
 import { type Env, ApiError, json, readBytes } from "./http";
 import { cleanEmail } from "./email/address";
@@ -475,6 +476,7 @@ export async function handleBrandedRetail(req: Request, env: Env, url: URL, ctx?
   const order = ORDER_ROUTE.exec(path);
   if (order) return retailWriteApi(req, env,
     "/consumer-orders-service/orders" + (order[1] ? "/" + order[1] : ""), order[1] ? 2048 : 24 * 1024);
+  if (path === CHECKOUT_DIAGNOSTICS_PATH) return handleCheckoutDiagnostics(req, env, url);
   if (path === "/api/retail/support") return retailWriteApi(req, env, "/consumer-support-service/message", 12 * 1024);
   if (path === "/api/retail/products") return req.method === "GET" ? retailCatalogueResponse(env) : methodNotAllowed("GET");
   if (path === "/api/retail/collection") return req.method === "GET" ? retailCollection(env, url) : methodNotAllowed("GET");

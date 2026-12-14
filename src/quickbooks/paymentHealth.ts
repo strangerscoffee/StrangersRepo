@@ -2,6 +2,7 @@ import type { Env } from '../http';
 import { activeCompany, companyScope, type Connection } from './connection';
 import { internalShopReceipt } from './internalShopPayments';
 import { reservationIntegrityIssue } from './paymentIntegrity';
+import { zeroNonCashObligation } from './paymentReceipts';
 import { verifiedOwnerQuery } from './paymentReservations';
 
 const SAMPLE = 100;
@@ -49,7 +50,9 @@ export async function paymentHealth(env: Env, company: Connection) {
     FROM current_cash p LEFT JOIN owners v ON v.remote_id=p.customer_id
     LEFT JOIN duplicate_signatures d ON d.customer_id=p.customer_id AND d.txn_date=p.txn_date
       AND d.total_pence=p.total_pence AND d.ref=lower(trim(p.reference))
-    UNION ALL SELECT p.payment_id,0,0,0,0 FROM sampled p WHERE NOT EXISTS(SELECT 1 FROM current_cash c WHERE c.payment_id=p.payment_id)`)
+    UNION ALL SELECT p.payment_id,0,
+      (p.connection_generation=?3 AND p.connection_version=?5 AND p.currency=?6 AND ${zeroNonCashObligation}),0,0
+    FROM sampled p WHERE NOT EXISTS(SELECT 1 FROM current_cash c WHERE c.payment_id=p.payment_id)`)
       .bind(company.environment, company.realm_id, company.generation, null, company.version, company.currency)
       .all<{ id: string; duplicate: number; integrity: number; owner: number; verified: number }>(),
     env.DB.prepare(`WITH sampled AS MATERIALIZED (

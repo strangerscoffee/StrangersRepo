@@ -66,6 +66,7 @@
   </div>
   <nav class="shop-jump" aria-label="In the online shop">
     <a href="#coffee">Coffee</a>
+    <a href="#coffee-restock" data-restock-jump hidden>Restock reminders</a>
     <a href="#gifts">Gifts &amp; accessories</a>
     <a href="#shop-faq-title">FAQs</a>
   </nav>
@@ -74,6 +75,12 @@
     <a href="/location/"><strong>Free Norwich collection</strong></a>
   </div>
 </section>
+  <section class="container coffee-picks" data-shop-recommendations aria-labelledby="coffee-picks-title" hidden>
+    <div class="coffee-picks-head"><h2 id="coffee-picks-title">What to brew next</h2>
+      <div><p data-pick-help></p><button class="text-button" type="button" data-find data-pick-finder>Get a personal match</button></div>
+    </div>
+    <div class="coffee-picks-grid" data-coffee-picks></div>
+  </section>
   <section class="section container coffee-shelf" id="coffee" data-full-catalogue aria-labelledby="shelf-title" tabindex="-1">
     <div class="section-heading shelf-heading">
       <h2 id="shelf-title" tabindex="-1">Find your coffee</h2>
@@ -101,6 +108,48 @@
     <div class="product-grid" id="products"></div>
     <noscript><p>Enable JavaScript to try the catalogue and demo checkout.</p></noscript>
   </section>
+<section class="container coffee-restock" id="coffee-restock" aria-labelledby="coffee-restock-title" hidden>
+  <div class="restock-intro"><h2 id="coffee-restock-title">Keep your coffee stocked</h2>
+    <p>Save a repeat reminder on this device. Check it here or download it for your calendar. Every order starts with your cart review.</p>
+  </div>
+  <div class="restock-current">
+    <div data-restock-summary></div>
+    <div class="restock-actions" data-restock-actions hidden>
+      <button type="button" class="button primary" data-restock-action="add">Add to cart</button>
+      <button type="button" class="button outline" data-restock-action="restocked">Mark as restocked</button>
+      <button type="button" class="text-button" data-restock-action="skip">Skip this reminder</button>
+      <button type="button" class="text-button" data-restock-action="pause">Pause reminders</button>
+      <button type="button" class="text-button" data-restock-action="calendar">Download calendar reminder</button>
+      <button type="button" class="text-button" data-restock-action="repeat">Download repeating calendar reminder</button>
+      <button type="button" class="text-button" data-restock-action="remove">Remove plan</button>
+    </div>
+    <details class="restock-settings"><summary>Set up restock reminders</summary>
+      <form class="restock-form">
+        <div class="restock-fields">
+          <label>Coffee<select name="id" required></select></label>
+          <label>Bag size<select name="size" required></select></label>
+          <label>Grind<select name="grind" required></select></label>
+          <label>Bags<input type="number" name="qty" inputmode="numeric" min="1" max="99" required></label>
+          <label>Reminder schedule<select name="mode"><option value="estimate">Estimate when I’ll run out</option><option value="interval">Repeat every few weeks</option></select></label>
+          <label>Started on<input type="date" name="started" min="2000-01-01" max="2099-12-31" required></label>
+        </div>
+        <p class="restock-warning" data-restock-replacement hidden>Your previous bag or grind is unavailable. Review the available options before saving.</p>
+        <fieldset class="restock-fields" data-estimate-fields><legend>Coffee use</legend>
+          <label>Cups per day<input type="number" name="cups" inputmode="numeric" min="1" max="20" required></label>
+          <label>Grams per cup<input type="number" name="dose" inputmode="numeric" min="5" max="50" required></label>
+          <label>Remind me this many days early<input type="number" name="lead" inputmode="numeric" min="0" max="14" required></label>
+        </fieldset>
+        <fieldset data-interval-fields hidden><legend>Repeat interval</legend>
+          <label>Days between reminders<input type="number" name="interval" inputmode="numeric" min="7" max="84" required></label>
+        </fieldset>
+        <label>Choose a different next reminder date <input type="date" name="next" min="2000-01-01" max="2099-12-31"></label>
+        <p data-restock-preview></p>
+        <button class="button primary" type="submit">Save restock plan</button>
+      </form>
+    </details>
+    <p class="restock-status" data-restock-status role="status"></p>
+  </div>
+</section>
 <div class="page-main container content-stack shop-information">
     <section class="shop-gifts" id="gifts" aria-labelledby="gift-title">
       <h2 class="page-section-title" id="gift-title">Gifts &amp; accessories</h2>

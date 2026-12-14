@@ -3,7 +3,7 @@ import { activeCompany, companyScope, id, ProviderError, resourceReader, type Co
 import { digest } from './crypto';
 import { bindInternalShopFromReceipt } from './internalShopPayments';
 import { decimalPence, isVoided, type Environment, type TransactionStatus } from './preview';
-import { splitReceiptBusy } from './paymentSplitSchema';
+import { receiptEvidenceHeld, splitReceiptBusy } from './paymentSplitSchema';
 
 interface RemotePayment extends TransactionStatus {
   Id?: string;
@@ -23,7 +23,7 @@ export interface PaymentAllocation {
   id: string;
   amountPence: number | null;
 }
-type ReceiptStatus = 'available' | 'applied' | 'review' | 'void' | 'deleted';
+type ReceiptStatus = 'available' | 'applied' | 'recorded' | 'review' | 'void' | 'deleted';
 type PaymentEffect = 'cash' | 'credit' | 'noncash' | 'reversal' | 'unknown';
 export interface PaymentReceipt {
   environment: Environment; realm_id: string; payment_id: string; connection_generation: string; connection_version: number;
@@ -65,6 +65,25 @@ export const newerPaymentEvidence = pendingPayment(eventNeedsRead('e'));
 const pendingPaymentRead = `(e.created_at>=p.read_started_at OR ${eventNeedsRead('e')})`;
 export const pendingPaymentEvidence = pendingPayment(pendingPaymentRead);
 export const blockedPaymentEvidence = pendingPayment(`e.state IN ('review','paused') AND ${pendingPaymentRead}`);
+
+// Older Workers used this exact reason only after validating a balanced zero transaction.
+export const legacyZeroReceiptReason = 'Check how this zero-value payment affects the account.';
+export const unconfirmedZeroReceiptLinks = 'QuickBooks returned a zero-value payment without confirming its previously recorded allocations.';
+export const zeroNonCash = (receipt: string) =>
+  `(${receipt}.effect='noncash' AND ${receipt}.total_pence IS 0 AND ${receipt}.unapplied_pence IS 0)`;
+const substantiveZeroLink = (allocation: string) => `(${allocation}.amount_pence IS NOT 0 OR ${allocation}.reversed<>0
+  OR ${allocation}.txn_type NOT IN ('Invoice','CreditMemo') OR length(${allocation}.txn_id) NOT BETWEEN 1 AND 32
+  OR ${allocation}.txn_id GLOB '*[^0-9]*')`;
+export const recordedNonCashReceipt = (receipt: string) => `(${zeroNonCash(receipt)} AND (
+    (${receipt}.status='recorded' AND ${receipt}.reason='')
+    OR (${receipt}.status='review' AND ${receipt}.reason='${legacyZeroReceiptReason}'
+      AND NOT EXISTS(SELECT 1 FROM qb_payment_allocations zero_link
+        WHERE zero_link.environment=${receipt}.environment AND zero_link.realm_id=${receipt}.realm_id
+          AND zero_link.payment_id=${receipt}.payment_id AND ${substantiveZeroLink('zero_link')}))
+  ))`;
+export const zeroNonCashObligation = `(${zeroNonCash('p')} AND EXISTS(SELECT 1 FROM qb_payment_reservations zero_hold
+  WHERE zero_hold.environment=p.environment AND zero_hold.realm_id=p.realm_id AND zero_hold.payment_id=p.payment_id
+    AND zero_hold.status IN ('reserved','review','applied') AND (zero_hold.amount_pence>0 OR zero_hold.applied_pence>0)))`;
 
 
 // Some QuickBooks Payment lines link multiple transactions but give only one amount
@@ -144,7 +163,7 @@ export function paymentEvidence(company: Pick<Connection, 'currency'>, payment: 
     if (invoicePence > 0 && invoicePence === creditPence) {
       return { ...base, effect: 'credit' as PaymentEffect, status: 'applied' as ReceiptStatus, reason: '' };
     }
-    return review('Check how this zero-value payment affects the account.', 'noncash');
+    return { ...base, effect: 'noncash' as PaymentEffect, status: 'recorded' as ReceiptStatus, reason: '' };
   }
   return { ...base, effect: 'cash' as PaymentEffect, status: (unappliedPence ? 'available' : 'applied') as ReceiptStatus, reason: '' };
 }
@@ -249,25 +268,28 @@ type ReadNotice = { operation: string; at: number; cdcToken?: string; lease?: { 
 
 export async function projectPayment(env: Env, company: Connection, paymentId: string, payment: RemotePayment | null, startedAt: number, notice?: ReadNotice) {
   const key = [company.environment, company.realm_id, paymentId] as const;
-  const [savedReceipt, oldLinks] = await env.DB.batch<PaymentReceipt | {id: string}>([
+  const [savedReceipt, oldLinks] = await env.DB.batch<PaymentReceipt | {id: string; type: string; substantive: number}>([
     env.DB.prepare('SELECT * FROM qb_payment_receipts WHERE environment=? AND realm_id=? AND payment_id=?').bind(...key),
-    env.DB.prepare(`SELECT DISTINCT txn_id AS id FROM qb_payment_allocations WHERE environment=? AND realm_id=? AND payment_id=?
-      AND txn_type='Invoice'`).bind(...key),
+    env.DB.prepare(`SELECT DISTINCT old.txn_id AS id,old.txn_type AS type,${substantiveZeroLink('old')} AS substantive
+      FROM qb_payment_allocations old WHERE old.environment=? AND old.realm_id=? AND old.payment_id=?`).bind(...key),
   ]);
   const existing = savedReceipt.results[0] as PaymentReceipt | undefined;
-  const previousInvoiceIds = (oldLinks.results as {id: string}[]).map(link => link.id);
+  const savedLinks = oldLinks.results as {id: string; type: string; substantive: number}[];
+  const previousInvoiceIds = [...new Set(savedLinks.filter(link => link.type === 'Invoice').map(link => link.id))];
   const operation = notice?.operation;
   if (payment === null && operation !== 'delete' && operation !== 'sweep') {
     // A create or update can arrive before the resource server can serve it.
     if (operation && operation !== 'check') throw retry();
     return { saved: false, previousInvoiceIds };
   }
-  const evidence = payment ? paymentEvidence(company, payment, startedAt) : {
+  const observed = payment ? paymentEvidence(company, payment, startedAt) : {
     customerId: existing?.customer_id || '', customerName: existing?.customer_name || '', reference: existing?.reference || '',
     transactionDate: existing?.txn_date || '', currency: existing?.currency || company.currency, totalPence: 0, unappliedPence: 0,
     effect: 'reversal' as PaymentEffect, status: 'deleted' as ReceiptStatus, reason: '',
     providerUpdatedAt: operation === 'delete' ? notice!.at : startedAt, syncToken: -1, allocations: [] as PaymentAllocation[],
   };
+  const evidence = observed.status === 'recorded' && savedLinks.some(link => link.substantive)
+    ? { ...observed, status: 'review' as ReceiptStatus, reason: unconfirmedZeroReceiptLinks, allocations: [] } : observed;
   if (payment && operation === 'delete' && evidence.providerUpdatedAt <= notice!.at + 2_000) throw retry();
   if (payment && operation === 'void' && evidence.status !== 'void' && evidence.providerUpdatedAt <= notice!.at + 2_000) throw retry();
   if (payment && (operation === 'create' || operation === 'update')) {
@@ -288,7 +310,8 @@ export async function projectPayment(env: Env, company: Connection, paymentId: s
   const scope = `${activeCompany}${fence ? ` AND EXISTS(SELECT 1 FROM quickbooks_events WHERE event_key=? AND lease_owner=?
     AND lease_until>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))` : ''}`;
   const writeKey = crypto.randomUUID();
-  const retainLinks = evidence.status === 'review' && !evidence.allocations.length;
+  // Keep previously recorded links when a zero read omits them or contradicts a substantive link.
+  const retainLinks = (evidence.status === 'review' || evidence.status === 'recorded') && !evidence.allocations.length;
   const evidenceKey = await digest(JSON.stringify(evidence));
   const { allocations } = evidence;
   const changed = `environment=? AND realm_id=? AND payment_id=? AND EXISTS(SELECT 1 FROM qb_payment_receipts
@@ -367,6 +390,17 @@ export function paymentEvidenceHold(exported: string) {
     SELECT 1 FROM qb_payment_allocations a JOIN qb_payment_receipts p ON p.environment=a.environment
       AND p.realm_id=a.realm_id AND p.payment_id=a.payment_id
     WHERE a.environment=${exported}.environment AND a.realm_id=${exported}.realm_id AND a.txn_type='Invoice'
-      AND a.txn_id=${exported}.remote_id AND a.reversed=0 AND p.status='review'
+      AND a.txn_id=${exported}.remote_id AND a.reversed=0
+      AND ((p.status='review' AND NOT ${recordedNonCashReceipt('p')})
+        OR (${zeroNonCash('p')} AND (
+          NOT ${recordedNonCashReceipt('p')} OR ${zeroNonCashObligation} OR ${receiptEvidenceHeld('p')} OR ${splitReceiptBusy('p')}
+          OR EXISTS(SELECT 1 FROM qb_payment_applications zero_application WHERE zero_application.environment=p.environment
+            AND zero_application.realm_id=p.realm_id AND zero_application.payment_id=p.payment_id
+            AND zero_application.status IN ('sending','uncertain'))
+          OR NOT EXISTS(SELECT 1 FROM quickbooks_connections current_company
+            WHERE current_company.environment=p.environment AND current_company.realm_id=p.realm_id AND current_company.status='connected'
+              AND current_company.generation=p.connection_generation AND current_company.version=p.connection_version
+              AND current_company.currency=p.currency)
+        )))
   )`;
 }

@@ -944,3 +944,14 @@ main#main .retail-checkout-heading h1 {
   .retail-collection-summary { grid-template-columns: minmax(0, 1fr); }
   .retail-collection-summary img { max-height: 150px; }
 }
+
+.checkout-diagnostics {
+  max-width: 43rem;
+  margin-block: 1.5rem;
+  border-block-start: 1px solid var(--border);
+  color: var(--ink);
+}
+.checkout-diagnostics summary { cursor: pointer; min-height: 44px; padding-block: 12px; font-weight: 700; }
+.checkout-diagnostics label { display: flex; min-height: 44px; gap: 8px; align-items: center; width: fit-content; }
+.checkout-diagnostics input { accent-color: var(--forest); inline-size: 18px; block-size: 18px; flex: none; }
+.checkout-diagnostics ul { margin-block: .5rem; padding-inline-start: 1.3rem; }

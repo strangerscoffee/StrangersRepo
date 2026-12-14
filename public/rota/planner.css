@@ -220,3 +220,22 @@
   min-height: 44px;
   cursor: pointer;
 }
+
+.prep-demand-content,.prep-sales-form{display:grid;gap:8px;min-width:0}
+.prep-demand-content{padding:0 10px 10px}
+.prep-demand-content .prep-rows{padding:0}
+.prep-demand-content>button{justify-self:start}
+.prep-demand-content .field{margin:0}
+.prep-demand-content h3{font-size:1rem}
+.prep-demand-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px}
+.prep-demand-head .btn{min-height:36px}
+.prep-observations{margin:0;padding-inline-start:1.25rem}
+.prep-demand .prep-observations>li{padding:2px 0;border:0}
+.prep-demand .prep-observations .prep-meta{display:block}
+.prep-sales-form .sfoot{flex-wrap:wrap}
+.prep-sales-form[hidden],.prep-sales-form [hidden]{display:none}
+.prep-demand-content .prep-demand-head h3{font-size:.9rem}
+.prep-demand-attention h3{padding-inline-start:8px;border-inline-start:3px solid var(--warn)}
+.prep-sales-values{display:grid;gap:2px;margin:0}
+.prep-sales-values>div{display:flex;justify-content:space-between;align-items:baseline;gap:6px;font-size:.85rem}
+.prep-sales-values dd{margin:0;font-weight:600;text-align:end;white-space:nowrap}

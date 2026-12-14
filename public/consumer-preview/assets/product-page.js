@@ -1,3 +1,4 @@
+import { restockPath } from './restock-plan.js';
 import { originalProduct, products } from './products.js';
 import { productFromPath, productPath } from './product-paths.js';
 import { brewLinkLabel, brewRecipes, brewRecommendation, brewTitle, originPhotoAlts, productContent, productDescription, productPhotoLabel } from './product-content.js';
@@ -93,7 +94,7 @@ function productOptions(product, initialGrind) {
       <button class="button primary" type="submit">Add to cart</button>
     </div>
     <p class="form-error retail-product-error" role="alert" hidden></p>
-    ${product.category ? '' : coffeePreferenceControls()}
+    ${product.category ? '' : `${coffeePreferenceControls()}<p class="retail-product-restock"><a href="/coffee/#coffee-restock" data-product-restock>Set a restock reminder</a></p>`}
   </form>`;
 }
 
@@ -450,6 +451,7 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
   }
   const error = form.querySelector('.retail-product-error');
   const selection = form.querySelector('[data-product-selection]');
+  const restock = form.querySelector('[data-product-restock]');
   const { size, grind, quantity, replacement } = form.elements;
   const steps = [...form.querySelectorAll('[data-quantity-step]')];
   const packWeight = page.querySelector('[data-pack-weight]');
@@ -478,6 +480,7 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
     steps[0].setAttribute('aria-disabled', String(validQty && qty === 1));
     steps[1].setAttribute('aria-disabled', String(validQty && qty === 99));
     if (selection) selection.textContent = `${validQty && qty > 1 ? `${qty} × ` : ''}${sizeLabel(size.value)} · ${grind.value}`;
+    if (restock) restock.href = restockPath({ id: product.id, size: size.value, grind: grind.value, qty: validQty ? qty : 1 });
     updatePack();
     if (!replacement.disabled) {
       replacement.nextElementSibling.textContent = `Use ${lineOptions({ size: size.value, grind: grind.value })} instead`;
@@ -527,6 +530,7 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
     const target = focused.name === 'size' ? form.querySelector('[name=size]:checked')
       : focused.name ? form.elements.namedItem(focused.name)
       : focused.dataset.quantityStep ? steps.find(step => step.dataset.quantityStep === focused.dataset.quantityStep)
+      : focused.matches('[data-product-restock]') ? restock
       : focused.closest('[data-coffee-preference]') ? form.querySelector('[data-coffee-preference] input')
       : form.querySelector('[type=submit]');
     (target?.getClientRects().length ? target : quantity).focus({ preventScroll: true });

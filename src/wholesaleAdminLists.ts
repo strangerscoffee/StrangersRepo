@@ -24,12 +24,19 @@ function filters(kind: ListKind, query: URLSearchParams, attention?: WorkSteps) 
   }
   const queue = query.get("queue");
   if (queue) {
-    if (kind !== "order" || !["prepare", "ready", "due-prepare", "due-ready"].includes(queue)) throw invalid("Choose a listed order queue.");
+    if (kind !== "order" || !["prepare", "ready", "due-prepare", "due-ready", "late-dispatch", "standing-requests"].includes(queue)) throw invalid("Choose a listed order queue.");
     where.push("json_extract(data, '$.preview') = 0");
-    where.push(queue.endsWith("prepare") ? "json_extract(data, '$.status') IN ('New','Preparing')" : "json_extract(data, '$.status') = 'Ready'");
-    if (queue.startsWith("due-")) {
-      where.push("json_extract(data, '$.dispatchDate') = ?");
+    if (queue === "late-dispatch") {
+      where.push("id IN (SELECT id FROM reporting_open_orders WHERE day>'' AND day<?)");
       values.push(londonToday());
+    } else if (queue === "standing-requests") {
+      where.push("json_extract(data,'$.standingRequest.status')='requested'");
+    } else {
+      where.push(queue.endsWith("prepare") ? "json_extract(data, '$.status') IN ('New','Preparing')" : "json_extract(data, '$.status') = 'Ready'");
+      if (queue.startsWith("due-")) {
+        where.push("json_extract(data, '$.dispatchDate') = ?");
+        values.push(londonToday());
+      }
     }
   }
   const q = (query.get("q") || "").trim();
@@ -126,7 +133,7 @@ export async function adminStandingIssues(env: Env) {
 /** Customer orders whose standing order request (asked for at checkout) is waiting for an admin. */
 export async function adminStandingRequests(env: Env) {
   const rows = await env.DB.prepare(`SELECT id, json_extract(data,'$.business') AS business, json_extract(data,'$.standingRequest.every') AS every, COUNT(*) OVER() AS count
-    FROM wholesale_preview WHERE kind='order' AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.deletedAt') IS NULL
+    FROM wholesale_preview INDEXED BY wholesale_standing_request_queue WHERE kind='order' AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.deletedAt') IS NULL
       AND json_extract(data,'$.standingRequest.status')='requested'
     ORDER BY json_extract(data,'$.createdAt'), id LIMIT 20`).all<{ id: string; business: string; every: number | string; count: number }>();
   return rows.results;

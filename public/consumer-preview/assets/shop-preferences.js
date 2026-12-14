@@ -27,13 +27,19 @@ export function readFinderAnswers() {
 
 export function rememberFinderAnswers({ brew, taste, caffeine }) {
   const saved = read();
-  if (saved.enabled) write({ ...saved, finder: { brew, taste, caffeine } });
+  if (saved.enabled && write({ ...saved, finder: { brew, taste, caffeine } })) {
+    document.dispatchEvent(new Event('retail-coffee-preferences-updated'));
+  }
 }
 
 function selections(saved) {
   if (!Array.isArray(saved.selections)) return [];
   return saved.selections.filter(line => typeof line?.id === 'string' &&
     typeof line.size === 'string' && typeof line.grind === 'string').slice(0, limit);
+}
+
+export function readCoffeeSelections() {
+  return selections(read());
 }
 
 export function readCoffeeSelection(product) {
@@ -46,7 +52,9 @@ export function rememberCoffeeSelection(product, size, grind) {
   const saved = read();
   if (!saved.enabled) return;
   const latest = [{ id: product.id, size, grind }, ...selections(saved).filter(line => line.id !== product.id)];
-  write({ ...saved, selections: latest.slice(0, limit) });
+  if (write({ ...saved, selections: latest.slice(0, limit) })) {
+    document.dispatchEvent(new Event('retail-coffee-preferences-updated'));
+  }
 }
 
 export function coffeePreferenceControls() {

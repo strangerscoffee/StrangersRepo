@@ -12,6 +12,7 @@ import { migrateHolidayReminders, migrateLeave } from "./rota/leave/schema";
 import { migrateRoutineOccurrences, migrateRoutines, migrateRoutineTemplateIndex, migrateWeekReviews } from "./rota/routineSchema";
 import { migratePayroll } from "./rota/payrollSchema";
 import { migrateSickness } from "./rota/sickness";
+import { migrateStaffingPlanning } from "./rota/staffingPlanningSchema";
 import { migrateInvites } from "./wholesaleImport";
 import { migrateAnnouncement } from "./wholesaleAnnouncement";
 import { migrateResets } from "./wholesaleReset";
@@ -1119,6 +1120,25 @@ const MIGRATIONS: Migration[] = [
         END),seq DESC)`),
       env.DB.prepare(`CREATE INDEX IF NOT EXISTS wholesale_invoices_number_search ON wholesale_invoices(invoice_number COLLATE NOCASE)`),
     ]);
+  } },
+  { id: 111, name: "Scheduled job evidence and live overview indexes", run: async env => {
+    const { scheduledJobHealthSchema } = await import("./scheduledJobHealth");
+    await env.DB.batch([
+      env.DB.prepare(scheduledJobHealthSchema),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS reporting_open_orders_day ON reporting_open_orders(day) WHERE day>''"),
+      env.DB.prepare(`CREATE INDEX IF NOT EXISTS wholesale_standing_request_queue ON wholesale_preview(json_extract(data,'$.createdAt'),id)
+        WHERE kind='order' AND json_extract(data,'$.standingRequest.status')='requested'
+          AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.deletedAt') IS NULL`),
+    ]);
+  } },
+  { id: 112, name: "Insights stock counts and forecast decisions", run: async env => {
+    const { migrateInsightsPlanning } = await import("./insightsPlanningStore");
+    await migrateInsightsPlanning(env);
+  } },
+  { id: 113, name: "Rota staffing plan and training revisions", run: migrateStaffingPlanning },
+  { id: 114, name: "Anonymous retail checkout diagnostics", run: async env => {
+    const { migrateCheckoutDiagnostics } = await import("./checkoutDiagnostics");
+    await migrateCheckoutDiagnostics(env);
   } },
 ];
 

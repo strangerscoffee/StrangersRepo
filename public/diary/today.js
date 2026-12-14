@@ -404,14 +404,25 @@ const HAND_SHOWN=3,HAND_ITEMS=40;
 const byName=by=>{const n=nameOf(by);return n==="you"?"You":n};
 let handMore=false,handMoreKey="",handEdit=null;
 const handDrafts=new Map(), handSaves=new Map();
-const handPending={}; // ticks shown at once while their save is on its way: "<note>:<item>" -> done
+const handPending=new Map();
+const handItemKey=(note,item)=>JSON.stringify([S.site,S.me,note,item]);
+function handCarried(n,date){
+  return dayOf(n.at)<date || (S.rota?.site===S.site&&S.rota.day===date&&S.rota.carriedHandovers?.includes(n.id));
+}
 function handoverOn(date){
   return (S.handover||[]).filter(n=>n&&n.text&&n.at&&dayOf(n.at)<=date&&(!n.cleared||!n.cleared.at||(date!==today()&&dayOf(n.cleared.at)>date)))
-    .sort((a,b)=>b.at-a.at);
+    .sort((a,b)=>{
+      const priority=n=>Number(handCarried(n,date)&&(n.kind!=="checklist"||checkItems(n,date).some(it=>!it.done)));
+      return priority(b)-priority(a)||b.at-a.at;
+    });
 }
-function checkItems(n){
+function checkItems(n,date=S.date){
   return Object.entries(n.items&&typeof n.items==="object"?n.items:{}).filter(([,it])=>it&&typeof it.t==="string")
-    .map(([id,it])=>{const k=n.id+":"+id;return {id,t:it.t,n:+it.n||0,done:k in handPending?handPending[k]:it.done||null}})
+    .map(([id,it])=>{
+      const pending=date===today()?handPending.get(handItemKey(n.id,id)):null;
+      const done=pending?pending.done:it.done||null;
+      return {id,t:it.t,n:+it.n||0,done:done?.at&&dayOf(done.at)>date?null:done};
+    })
     .sort((a,b)=>a.n-b.n||a.id.localeCompare(b.id));
 }
 const handId=()=>Date.now().toString(36).slice(-5)+Math.random().toString(36).slice(2,6);
@@ -432,6 +443,7 @@ function renderHandover(R,ids){
   if(!currentHandChecklist(handEdit,notes))handEdit=null;
   const edit=handEdit,act=document.activeElement,editorFocused=editor?.contains(act);
   const moreFocused=act.matches("#handList > .hand-more button");
+  const tickFocus=list.contains(act)?act.dataset.handItem:null;
   // Someone renaming an item keeps their input until it commits on blur.
   const typing=edit&&editorFocused&&act.matches(".hand-item.editing input");
   const draft=editor?.querySelector(".hand-newitem input");
@@ -441,9 +453,10 @@ function renderHandover(R,ids){
   const compact=notes.filter((n,index)=>index<HAND_SHOWN||n.id===edit?.id);
   for(const n of notes)ids.push(n.by);
   const rows=(handMore?notes:compact).map(n=>{
+    const meta=carried=>el("span",{class:"s",text:`${byName(n.by)} · ${when(n.at)}${carried?" · Carried forward":""}`});
     if(n.kind!=="checklist")return el("li",{class:"hand-note","data-note":n.id},
       el("span",{class:"t"},el("span",{class:"hand-text",text:n.text}),
-        el("span",{class:"s",text:`${byName(n.by)} · ${when(n.at)}`})),
+        meta(handCarried(n,S.date))),
       live?el("button",{class:"btn ghost sm",type:"button","aria-label":"Clear note: "+n.text,onclick:()=>clearHandover(n)},svgi(ICON.check),"Clear"):null);
     const items=checkItems(n),done=items.filter(it=>it.done).length,all=items.length&&done===items.length,editing=edit?.id===n.id;
     const itemRow=it=>{
@@ -456,12 +469,12 @@ function renderHandover(R,ids){
           if(currentHandChecklist(edit)?.items?.[it.id])removeItem(n,it);
         }},"Remove"));
       return el("li",{class:"hand-item"+(it.done?" done":"")},el("label",{},
-        el("input",{type:"checkbox",class:"rc ok",checked:!!it.done,disabled:!live,onchange:e=>tickItem(n,it,e.target.checked)}),
+        el("input",{type:"checkbox",class:"rc ok",checked:!!it.done,disabled:!live,"data-hand-item":handItemKey(n.id,it.id),onchange:e=>tickItem(n,it,e.target.checked)}),
         el("span",{text:it.t})));
     };
     return el("li",{class:"hand-note hand-check","data-note":n.id},
       el("div",{class:"hand-head"},
-        el("span",{class:"t"},el("b",{class:"hand-text",text:n.text}),el("span",{class:"s",text:`${byName(n.by)} · ${when(n.at)}`})),
+        el("span",{class:"t"},el("b",{class:"hand-text",text:n.text}),meta(!all&&handCarried(n,S.date))),
         live?el("button",{class:"btn ghost sm",type:"button","aria-pressed":String(editing),onclick:e=>{
           const focused=document.activeElement===e.currentTarget;
           handEdit=editing?null:{id:n.id,key,route:diaryRouteGeneration};
@@ -514,7 +527,8 @@ function renderHandover(R,ids){
   const n=notes.length;
   secCard(card,"handover",!n,badgeEl(n?"acc":"","pen"),"Shop notes & handover",
     n?`${n} note${n===1?"":"s"} to pass on · ${notes[0].text}`:isToday?"Nothing to pass on · Add a note":"No notes open");
-  if(nextEditor&&focusSelector)(nextEditor.querySelector(focusSelector)||nextEditor.querySelector(".hand-head button")).focus({preventScroll:true});
+  if(tickFocus&&!typing)([...list.querySelectorAll("[data-hand-item]")].find(input=>input.dataset.handItem===tickFocus)||card.querySelector(".sec"))?.focus({preventScroll:true});
+  else if(nextEditor&&focusSelector)(nextEditor.querySelector(focusSelector)||nextEditor.querySelector(".hand-head button")).focus({preventScroll:true});
   else if(!typing&&(moreFocused||editorFocused&&!nextEditor))(moreButton||card.querySelector(".sec")).focus({preventScroll:true});
 }
 /* Mornings (the owner's request, 4 Dec 2026): until midday UK time, today's open notes sit between Temperatures and
@@ -575,11 +589,16 @@ async function addHandover(){
   finally{handSaves.delete(key);if(handVisible(key))renderHandoverForm()}
 }
 async function tickItem(n,it,on){
-  const k=n.id+":"+it.id,done=on?stamp():null;
-  handPending[k]=done;renderDay();
-  const ok=await save(()=>D("handover",n.id).update({items:{[it.id]:{done}}}));
-  delete handPending[k];
-  if(!ok)renderDay();
+  const site=S.site,key=handKey(),route=diaryRouteGeneration,k=handItemKey(n.id,it.id),done=on?stamp():null;
+  const pending={done};
+  const current=()=>handVisible(key)&&diaryRouteGeneration===route;
+  handPending.set(k,pending);renderDay();
+  try{
+    await save(()=>D("handover",n.id,site).update({items:{[it.id]:{done}}}),e=>{if(current())fail(e)});
+  }finally{
+    if(handPending.get(k)===pending)handPending.delete(k);
+    if(current())renderDay();
+  }
 }
 async function editItem(n,it,value){
   const t=value.replace(/\s+/g," ").trim().slice(0,120);

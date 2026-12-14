@@ -3,16 +3,38 @@ import { profileRow, profileView, saveOwnProfile, tellAdmins } from "../../profi
 import { policy } from "../leave/model";
 import { saveRotaPerson } from "../people";
 import { invalid, json } from "../../http";
-import { approvers, loadPeople, loadShifts, weekRow } from "../load";
+import { approvers, loadClosures, loadPeople, loadShifts, loadSites, loadTimeOff, weekRow } from "../load";
+import { openState } from "../problems";
 import { visibleRequests } from "../requests";
 import { visibleShift } from "../privacy";
 import { markOvertime, toShift } from "../shift";
-import { ReqRow, RotaRequest, Shift, ShiftRow, SITE_IDS } from "../types";
+import { ReqRow, RotaRequest, Shift, ShiftRow, ROTA_SITES, SITE_IDS } from "../types";
 import { checkPattern, checkSites, checkPrimarySite } from "../validate";
 import { addDays, dateOf, denied, isDay, londonToday, mondayOf, nowMs, parseJson, siteName } from "../util";
-import { hoursFromMinutes, sumWorkedMinutes } from "../../../public/rota/staffing.js";
+import { hoursFromMinutes, shiftEndTimestamp, shiftPresence, sumWorkedMinutes } from "../../../public/rota/staffing.js";
 
 import { emailReady, prefsOf, savePrefs, weeklySitesOf } from "../../email/send";
+
+async function carriedHandovers(env: RotaRequest["env"], site: string, day: string, shifts: Shift[]) {
+  const prefix = ROTA_SITES.find(row => row.id === site)?.prefix;
+  if (prefix == null || !shifts.some(shift => shift.userId && shift.site === site)) return [];
+  const now = Date.now();
+  const [sites, closures, timeOff] = await Promise.all([
+    loadSites(env), loadClosures(env, day, day), loadTimeOff(env, day, day),
+  ]);
+  if (!openState({ sites, closures }, site, day).open) return [];
+  const commenced = shifts.filter(shift => shift.site === site).flatMap(shift => {
+    const [first] = shiftPresence(shift, timeOff);
+    return first ? [shiftEndTimestamp({ day, end: first.from }) * 1000] : [];
+  }).filter(at => at <= now);
+  if (!commenced.length) return [];
+  // Only return handover IDs. Staff access to the published schedule stays filtered to their own shifts.
+  const rows = await env.DB.prepare(`SELECT doc_id FROM docs WHERE collection = ? AND deleted = 0
+    AND json_type(data, '$.cleared.at') IS NULL
+    AND typeof(data->>'at') IN ('integer', 'real') AND data->>'at' < ?`)
+    .bind(prefix + "handover", Math.max(...commenced)).all<{ doc_id: string }>();
+  return rows.results.map(row => row.doc_id);
+}
 
 export async function meRoutes(r: RotaRequest): Promise<Response | null> {
   const { env, user, route, m, q, mgr, admin, needAdmin, body, links } = r;
@@ -82,8 +104,9 @@ export async function meRoutes(r: RotaRequest): Promise<Response | null> {
     const row = await weekRow(env, mondayOf(day));
     if (!row?.published_at) return json({ site, day, published: false, shifts: [], rotaUrl: links.rota });
     const [shifts, people] = await Promise.all([loadShifts(env, day, day), loadPeople(env)]);
+    const handover = q("handover") === "1" && day === londonToday() ? await carriedHandovers(env, site, day, shifts) : null;
     return json({
-      site, day, published: true, rotaUrl: links.rota,
+      site, day, published: true, rotaUrl: links.rota, ...(handover ? { carriedHandovers: handover } : {}),
       shifts: shifts.filter((s) => s.site === site).map((s) => visibleShift(s, user)).filter((s): s is NonNullable<typeof s> => s !== null).map((s) => ({
         name: s.userId ? people.get(s.userId)?.name || "Someone" : null, me: s.userId === user.id, open: !s.userId,
         start: s.start, end: s.end, job: s.job, actualStart: s.actualStart, actualEnd: s.actualEnd,

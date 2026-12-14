@@ -1,3 +1,4 @@
+import { createStaffingPlan } from "./staffing-plan.js";
 import { dailyRest, hoursFromMinutes, paidMinutes, REST_MINS } from "./staffing.js";
 
 // The Week view owns the rota. This panel reviews additions and only writes on Add to draft.
@@ -6,6 +7,7 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
   const { el, svgi, kids, londonToday, addDays, dow, reveal } = SC;
   const prepareUrl = "/api/rota/week/prepare";
   const routinesUrl = "/api/rota/routines";
+  const staffing = createStaffingPlan({ ICON, api, btn, ghost, openSheet, closeSheets, shortM, hrs, editOccurrence });
   let review;
   const adding = new Set();
   const account = () => R.auth?.user;
@@ -74,6 +76,7 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
       if (needsReview) state.message = "Review refreshed. Check the latest shifts and cover before adding.";
       if (state.view.alive() && loadedWeek) await render({ loadedWeek, preserveOverlay: true });
       loadSignals(state);
+      staffing.refresh(state);
     } catch (error) {
       state.phase = error.status === 409 || syncBoard ? "refresh" : "failed";
       state.message = error.message || "Couldn’t load the review.";
@@ -280,7 +283,7 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
         const hoursBefore = hoursFromMinutes(before);
         const projected = hoursFromMinutes(after);
         const overtime = candidate.contractMax == null ? 0 : hoursFromMinutes(Math.max(0, after - candidate.contractMax * 60));
-        detail.textContent = conflict || `${hrs(hoursBefore)}h → ${hrs(projected)}h this week${overtime > 0 ? ` · ${hrs(overtime)}h overtime` : ""}${candidate.primarySite ? " · Usual site" : ""}`;
+        detail.textContent = conflict || `${hrs(hoursBefore)}h → ${hrs(projected)}h this week${overtime > 0 ? ` · ${hrs(overtime)}h overtime` : ""}${candidate.primarySite ? " · Usual site" : ""}${candidate.contractMax == null ? " · Contract limit unset" : ""}${candidate.training === "confirmed" ? " · Training recorded" : candidate.training === "unknown" ? " · Training unverified" : ""}`;
       }
       for (const { slot, label: action, status } of coverLabels) {
         const chosen = slot.candidates.find(candidate => candidate.userId === picks.get(slot.key));
@@ -364,6 +367,7 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
       kept.length ? disclosure(state, "kept", "Already on the rota", kept.length, rows(kept)) : null,
       skipped.length ? disclosure(state, "skipped", "Closed or skipped", skipped.length, rows(skipped)) : null,
       el("div", { class: "prep-signals" }, signalContent(state)),
+      el("div", { class: "prep-staffing" }, staffing.content(state)),
       preview.published ? el("p", { class: "note", text: "This week is published. Choose a draft week to prepare shifts." })
         : total ? el("footer", { class: "prep-add" }, addSummary, btn(replacements.length ? "Apply to draft" : "Add to draft", () => apply(state), "btn", { disabled: !preview.token }))
           : el("p", { class: "note", text: preview.slots.length || preview.source === "published" ? "There are no new shifts to add." : "No routines are due this week. Open Routines to review recurring shifts." }));

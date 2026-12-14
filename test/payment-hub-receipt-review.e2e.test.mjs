@@ -251,6 +251,80 @@ test('Next opens the next searched review receipt and Back restores its phone ro
   await context.close();
 });
 
+test('a recorded non-cash receipt stays in history while genuine zero-value issues remain in review', { timeout:90_000 }, async t => {
+  const open = await openFixture(t);
+  const completeSync = { ...sync, pending:false, stale:false, activity:'idle', historyComplete:true,
+    coveredFrom:'2019-01-01', coveredThrough:'2026-12-10', lastSuccessAt:Date.parse('2026-12-10') };
+  const recorded = { ...baseReceipt, paymentId:'1493', reference:'Payment 1493', customerId:'253', customerName:'Artel',
+    transactionDate:'2019-06-30', effect:'noncash', status:'recorded', reviewKind:null, needsReview:false, reason:'',
+    totalPence:0, unappliedPence:0, allocations:[{ id:'8412', type:'Invoice', invoiceId:42, invoiceNumber:'INV-FIXTURE-8412', amountPence:0 }] };
+  const blocked = { ...recorded, paymentId:'1492', reference:'Payment 1492', transactionDate:'2019-06-29',
+    status:'review', reviewKind:'decision', needsReview:true, reason:'The linked transactions need a payment check.',
+    reservations:[{ id:'fixture-reservation', orderId:'fixture-order', status:'review', canReconcile:true,
+      requestedPence:1200, amountPence:0, reason:'A prior reservation needs reconciliation.' }] };
+  const decision = { ...decisionReceipt, transactionDate:'2019-07-01' };
+  for (const [width, height, layout] of [[390, 844, 'mobile'], [1440, 960, 'desktop']]) {
+    const context = await open(width, height);
+    const unlinked = layout === 'mobile';
+    const history = [decision, unlinked ? { ...recorded, allocations:[] } : recorded, blocked];
+    try {
+      await context.route(url => url.pathname === receiptPath, route => {
+        const { searchParams } = new URL(route.request().url());
+        const status = searchParams.get('status');
+        const rows = status === 'review' || status === 'decision' ? [decision, blocked] : status === 'refresh' ? [] : history;
+        const reviewCount = status === 'refresh' ? 0 : 2;
+        return route.fulfill({ json:{ company, sync:completeSync, summary:{ reviewCount, needsDecisionCount:2,
+          awaitingRefreshCount:0 }, count:rows.length, receipts:rows } });
+      });
+      await context.route(url => url.pathname === receiptPath + '/sync', route => route.fulfill({ json:{ company, sync:completeSync } }));
+      await context.route(url => history.some(receipt => url.pathname === receiptPath + '/' + receipt.paymentId), route => {
+        const id = new URL(route.request().url()).pathname.split('/').at(-1);
+        return route.fulfill({ json:{ company, sync:completeSync, receipt:history.find(receipt => receipt.paymentId === id) } });
+      });
+      const page = await context.newPage();
+      await page.emulateMedia({ colorScheme:unlinked ? 'dark' : 'light' });
+      await page.goto(hub + '/payments');
+      const register = page.getByRole('region', { name:'Payment register' });
+      const informational = register.getByRole('button', { name:/Payment 1493/ });
+      await informational.getByText('Recorded', { exact:true }).waitFor();
+      await informational.press('Enter');
+      const detail = page.getByRole('region', { name:recorded.reference, exact:true });
+      await detail.getByText('No action needed', { exact:true }).waitFor();
+      await detail.getByText('This entry didn’t move cash or create credit.', { exact:true }).waitFor();
+      await detail.getByText('Non-cash allocation', { exact:true }).waitFor();
+      const allocation = detail.getByRole('link', { name:'INV-FIXTURE-8412', exact:true });
+      if (unlinked) assert.equal(await allocation.count(), 0);
+      else await allocation.waitFor();
+      assert.match(await detail.innerText(), /30 Jun 2019/);
+      assert.doesNotMatch(await detail.ariaSnapshot(), /Available credit|Unconfirmed|Needs your decision|Reserved for orders|Verify for credit|Review evidence|Check QuickBooks/);
+      assert.equal(await detail.getByRole('button', { name:'Next' }).count(), 0);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+      await capture(page, layout + '-recorded-noncash.png');
+      if (layout === 'mobile') {
+        await detail.getByRole('button', { name:'Back to payments' }).press('Enter');
+        assert.equal(await informational.evaluate(node => node === document.activeElement), true);
+      }
+      await register.getByRole('button', { name:new RegExp(decision.reference) }).press('Enter');
+      const first = page.getByRole('region', { name:decision.reference, exact:true });
+      await first.getByText('Review 1 of 2', { exact:true }).waitFor();
+      await first.getByRole('button', { name:'Next' }).press('Enter');
+      const next = page.getByRole('region', { name:blocked.reference, exact:true });
+      await next.getByText('Review 2 of 2', { exact:true }).waitFor();
+      await next.getByText(blocked.reason, { exact:true }).waitFor();
+      await next.getByText(blocked.reservations[0].reason, { exact:true }).waitFor();
+      await next.getByRole('heading', { name:'Last recorded QuickBooks allocations' }).waitFor();
+      await next.getByRole('button', { name:'Check QuickBooks', exact:true }).waitFor();
+      if (layout === 'mobile') await next.getByRole('button', { name:'Back to payments' }).press('Enter');
+      await register.getByRole('button', { name:'In review', exact:true }).press('Enter');
+      const decisions = page.getByRole('group', { name:'Receipt review queues' }).getByRole('button', { name:'Needs your decision 2', exact:true });
+      await decisions.press('Enter');
+      await page.getByRole('button', { name:'Needs your decision 2', exact:true, pressed:true }).waitFor();
+      await register.getByRole('button', { name:/Payment 1492/ }).waitFor();
+      assert.equal(await informational.count(), 0);
+    } finally { await context.close(); }
+  }
+});
+
 test('a long phone receipt keeps Back in reach and restores its second-page row', { timeout:60_000 }, async t => {
   const open = await openFixture(t);
   const context = await open(320, 760);

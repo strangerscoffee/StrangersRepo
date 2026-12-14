@@ -2021,3 +2021,120 @@ test('Check owner is asked only for receipts with money still unapplied in Quick
   assert.equal((await (await read('/2530')).json()).receipt.reviewKind,'decision','money left on it: Check owner');
   assert.equal(await decisions(),1);
 });
+
+test('balanced zero-value receipts remain in history without asking for a decision', async t => {
+  const {env,sqlite,read} = await fixture(t);
+  const live = await app.connection(env,'production'), now = Date.now();
+  const payment = cash('1493',{TotalAmt:0,UnappliedAmt:0,TxnDate:'2019-06-30',PaymentRefNum:'ZERO-FIXTURE'});
+  await app.projectPayment(env,live,payment.Id,payment,now);
+  const detail = async (id = payment.Id) => (await (await read('/'+id)).json()).receipt;
+  const register = async (filter = '') => (await (await read(filter)).json());
+  const receipt = await detail();
+  const decisions = await register('?status=decision');
+  t.diagnostic(JSON.stringify({status:receipt.status,effect:receipt.effect,reason:receipt.reason,decisionCount:decisions.count}));
+  assert.deepEqual([receipt.status,receipt.effect,receipt.reviewKind,receipt.reason,receipt.needsReview], ['recorded','noncash',null,'',false]);
+  assert.deepEqual([receipt.totalPence,receipt.availablePence,receipt.reservedPence], [0,0,0]);
+  assert.equal(decisions.count,0);
+  for (const filter of ['decision','review','ownership','applied','available']) assert.equal((await register('?status='+filter)).count,0);
+
+  const withLink = {...payment,Id:'1494',Line:[line(0,'Invoice','51')]};
+  await app.projectPayment(env,live,withLink.Id,withLink,now);
+  const legacyReason = 'Check how this zero-value payment affects the account.';
+  sqlite.prepare("UPDATE qb_payment_receipts SET status='review',reason=? WHERE payment_id='1494'").run(legacyReason);
+  const old = await detail('1494');
+  assert.equal(old.status,'recorded');
+  assert.equal(old.reason,'');
+  assert.deepEqual(old.allocations.map(row => [row.type,row.id,row.amountPence]),[['Invoice','51',0]]);
+  assert.equal((await register()).summary.reviewCount,0);
+  assert.equal((await register()).summary.receivedPence,0);
+  assert.equal((await register('?status=decision&q=ZERO-FIXTURE')).count,0);
+  const csv = await (await read('/export.csv')).text();
+  assert.match(csv, /"noncash","recorded","0","0","0","0","0"/);
+  assert.doesNotMatch(csv, /Check how this zero-value payment affects the account|Needs your decision/);
+  const account = await (await read('/account-position/maple')).json();
+  assert.equal(account.credit.reviewCount,0);
+  assert.deepEqual(account.events.map(row => [row.kind,row.paymentId,row.amountPence]).sort(), [
+    ['adjustment','1493',null],['adjustment','1494',null],
+  ]);
+  const oldRow = sqlite.prepare("SELECT status,reason FROM qb_payment_receipts WHERE payment_id='1494'").get();
+  assert.deepEqual({...oldRow}, {status:'review',reason:legacyReason}, 'a register read does not rewrite saved provider history');
+
+  const evidenceHold = sqlite.prepare(`SELECT (${app.paymentEvidenceHold('e')}) AS held
+    FROM (SELECT 'production' AS environment,? AS realm_id,'51' AS remote_id,1 AS id) e`);
+  assert.equal(evidenceHold.get(live.realm_id).held,0);
+  // Re-reading the same provider revision uses the new classification and retains its confirmed zero link.
+  await app.projectPayment(env,live,withLink.Id,withLink,now);
+  assert.equal((await detail('1494')).status,'recorded');
+  assert.equal((await detail('1494')).allocations[0].amountPence,0);
+  assert.equal(evidenceHold.get(live.realm_id).held,0);
+  await app.projectPayment(env,live,withLink.Id,{...withLink,Line:[]},now+2000);
+  assert.equal((await detail('1494')).status,'recorded');
+  assert.equal((await detail('1494')).allocations[0].amountPence,0,'an omitted zero line stays available in history');
+  sqlite.exec("UPDATE qb_payment_receipts SET connection_generation='previous-generation' WHERE payment_id='1494'");
+  assert.equal((await detail('1494')).reviewKind,'refresh');
+  assert.equal(evidenceHold.get(live.realm_id).held,1);
+  sqlite.prepare("UPDATE qb_payment_receipts SET connection_generation=? WHERE payment_id='1494'").run(live.generation);
+  assert.equal(evidenceHold.get(live.realm_id).held,0);
+
+  sqlite.prepare("INSERT INTO qb_payment_evidence_holds VALUES('production',?,'1494','23',1,1,?,'fixture')").run(live.realm_id,now);
+  assert.equal((await detail('1494')).status,'held');
+  assert.equal(evidenceHold.get(live.realm_id).held,1);
+  sqlite.exec("UPDATE qb_payment_evidence_holds SET active=0 WHERE payment_id='1494'");
+  sqlite.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
+    VALUES('pending-zero','production',?,'Payment','1494','update',?,?)`).run(live.realm_id,now+5000,now+5000);
+  const pending = await detail('1494');
+  assert.equal(pending.reviewKind,'refresh');
+  assert.equal(evidenceHold.get(live.realm_id).held,1);
+  sqlite.exec("DELETE FROM quickbooks_events WHERE event_key='pending-zero'");
+  assert.equal((await detail('1494')).status,'recorded');
+
+  sqlite.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,
+    customer_id,currency,amount_pence,requested_pence,status,created_at,updated_at,updated_by,allocation_baseline)
+    VALUES('held-zero','production',?,'1494','fixture-order','maple','23','GBP',600,600,'reserved',1,1,'fixture','[]')`).run(live.realm_id);
+  const held = await detail('1494');
+  assert.equal(held.reviewKind,'decision');
+  assert.equal(held.availablePence,0);
+  assert.equal(held.reservedPence,600);
+  assert.match(held.reason,/allocation check found a difference/);
+  assert.equal(evidenceHold.get(live.realm_id).held,1);
+  assert.deepEqual((await register('?status=decision')).receipts.map(row => row.paymentId),['1494']);
+  assert.equal((await register()).summary.heldPence,600);
+  const health = await register('/health');
+  assert.deepEqual(health.health.allocation,{count:1,firstId:'1494'});
+  assert.equal(health.health.receiptVerified,0);
+});
+
+test('a zero-value response without previously recorded links retains the links for review', async t => {
+  const {env,sqlite,read} = await fixture(t);
+  const live = await app.connection(env,'production'), now = Date.now();
+  const original = cash('1493',{UnappliedAmt:0,Line:[line(132,'Invoice','51')]});
+  await app.projectPayment(env,live,original.Id,original,now);
+  const zero = cash('1493',{TotalAmt:0,UnappliedAmt:0,SyncToken:'1'});
+  await app.projectPayment(env,live,zero.Id,zero,now+1000);
+  const detail = async () => (await (await read('/1493')).json()).receipt;
+  const current = await detail();
+  assert.equal(current.reviewKind,'decision');
+  assert.equal(current.availablePence,0);
+  assert.match(current.reason,/without confirming its previously recorded allocations/);
+  assert.deepEqual(current.allocations.map(row => [row.id,row.amountPence,row.status]),[
+    ['51',13200,'Last recorded in QuickBooks'],
+  ]);
+
+  sqlite.prepare("UPDATE qb_payment_receipts SET reason=? WHERE payment_id='1493'")
+    .run('Check how this zero-value payment affects the account.');
+  const old = await detail();
+  assert.equal(old.reviewKind,'decision','the legacy marker cannot clear a retained positive allocation');
+  assert.equal(old.allocations[0].amountPence,13200);
+  assert.match(old.reason,/without confirming its previously recorded allocations/);
+  const account = await (await read('/account-position/maple')).json();
+  assert.equal(account.credit.reviewCount,1);
+  assert.ok(account.events.some(row => row.kind==='adjustment' && row.paymentId==='1493' && row.amountPence===null));
+  assert.ok(!account.events.some(row => row.kind==='allocation' && row.paymentId==='1493'));
+
+  const zeroLine = {...zero,SyncToken:'2',Line:[line(0,'Invoice','51')]};
+  await app.projectPayment(env,live,zeroLine.Id,zeroLine,now+2000);
+  const changed = await detail();
+  assert.equal(changed.reviewKind,'decision');
+  assert.equal(changed.allocations[0].amountPence,13200,'a zero line cannot overwrite a prior substantive allocation');
+  assert.equal(changed.allocations[0].status,'Last recorded in QuickBooks');
+});

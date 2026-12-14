@@ -1163,9 +1163,14 @@ document.querySelectorAll("dialog").forEach((dialog) => {
   });
 });
 
-async function api(path, body, method, { signal, redirectOnUnauthorized = true } = {}) {
+async function api(path, body, method, { signal, redirectOnUnauthorized = true, expectedUser } = {}) {
+  const headers = body ? { "content-type": "application/json" } : {};
+  if (expectedUser) {
+    headers["x-expected-ordering-id"] = expectedUser.id;
+    headers["x-expected-ordering-role"] = expectedUser.role;
+  }
   let response;
-  try { response = await fetch(path, { method: method || (body ? "POST" : "GET"), cache: "no-store", credentials: "same-origin", headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, signal }); }
+  try { response = await fetch(path, { method: method || (body ? "POST" : "GET"), cache: "no-store", credentials: "same-origin", headers, body: body ? JSON.stringify(body) : undefined, signal }); }
   catch { throw new Error("Couldn’t reach the site. Check your connection and try again."); }
   if (response.status === 401 && !path.startsWith("/api/wholesale/auth/")) {
     if (redirectOnUnauthorized) goSignIn();
@@ -1617,10 +1622,11 @@ function endOrdersVisit() {
   visit.controller.abort();
   if (visit.loadingHistory) setHistoryLoading(visit, false);
   if (invoiceLoading) setInvoiceLoading(false);
+  refreshBusy("#refresh-upcoming", false);
 }
 const currentOrdersVisit = visit => !!visit && ordersVisit === visit && ordersDialog.open;
 // Only the visit that issued a read can act on an expired-session response.
-const readOrdersVisit = (visit, path) => api(path, undefined, undefined, { signal: visit.controller.signal, redirectOnUnauthorized: false });
+const readOrdersVisit = (visit, path, expectedUser) => api(path, undefined, undefined, { signal: visit.controller.signal, redirectOnUnauthorized: false, expectedUser });
 ordersDialog.addEventListener("beforetoggle", event => {
   if (event.newState === "closed") endOrdersVisit();
 });
@@ -1697,12 +1703,60 @@ async function loadOrders({ append = false, refresh = false } = {}) {
 // Admin can switch invoices off for customers: then My orders has no Invoices tab, balance note or invoice loading.
 let invoiceAccessRevision = 0;
 const invoicesShown = () => !!session?.customer && session.invoices !== false;
+const upcomingShown = () => session?.me.role === "wholesale" && !!session.customer;
+const calendarDate = (day, options) => new Date(day + "T12:00:00Z").toLocaleDateString("en-GB", { ...options, timeZone: "UTC" });
+function renderDeliveryCalendar({ events, through, today, capped, laterOrders }) {
+  const dates = new Map();
+  for (const order of events) {
+    if (!dates.has(order.date)) dates.set(order.date, []);
+    dates.get(order.date).push(order);
+  }
+  const list = $("#upcoming-calendar");
+  list.innerHTML = [...dates].map(([date, orders]) => `<section class="delivery-day">
+    <h3>${date ? `<time datetime="${escape(date)}">${calendarDate(date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</time>` : "Awaiting a date"}</h3>
+    <ul>${orders.map(order => `<li class="${order.projected ? "delivery-projected" : ""}">
+      <span><strong>${order.projected ? "Standing order" : escape(order.reference)}</strong>
+        <small>${escape([order.branch, order.method].filter(Boolean).join(" · "))}</small></span>
+      <span class="delivery-state">${order.projected ? "Projected" : !date ? "Order received" : date < today ? "Awaiting dispatch or collection" : "Confirmed"}</span>
+    </li>`).join("")}</ul></section>`).join("");
+  if (!events.length) list.innerHTML = '<div class="history-empty"><h3>No upcoming deliveries</h3><p>Open orders and confirmed dates will appear here.</p></div>';
+  $("#upcoming-status").textContent = `${capped ? "Showing the first 200 open orders. Projections are unavailable for this list." : "Through " + calendarDate(through, { day: "numeric", month: "long", year: "numeric" }) + "."}${laterOrders && !capped ? ` ${laterOrders} confirmed ${laterOrders === 1 ? "order is" : "orders are"} scheduled after this period.` : ""}`;
+}
+async function loadUpcoming(visit = ordersVisit) {
+  if (!currentOrdersVisit(visit) || visit.loadingUpcoming || !upcomingShown()) return;
+  const identity = session.me.id, customerId = session.customer.id, writeRevision = standingWriteRevision;
+  const current = () => currentOrdersVisit(visit) && session?.me.id === identity && session.customer?.id === customerId;
+  visit.loadingUpcoming = true;
+  refreshBusy("#refresh-upcoming", true);
+  $("#upcoming-status").textContent = "Checking upcoming deliveries…";
+  try {
+    const result = await readOrdersVisit(visit, "/api/wholesale/orders/upcoming", session.me);
+    if (!current() || writeRevision !== standingWriteRevision) return;
+    if (result.customerId !== customerId) { location.reload(); return; }
+    renderDeliveryCalendar(result);
+    visit.upcomingRevision = writeRevision;
+  } catch (error) {
+    if (!current()) return;
+    if (error.status === 401) { goSignIn(); return; }
+    if (error.status === 409) { location.reload(); return; }
+    $("#upcoming-status").textContent = visit.upcomingRevision === undefined
+      ? "Upcoming deliveries couldn’t be loaded. Use Refresh upcoming deliveries to try again."
+      : "Refresh unavailable. Showing the last loaded schedule.";
+  } finally {
+    if (current()) {
+      visit.loadingUpcoming = false;
+      refreshBusy("#refresh-upcoming", false);
+      if (writeRevision !== standingWriteRevision && !$("#upcoming-panel").hidden) void loadUpcoming(visit);
+    }
+  }
+}
 function applyInvoiceSwitch() {
   const shown = invoicesShown();
   const focusHidden = !shown && $("#orders-dialog").open &&
-    document.activeElement.closest("#invoices-panel, .history-sections, #history-invoice-note");
+    document.activeElement.closest("#invoices-panel, #history-invoices, #history-invoice-note");
   $("#history-invoices").hidden = !shown;
-  document.querySelector(".history-sections").hidden = !shown;
+  $("#history-upcoming").hidden = !upcomingShown();
+  document.querySelector(".history-sections").hidden = !shown && !upcomingShown();
   if (!shown) {
     invoiceAccessRevision++;
     customerInvoices = []; invoiceCursor = null; invoiceTotal = 0; invoicePages = 0;
@@ -1756,20 +1810,28 @@ $("#retry-invoice-access").addEventListener("click", () => refreshInvoiceSwitch(
 function showHistorySection(section) {
   historyViewRevision++;
   const invoices = section === "invoices" && invoicesShown();
-  $("#orders-panel").hidden = invoices; $("#invoices-panel").hidden = !invoices;
-  $("#history-orders").setAttribute("aria-pressed", String(!invoices)); $("#history-invoices").setAttribute("aria-pressed", String(invoices));
-  $("#orders-title").textContent = invoices ? "Invoices" : "Order history";
+  const upcoming = section === "upcoming" && upcomingShown();
+  $("#orders-panel").hidden = invoices || upcoming; $("#invoices-panel").hidden = !invoices;
+  $("#upcoming-panel").hidden = !upcoming;
+  $("#history-orders").setAttribute("aria-pressed", String(!invoices && !upcoming));
+  $("#history-invoices").setAttribute("aria-pressed", String(invoices));
+  $("#history-upcoming").setAttribute("aria-pressed", String(upcoming));
+  $("#orders-title").textContent = invoices ? "Invoices" : upcoming ? "Upcoming deliveries" : "Order history";
+  if (upcoming && ordersVisit?.upcomingRevision !== standingWriteRevision) void loadUpcoming();
   $("#orders-body").scrollTop = 0;
 }
 document.querySelectorAll("#my-orders,[data-order-history]").forEach(button => button.addEventListener("click", () => {
   if (!ready || ordersDialog.open) return;
   if (ordersVisit) endOrdersVisit();
+  $("#upcoming-calendar").replaceChildren(); $("#upcoming-status").textContent = "";
   closeAccountMenu(); showHistorySection("orders"); $("#standing-result").hidden = true; ordersDialog.showModal();
   ordersVisit = { controller: new AbortController(), loadingHistory: false };
   loadOrders();
   if (session.customer) refreshInvoiceSwitch();
 }));
 $("#history-orders").addEventListener("click", () => showHistorySection("orders"));
+$("#history-upcoming").addEventListener("click", () => showHistorySection("upcoming"));
+$("#refresh-upcoming").addEventListener("click", () => loadUpcoming());
 $("#history-invoices").addEventListener("click", () => showHistorySection("invoices"));
 $("#history-invoice-note").addEventListener("click", () => { showHistorySection("invoices"); $("#history-invoices").focus({ preventScroll: true }); });
 $("#refresh-orders").addEventListener("click", () => loadOrders({ refresh: true }));
@@ -2212,7 +2274,7 @@ function clearOrderingSession() {
   ready = false; session = null; basket = []; history = []; staleStandingVersions.clear(); pendingAttempt = null; $("#announcement").hidden = true;
   accountLocations = []; accountBase = null; accountUnconfirmed = []; renderAccountConflicts([]); customerInvoices = []; STORAGE_KEY = null;
   setCatalogue([]); photoIndexes.clear();
-  for (const id of ["#products","#order-items","#review-items","#order-history","#customer-invoices-list","#customer-invoice-summary","#history-invoice-note","#account-locations","#signed-in-name","#account-business","#account-payment-terms","#account-payment-note","#review-business","#review-location-name","#delivery-summary","#review-payment-terms","#review-total","#review-grand","#complete-message","#complete-total","#complete-note","#complete-location","#complete-payment-terms","#reorder-items","#reorder-skipped-items","#reorder-summary","#reorder-existing","#location-choices","#location-remove-summary","#grind-product-name",".grind-choices"]) $(id)?.replaceChildren();
+  for (const id of ["#products","#order-items","#review-items","#order-history","#upcoming-calendar","#upcoming-status","#customer-invoices-list","#customer-invoice-summary","#history-invoice-note","#account-locations","#signed-in-name","#account-business","#account-payment-terms","#account-payment-note","#review-business","#review-location-name","#delivery-summary","#review-payment-terms","#review-total","#review-grand","#complete-message","#complete-total","#complete-note","#complete-location","#complete-payment-terms","#reorder-items","#reorder-skipped-items","#reorder-summary","#reorder-existing","#location-choices","#location-remove-summary","#grind-product-name",".grind-choices"]) $(id)?.replaceChildren();
   renderAccountIdentity();
   document.querySelectorAll("form").forEach(form=>form.reset());
 }

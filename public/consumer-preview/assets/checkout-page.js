@@ -1,3 +1,4 @@
+import { setupCheckoutDiagnostics } from './checkout-diagnostics.js';
 import { authChangeKey, getServerAccount } from './account.js';
 import { blockOrderAttempt, clearOrderAttempt, downloadGuestReceipt, guestReceiptPath, loadRetailOrder, orderReferencePattern, orderTokenPattern, pendingOrderAttempt, placeRetailOrder, prepareOrderAttempt, trackingPath } from './beta-orders.js';
 import { detailsStage, emptyCheckoutMarkup, fulfilmentMethod, fulfilmentTiming, priceAction, processingMarkup, recoveryStage, reviewStage, summary } from './checkout.js';
@@ -85,6 +86,8 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
   let trackingToken = '';
   let receiptReference;
   let summaryOpen = false;
+  const diagnostics = setupCheckoutDiagnostics(document.querySelector('#checkout-diagnostics'), () =>
+    availability.known && (phase === 'details' && formNow() || phase === 'review') ? phase : '');
 
   function formNow() {
     return root.querySelector('#retail-checkout-form');
@@ -235,6 +238,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     const unready = !availability.known || unavailable || method === 'collection' && !collectionSlot;
     paintSummary(lines, store.totals(method), 'details', unready);
     updateSavedOptions(form, unready);
+    if (availability.known) diagnostics.paint('details', 0);
   }
 
   function renderDetails(focus = false, failure = detailsFailure) {
@@ -451,7 +455,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
       <button class="button outline" type="button" data-checkout-reset-attempt>Start a new checkout</button></div></div>`;
   }
 
-  async function submit(currentAttempt, firstSubmission = false) {
+  async function submit(currentAttempt, firstSubmission = false, gesture = performance.now()) {
     if (!currentAttempt || currentAttempt.blocked || posting) return;
     const guest = currentAttempt.identity === 'guest';
     const expectedSession = guest ? 'guest' : accountIdentity?.session;
@@ -463,10 +467,13 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     phase = 'processing';
     root.innerHTML = processingMarkup();
     focusHeading(root);
+    diagnostics.paint('submit', gesture);
+    const requestStarted = performance.now();
     const animation = matchMedia('(prefers-reduced-motion: reduce)').matches
       ? Promise.resolve() : new Promise(resolve => setTimeout(resolve, 860));
     try {
       const result = await placeRetailOrder(currentAttempt, expectedSession);
+      diagnostics.stage('complete', performance.now() - requestStarted);
       await animation;
       receipt = result.order;
       receiptReference = result.order.reference;
@@ -493,6 +500,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
         renderReceipt(true, true);
       }
     } catch (error) {
+      diagnostics.stage('recover', performance.now() - requestStarted);
       if (!guest && (error.status === 401 || ['checkout_session_changed', 'checkout_session_unverified'].includes(error.code))) {
         // The gateway rejects this first submission before forwarding it. An earlier uncertain retry must keep its key.
         if (firstSubmission && error.code === 'checkout_session_unverified') clearOrderAttempt();
@@ -577,6 +585,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     };
     detailsFailure = '';
     renderReview();
+    diagnostics.paint('review', event.timeStamp);
   });
 
   root.addEventListener('click', async event => {
@@ -651,12 +660,12 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
         return;
       }
       const existingAttempt = pendingOrderAttempt();
-      void submit(prepareOrderAttempt(reviewed.payload, reviewed.identity, reviewed.pricing.total), !existingAttempt);
+      void submit(prepareOrderAttempt(reviewed.payload, reviewed.identity, reviewed.pricing.total), !existingAttempt, event.timeStamp);
     }
     if (control.hasAttribute('data-retry-retail-order')) {
       const attempt = pendingOrderAttempt();
       if (attempt?.expired) renderRecovery();
-      else void submit(attempt);
+      else void submit(attempt, false, event.timeStamp);
     }
     if (control.hasAttribute('data-checkout-refresh') || control.hasAttribute('data-retry-retail-tracking')) {
       const reference = receiptReference || requestedOrder;

@@ -212,3 +212,32 @@
 .consumer-collection-exceptions ul { display:grid; gap:4px; padding:0; margin:0; list-style:none; }
 .consumer-collection-exceptions li { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 8px; }
 @container (max-width:32rem) { .consumer-collection-layout { grid-template-columns:minmax(0,1fr); } }
+
+.consumer-diagnostics{display:grid;gap:var(--workspace-panel-gap,12px)}
+.consumer-diagnostics-body{display:grid;gap:12px;padding:16px 18px;color:var(--muted);font-size:14px;line-height:1.45}
+.consumer-diagnostics-body h3{color:var(--fg);font-size:var(--workspace-section-font,15px)}
+.consumer-diagnostics-note{padding:10px 12px;border-radius:10px;background:var(--sunk);color:var(--fg)}
+.consumer-diagnostics-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0}
+.consumer-diagnostics-totals>div{display:flex;min-width:0;flex-direction:column-reverse;justify-content:start;gap:4px;padding:12px;border-radius:12px;background:var(--sunk)}
+.consumer-diagnostics-totals dd,.consumer-diagnostics-drops dd{margin:0}
+.consumer-diagnostics-totals dd{color:var(--fg);font-size:25px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums}
+.consumer-diagnostics-stages,.consumer-diagnostics-timings,.consumer-diagnostics-drops{display:grid;list-style:none;margin:0;padding:0}
+.consumer-diagnostics-stages>li{display:grid;grid-template-columns:minmax(0,13rem) minmax(1.75rem,1fr) minmax(3em,auto);align-items:center;gap:clamp(6px,2vw,16px);padding-block:7px}
+.consumer-diagnostics-stages progress{display:block;width:100%;height:6px;appearance:none;border:0;border-radius:99px;background:var(--sunk);accent-color:var(--accent);overflow:hidden}
+.consumer-diagnostics-stages progress::-webkit-progress-bar{background:var(--sunk)}
+.consumer-diagnostics-stages progress::-webkit-progress-value{background:var(--accent)}
+.consumer-diagnostics-stages progress::-moz-progress-bar{background:var(--accent)}
+.consumer-diagnostics-stages strong,.consumer-diagnostics-drops dd{text-align:end;color:var(--fg);font-variant-numeric:tabular-nums}
+.consumer-diagnostics-drops>div,.consumer-diagnostics-timings :is(summary,li>div){display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding-block:10px}
+.consumer-diagnostics-drops>div+div,.consumer-diagnostics-timings>li+li{border-top:1px solid var(--line)}
+.consumer-diagnostics-drops dd,.consumer-diagnostics-timings :is(summary,li>div)>span{text-align:end;flex-shrink:0}
+.consumer-diagnostics-timings strong{color:var(--fg);font-size:14px}
+.consumer-diagnostics-timings summary{display:list-item;list-style:disclosure-closed inside;min-height:44px;cursor:pointer}
+.consumer-diagnostics-timings [open]>summary{list-style-type:disclosure-open}
+.consumer-diagnostics-timings summary>span{float:inline-end;margin-inline-start:8px}
+.consumer-diagnostics-timings .consumer-diagnostics-stages{padding-block-end:10px}
+@media(max-width:480px){
+  .consumer-diagnostics-body{padding-inline:12px}
+  .consumer-diagnostics-stages>li{grid-template-columns:minmax(0,1.6fr) minmax(1.75rem,1fr) auto}
+  .consumer-diagnostics-totals>div{padding:9px;font-size:13px}
+}

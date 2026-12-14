@@ -60,7 +60,7 @@ const currentRequest = `(SELECT revision FROM wholesale_royal_mail_box_plans WHE
   AND ${unchangedLabels("h.booking_evidence")}`;
 
 const pendingHandovers = `FROM wholesale_collection_handovers h
-    JOIN wholesale_preview o ON o.kind='order' AND o.id=h.order_id
+    CROSS JOIN wholesale_preview o ON o.kind='order' AND o.id=h.order_id
     WHERE json_extract(o.data,'$.status')='Ready' AND json_extract(o.data,'$.deletedAt') IS NULL
     AND json_extract(o.data,'$.preview')=0 AND coalesce(json_extract(o.data,'$.skipped'),0)=0
     AND coalesce(json_extract(o.data,'$.customerId'),'')<>''

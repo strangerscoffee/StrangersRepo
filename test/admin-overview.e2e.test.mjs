@@ -547,3 +547,32 @@ test("Admin Sites actions are aligned, touch-sized and keyboard reachable on pho
   } finally { await ctx.close(); }
  }
 });
+
+test("late dispatch opens the matching queue and a resolved signal disappears on refresh", async () => {
+  const order = "WS-" + "B".repeat(32);
+  await srv.sqlAsync("UPDATE wholesale_preview SET data=json_set(data,'$.dispatchDate','2020-01-01') WHERE id=" + quoted(order));
+  const {ctx, page, errors} = await open(393, "light");
+  const row = page.locator("#ov-late-dispatch");
+  try {
+    await row.waitFor();
+    assert.match(await row.innerText(), /Late dispatch.*Oldest due 1 Jan/s);
+    assert.match(await page.locator(".ov-alerts .ov-row").first().innerText(), /Late dispatch/);
+    await row.click();
+    await page.locator(".w-active-filters", {hasText: "late dispatch"}).waitFor();
+    assert.equal(await page.locator(".w-order").count(), 1);
+    assert.equal(await page.locator(".w-order").getAttribute("data-id"), order);
+    await page.goBack();
+    await row.waitFor();
+    await srv.sqlAsync("UPDATE wholesale_preview SET data=json_remove(data,'$.dispatchDate') WHERE id=" + quoted(order));
+    const refresh = page.getByRole("button", {name:"Refresh", exact:true});
+    await page.route("**/api/admin/overview", route => route.fulfill({status: 503, contentType:"application/json", body: '{"message":"Fixture overview outage"}'}), {times: 1});
+    await refresh.click();
+    await page.getByRole("alert", {name:""}).filter({hasText:"Refresh failed."}).waitFor();
+    assert.equal(await row.isVisible(), true);
+    assert.equal(await refresh.evaluate(el => el === document.activeElement), true);
+    await refresh.click();
+    await row.waitFor({state:"detached"});
+    assert.equal(await refresh.evaluate(el => el === document.activeElement), true);
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});

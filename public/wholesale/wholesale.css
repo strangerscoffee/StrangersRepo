@@ -739,3 +739,14 @@ body[data-auth-view=login] #login-submit { margin-top:3px; }
 .standing-toggle:has(input:checked) { background: var(--tint); box-shadow: inset 0 0 0 1px var(--accent); }
 .standing-request .form-field { margin-top: 10px; }
 .history-standing-request { margin: 6px 0 0; font-size: 14px; color: var(--muted); }
+
+#upcoming-panel>.history-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.delivery-day{margin:20px 0}
+.delivery-day h3{font-size:.92rem;margin:0 0 6px}
+.delivery-day ul{list-style:none;padding:0;margin:0;border:1px solid var(--line);border-radius:12px}
+.delivery-day li{display:grid;grid-template-columns:minmax(0,1fr) fit-content(44%);gap:10px;align-items:center;padding:11px 12px;overflow-wrap:anywhere}
+.delivery-day li+li{border-top:1px solid var(--line)}
+.delivery-day li small{display:block;color:var(--muted);margin-top:3px}
+.delivery-day .delivery-state{font-size:.78rem;font-weight:650;text-align:right;color:var(--accent);overflow-wrap:normal}
+.delivery-day .delivery-projected .delivery-state{color:var(--muted)}
+@media(max-width:420px){.history-sections{gap:2px}.history-sections>.button{padding-inline:7px}}

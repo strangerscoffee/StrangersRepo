@@ -144,5 +144,6 @@ export async function wakeQuickBooksReceipts(env: Env, mode: Environment, manual
 export async function scheduleQuickBooksReceipts(env: Env) {
   const { results } = await env.DB.prepare("SELECT environment FROM quickbooks_connections WHERE status='connected'")
     .all<Pick<Connection, 'environment'>>();
+  if (!results.length) return false;
   await Promise.all(results.map(({ environment }) => wakeQuickBooksReceipts(env, environment)));
 }

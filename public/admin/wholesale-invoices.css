@@ -2108,3 +2108,18 @@ html[data-hide-figures] .w-invoicing .ph-financial-health :is(dt a, dd, small, .
   padding-top: 8px;
   border-top: 1px solid var(--ph-line);
 }
+
+.w-invoicing .ph-daily-review { border-top:1px solid var(--line);padding-top:14px;margin-top:14px; }
+.w-invoicing .ph-daily-review h4 { margin:0 0 6px; }
+.w-invoicing .ph-daily-review > p { margin:0 0 10px; }
+.w-invoicing .ph-daily-section { padding:8px 10px;border:1px solid var(--line);border-radius:10px;margin-top:8px; }
+.w-invoicing .ph-daily-section summary { cursor:pointer;font-weight:650; }
+.w-invoicing .ph-daily-section ul { list-style:none;padding:0;margin:8px 0 0; }
+.w-invoicing .ph-daily-section li { display:grid;gap:4px;padding:8px 0;overflow-wrap:anywhere; }
+.w-invoicing .ph-daily-section li+li { border-top:1px solid var(--line); }
+.w-invoicing .ph-daily-section li > span { color:var(--mut); }
+.w-invoicing .ph-daily-section li a { color:var(--accent);text-decoration:underline;text-underline-offset:2px; }
+.w-invoicing .ph-daily-prior { display:block; }
+
+/* The daily checks mask names, dates and amounts in their own markup. */
+html[data-hide-figures] .w-invoicing .ph-daily-review :is(li > strong,li > span,.ph-daily-prior) { filter:none !important; }
