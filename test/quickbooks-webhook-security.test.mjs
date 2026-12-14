@@ -235,6 +235,7 @@ test('queue and provider failures retain actionable labels without private detai
 
 test('scheduled QuickBooks recovery retries a transient error and reports a safe capacity category', async t => {
   const log = t.mock.method(console, 'error', () => {});
+  const slot = Date.now();
   let attempts = 0;
   beforeWrite = async statements => {
     if (!statements.some(sql => sql.includes('SELECT c.environment FROM quickbooks_connections c LEFT JOIN quickbooks_reconciliation'))) return;
@@ -243,14 +244,20 @@ test('scheduled QuickBooks recovery retries a transient error and reports a safe
   };
   try {
     const tasks = [];
-    await worker.scheduled({ cron: '*/5 * * * *', scheduledTime: Date.now() }, env, { waitUntil: task => tasks.push(task) });
+    await worker.scheduled({ cron: '*/5 * * * *', scheduledTime: slot }, env, { waitUntil: task => tasks.push(task) });
     await Promise.all(tasks);
   } finally { beforeWrite = undefined; }
   assert.equal(attempts, 2);
   assert.deepEqual(await first("SELECT page,detail FROM errors WHERE message='QuickBooks jobs did not complete.'"),
     { page: 'scheduled / five-minute jobs', detail: 'D1 capacity limit: queue.' });
   const logs = log.mock.calls.map(call => call.arguments);
-  assert.ok(logs.some(([message, metadata]) => message === 'Scheduled QuickBooks jobs did not complete' &&
-    metadata.limit === 'queue' && /^E-[A-Z0-9]{6}$/.test(metadata.ref)));
-  assert.doesNotMatch(logs.flat().map(String).join('\n'), /fixture private scheduled diagnostic/);
+  const entry = logs.find(([message]) => message === 'Scheduled QuickBooks jobs did not complete');
+  assert.ok(entry);
+  assert.match(entry[1].ref, /^E-[A-Z0-9]{6}$/);
+  assert.deepEqual(entry[1], { ref:entry[1].ref, limit:'queue' });
+  assert.doesNotMatch(JSON.stringify(logs), /fixture private scheduled diagnostic/);
+  const outcome = await first("SELECT slot,status,last_failure_at FROM scheduled_job_health WHERE id='quickbooks-payments'");
+  assert.equal(outcome.slot, slot);
+  assert.equal(outcome.status, 'failure');
+  assert.ok(outcome.last_failure_at >= slot);
 });

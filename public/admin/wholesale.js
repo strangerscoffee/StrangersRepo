@@ -81,6 +81,10 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   const date = (ms) => new Date(ms).toLocaleString("en-GB", { timeZone: "Europe/London", year: "numeric", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   let tab = "orders", status = "open", approval = "all", query = "", data = null, timer, sequence = 0, emailDraft = null, emailHealthToken = 0;
   let packingSheetRow = null, packingSheetBack = null;
+  const orderQueueLabels = {
+    prepare: "to prepare", ready: "ready to dispatch", "due-prepare": "to prepare today", "due-ready": "ready to dispatch today",
+    "late-dispatch": "late dispatch", "standing-requests": "standing order requests",
+  };
   let orderQueue = "", previewOrder = "", packingOrder = "", hideOrderPreview = false;
   // Orders list newest first by default (the owner's request, 23 Nov 2026), on every screen; the column headings change
   // it. The Dispatched list keeps newest dispatched first unless a heading is tapped (sortChosen).
@@ -238,7 +242,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     customerTools = id === "customers" && tools;
     if (tab !== id) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; shippingView = "queue"; dispatchStage = "all"; collectionRequestedOnly = false; }
     clearTimeout(timer); pendingRoastPlan = false; tab = id; query = ""; previewOrder = packingOrder = ""; dispatchScope = deliveryMethod = "all"; approval = pending && id === "customers" ? "pending" : "all"; orderPages = customerPages = 1;
-    orderQueue = id === "orders" && ["prepare", "ready", "due-prepare", "due-ready"].includes(queue) ? queue : "";
+    orderQueue = id === "orders" && Object.hasOwn(orderQueueLabels, queue) ? queue : "";
     if (orderQueue || resetStatus) status = "all";
     onNavigationChange(); return true;
   }
@@ -306,7 +310,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const result = html`<span class="w-result-count">${count}</span>`;
     return html`<section class="w-list-panel glass ${orders ? "w-orders-panel" : id === "wCustomersTitle" ? "w-customer-directory" : "w-catalogue-directory"}" aria-labelledby="${id}"><header class="w-list-header">
       ${orders ? html`<div class="w-queue-heading">${heading}${result}</div>` : heading}
-      <div class="w-header-actions">${orders ? "" : result}${actions}</div></header><div class="w-panel-tools">${tools}${query.trim() || (tab === "orders" && (!["all","open"].includes(status) || orderQueue || dispatchScope !== "all" || deliveryMethod !== "all")) || (tab === "customers" && approval !== "all") ? html`<div class="w-active-filters"><span>Filtered results${orderQueue ? ` · Customer orders: ${orderQueue.endsWith("prepare") ? "to prepare" + (orderQueue.startsWith("due-") ? " today" : "") : "ready to dispatch" + (orderQueue.startsWith("due-") ? " today" : "")}` : ""}${query.trim() ? ` · “${query.trim()}”` : ""}</span><button class="btn sm soft" type="button" data-act="wh-clear">Clear filters</button></div>` : ""}</div><div class="group w-record-list">${contents}</div>${footer}</section>`;
+      <div class="w-header-actions">${orders ? "" : result}${actions}</div></header><div class="w-panel-tools">${tools}${query.trim() || (tab === "orders" && (!["all","open"].includes(status) || orderQueue || dispatchScope !== "all" || deliveryMethod !== "all")) || (tab === "customers" && approval !== "all") ? html`<div class="w-active-filters"><span>Filtered results${orderQueue ? ` · Customer orders: ${orderQueueLabels[orderQueue]}` : ""}${query.trim() ? ` · “${query.trim()}”` : ""}</span><button class="btn sm soft" type="button" data-act="wh-clear">Clear filters</button></div>` : ""}</div><div class="group w-record-list">${contents}</div>${footer}</section>`;
   }
   const merge = (first, next) => [...new Map([...first, ...next].map((row) => [row.id, row])).values()];
   const packingRow = id => data?.orders?.find(order => order.id === id) || (data?.packingSelection?.id === id ? data.packingSelection : packingSheetRow?.id === id ? packingSheetRow : null);
@@ -2017,10 +2021,21 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       const file = input.files?.[0]; if (!file) return;
       try {
         const parsed = await window.SCCustomerImport.parseFile(file);
-        let recentMap = new Map();
-        try { const ins = await api("GET", "/api/admin/wholesale/insights"), cutoff = new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10); recentMap = new Map(ins.customers.filter((c) => c.last >= cutoff).map((c) => [c.key, c])); } catch {}
+        const recentMap = new Map();
+        let hasRecentHistory = false;
+        try {
+          const ins = await api("GET", "/api/admin/wholesale/insights");
+          const cutoff = new Date(Date.now() - 365 * 864e5).toISOString().slice(0, 10);
+          const ambiguous = new Set();
+          for (const account of ins.customers.filter(row => row.last >= cutoff)) {
+            hasRecentHistory = true;
+            const key = keyOf(account.name);
+            if (recentMap.has(key)) { recentMap.delete(key); ambiguous.add(key); }
+            else if (!ambiguous.has(key)) recentMap.set(key, account);
+          }
+        } catch {}
         const pickedNow = new Set(); parsed.rows.forEach((r, i) => { if ((recentMap.get(keyOf(r.quickbooksName)) || recentMap.get(keyOf(r.business))) && !OWN.test(r.business)) pickedNow.add(i); });
-        if (!pickedNow.size && !recentMap.size) parsed.rows.forEach((r, i) => { if (!OWN.test(r.business)) pickedNow.add(i); });
+        if (!pickedNow.size && !hasRecentHistory) parsed.rows.forEach((r, i) => { if (!OWN.test(r.business)) pickedNow.add(i); });
         openCustomerImport({ rows: parsed.rows, fileName: parsed.fileName, picked: pickedNow, recent: recentMap });
       } catch (error) { openCustomerImport({ error: error.message }); }
     });

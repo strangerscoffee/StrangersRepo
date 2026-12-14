@@ -25,8 +25,7 @@ async function adminPage(viewport, extra = {}) {
   const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
   await ctx.addInitScript(() => { window.print = () => { window.__printed = document.getElementById("wPrintArea")?.innerText || ""; }; });
   const p = await ctx.newPage(), errors = []; p.on("pageerror", (e) => errors.push(String(e)));
-  await p.goto(srv.base + "/admin#wholesale");
-  await selectWholesaleSection(p, "insights");
+  await p.goto(srv.base + "/admin#wholesale/insights");
   await p.locator(".ins-workspace").waitFor();
   assert.equal(await p.getByRole("heading", { name: "Insights", exact: true }).count(), 1);
   return { ctx, p, errors };
@@ -127,6 +126,7 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   await p.locator('#sideNav [data-go="overview"]').click();
   await p.getByRole("button", { name: /Next roast plan/ }).click();
   await p.locator("#insRoast").waitFor();
+  await p.getByText("Weekly forecast and batch calculation", { exact: true }).click();
   const campo = p.locator('[data-roast="campo"]');
   assert.match(await campo.innerText(), /10 kg/, "the open site order is in the plan");
   const before = Number(await campo.locator("[data-batches]").innerText());
@@ -134,7 +134,7 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   await campo.locator(".ins-stock").fill("100");
   assert.equal(await campo.locator("[data-batches]").innerText(), "0", "stock in hand takes it off");
   await campo.locator(".ins-stock").fill("");
-  await p.locator('[data-act="wh-ins-print-roast"]').click(); await p.waitForFunction(() => window.__printed);
+  await p.locator('[data-act="wh-ins-print-week"]').click(); await p.waitForFunction(() => window.__printed);
   assert.match(await p.evaluate(() => window.__printed), /Roast plan[\s\S]*Colombia Campo Santo Washed[\s\S]*Total/);
   // Coffee colours: the mix chart stacks each coffee in its packaging colour with a named legend, the movers name
   // coffees, and each coffee has a 12-week line in the by-coffee table.
@@ -157,7 +157,10 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   await p.locator("#insTime", { hasText: "by month" }).waitFor();
   const [download] = await Promise.all([p.waitForEvent("download"), p.locator('[data-act="wh-ins-csv"]').click()]);
   const csv = await (await download.createReadStream()).toArray().then((c) => Buffer.concat(c).toString());
-  assert.match(csv, /^Week starting,Coffee,Coffee \(kg\)/); assert.match(csv, /Colombia Campo Santo Washed/); assert.match(csv, /Forecast week starting/);
+  const [columns, ...exportRows] = await p.evaluate(text => window.SCSalesImport.csv(text), csv);
+  assert.deepEqual(columns, ["Week starting", "Coffee", "Coffee (kg)", "250 g bags", "500 g bags", "1 kg bags", "Sales (£)"]);
+  assert.ok(exportRows.some(row => row[1] === "Colombia Campo Santo Washed"));
+  assert.ok(exportRows.some(row => row[0] === "Forecast week starting"));
 
   // A Sales by Customer Detail CSV: customer from the group rows, product from its column; credit notes count against.
   await p.locator('[data-act="wh-ins-import"]').first().click();
@@ -198,6 +201,7 @@ test("on a phone and an iPad, light and dark", async () => {
     await p.locator("#insRoast").waitFor();
     assert.equal(await p.locator("#wSection .w-section-value").innerText(), "Insights", "mobile section picker shows the current view");
     if (name === "phone") {
+      await p.getByText("Weekly forecast and batch calculation", { exact: true }).click();
       const row = p.locator("[data-roast]").first();
       const calculation = row.getByRole("button", { name: /Calculation/ });
       assert.equal(await row.locator(".ins-stock").isVisible(), false);
@@ -396,8 +400,11 @@ test("mixed sales and refunds show signed coffee amounts around zero without inv
     assert.doesNotMatch(await p.locator(".ins-moves").innerText(), /% of all coffee/);
     const [download] = await Promise.all([p.waitForEvent("download"), p.locator('[data-act="wh-ins-csv"]').click()]);
     const csv = Buffer.concat(await (await download.createReadStream()).toArray()).toString();
-    assert.match(csv, /Rosalina Ramos Natural,-10,-40,0,-475/);
-    assert.match(csv, /Campo Santo Washed,5,0,5,95/);
+    const exportRows = await p.evaluate(text => window.SCSalesImport.csv(text), csv);
+    const rosalina = exportRows.find(row => row[1] === "Honduras Rosalina Ramos Natural");
+    assert.deepEqual(rosalina?.slice(2), ["-10", "-40", "0", "0", "-475"]);
+    const campo = exportRows.find(row => row[1] === "Colombia Campo Santo Washed");
+    assert.deepEqual(campo?.slice(2), ["5", "0", "0", "5", "95"]);
     assert.deepEqual(errors, []);
   } finally {
     await ctx.close();

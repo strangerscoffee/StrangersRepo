@@ -27,7 +27,7 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
   const rotaTables = [
     "rota_shifts", "rota_shift_creations", "rota_weeks", "rota_sites", "rota_people", "rota_time_off", "rota_requests",
     "rota_routines", "rota_routine_occurrences", "rota_prepare_receipts",
-    "rota_payroll_signoffs",
+    "rota_payroll_signoffs", "rota_staffing_inputs",
     "rota_leave_state", "rota_leave_settings", "rota_leave_allowances", "rota_leave_days", "rota_leave_blocks",
     "rota_leave_events", "rota_sickness", "rota_leave_notices", "rota_contract_history", "rota_bradford_review",
   ];
@@ -99,6 +99,9 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
       FROM wholesale_royal_mail_custody ORDER BY shipment_id,observed_at` },
     { key: "announcement", sql: "SELECT * FROM wholesale_announcement" },
     { key: "tabs", sql: "SELECT * FROM wholesale_tabs ORDER BY cleared_at" },
+    { key: "history.insightsStockCounts", sql: "SELECT * FROM insights_stock_counts ORDER BY coffee" },
+    { key: "history.insightsForecasts", sql: "SELECT * FROM insights_forecast_decisions ORDER BY week" },
+    { key: "history.forecastObservations", sql: "SELECT * FROM insights_forecast_observations ORDER BY week,coffee" },
     { key: "history.settings", sql: "SELECT * FROM insights_settings" },
     { key: "history.imports", sql: "SELECT * FROM sales_history_imports" },
     { key: "history.products", sql: "SELECT * FROM sales_history_products" },
@@ -197,6 +200,9 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
     notificationRestorePolicy: "Review unsent dispatch, staff email and wholesale Slack records after restore. Staff email and Slack history excludes message bodies and active leases.",
     salesHistory: {
       settings: rows("history.settings"),
+      stockCounts: rows("history.insightsStockCounts"),
+      forecastDecisions: rows("history.insightsForecasts"),
+      forecastObservations: rows("history.forecastObservations"),
       imports: rows("history.imports"),
       products: rows("history.products"),
       rows: rows("history.rows"),

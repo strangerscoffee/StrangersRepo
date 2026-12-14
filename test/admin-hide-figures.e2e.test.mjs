@@ -86,6 +86,14 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
       await picker.getByRole("button", {name:"Close", exact:true}).click();
       const [csv] = await Promise.all([p.waitForEvent("download"), p.getByRole("button", {name:"Download CSV"}).click()]);
       assert.match(csv.suggestedFilename(), /^strangers-wholesale-insights-.*\.csv$/);
+      const csvText = Buffer.concat(await (await csv.createReadStream()).toArray()).toString();
+      const [columns, ...rows] = await p.evaluate(text => window.SCSalesImport.csv(text), csvText);
+      const weightColumn = columns.indexOf("Coffee (kg)");
+      assert.ok(weightColumn >= 0, "the download contains coffee weights");
+      const sales = rows.slice(0, rows.findIndex(row => row[0] === "Forecast week starting"));
+      assert.equal(sales.reduce((kg, row) => kg + Number(row[weightColumn] || 0), 0), 13);
+      assert.equal(await toggle.getAttribute("aria-pressed"), "true", "downloading leaves figures hidden");
+      assert.doesNotMatch(await report.ariaSnapshot(), /Secret Sales Café|£\d/);
       await p.reload();
       await p.getByText("Report figures and account names are hidden on this screen.").waitFor();
       assert.doesNotMatch(await report.ariaSnapshot(), /Secret Sales Café|£\d/);

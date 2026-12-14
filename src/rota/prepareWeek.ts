@@ -3,19 +3,16 @@ import { newId, readToken, signToken } from "../auth";
 import { Env, invalid, SQL_NOW_MS } from "../http";
 import { readSnapshot, type PubShift } from "./changes";
 import { loadCtx, weekRow } from "./load";
-import { assignmentIssue, computeProblems, openState, overlaps } from "./problems";
+import { computeProblems, openState, overlaps } from "./problems";
+import { coverCandidates, coverIssue, loadCoverTraining, weekMinutes, type Candidate } from "./cover";
 import { planningRevision, revisionRead } from "./routineSchema";
 import { dayForRoutine, occurrenceWeek, Routine, routineGroupsForWeek } from "./routines";
 import { paidHours, toShift } from "./shift";
-import { Ctx, Person, ReqRow, Shift, ShiftRow } from "./types";
+import { ReqRow, Shift, ShiftRow } from "./types";
 import { addDays, conflict, dow, isDay, isTime, londonToday, mins, nowMs, siteName } from "./util";
 import { endOfLondonDay } from "./weekReview";
-import { hoursFromMinutes, workedMinutes } from "../../public/rota/staffing.js";
+import { paidMinutes } from "../../public/rota/staffing.js";
 
-interface Candidate {
-  userId: string; name: string; hoursBefore: number; hoursIfGiven: number; contractMax: number | null;
-  overtimeIfGiven: number; primarySite: boolean;
-}
 interface Slot {
   key: string; routineId: string | null; site: string; siteName: string; day: string; start: string; end: string;
   breakMins: number | null; job: string | null; userId: string | null; name: string | null; kind: "ready" | "open" | "kept" | "skipped";
@@ -118,20 +115,6 @@ function asShift(template: PubShift | Routine, day: string, id = template.id): S
   };
 }
 
-function candidatesFor(ctx: Ctx, shift: Shift, minutes: Map<string, number>, now: number): Candidate[] {
-  return [...ctx.people.values()].flatMap(person => {
-    if (assignmentIssue(ctx, person, shift, now)) return [];
-    const before = minutes.get(person.id) || 0;
-    const after = before + workedMinutes(shift);
-    const overtimeIfGiven = person.contractMax === null ? 0 : hoursFromMinutes(Math.max(0, after - person.contractMax * 60));
-    const primarySite = person.primarySite === shift.site;
-    const ratio = after / ((person.contractMin || person.contractMax || 40) * 60);
-    return [{ userId: person.id, name: person.name, hoursBefore: hoursFromMinutes(before),
-      hoursIfGiven: hoursFromMinutes(after), contractMax: person.contractMax, overtimeIfGiven, primarySite, ratio }];
-  }).sort((a, b) => Number(b.primarySite) - Number(a.primarySite) || a.ratio - b.ratio || a.name.localeCompare(b.name))
-    .slice(0, 12).map(({ ratio, ...candidate }) => candidate);
-}
-
 function matchesExisting(templates: Shift[], existing: Shift[], linked: Map<string, OccurrenceRow>, reserved: Set<string | null>, conflicts: Set<string>) {
   const matches = new Map([...linked].map(([id, row]) => [id, row.exists_shift ? toShift(row) : null]));
   const bound = new Set([...reserved, ...[...linked.values()].map(row => row.exists_shift)]);
@@ -176,7 +159,7 @@ async function readWeek(env: Env, week: string, source: Source) {
     const end = addDays(week, 6);
     const publication = source === "published" ? env.DB.prepare(`SELECT week, published_at, published_shifts FROM rota_weeks
       WHERE week < ? AND published_at IS NOT NULL ORDER BY week DESC LIMIT 1`).bind(week).first<Publication>() : null;
-    const [ctx, row, routineGroups, published, overrides, requests, recorded] = await Promise.all([
+    const [ctx, row, routineGroups, published, overrides, requests, recorded, training] = await Promise.all([
       loadCtx(env, week), weekRow(env, week), source === "routines" ? routineGroupsForWeek(env, week) : [],
       publication, source === "published" ? archivedOverrides(env, week, end) : [],
       env.DB.prepare(`SELECT r.* FROM rota_requests r JOIN rota_shifts s ON s.id = r.shift_id
@@ -184,6 +167,7 @@ async function readWeek(env: Env, week: string, source: Source) {
       env.DB.prepare(`SELECT id FROM rota_shifts WHERE day BETWEEN ? AND ?
         AND (adjusted_at IS NOT NULL OR actual_start IS NOT NULL OR actual_end IS NOT NULL OR actual_break IS NOT NULL)`)
         .bind(week, end).all<{ id: string }>(),
+      loadCoverTraining(env),
     ]);
     const weeks = new Set(routineGroups.flatMap(group => group.map(routine => occurrenceWeek(routine, week))));
     const snapshot = readSnapshot(published?.published_shifts, null);
@@ -196,7 +180,7 @@ async function readWeek(env: Env, week: string, source: Source) {
       .bind(JSON.stringify([...weeks]), JSON.stringify(source === "routines" ? ctx.shifts.map(s => s.id) : []), JSON.stringify(sourceIds))
       .all<OccurrenceRow>();
     if (revision === await planningRevision(env)) return {
-      revision, ctx, row, routineGroups, occurrences: occurrences.results,
+      revision, ctx, row, routineGroups, training, occurrences: occurrences.results,
       publication: published, snapshot, overrides, requests: requests.results, recorded: new Set(recorded.results.map(s => s.id)),
     };
   }
@@ -205,7 +189,7 @@ async function readWeek(env: Env, week: string, source: Source) {
 
 async function makePlan(env: Env, week: string, choices: Choices) {
   const { source, replacements } = choices;
-  const { revision, ctx, row, routineGroups, occurrences, publication, snapshot, overrides, requests, recorded } = await readWeek(env, week, source);
+  const { revision, ctx, row, routineGroups, occurrences, publication, snapshot, overrides, requests, recorded, training } = await readWeek(env, week, source);
   const now = new Date(), today = londonToday(now);
   const published = row?.published_at != null;
   const existing = ctx.shifts.filter(s => s.day >= ctx.days[0] && s.day <= ctx.days[6])
@@ -266,6 +250,7 @@ async function makePlan(env: Env, week: string, choices: Choices) {
   }
   const invalidReplacements = replaced.size !== replacements.size;
   const working = { ...ctx, shifts: ctx.shifts.filter(s => !replacedIds.has(s.id)) };
+  const minutes = weekMinutes(working);
   const details = (shift: Shift): SlotShift => ({
     siteName: siteName(shift.site), day: shift.day, start: shift.start, end: shift.end, breakMins: shift.breakMins, job: shift.job,
     name: shift.userId ? ctx.people.get(shift.userId)?.name ?? "Someone" : null, note: shift.note,
@@ -301,22 +286,20 @@ async function makePlan(env: Env, week: string, choices: Choices) {
     const unavailable = canAdd(planned);
     if (unavailable) return { ...slot, reason: unavailable };
     const person = planned.userId ? ctx.people.get(planned.userId) : null;
-    const issue = person ? assignmentIssue(working, person, planned, now.getTime())
+    const issue = person ? coverIssue(working, person, planned, now.getTime(), training)
       : planned.userId ? "The usual person is no longer active" : routine ? "This routine is planned as an open shift" : "Open in the published rota";
-    if (issue) return { ...slot, kind: "open", reason: issue, userId: null, name: null, note: "" };
+    const projected = (minutes.get(planned.userId ?? "") ?? 0) + paidMinutes(planned);
+    const overtime = routine && person?.contractMax != null && projected > person.contractMax * 60;
+    if (issue || overtime) return { ...slot, kind: "open",
+      reason: issue ?? `${person!.name} would exceed their contracted weekly hours`, userId: null, name: null, note: "" };
+    if (planned.userId) minutes.set(planned.userId, projected);
     ready.push(planned);
     working.shifts.push(planned);
     return { ...slot, kind: "ready" };
   });
 
-  const minutes = new Map<string, number>();
-  for (const shift of working.shifts) {
-    if (shift.userId && shift.day >= ctx.days[0] && shift.day <= ctx.days[6]) {
-      minutes.set(shift.userId, (minutes.get(shift.userId) || 0) + workedMinutes(shift));
-    }
-  }
   for (const [i, slot] of slots.entries()) {
-    if (slot.kind === "open") slot.candidates = candidatesFor(working, templates[i], minutes, now.getTime());
+    if (slot.kind === "open") slot.candidates = coverCandidates(working, { ...templates[i], userId: null }, minutes, now.getTime(), training);
   }
   const gaps = computeProblems(working).filter(problem => problem.kind === "short_cover" && problem.day! > today);
   const coverage = gaps.slice(0, 28)
@@ -327,7 +310,7 @@ async function makePlan(env: Env, week: string, choices: Choices) {
     today, row?.draft_generation ?? 0, row?.changed_at ?? null, preview, existing, publication, selectedRequests,
   ])));
   const version = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("");
-  return { revision, today, preview, version, ready, working, templates, bindings, replaced, routineById, invalidReplacements };
+  return { revision, training, today, preview, version, ready, working, templates, bindings, replaced, routineById, invalidReplacements };
 }
 
 export async function prepareWeek(env: Env, user: string, week: string, choices: Choices) {
@@ -397,7 +380,7 @@ async function commitPlan(env: Env, actor: string, week: string, token: string, 
     if (chosen) {
       chosenCount++;
       const person = plan.working.people.get(chosen)!;
-      const issue = assignmentIssue(plan.working, person, plan.templates[i], Date.now());
+      const issue = coverIssue(plan.working, person, plan.templates[i], Date.now(), plan.training);
       if (issue) throw invalid(`${issue}. Review your choices before adding these shifts.`);
     }
     const shift = { ...plan.templates[i], userId: chosen ?? null, note: chosen ? "" : slot.note };

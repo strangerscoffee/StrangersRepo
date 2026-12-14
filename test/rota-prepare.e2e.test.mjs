@@ -63,6 +63,53 @@ async function openReview(page) {
   return review;
 }
 
+test("staffing figures stay editable and preserve a recorded zero on desktop and phone", { timeout: 90000 }, async () => {
+  const absence = await fixture.shift({ site: "cafe", day: addDays(fixture.week, 3), start: "08:00", end: "09:00", userId: fixture.people.alex.id });
+  try {
+    for (const width of [1440, 390]) {
+      let failOnce = true;
+      const display = await openWeek(width, fixture.admin, { configure: page =>
+        page.route("**/api/rota/week/staffing?*", async route => {
+          if (!failOnce) return route.continue();
+          failOnce = false;
+          await route.fulfill({ status: 503, json: { message: "Test read failure" } });
+        }),
+      });
+      const { page, context } = display;
+      try {
+        const review = await openReview(page);
+        await review.getByText("Sales, staffing and absence cover").click();
+        await review.getByRole("button", { name: "Retry staffing plan" }).click();
+        const site = review.getByLabel("Staffing plan site");
+        await site.selectOption("cafe");
+        await review.getByRole("button", { name: "Enter sales figures" }).click();
+        await page.getByRole("heading", { name: "Sales and labour inputs" }).waitFor();
+        await page.getByLabel("Expected sales (£)", { exact: true }).fill(width === 1440 ? "500" : "0");
+        await page.getByLabel("Target sales per paid hour (£)", { exact: true }).fill("50");
+        await page.getByRole("button", { name: "Save figures" }).click();
+        const first = review.locator(".prep-demand-day").first();
+        await first.getByText(width === 1440 ? "£500.00" : "£0.00", { exact: true }).first().waitFor();
+        await first.getByText("Sales-based allowance", { exact: true }).waitFor();
+        await first.getByText("Entered estimate", { exact: true }).waitFor();
+        await review.getByText("Cover for approved absence", { exact: true }).waitFor();
+        assert.ok(await review.getByText("Cover for approved absence", { exact: true }).evaluate(heading =>
+          Boolean(heading.compareDocumentPosition(document.querySelector(".prep-demand-day")) & Node.DOCUMENT_POSITION_FOLLOWING)));
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        await capture(page, "staffing-plan-" + width);
+        await site.selectOption("roastery");
+        await review.getByText("Unavailable", { exact: true }).first().waitFor();
+        assert.equal(await review.getByText("Entered estimate", { exact: true }).count(), 0);
+        assert.deepEqual(display.errors.filter(error => !error.startsWith("503 ")), []);
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await fixture.call("DELETE", `rota/shifts/${absence.id}?ifUpdatedAt=${absence.updatedAt}`);
+  }
+  assert.equal((await fixture.view()).publishedAt, null);
+});
+
 test("the packaged week review lets an admin compare cover, keep existing work and add a draft on desktop and phone", async () => {
   const desktop = await openWeek(1440);
   const phone = await openWeek(390);

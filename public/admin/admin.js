@@ -753,7 +753,7 @@
     if (S.page === "consumer" && consumerSection === "orders" && /^SC-[A-F0-9]{8}$/.test(orderReference || "")) {
       return "#consumer/orders?order=" + orderReference;
     }
-    if (S.page === "consumer" && ["contacts", "customers", "orders", "support"].includes(consumerSection)) return "#consumer/" + consumerSection;
+    if (S.page === "consumer" && ["contacts", "customers", "orders", "support", "diagnostics"].includes(consumerSection)) return "#consumer/" + consumerSection;
     if (S.page !== "wholesale") return "#" + S.page;
     const section = wholesaleRoute?.section || wholesale?.currentSection() || "orders";
     if (section === "customers" && (wholesaleRoute?.view === "tools" || !wholesaleRoute && wholesale?.customerToolsActive?.())) return "#wholesale/customers/tools";
@@ -1132,6 +1132,10 @@
       if (my !== seq) return false;
       if (nextPage === "system-health" && keepScroll && $("#systemHealthSnapshot")) {
         $("#systemHealthRefreshError").textContent = "Refresh failed. The previous snapshot is still shown.";
+        return false;
+      }
+      if (nextPage === "overview" && keepScroll && $("#ov-refresh-error")) {
+        $("#ov-refresh-error").textContent = "Refresh failed. The previous overview is still shown.";
         return false;
       }
       retryPage = () => show(page, { ...options, fromHistory: true });
@@ -1772,12 +1776,23 @@
       </div>
       <div class="health-grid">
         ${ordered.map(([id, title, icon, links]) => {
-          const { state, detail, evidence } = checks[id];
+          const { state, detail, evidence, jobs } = checks[id];
           const [status, tone] = systemHealthStates[state];
           return html`<section class="glass health-card" aria-labelledby="health-${id}">
             <header><span class="ic ${tone}" aria-hidden="true">${svg(icon)}</span><h2 id="health-${id}">${title}</h2><span class="pill ${tone}">${status}</span></header>
             <p>${detail}</p>
             ${evidence ? html`<p class="health-evidence">${evidence.label} · ${systemHealthTime(evidence.at)}</p>` : ""}
+            ${jobs?.length ? html`<details class="health-job-runs" data-preserve-open="scheduled-job-runs">
+              <summary>Scheduled job outcomes ${svg("chev")}</summary>
+              <p>Times show when the scheduled task finished. Payment and delivery checks show separate provider evidence.</p>
+              <ul>${jobs.map(job => html`<li>
+                <header><strong>${job.label}</strong><span class="health-job-status" data-state="${job.state}">${{
+                  attention: "Failed", stale: "Stale", overdue: "Missing run", missing: "No run observed", current: "Completed", skipped: "Skipped",
+                }[job.state]}</span></header>
+                <dl><div><dt>Last success</dt><dd>${job.lastSuccess ? systemHealthTime(job.lastSuccess) : "None observed"}</dd></div>
+                  <div><dt>Last failure</dt><dd>${job.lastFailure ? systemHealthTime(job.lastFailure) : "None observed"}</dd></div></dl>
+              </li>`)}</ul>
+            </details>` : ""}
             <div class="health-actions">${links.map(({ label, href, action }) => href
               ? html`<a class="btn sm soft" href="${href}">${label}${svg("chev")}</a>`
               : html`<button class="btn sm soft" type="button" data-act="${action}">${label}${svg("chev")}</button>`)}
@@ -2086,6 +2101,7 @@
     if (name === "overview-roast") return { section: "insights", roastPlan: true };
     if (name !== "overview-wholesale") return;
     if (id === "staff-handovers") return { section: "royal-mail", view: "collection", requestedOnly: true };
+    if (id === "pending-applications") return { section: "customers", options: { pending: true } };
     const options = { queue: id, resetStatus: true };
     if (id === "invoices" || id === "invoice-review") return { paymentHubRoute: hubRoute("invoices", {queue: id === "invoice-review" ? "review" : "overdue"}) };
     return { section: "orders", options };
@@ -2202,6 +2218,13 @@
       case "skip-content": $("#main").focus(); return;
       case "reload-admin": location.reload(); return;
       case "retry-page": await retryPage?.(); $("#main").focus({ preventScroll: true }); return;
+      case "overview-refresh":
+        if ($("#main").getAttribute("aria-busy") === "true") return;
+        el.setAttribute("aria-disabled", "true");
+        $("#ov-refresh-error").textContent = "";
+        if (await reload()) toast("Overview updated");
+        el.removeAttribute("aria-disabled");
+        return;
       case "system-health-refresh":
         if ($("#main").getAttribute("aria-busy") === "true") return;
         el.setAttribute("aria-disabled", "true");

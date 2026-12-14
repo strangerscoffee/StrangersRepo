@@ -16,7 +16,8 @@ const sources = [
 ];
 
 const slots = 64;
-const format = 1;
+// Earlier projections can contain ownership and zero-value decisions that have since been resolved.
+const format = 3;
 // The largest imports mostly write payment receipts and allocation rows. Their
 // primary keys include the company. Other sources can affect multiple companies.
 const companySources = new Set(['qb_payment_receipts', 'qb_payment_allocations', 'qb_internal_shop_customers']);

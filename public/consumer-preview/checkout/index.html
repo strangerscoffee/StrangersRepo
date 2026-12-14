@@ -66,6 +66,20 @@
     <p role="status">Loading your checkout…</p>
     <noscript><p>Checkout needs JavaScript. <a href="/coffee/">Return to the online shop</a>.</p></noscript>
   </div>
+  <details class="checkout-diagnostics" id="checkout-diagnostics" hidden>
+    <summary>Optional checkout diagnostics</summary>
+    <p>See the steps reached and approximate response times in this tab. Your checkout details stay out of this report.</p>
+    <label><input type="checkbox" data-inspect-checkout> Inspect checkout activity in this tab</label>
+    <div data-checkout-sharing hidden>
+      <label><input type="checkbox" data-share-checkout> Share anonymous checkout statistics with Strangers</label>
+      <p>Sharing sends a random checkout reference, the steps reached and timing bands. Shared statistics are kept for seven days. Untick to stop sharing from this tab.</p>
+    </div>
+    <div data-checkout-diagnostics-report hidden>
+      <p>The tab keeps this report for up to 24 hours. Last recorded timing is shown where available.</p>
+      <ul data-checkout-measurements></ul>
+    </div>
+    <p role="status"></p>
+  </details>
 </main>
 <footer class="site-footer">
   <div class="container footer-inner">

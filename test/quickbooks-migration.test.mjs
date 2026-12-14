@@ -4,11 +4,8 @@ import assert from 'node:assert/strict';
 import { Miniflare } from 'miniflare';
 import { loadSchemaModule } from '../scripts/migrate-d1.mjs';
 import {startServer,SETUP_CODE} from './harness.mjs';
-import {CRM_SCHEMA} from '../src/crmSchema.ts';
-import {HISTORY_SCHEMA} from '../src/quickbooks/historySchema.ts';
-import {SMART_HISTORY_SCHEMA} from '../src/quickbooks/historySmartSchema.ts';
 import {migrateQuickBooks} from '../src/quickbooks/schema.ts';
-import {migrateQuickBooksRuntime} from '../src/quickbooks/runtimeSchema.ts';
+import {startEditorFixture} from './editor-integration-fixture.mjs';
 import {seal,unseal} from '../src/quickbooks/crypto.ts';
 import {quickBooksVars} from './quickbooks-provider.mjs';
 const vars=quickBooksVars('http://127.0.0.1:9'),realm='1234567890',generation='legacy-test-generation';
@@ -40,97 +37,69 @@ test('Legacy ciphertext is never accepted for Live; v2 encryption binds identica
  await assert.rejects(()=>unseal(current,vars.QUICKBOOKS_TOKEN_KEY,realm,generation,'sandbox'));await assert.rejects(()=>unseal(current,vars.QUICKBOOKS_TOKEN_KEY,realm,'another-generation','production'));
 });
 
+// Build the release's actual schema, then expose later migrations to the upgrade under test.
+async function schemaThrough(DB, version) {
+  const schema = await loadSchemaModule();
+  await DB.prepare("CREATE TABLE schema_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)").run();
+  const later = schema.MIGRATION_LIST().filter(row => row.id > version);
+  await DB.batch(later.map(row => DB.prepare("INSERT INTO schema_migrations VALUES (?, 'reserved for upgrade test', 1)").bind(row.id)));
+  await schema.applySchema({ DB });
+  await DB.prepare("DELETE FROM schema_migrations WHERE id>?").bind(version).run();
+  return schema;
+}
+
 test('migration 83 withholds unverified balance caches from a v82 database and preserves order matches', async t => {
-  const runtime=[];
-  await migrateQuickBooksRuntime({DB:{prepare:sql=>{runtime.push(sql);return{};},batch:async()=>[]}});
-  const eventsTable=runtime.find(sql=>sql.startsWith('CREATE TABLE IF NOT EXISTS quickbooks_events('));
-  const exportsTable=runtime.find(sql=>sql.startsWith('CREATE TABLE IF NOT EXISTS quickbooks_exports('));
-  const mappingsTable=runtime.find(sql=>sql.startsWith('CREATE TABLE IF NOT EXISTS quickbooks_environment_mappings('));
-  const observationsTable=runtime.find(sql=>sql.startsWith('CREATE TABLE IF NOT EXISTS quickbooks_observations('));
-  assert.ok(eventsTable && exportsTable && mappingsTable && observationsTable);
-  const preSql = `CREATE TABLE schema_migrations(id INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at INTEGER NOT NULL);
-    WITH RECURSIVE versions(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM versions WHERE id<82)
-    INSERT INTO schema_migrations SELECT id,'previous',1 FROM versions;
-    -- Migration 77 already created the CRM tables in v82. Migration 89 adds a trigger to crm_segments.
-    ${CRM_SCHEMA.join(';')};
-    -- Migrations 24 and 32 already created these tables in v82. Migration 100 adds payroll revision triggers to them.
-    CREATE TABLE rota_leave_days(time_off_id TEXT NOT NULL REFERENCES rota_time_off(id), day TEXT NOT NULL,
-      units INTEGER NOT NULL CHECK(units>0), unit TEXT NOT NULL CHECK(unit IN ('days','hours')), year_start TEXT NOT NULL,
-      PRIMARY KEY(time_off_id,day));
-    CREATE INDEX rota_leave_days_day ON rota_leave_days(day,time_off_id);
-    CREATE TABLE rota_contract_history(user_id TEXT NOT NULL, from_day TEXT NOT NULL, contract_min REAL, contract_max REAL,
-      at INTEGER NOT NULL, PRIMARY KEY(user_id,from_day));
-    ${HISTORY_SCHEMA.join(';')};
-    ${SMART_HISTORY_SCHEMA.slice(0,6).join(';')};
-    INSERT INTO qb_history_links VALUES('123','original','c-82','500',1234);
-    UPDATE qb_history_settings SET customers=1 WHERE id=1;
-    CREATE TABLE quickbooks_connections(environment TEXT PRIMARY KEY,status TEXT,realm_id TEXT,generation TEXT,version INTEGER,country TEXT,currency TEXT,company_name TEXT);
-    ${eventsTable};
-    ${exportsTable};
-    ${mappingsTable};
-    ${observationsTable};
-    -- Migration 12 already created customer accounts in v82.
-    CREATE TABLE wholesale_accounts (id TEXT PRIMARY KEY, customer_id TEXT NOT NULL UNIQUE, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-      password_hash TEXT NOT NULL, password_salt TEXT NOT NULL, must_change INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1,
-      approval_status TEXT NOT NULL DEFAULT 'approved' CHECK(approval_status IN ('pending', 'approved', 'rejected')),
-      session_ver INTEGER NOT NULL DEFAULT 1, failed INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0,
-      version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_login_at INTEGER);
-    INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,retry_at,created_at)
-      VALUES('pending-82','production','123','Invoice','456','update',1,1000,1);
-    INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,
+  const old = await startEditorFixture({ setupAdmin: false });
+  t.after(() => old.stop());
+  const DB = await old.runtime.getD1Database("DB");
+  const schema = await schemaThrough(DB, 82);
+  const sql = async query => (await DB.prepare(query).all()).results;
+  assert.equal(await schema.schemaCurrent({ DB }), false);
+  assert.deepEqual(await sql("SELECT id FROM schema_migrations WHERE id>=82"), [{id:82}]);
+  await DB.batch([
+    DB.prepare("INSERT INTO qb_history_links (realm,generation,local_id,remote_id,confirmed_at) VALUES ('123','original','c-82','500',1234)"),
+    DB.prepare("UPDATE qb_history_settings SET customers=1 WHERE id=1"),
+    DB.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,retry_at,created_at)
+      VALUES('pending-82','production','123','Invoice','456','update',1,1000,1)`),
+    DB.prepare(`INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,
       payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,created_at,updated_at,state,remote_id,last_error)
-      VALUES('production','123','Original company','',1,'legacy-request','','{}','','','fixture','{}','{}','original',1,1,1,'review','789','Number taken: previous review');
-    -- The register migration adds triggers to the existing invoice and coverage tables.
-    CREATE TABLE wholesale_invoices (seq INTEGER PRIMARY KEY AUTOINCREMENT, invoice_number TEXT NOT NULL UNIQUE, order_id TEXT NOT NULL UNIQUE,
-      customer_id TEXT NOT NULL, request_key TEXT NOT NULL, data TEXT NOT NULL, issued_at INTEGER NOT NULL, issued_by TEXT NOT NULL,
-      paid INTEGER NOT NULL DEFAULT 0 CHECK(paid IN (0,1)), paid_date TEXT, paid_at INTEGER,
-      payment_reference TEXT NOT NULL DEFAULT '', payment_version INTEGER NOT NULL DEFAULT 1);
-    CREATE TABLE wholesale_invoice_coverage (order_id TEXT PRIMARY KEY, invoice_id INTEGER NOT NULL REFERENCES wholesale_invoices(seq));
-    -- Migrations 11 and 74 already ran in v82. Newer releases replace the original handover trigger.
-    CREATE TABLE wholesale_preview (kind TEXT NOT NULL CHECK(kind IN ('order','customer','catalogue')),
-      id TEXT NOT NULL, data TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL, PRIMARY KEY(kind,id));
-    CREATE TABLE wholesale_collection_handovers (order_id TEXT PRIMARY KEY, order_version INTEGER NOT NULL,
-      booking_token TEXT NOT NULL, booking_evidence TEXT NOT NULL, plan_revision TEXT, staff_id TEXT NOT NULL,
-      staff_name TEXT NOT NULL, requested_at INTEGER NOT NULL);
-    CREATE TRIGGER wholesale_collection_handover_order_changed AFTER UPDATE OF version ON wholesale_preview
-      WHEN OLD.kind='order' AND OLD.version<>NEW.version BEGIN
-        DELETE FROM wholesale_collection_handovers WHERE order_id=OLD.id AND order_version<>NEW.version;
-      END;
-    INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order','order-82','{"status":"Ready"}',1,1);
-    INSERT INTO wholesale_collection_handovers VALUES('order-82',1,'test-booking','test-evidence',NULL,'staff-82','Fixture employee',1);
-    CREATE TABLE wholesale_invoiced_elsewhere(order_id TEXT PRIMARY KEY,customer_id TEXT NOT NULL,environment TEXT NOT NULL,
-      realm_id TEXT NOT NULL,remote_id TEXT NOT NULL,doc_number TEXT NOT NULL,txn_date TEXT NOT NULL,total_pence INTEGER NOT NULL,
-      order_total_pence INTEGER NOT NULL,actor TEXT NOT NULL,created_at INTEGER NOT NULL);
-    CREATE TABLE quickbooks_matched_observations(environment TEXT NOT NULL,realm_id TEXT NOT NULL,remote_id TEXT NOT NULL,status TEXT NOT NULL,
-      outstanding_pence INTEGER,due_date TEXT,sync_token TEXT NOT NULL DEFAULT '',read_started_at INTEGER NOT NULL,observed_at INTEGER NOT NULL,
-      PRIMARY KEY(environment,realm_id,remote_id));
-    INSERT INTO wholesale_invoiced_elsewhere VALUES('order-82','c-82','production','123','456','INV-82','2026-09-02',600,600,'Owner',1);
-    INSERT INTO quickbooks_matched_observations VALUES('production','123','456','unpaid',600,'2026-10-02','7',10,10);`;
-  const old = await startServer({preSql});
-  t.after(()=>old.stop());
-  const session = await fetch(old.base+'/api/auth/me');
-  assert.equal(session.status, 200, await session.text() + JSON.stringify(old.sql('SELECT message,detail FROM errors')) + old.log());
-  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id BETWEEN 83 AND 93 ORDER BY id'),
+      VALUES('production','123','Original company','',1,'legacy-request','','{}','','','fixture','{}','{}','original',1,1,1,'review','789','Number taken: previous review')`),
+    DB.prepare(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order','order-82','{"status":"Ready","preview":false}',1,1)`),
+    DB.prepare(`INSERT INTO wholesale_collection_handovers(order_id,order_version,booking_token,booking_evidence,plan_revision,staff_id,staff_name,requested_at)
+      VALUES('order-82',1,'test-booking','test-evidence',NULL,'staff-82','Fixture employee',1)`),
+    DB.prepare(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at)
+      VALUES('order-82','c-82','production','123','456','INV-82','2026-09-02',600,600,'Owner',1)`),
+    DB.prepare(`INSERT INTO quickbooks_matched_observations(environment,realm_id,remote_id,status,outstanding_pence,due_date,sync_token,read_started_at,observed_at)
+      VALUES('production','123','456','unpaid',600,'2026-10-02','7',10,10)`),
+  ]);
+  assert.deepEqual(await sql("SELECT id,status FROM reporting_open_orders"), [{id:'order-82',status:'Ready'}]);
+
+  const session = await old.request("https://staffstrangerscoffee.com", "/api/auth/me");
+  assert.equal(session.status, 200, await session.text());
+  assert.equal(await schema.schemaCurrent({ DB }), true);
+  assert.deepEqual(await sql('SELECT id FROM schema_migrations WHERE id BETWEEN 83 AND 93 ORDER BY id'),
     Array.from({length:11}, (_, index) => ({id:83 + index})));
-  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id IN (99,100) ORDER BY id'), [{id:99},{id:100}]);
-  assert.deepEqual(old.sql("SELECT state,remote_id,number_conflict,write_attempted_at FROM quickbooks_exports WHERE request_id='legacy-request'"),
+  assert.deepEqual(await sql('SELECT id FROM schema_migrations WHERE id IN (99,100,111) ORDER BY id'), [{id:99},{id:100},{id:111}]);
+  assert.deepEqual(await sql("SELECT name FROM sqlite_master WHERE type='index' AND name='reporting_open_orders_day'"),
+    [{name:'reporting_open_orders_day'}]);
+  assert.deepEqual(await sql("SELECT state,remote_id,number_conflict,write_attempted_at FROM quickbooks_exports WHERE request_id='legacy-request'"),
     [{state:'review',remote_id:'789',number_conflict:'',write_attempted_at:0}]);
-  assert.deepEqual(old.sql("SELECT order_id,order_version FROM wholesale_collection_handovers WHERE order_id='order-82'"),[{order_id:'order-82',order_version:1}]);
-  old.sql("UPDATE wholesale_preview SET version=2, data=json_set(data,'$.note','Packing note') WHERE kind='order' AND id='order-82'");
-  assert.deepEqual(old.sql("SELECT order_id FROM wholesale_collection_handovers WHERE order_id='order-82'"),[{order_id:'order-82'}]);
-  assert.deepEqual(old.sql("SELECT state,retry_at FROM quickbooks_events WHERE event_key='pending-82'"),[{state:'queued',retry_at:1000}]);
-  assert.deepEqual(old.sql("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('quickbooks_event_state_age','quickbooks_pending_event_identity') ORDER BY name"),[
+  assert.deepEqual(await sql("SELECT order_id,order_version FROM wholesale_collection_handovers WHERE order_id='order-82'"),[{order_id:'order-82',order_version:1}]);
+  await DB.prepare("UPDATE wholesale_preview SET version=2, data=json_set(data,'$.note','Packing note') WHERE kind='order' AND id='order-82'").run();
+  assert.deepEqual(await sql("SELECT order_id FROM wholesale_collection_handovers WHERE order_id='order-82'"),[{order_id:'order-82'}]);
+  assert.deepEqual(await sql("SELECT state,retry_at FROM quickbooks_events WHERE event_key='pending-82'"),[{state:'queued',retry_at:1000}]);
+  assert.deepEqual(await sql("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('quickbooks_event_state_age','quickbooks_pending_event_identity') ORDER BY name"),[
     {name:'quickbooks_event_state_age'},{name:'quickbooks_pending_event_identity'},
   ]);
-  assert.deepEqual(old.sql('SELECT local_id,remote_id,confirmed_at FROM qb_history_links'),[{local_id:'c-82',remote_id:'500',confirmed_at:1234}]);
-  assert.deepEqual(old.sql('SELECT insights,customers FROM qb_history_settings'),[{insights:0,customers:1}]);
-  assert.deepEqual(old.sql('SELECT remote_id FROM qb_history_aliases'),[]);
-  assert.deepEqual(old.sql("SELECT order_id,remote_id,remote_customer_id,total_pence FROM wholesale_invoiced_elsewhere"),
+  assert.deepEqual(await sql('SELECT local_id,remote_id,confirmed_at FROM qb_history_links'),[{local_id:'c-82',remote_id:'500',confirmed_at:1234}]);
+  assert.deepEqual(await sql('SELECT insights,customers FROM qb_history_settings'),[{insights:0,customers:1}]);
+  assert.deepEqual(await sql('SELECT remote_id FROM qb_history_aliases'),[]);
+  assert.deepEqual(await sql("SELECT order_id,remote_id,remote_customer_id,total_pence FROM wholesale_invoiced_elsewhere"),
     [{order_id:'order-82',remote_id:'456',remote_customer_id:'',total_pence:600}]);
-  assert.deepEqual(old.sql("SELECT status,outstanding_pence,due_date,sync_token,ownership_issue,observed_at FROM quickbooks_matched_observations"),
+  assert.deepEqual(await sql("SELECT status,outstanding_pence,due_date,sync_token,ownership_issue,observed_at FROM quickbooks_matched_observations"),
     [{status:'review',outstanding_pence:null,due_date:null,sync_token:'7',ownership_issue:'unverified',observed_at:0}]);
-  old.sql("DELETE FROM wholesale_invoiced_elsewhere WHERE order_id='order-82'");
-  assert.deepEqual(old.sql('SELECT * FROM quickbooks_matched_observations'),[]);
+  await DB.prepare("DELETE FROM wholesale_invoiced_elsewhere WHERE order_id='order-82'").run();
+  assert.deepEqual(await sql('SELECT * FROM quickbooks_matched_observations'),[]);
 });
 
 test('upgrading a published v84 history preserves its accounting owner, visibility and dated results across a retry', async t => {
@@ -141,12 +110,7 @@ test('upgrading a published v84 history preserves its accounting owner, visibili
   } }] });
   t.after(() => runtime.dispose());
   const DB = await runtime.getD1Database('DB');
-  const schema = await loadSchemaModule();
-  // Build the previous release with the application's real migrations before adding its saved records.
-  await DB.prepare('CREATE TABLE schema_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)').run();
-  const laterMigrations = schema.MIGRATION_LIST().filter(row => row.id > 84);
-  await DB.batch(laterMigrations.map(row => DB.prepare("INSERT INTO schema_migrations VALUES (?, 'reserved for upgrade test', 1)").bind(row.id)));
-  await schema.applySchema({DB});
+  const schema = await schemaThrough(DB, 84);
   const billing = JSON.stringify({customerLinks:{'local-roastery':'outbound-42'}});
   const savedReport = JSON.stringify({sales:{status:'balanced',providerPence:10000}});
   await DB.batch([
@@ -161,7 +125,6 @@ test('upgrading a published v84 history preserves its accounting owner, visibili
     DB.prepare(`INSERT INTO quickbooks_exports(id,environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,
       payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,write_started_at,created_at,updated_at)
       VALUES(19,'production','100','Example company','',19,'lost-response-84','','{}','','','owner','{}','[]','previous',3,'uncertain',12,10,13)`),
-    DB.prepare('DELETE FROM schema_migrations WHERE id>84'),
   ]);
   const savedRecovery = JSON.stringify([{ type: "unresolved", at: 23 }]);
   const recovery = () => DB.prepare(`SELECT state,write_started_at,recovery_state,recovery_checks,recovery_checked_at,

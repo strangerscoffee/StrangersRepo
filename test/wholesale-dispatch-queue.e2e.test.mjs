@@ -23,7 +23,7 @@ async function startFixture(carrier) {
         env = { ...env, ROYAL_MAIL_BROWSER: {quickAction() { throw new Error("Unexpected public lookup outside the tracking schedule"); }} };
         if (new URL(request.url).pathname !== "/__fixture/scheduled") return site.fetch(request, env, ctx);
         const jobs = [];
-        await site.scheduled({cron: "*/5 * * * *"}, env, {waitUntil: job => jobs.push(job)});
+        await site.scheduled({cron: "*/5 * * * *", scheduledTime: Date.now()}, env, {waitUntil: job => jobs.push(job)});
         await Promise.all(jobs);
         return new Response(null, { status: 204 });
       }};

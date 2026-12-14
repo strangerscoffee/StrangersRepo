@@ -1,3 +1,4 @@
+import { upcomingDeliveries } from "./wholesale/upcomingDeliveries";
 import { ukDay } from "./insightsMath";
 import { crmFeatureSQL, crmFeaturesEnabled } from "./crmFeatures";
 import { agreedCatalogue } from "./wholesaleAgreements";
@@ -393,6 +394,9 @@ export async function handleWholesale(req: Request, env: Env, route: string, use
     const saved = await save(env, "customer", id, data, expected);
     await audit(env, "wholesale_profile", user.name, `${user.name} updated their wholesale business details.`);
     return json({ customer: publicCustomer(saved) });
+  }
+  if (route === "orders/upcoming" && req.method === "GET" && user.role === "wholesale") {
+    return json(await upcomingDeliveries(env, user.customerId));
   }
   if ((route === "orders" || route === "orders/repeat") && req.method === "GET") {
     const owner = user.role === "wholesale" ? user.customerId : user.id;

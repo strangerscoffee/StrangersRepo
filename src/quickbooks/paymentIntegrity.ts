@@ -1,3 +1,4 @@
+import { zeroNonCash, zeroNonCashObligation } from './paymentReceipts';
 import { internalShopReceipt } from './internalShopPayments';
 
 // Use the same company and payment keys as the reservation and allocation fences.
@@ -27,7 +28,8 @@ const invalidClaims = `EXISTS(
 
 // Null and changed provider evidence follow the existing review flow. Keep a
 // discrepancy read-only here so a release or a provider recheck can still recover it.
-export const reservationIntegrityIssue = `(CASE WHEN p.effect='cash' AND p.status IN ('available','applied')
+export const reservationIntegrityIssue = `(CASE WHEN ${zeroNonCash('p')} THEN ${zeroNonCashObligation}
+  WHEN p.effect='cash' AND p.status IN ('available','applied')
   AND EXISTS(SELECT 1 ${holds}) THEN (
     COALESCE((SELECT SUM(guard_hold.amount_pence) ${holds} AND ${reserved}),0)>p.unapplied_pence
     OR (${internalShopReceipt('p')} AND EXISTS(SELECT 1 ${holds} AND ${reserved}))

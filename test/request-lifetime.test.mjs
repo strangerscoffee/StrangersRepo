@@ -83,18 +83,17 @@ test('each cron event shares one schema check across its jobs and owns its own p
  };
  const first = await tick(), second = await tick();
  assert.equal(checks, 2, 'one readiness read for each of the two overlapping events');
- // Royal Mail, the receipt wake and CRM handle pending schema independently.
- // The remaining five-minute job group propagates the readiness error.
- const expected = [undefined, undefined, undefined, 'schema_pending'];
+ // The invocation records no successful jobs when schema readiness fails.
+ const expected = ['schema_pending'];
  try {
    gates[1].resolve({applied: 0});
    assert.deepEqual(await promptly(Promise.all(second)), expected);
-   assert.equal(errors.mock.calls.filter(call => call.arguments[0] === 'Scheduled QuickBooks receipt sync did not start').length, 1);
+   assert.equal(errors.mock.calls.filter(call => call.arguments[0] === 'Scheduled invocation evidence unavailable').length, 1);
  } finally {
    gates[0].resolve({applied: 0});
  }
  assert.deepEqual(await promptly(Promise.all(first)), expected);
- assert.equal(errors.mock.calls.filter(call => call.arguments[0] === 'Scheduled QuickBooks receipt sync did not start').length, 2);
+ assert.equal(errors.mock.calls.filter(call => call.arguments[0] === 'Scheduled invocation evidence unavailable').length, 2);
 });
 test('a token request can recover while an earlier key lookup belongs to an ended request',async()=>{
  const abandoned=deferred(),{env,calls}=database({firstKeyRead:abandoned});

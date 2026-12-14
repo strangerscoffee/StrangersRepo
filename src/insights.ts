@@ -4,6 +4,9 @@
 // here as plain rows, so nothing from the file is ever run or stored as HTML.
 import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson } from "./http";
+import { forecastReview, insightStock, recordForecast, saveForecastObservation, saveInsightStock } from "./insightsPlanningStore";
+import { tradeInsights } from "./insightsTrade";
+import { dispatchEvidence, type DispatchOrder, type OrderCoffee } from "./insightsOperations";
 import { catalogue } from "./wholesaleCatalogue";
 import { reportSnapshot } from "./reporting";
 import { buildCustomerSummaries, buildInsights, customerKey, type InsightSettings, type Mapping, type OpenLine, type Pack, type SaleLine, suggestMapping, ukDay } from "./insightsMath";
@@ -34,23 +37,46 @@ async function settings(env: Env) {
   return { ...DEFAULTS, ...saved, version: row?.version || 0 };
 }
 
-interface StoredOrder { business?: string; customerSnapshot?: { name?: string }; status: string; date?: string; dispatchDate?: string; previousRunId?: string; createdAt: number; lines: { productId: string; title: string; pack: Pack; quantity: number; grams: number; price: number }[] }
-async function siteOrders(env: Env, today: string) {
-  const rows = await env.DB.prepare("SELECT id, data FROM wholesale_preview WHERE kind = 'order' AND json_extract(data, '$.preview') = 0 AND json_extract(data, '$.deletedAt') IS NULL AND json_extract(data, '$.status') <> 'Cancelled'").all<{ id: string; data: string }>();
-  const lines: SaleLine[] = [], open: OpenLine[] = [];
-  let first: string | null = null;
+interface StoredOrder {
+  business?: string; customerSnapshot?: { id?: string; name?: string }; customerId?: string; reference?: string;
+  status: string; date?: string; dispatchDate?: string; dispatchedAt?: number; previousRunId?: string;
+  createdAt: number; packedLines?: number[]; locationId?: string; locationSnapshot?: { name?: string };
+  standing?: { seriesId: string }; standingIssue?: object; skipped?: object;
+  lines: { productId: string; title: string; pack: Pack; quantity: number; grams: number; price: number }[];
+}
+export async function siteOrders(env: Env, today: string) {
+  const rows = await env.DB.prepare(`SELECT o.id,o.data,json_extract(c.data,'$.business') AS accountName FROM wholesale_preview o
+    LEFT JOIN wholesale_preview c ON c.kind='customer' AND c.id=COALESCE(json_extract(o.data,'$.customerId'),json_extract(o.data,'$.customerSnapshot.id'))
+    WHERE o.kind='order' AND json_extract(o.data,'$.preview')=0 AND json_extract(o.data,'$.deletedAt') IS NULL`)
+    .all<{ id: string; data: string; accountName: string | null }>();
+  const lines: SaleLine[] = [], open: OpenLine[] = [], facts: DispatchOrder[] = [];
+  let first: string | null = null, count = 0;
   for (const row of rows.results) {
     let o: StoredOrder; try { o = JSON.parse(row.data); } catch { continue; }
-    const day = (o.previousRunId && o.dispatchDate) || o.date || ukDay(o.createdAt), customer = o.business || o.customerSnapshot?.name || "Unknown";
+    const placed = o.date || ukDay(o.createdAt), day = (o.previousRunId && o.dispatchDate) || placed;
+    const customer = o.business || o.customerSnapshot?.name || "Unknown";
+    const account = o.customerId || o.customerSnapshot?.id || null;
+    const identity = account ? "account:" + account : "site-order:" + row.id;
     const futureRun = !!o.previousRunId && day > today;
+    const packed = new Set(o.packedLines || []);
+    const coffeeLines = (o.lines || []).map((line, index): OrderCoffee => {
+      const bags = Number(line.quantity) || 0, grams = (Number(line.grams) || 0) * bags;
+      return { coffee: line.productId, title: line.title, pack: ["quarter", "kilo", "half"].includes(line.pack) ? line.pack : "other",
+        bags, grams, pence: (Number(line.price) || 0) * bags, packed: o.status === "Ready" || packed.has(index) };
+    });
+    facts.push({ id: row.id, reference: o.reference || row.id, placed, promised: o.dispatchDate || null,
+      dispatched: o.status === "Dispatched" && o.dispatchedAt ? ukDay(o.dispatchedAt) : null, status: o.status,
+      account, business: customer, location: o.locationId || "primary", locationName: o.locationSnapshot?.name || "Main location",
+      standing: !!o.standing, standingIssue: !!o.standingIssue, skipped: !!o.skipped, lines: coffeeLines });
+    if (o.status === "Cancelled") continue;
+    count++;
     if (!futureRun && (!first || day < first)) first = day;
-    for (const l of o.lines || []) {
-      const bags = Number(l.quantity) || 0, grams = (Number(l.grams) || 0) * bags;
-      if (!futureRun) lines.push({ day, customer, coffee: l.productId, title: l.title, pack: (["quarter", "kilo", "half"].includes(l.pack) ? l.pack : "other") as Pack, bags, grams, pence: (Number(l.price) || 0) * bags, source: "site", order: row.id });
-      if (o.status === "New" || o.status === "Preparing") open.push({ coffee: l.productId, title: l.title, grams, bags, customer, ...(o.dispatchDate ? { dispatchDate: o.dispatchDate } : {}) });
+    for (const { coffee, title, pack, bags, grams, pence, packed } of coffeeLines) {
+      if (!futureRun) lines.push({ day, customer: row.accountName || customer, coffee, title, pack, bags, grams, pence, source: "site", order: row.id, identity });
+      if (!packed && (o.status === "New" || o.status === "Preparing")) open.push({ coffee, title, grams, bags, customer, identity, ...(o.dispatchDate ? { dispatchDate: o.dispatchDate } : {}) });
     }
   }
-  return { lines, open, first, count: rows.results.length };
+  return { lines, open, facts, first, count };
 }
 
 const coffeeKey = (m: Mapping) => m.coffee || "other:" + m.title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -77,7 +103,7 @@ async function historyLines(env: Env, until: string | null) {
 
 async function calculateInsights(env: Env, today: string, only: string | null) {
   const [s, site] = await Promise.all([settings(env), siteOrders(env, today)]);
-  const until = s.historyUntil || site.first;
+  const until = s.historyUntil && site.first && s.historyUntil > site.first ? site.first : s.historyUntil || site.first;
   const history = await historyLines(env, until);
   const span = await env.DB.prepare("SELECT COUNT(*) AS n, MIN(date) AS first, MAX(date) AS last FROM sales_history").first<{ n: number; first: string | null; last: string | null }>();
   const unreviewed = await env.DB.prepare("SELECT COUNT(*) AS n FROM sales_history_products WHERE reviewed = 0").first<{ n: number }>();
@@ -88,18 +114,29 @@ async function calculateInsights(env: Env, today: string, only: string | null) {
   if (only && !customer) throw new ApiError(404, "not_found", "That customer has no sales to show.");
   const result = buildInsights({
     today, settings: s, customers,
-    lines: only ? all.filter((l) => customerKey(l.customer) === only) : all,
-    open: only ? site.open.filter((o) => customerKey(o.customer || "") === only) : site.open,
+    lines: only ? all.filter((l) => (l.identity ?? customerKey(l.customer)) === only) : all,
+    open: only ? site.open.filter((o) => (o.identity ?? customerKey(o.customer || "")) === only) : site.open,
   });
   // Each coffee's packaging colours as saved in Admin, so the page draws every coffee in its own colour.
-  const palette = (await catalogue(env, true)).map((c: any) => ({ id: c.id, title: c.title, name: c.name, ...(Array.isArray(c.colours) && c.colours.length ? { colours: c.colours, colourStyle: c.colourStyle } : {}) }));
-  return { ...result, customer, palette, settings: s, sources: { siteOrders: site.count, firstSiteOrder: site.first, historyRows: span?.n || 0, historyFirst: span?.first || null, historyLast: span?.last || null, historyUntil: until, historyUsed: history.length, unreviewedProducts: unreviewed?.n || 0 } };
+  const coffees = await catalogue(env, true);
+  const palette = coffees.map((c: any) => ({ id: c.id, title: c.title, name: c.name, ...(Array.isArray(c.colours) && c.colours.length ? { colours: c.colours, colourStyle: c.colourStyle } : {}) }));
+  const dispatch = dispatchEvidence(today, only ? site.facts.filter(order => (order.account ? "account:" + order.account : "site-order:" + order.id) === only) : site.facts, coffees);
+  const proposal = forecastProposal(dispatch);
+  const fingerprint = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(proposal)));
+  const dispatchForecastKey = Array.from(new Uint8Array(fingerprint), byte => byte.toString(16).padStart(2, "0")).join("");
+  return { ...result, dispatch, dispatchForecastKey, customer, palette, settings: s, sources: { siteOrders: site.count, firstSiteOrder: site.first, historyRows: span?.n || 0, historyFirst: span?.first || null, historyLast: span?.last || null, historyUntil: until, historyUsed: history.length, unreviewedProducts: unreviewed?.n || 0 } };
+}
+
+function forecastProposal(dispatch: ReturnType<typeof dispatchEvidence>) {
+  return dispatch.coffees.flatMap(coffee => coffee.forecast ?
+    [{ ...coffee.forecast, coffee: coffee.id, title: coffee.title }] : []
+  ).sort((a, b) => a.coffee.localeCompare(b.coffee));
 }
 
 export function refreshInsights(env: Env, only: string | null = null) {
   const today = ukDay(Date.now());
   // Advance the cache namespace when changing the forecast model or response shape.
-  return reportSnapshot(env, "insights-v2:" + (only === null ? "all" : "customer:" + only), today, () => calculateInsights(env, today, only));
+  return reportSnapshot(env, "insights-v4:" + (only === null ? "all" : "customer:" + only), today, () => calculateInsights(env, today, only));
 }
 
 function cleanRow(value: any) {
@@ -130,6 +167,27 @@ export async function handleInsights(req: Request, env: Env, route: string, acto
   if (req.method === "GET" && (route === "insights/accounting" || route === "insights/accounting/accounts")) {
     const { handleHistoryInsights } = await import("./quickbooks/historyInsights");
     return handleHistoryInsights(req, env, route.endsWith("/accounts") ? "accounts" : "report");
+  }
+  if (route === "insights/stock" && req.method === "GET") return json({ counts: await insightStock(env) });
+  if (route === "insights/stock" && req.method === "PUT") {
+    const known = new Set((await catalogue(env, true)).map(coffee => coffee.id));
+    return saveInsightStock(req, env, actor, ukDay(Date.now()), coffee => known.has(coffee));
+  }
+  if (route === "insights/forecast-evidence" && req.method === "GET") {
+    const today = ukDay(Date.now());
+    return json(await forecastReview(env, today, (await siteOrders(env, today)).facts));
+  }
+  if (route === "insights/forecast-evidence/observation" && req.method === "PUT") return saveForecastObservation(req, env, actor, ukDay(Date.now()));
+  if (route === "insights/forecast-evidence" && req.method === "POST") {
+    const report = await refreshInsights(env);
+    const input = await readJson<{ generatedAt?: number; week?: string; key?: string }>(req, 4096);
+    if (input.key !== report.dispatchForecastKey) throw new ApiError(409, "conflict", "The dispatch forecast changed. Reload and review the updated estimate before saving.");
+    return recordForecast(env, actor, report.today, forecastProposal(report.dispatch), input);
+  }
+  if (req.method === "GET" && (route === "insights/sales-explained" || route === "insights/followups")) {
+    const today = ukDay(Date.now());
+    const site = await siteOrders(env, today);
+    return json(await tradeInsights(env, today, site, route.endsWith("followups") ? "followups" : "sales", await historyLines(env, site.first)));
   }
   if (route === "insights" && req.method === "GET") {
     const only = new URL(req.url).searchParams.get("customer");

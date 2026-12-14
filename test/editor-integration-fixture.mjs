@@ -13,7 +13,7 @@ const plain = value => ({ type: "text", value });
 
 // All three production hostnames are dispatched inside one temporary Worker, so
 // they share the editor binding. No request reaches the deployed sites.
-export async function startEditorFixture({ retailWorker, assetsDirectory = ROOT + "/public", bindings = {} } = {}) {
+export async function startEditorFixture({ retailWorker, assetsDirectory = ROOT + "/public", bindings = {}, setupAdmin = true } = {}) {
   const { outputFiles: [bundle] } = await build({
     absWorkingDir: ROOT, entryPoints: ["src/index.ts"], bundle: true, write: false,
     format: "esm", platform: "browser", target: "es2022", external: ["cloudflare:*"],
@@ -59,11 +59,14 @@ export async function startEditorFixture({ retailWorker, assetsDirectory = ROOT 
     }, ...(body === undefined ? {} : {body: JSON.stringify(body)}),
   });
   try {
-    const setup = await request(diary, "/api/auth/setup", "POST", {
-      name: "Editor Reviewer", username: "editor.reviewer", password: "fixture-editor-password", code: SETUP_CODE,
-    });
-    const cookie = setup.headers.getSetCookie().find(value => /^sfbb_session=[\w-]/.test(value))?.split(";")[0];
-    if (!setup.ok || !cookie) throw new Error("Could not create local reviewer: " + setup.status);
+    let cookie;
+    if (setupAdmin) {
+      const setup = await request(diary, "/api/auth/setup", "POST", {
+        name: "Editor Reviewer", username: "editor.reviewer", password: "fixture-editor-password", code: SETUP_CODE,
+      });
+      cookie = setup.headers.getSetCookie().find(value => /^sfbb_session=[\w-]/.test(value))?.split(";")[0];
+      if (!setup.ok || !cookie) throw new Error("Could not create local reviewer: " + setup.status);
+    }
     const contexts = new Set();
     const pending = new Set();
     let stopping = false, stopped;

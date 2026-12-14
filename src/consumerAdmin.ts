@@ -1,3 +1,4 @@
+import { checkoutDiagnosticsReport } from "./checkoutDiagnostics";
 import { ApiError, Env, json, readJson, readBytes } from "./http";
 import { crmFeatureSQL } from "./crmFeatures";
 import { BRANDED_RETAIL_ORIGIN } from "./brandedRetail";
@@ -127,11 +128,12 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
   const checkoutSettings = route === "settings" && req.method === "GET";
   const navigation = route === "navigation" && req.method === "GET";
   const contacts = route === "contacts" && req.method === "GET";
+  const diagnostics = route === "checkout-diagnostics" && req.method === "GET";
   const cafe = /^collection\/[a-z0-9-]{1,40}$/.test(route);
   const product = /^products\/[a-z0-9][a-z0-9-]{0,99}$/.test(route);
   const upload = route === "product-photos" && req.method === "POST";
   const photo = /^product-photos\/([a-f0-9]{64})$/.exec(route)?.[1];
-  if (editor || products || product || upload || photo || collection || cafe || checkoutSettings || navigation || contacts) {
+  if (editor || products || product || upload || photo || collection || cafe || checkoutSettings || navigation || contacts || diagnostics) {
     const url = new URL(req.url);
     if (env.ADMIN_HOST && url.hostname !== env.ADMIN_HOST) throw new ApiError(404, "not_found", "Consumer admin page not found.");
     if (req.method !== "GET" && req.method !== "HEAD" && req.headers.get("origin") !== url.origin) {
@@ -140,6 +142,7 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
   }
   if (navigation) return json({ customerDirectory: await hasCustomerDirectory(env) });
   if (contacts) return savedPhones(req, env);
+  if (diagnostics) return json(await checkoutDiagnosticsReport(env));
   if (photo && (req.method === "GET" || req.method === "HEAD")) return retailProductPhoto(env, photo, true, req.method);
   if (editor) {
     if ((req.method === "GET" || req.method === "HEAD") && (route === "editor/canvas" || route.startsWith("editor/assets/"))) {

@@ -3,7 +3,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   const endpoint = "/api/admin/consumer";
   const previewUrl = "https://preview.staffstrangerscoffee.com/";
   const tabs = [
-    ["overview", "Overview"], ["orders", "Orders"], ["customers", "Customers"], ["products", "Products"], ["collection", "Collection"], ["support", "Support"], ["editor", "Site editor"],
+    ["overview", "Overview"], ["orders", "Orders"], ["diagnostics", "Checkout diagnostics"], ["customers", "Customers"], ["products", "Products"], ["collection", "Collection"], ["support", "Support"], ["editor", "Site editor"],
   ];
   const statuses = [
     ["placed", "Placed", "acc"],
@@ -166,6 +166,86 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
       </div>`;
   }
 
+  const checkoutStageLabels = {
+    details: ["Checkout opened", "Navigation to visible checkout"],
+    review: ["Review opened", "Review action to visible review"],
+    submit: ["Confirmation started", "Confirm action to visible processing"],
+    complete: ["Test order confirmed", "Test-order request to successful response"],
+    recover: ["Confirmation interrupted", "Test-order request to unsuccessful response"],
+  };
+  const durationLabels = {
+    "under-100ms": "Under 100 ms", "100-249ms": "100–249 ms", "250-499ms": "250–499 ms",
+    "500-999ms": "500–999 ms", "1-2s": "1–2 s", "3-9s": "3–9 s", "10s-or-more": "10 s or more",
+  };
+  const percent = new Intl.NumberFormat("en-GB", { style: "percent", maximumFractionDigits: 1 });
+
+  function checkoutDiagnostics() {
+    const report = data.diagnostics;
+    if (!report) return html`<section class="group glass consumer-card" aria-label="Checkout diagnostics">
+      ${heading("Checkout diagnostics", "Opted-in test checkout activity")}
+      ${empty("warn", "Checkout diagnostics are temporarily unavailable. Use Refresh to try again.")}
+    </section>`;
+    if (!report.attempts) return html`<section class="group glass consumer-card" aria-label="Checkout diagnostics">
+      ${heading("Checkout diagnostics", `Opted-in test checkout activity over the last ${report.retentionDays} days`)}
+      ${empty("bag", "No shared checkout activity yet. The report fills in when preview shoppers choose to share diagnostics.")}
+    </section>`;
+
+    const { confirmed, incomplete, unconfirmed } = report.aged;
+    const assessed = confirmed + unconfirmed.details + unconfirmed.review + unconfirmed.submit;
+    const dropoffs = [
+      ["details", "Checkout opened", assessed],
+      ["review", "Review opened", assessed - unconfirmed.details],
+      ["submit", "Confirmation started", confirmed + unconfirmed.submit],
+    ];
+    return html`<div class="consumer-diagnostics">
+      <section class="group glass consumer-card" aria-labelledby="consumerDiagnosticsTitle">
+        <header class="consumer-panel-title"><h2 id="consumerDiagnosticsTitle">Checkout diagnostics</h2><p>Opted-in test checkout activity over the last ${report.retentionDays} days · Updated ${date(report.observedAt)}</p></header>
+        <div class="consumer-diagnostics-body">
+          ${report.capacityReached ? html`<p class="consumer-diagnostics-note">Collection reached its hourly limit. The sample may omit some opted-in attempts.</p>` : ""}
+          <dl class="consumer-diagnostics-totals">
+            <div><dt>Attempts shared</dt><dd>${report.attempts}</dd></div>
+            <div><dt>Confirmed</dt><dd>${report.stages.find(item => item.stage === "complete").observed}</dd></div>
+            <div><dt>Still observing</dt><dd>${report.observing}</dd></div>
+          </dl>
+          <h3>Checkout stages</h3>
+          <p>Each stage counts attempts that reported it out of ${report.started} with a recorded checkout start. A retry can report both an interruption and a confirmation.</p>
+          ${report.started ? html`<ol class="consumer-diagnostics-stages">
+            ${report.stages.map(({ stage, observed }) => html`<li><span>${checkoutStageLabels[stage][0]}</span>
+              <progress aria-label="${checkoutStageLabels[stage][0]}" value="${observed}" max="${report.started}"></progress>
+              <strong>${observed} / ${report.started}</strong></li>`)}
+          </ol>` : html`<p class="consumer-diagnostics-note">No checkout starts were recorded for these attempts.</p>`}
+          <p class="hint">Missed events can leave gaps. Confirmations are browser observations of successful test-order responses. Check saved orders in <a href="#consumer/orders">Orders</a>.</p>
+        </div>
+      </section>
+      <section class="group glass consumer-card" aria-label="Checkout abandonment">
+        ${heading("Checkout abandonment", `Estimated after ${report.windowHours} hours from the first reported stage`)}
+        <div class="consumer-diagnostics-body">
+          <p>${assessed} eligible attempts with consecutive stages. ${incomplete} older attempts with missing stages were excluded.</p>
+          ${assessed ? html`<dl class="consumer-diagnostics-drops">${dropoffs.map(([stage, label, reached]) => html`<div><dt>${label}</dt><dd>
+            ${unconfirmed[stage]} of ${reached}${reached >= report.minimumSample ? ` · ${percent.format(unconfirmed[stage] / reached)}` : ""}
+          </dd></div>`)}</dl>` : html`<p class="consumer-diagnostics-note">No attempts have reached the end of the observation window with consecutive stages.</p>`}
+          ${assessed ? html`<p class="hint">An attempt is counted at its last observed stage when the browser shares no confirmation within ${report.windowHours} hours. Lost events can overstate abandonment. Percentages appear for stages with at least ${report.minimumSample} eligible attempts.</p>` : ""}
+        </div>
+      </section>
+      <section class="group glass consumer-card" aria-label="Browser timings">
+        ${heading("Browser timings", "Time bands measured on shoppers’ devices during opted-in test checkouts")}
+        <div class="consumer-diagnostics-body">
+          <p>Timing counts depend on what the browser could measure. Slow samples share one band at 10 seconds or more. Distributions appear at ${report.minimumSample} measurements per stage.</p>
+          <ul class="consumer-diagnostics-timings">
+            ${report.stages.map(({ stage, observed, timed, durations }) => html`<li>
+              ${durations.length ? html`<details>
+                <summary><strong>${checkoutStageLabels[stage][1]}</strong><span>${timed} of ${observed} timed</span></summary>
+                <ul class="consumer-diagnostics-stages">
+                  ${durations.map(({ band, count }) => html`<li><span>${durationLabels[band]}</span><progress aria-label="${durationLabels[band]}" value="${count}" max="${timed}"></progress><strong>${count} / ${timed}</strong></li>`)}
+                </ul>
+              </details>` : html`<div><strong>${checkoutStageLabels[stage][1]}</strong><span>${timed} of ${observed} timed</span></div>`}
+            </li>`)}
+          </ul>
+        </div>
+      </section>
+    </div>`;
+  }
+
   function searchTools(label, placeholder, hasOrderFilter) {
     return html`<div class="consumer-tools">
       <label class="search">${svg("search")}<input id="consumerSearch" type="search" aria-label="${label}" placeholder="${placeholder}" value="${queries[section] || ""}" maxlength="120"></label>
@@ -267,6 +347,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     support: ["Support", "Messages and order enquiries from the preview", "Search consumer support", "Search messages or order references"],
   };
   function panel() {
+    if (section === "diagnostics") return checkoutDiagnostics();
     if (!data.connected) return html`<section class="group glass consumer-card consumer-unconnected" aria-label="Storefront connection">
       <span class="ic warn">${svg("warn")}</span>
       <div><h2>Storefront connection unavailable</h2><p>${data.readiness[0]?.detail || "Set up the preview connection to manage demo orders, customer profiles and catalogue availability."}</p></div>
@@ -291,13 +372,17 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
           ${svg("refresh")}<span>Refresh</span>
         </button>` : ""}
       </div>`)}
-      ${data.connected ? html`<div class="consumer-toolbar">${navigation()}</div>` : html`<div class="consumer-toolbar"><button class="btn soft" type="button" data-act="consumer-tab" data-id="products">Products</button><button class="btn soft" type="button" data-act="consumer-tab" data-id="editor">Site editor</button></div>`}
+      ${data.connected ? html`<div class="consumer-toolbar">${navigation()}</div>` : html`<div class="consumer-toolbar"><button class="btn soft" type="button" data-act="consumer-tab" data-id="diagnostics">Checkout diagnostics</button><button class="btn soft" type="button" data-act="consumer-tab" data-id="products">Products</button><button class="btn soft" type="button" data-act="consumer-tab" data-id="editor">Site editor</button></div>`}
       <p class="consumer-message" id="consumerMessage" role="status" ${message ? "" : raw("hidden")}>${message}</p>
       <div id="consumerPanel" aria-busy="${String(updating)}">${panel()}</div>`;
   }
 
   async function load() {
     const target = section;
+    if (target === "diagnostics") {
+      const diagnostics = await api("GET", endpoint + "/checkout-diagnostics").catch(() => null);
+      return { connected: true, diagnostics, orders: [] };
+    }
     if (target === "contacts" || target === "customers") {
       const query = target === "contacts" ? contactQuery() : "";
       const [navigation, contacts] = await Promise.all([api("GET", endpoint + "/navigation"), query ? fetchContacts(query) : null]);
@@ -483,7 +568,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
 
   async function selectSection(id, opener) {
     if (!tabs.some(([key]) => key === id)) return;
-    if (section === "contacts" || ["customers", "editor", "products", "collection"].includes(id) || find("consumerToolWorkspace")) {
+    if (["contacts", "diagnostics"].includes(section) || ["customers", "editor", "products", "collection", "diagnostics"].includes(id) || find("consumerToolWorkspace")) {
       if (!await openSection(id)) {
         const picker = find("consumerSection");
         if (picker) picker.value = find("consumerToolWorkspace")?.dataset.tool || section;
@@ -564,6 +649,10 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     try {
       const result = await load();
       if (started !== generation || navigation !== queueVersion || inboxVersion !== supportVersion || lookupVersion !== contactVersion || section !== activeSection) return;
+      if (activeSection === "diagnostics" && !result.diagnostics) {
+        report(data.diagnostics ? "Checkout diagnostics could not be refreshed. The previous report is still shown." : "Checkout diagnostics could not be refreshed.");
+        return;
+      }
       updating = false;
       message = "";
       acceptData(result);

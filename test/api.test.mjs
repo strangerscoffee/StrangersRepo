@@ -340,6 +340,14 @@ test("backups: admins make, list and download them; the daily job keeps 30", asy
   await db("set", { path: "sites/cafe/days/2026-10-02", data: { date: "2026-10-02", problems: { text: "Backed up" } } });
   await srv.sqlAsync(`
     INSERT INTO sqlite_sequence (name,seq) VALUES ('quickbooks_exports',37);
+    INSERT INTO rota_staffing_inputs (site,day,sales_pence,expected_pence,target_per_hour_pence,version,updated_by,updated_at)
+      VALUES ('cafe','2026-10-02',30000,35000,5000,2,'Fixture planner',10);
+    INSERT INTO insights_stock_counts (coffee,grams,counted_day,version,updated_at,updated_by)
+      VALUES ('fixture-coffee',2750,'2026-10-02',3,10,'Fixture roaster');
+    INSERT INTO insights_forecast_decisions (week,captured_at,captured_by,input_generated_at,data)
+      VALUES ('2026-10-05',10,'Fixture roaster',9,'[]');
+    INSERT INTO insights_forecast_observations (week,coffee,data,version,updated_at,updated_by)
+      VALUES ('2026-10-05','fixture-coffee','{}',1,10,'Fixture roaster');
     INSERT INTO slack_order_posts (order_id,payload,send_after,created_at,sent_at,attempts) VALUES
       ('WS-ACK','{"text":"private fixture message"}',10,5,15,1),
       ('WS-INTERRUPTED','{"text":"private fixture message"}',10,5,NULL,1),
@@ -364,6 +372,14 @@ test("backups: admins make, list and download them; the daily job keeps 30", asy
   assert.ok(backup.users.some((u) => u.username === "alex"));
   assert.ok(!JSON.stringify(backup).includes("pin_hash") && !JSON.stringify(backup.users).includes("hash"), "no password hashes");
   assert.equal(backup.quickbooks.exportSequence, 37, "the export ID high-water mark survives an empty ledger");
+  assert.deepEqual(backup.rota.rota_staffing_inputs.map(({ site, day, expected_pence, version }) =>
+    ({ site, day, expected_pence, version })), [{ site: "cafe", day: "2026-10-02", expected_pence: 35000, version: 2 }]);
+  assert.deepEqual(backup.salesHistory.stockCounts.map(({ coffee, grams, version }) => ({ coffee, grams, version })),
+    [{ coffee: "fixture-coffee", grams: 2750, version: 3 }]);
+  assert.deepEqual(backup.salesHistory.forecastDecisions.map(({ week, input_generated_at }) => ({ week, input_generated_at })),
+    [{ week: "2026-10-05", input_generated_at: 9 }]);
+  assert.deepEqual(backup.salesHistory.forecastObservations.map(({ week, coffee }) => ({ week, coffee })),
+    [{ week: "2026-10-05", coffee: "fixture-coffee" }]);
   assert.deepEqual(backup.slackOrderDelivery, [
     { order_id: "WS-ACK", state: "sent", attempts: 1, created_at: 5, sent_at: 15, attempted_at: null, updated_at: 15 },
     { order_id: "WS-INTERRUPTED", state: "unknown", attempts: 1, created_at: 5, sent_at: null, attempted_at: 11, updated_at: 12 },

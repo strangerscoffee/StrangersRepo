@@ -13,7 +13,7 @@ import { ApiError, Env, invalid, json, readJson } from "./http";
 import { addDays, isDay, londonToday, mondayOf, rotaWeekSummary } from "./rota";
 import { diaryReminderReady, sendDiaryReminderTest } from "./slackDiary";
 import { daySignatureNeedsReview, SLACK_DIARY_SITES, timesText } from "./slackDiaryText";
-import { dailyBusiness, dailyOperations } from "./adminOverview";
+import { dailyBusiness, dailyHealth, dailyOperations } from "./adminOverview";
 import { numberConflictMessage } from "./quickbooks/operationTypes";
 import { csvCell } from "../public/shared/csv.js";
 import { sumWorkedMinutes } from "../public/rota/staffing.js";
@@ -120,10 +120,10 @@ async function overviewNotices(env: Env, now: number, today: string) {
   return { dismissed, errs, profiles, clocks, mailFails, heldInvoices, slackFails, sentToday, serverErrors };
 }
 
-export async function overview(env: Env, links: { rota: string; diary: string }) {
-  const now = Date.now(), today = londonToday(), week = mondayOf(today), next = addDays(week, 7);
+export async function overview(env: Env, links: { rota: string; diary: string }, user: User) {
+  const now = Date.now(), today = londonToday(new Date(now)), week = mondayOf(today), next = addDays(week, 7);
   const paths = SITES.flatMap((s) => [`${s.prefix}settings/main`, `${s.prefix}days/${today}`]);
-  const [{ results: users }, thisW, nextW, docs, timeOff, backups, business, notices, quarter, holiday, customerTasks] = await Promise.all([
+  const [{ results: users }, thisW, nextW, docs, timeOff, backups, business, notices, quarter, holiday, customerTasks, health] = await Promise.all([
     env.DB.prepare(`SELECT id, name, role, active, must_change, locked_until, created_at, last_login_at,
       COALESCE(email, '') <> '' AS has_email FROM users ORDER BY active DESC, name_key`)
       .all<Pick<UserRow, "id" | "name" | "role" | "active" | "must_change" | "locked_until" | "created_at" | "last_login_at"> & { has_email: number }>(),
@@ -136,13 +136,17 @@ export async function overview(env: Env, links: { rota: string; diary: string })
     listBackups(env),
     dailyBusiness(env, today, next), overviewNotices(env, now, today),
     quarterAwaiting(env).catch(() => null), holidayStatus(env, today).catch(() => []),
-    import("./crmAccountAttention").then(m => m.accountAttention(env)),
+    import("./crmAccountAttention").then(m => m.accountAttention(env, today, user.name)).catch(() => null), dailyHealth(env, now),
   ]);
   const { dismissed, errs, profiles, clocks, mailFails, heldInvoices, slackFails, sentToday, serverErrors } = notices;
   const active = users.filter((u) => u.active);
   const diaryToday = SITES.map((s) => ({ id: s.id, name: s.name, ...dayProgress(docs.get(`${s.prefix}settings/main`) ?? null, docs.get(`${s.prefix}days/${today}`) ?? null, today) }));
 
-  const attention: any[] = customerTasks.map(t=>({tone:"warn",icon:"coffee",title:t.title,detail:t.detail,action:{label:"Open customer",href:t.href}}));
+  const attention: any[] = (customerTasks ?? []).map(t => ({
+    tone: "warn", icon: "coffee", title: t.title, detail: t.detail + (t.owner === user.name ? " · Assigned to you" : ""),
+    priority: t.due <= today ? 2 : 4, at: Date.parse(t.due), assigned: t.owner === user.name,
+    action: { label: "Open customer", href: t.href },
+  }));
   for (const u of active.filter((u) => u.locked_until > now)) {
     const until = new Date(u.locked_until).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" });
     attention.push({ tone: "bad", icon: "lock", title: `${u.name} is locked out`, detail: `Too many wrong tries. Unlocks by itself at ${until}.`, action: { label: "Unlock", act: "unlock", id: u.id } });
@@ -212,6 +216,11 @@ export async function overview(env: Env, links: { rota: string; diary: string })
   const worked = thisW.shifts.filter((s) => s.userId);
   const open = diaryToday.filter((s) => s.setUp && !s.closed);
   const operational = dailyOperations(today, now, thisW, diaryToday, links.rota);
+  operational.alerts.push(...health);
+  if (!customerTasks) operational.alerts.push({
+    tone: "warn", icon: "coffee", title: "CRM tasks unavailable", detail: "Saved task deadlines could not be loaded.",
+    priority: 3, status: "Unavailable", action: { label: "Open CRM", href: "#crm" },
+  });
   const provisionedAt = users.reduce((first, user) => Math.min(first, user.created_at), now);
   const latestBackup = backups[0];
   if (now - (latestBackup?.at ?? provisionedAt) > backupFreshness) {
@@ -556,7 +565,7 @@ export async function handleAdminView(req: Request, env: Env, route: string, use
     const { systemHealth } = await import("./systemHealth");
     return json(await systemHealth(env));
   }
-  if (route === "overview" && m === "GET") return json(await overview(env, links));
+  if (route === "overview" && m === "GET") return json(await overview(env, links, user));
   if (route === "overview/dismiss" && m === "POST") return json(await dismiss(env, user, await readJson<any>(req, 1024)));
   if (route === "settings/team" && m === "GET") {
     if (env.ADMIN_HOST && new URL(req.url).hostname !== env.ADMIN_HOST) throw new ApiError(404, "not_found", "Open Settings on the Admin site.");

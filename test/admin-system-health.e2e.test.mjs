@@ -239,3 +239,34 @@ test("A failed refresh preserves the snapshot and a retry replaces it, once per 
   assert.equal(await page.locator("#systemHealthRefreshError").textContent(), "");
   assert.equal(refreshes, 2);
 });
+
+test("System health exposes current, failed, missing and stale job outcomes on a phone", async () => {
+  const now = Date.now();
+  await db.batch([
+    db.prepare("INSERT INTO scheduled_job_health VALUES ('dispatch-emails',?,'failure',?,?,?)")
+      .bind(now - 120_000, now - 119_000, now - 420_000, now - 119_000),
+    db.prepare("INSERT INTO scheduled_job_health VALUES ('standing-recovery',?,'success',?,?,NULL)")
+      .bind(now - hour, now - hour + 20, now - hour + 20),
+    db.prepare("INSERT INTO scheduled_job_health VALUES ('staff-emails',?,'success',?,?,NULL)")
+      .bind(now - 60_000, now - 59_000, now - 59_000),
+  ]);
+  const { checks } = await (await request()).json();
+  const jobs = Object.fromEntries(checks.background.jobs.map(job => [job.id, job]));
+  assert.equal(jobs["dispatch-emails"].lastSuccess, now - 420_000);
+  assert.equal(jobs["dispatch-emails"].lastFailure, now - 119_000);
+  assert.equal(jobs["standing-recovery"].state, "stale");
+  assert.equal(jobs["staff-emails"].state, "current");
+  assert.equal(jobs.backup.state, "missing");
+  const context = await openLocalBrowser(fixture, browser, { width: 393, height: 852 }, true, { hasTouch: true });
+  const page = await context.newPage();
+  try {
+    await page.goto(admin + "/#system-health");
+    const outcomes = card(page, "Background jobs").locator(".health-job-runs");
+    await outcomes.getByText("Scheduled job outcomes").click();
+    const failure = outcomes.locator("li", { hasText: "Dispatch emails" });
+    await failure.getByText("Failed", { exact: true }).waitFor();
+    assert.equal(await failure.locator("time").count(), 2);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await capture(page, "phone-scheduled-job-outcomes");
+  } finally { await context.close(); }
+});

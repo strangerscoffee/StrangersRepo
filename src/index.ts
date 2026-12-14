@@ -29,6 +29,7 @@ import { ApiError, Env, errorResponse, json, readJson } from "./http";
 import { handleRota } from "./rota";
 import { ensureSchema } from "./schema";
 import { scheduledJob } from "./scheduledJobs";
+import { jobs, runScheduledTasks, type JobTask, type ScheduledJobId } from "./scheduledJobHealth";
 import { browserMessagingNoise, codeFor, deviceOf, FILE_SERVED, recordError, redactErrorText, whereOf } from "./errors";
 import { audit } from "./audit";
 import { handleUnsubscribe } from "./email/unsubscribe";
@@ -131,115 +132,160 @@ export default {
 
   // Cron triggers are configured in wrangler.jsonc.
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    // Each cron invocation owns its D1 work, including the one readiness check its parallel jobs share.
-    let schema: Promise<void> | undefined;
-    const afterSchema = (task: () => Promise<unknown>) => {
-      schema ??= ensureSchema(env);
-      return schema.then(task);
-    };
     const job = scheduledJob(event.cron, event.scheduledTime);
-    if (job === 'quickbooks-history') {
-      ctx.waitUntil(afterSchema(async () => {
-        const { runHistoryReliability } = await import("./quickbooks/historyReliability");
-        await runHistoryReliability(env,event.scheduledTime);
-      }).catch(error => console.error("QuickBooks historical verification failed", redactErrorText(String(error)))));
-      return;
-    }
+    const tasks: JobTask[] = [];
     if (env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes" && env.ROYAL_MAIL_BROWSER &&
         job === publicTrackingSchedule(env).cron) {
-      ctx.waitUntil(afterSchema(() => refreshRoyalMailPublicTracking(env, undefined, undefined, event.scheduledTime))
-        .catch(() => console.error("Scheduled Royal Mail public tracking check failed")));
+      tasks.push(["royal-mail-tracking", () => refreshRoyalMailPublicTracking(env, undefined, undefined, event.scheduledTime)]);
+    }
+    if (job === "quickbooks-history") {
+      tasks.push(["quickbooks-history-wake", async () => {
+        const { runHistoryReliability } = await import("./quickbooks/historyReliability");
+        await runHistoryReliability(env, event.scheduledTime);
+      }]);
     }
     if (job === "*/15 * * * *") {
-      ctx.waitUntil(afterSchema(async () => {
-        const {crmFeaturesEnabled}=await import("./crmFeatures");
-        if (!await crmFeaturesEnabled(env,"workspace")) return;
-        if (env.CRM_SYNC_ENABLED !== "0" && await crmFeaturesEnabled(env,"sync.schedule")) {
-          const {syncCrm}=await import("./crmSync");
-          await syncCrm(env,{maxPages:3,scheduled:true});
-        }
-        if (await crmFeaturesEnabled(env,"automations")) {
-          const {runCrmTriggers}=await import("./crmTriggers");
-          await runCrmTriggers(env);
-        }
-      }).catch(() => console.error("Scheduled CRM refresh did not complete")));
-      ctx.waitUntil(afterSchema(() => refreshInsights(env)).catch(error => {
-        console.error("Insights snapshot refresh failed", error);
-      }));
-      return;
+      tasks.push(["insights", () => refreshInsights(env)], ...crmQuarterHourTasks(env));
+      tasks.push(["checkout-diagnostics-retention", async () => {
+        const { pruneCheckoutDiagnostics } = await import("./checkoutDiagnostics");
+        await pruneCheckoutDiagnostics(env);
+      }]);
     }
-    if(event.cron === "*/5 * * * *"){
-      ctx.waitUntil(afterSchema(async () => {
-        const { scheduleQuickBooksReceipts } = await import("./quickbooks/paymentReceiptBackground");
-        await scheduleQuickBooksReceipts(env);
-      }).catch(error => console.error("Scheduled QuickBooks receipt sync did not start", redactErrorText(String(error)))));
-      ctx.waitUntil(afterSchema(async () => {
-        const {crmFeaturesEnabled}=await import("./crmFeatures");
-        if (!await crmFeaturesEnabled(env,"delivery")) return;
-        const {runCrmDelivery}=await import("./crmDelivery");
-        await runCrmDelivery(env);
-      }).catch(()=>console.error("CRM message delivery check did not complete")));
-      ctx.waitUntil(afterSchema(async()=>{
-        // Each job is tried again once if the database dropped out for a moment (it runs again in five minutes anyway);
-        // a failure that's left is recorded with what went wrong, so it can be fixed.
-        const quickBooksPaymentJob = "QuickBooks jobs";
-        const run = async (name: string, task: () => Promise<unknown>) => {
-          try { await task(); } catch (first) {
-            let error = first;
-            if (isTransient(first)) { await new Promise((r) => setTimeout(r, 1500)); try { await task(); return; } catch (again) { error = again; } }
-            if (name === quickBooksPaymentJob) {
-              const limit = d1CapacityLimit(error);
-              const ref = await recordError(env, { source: "server", app: "worker", page: "scheduled / five-minute jobs",
-                message: `${name} did not complete.`, detail: limit ? `D1 capacity limit: ${limit}.` : undefined });
-              console.error("Scheduled QuickBooks jobs did not complete", { ref, limit });
-              return;
-            }
-            console.error(`Scheduled task failed: ${name}`, error);
-            const e = error as Error;
-            await recordError(env, { source: "server", app: "worker", page: "scheduled / five-minute jobs", message: `${name} did not complete.`, detail: [String(e?.message || e), ...(String(e?.stack || "").split("\n").slice(1, 8))].join("\n") });
-          }
-        };
-        const domain = env.COOKIE_DOMAIN || "staffstrangerscoffee.com";
-        const at = env.SLACK_TEST_HOOKS === "1" && env.HOLIDAY_NOW ? new Date(env.HOLIDAY_NOW) : new Date();
-        await Promise.all([
-          run("QuickBooks customer history", async () => {
-            const {runHistoryAutomation}=await import("./quickbooks/historyAutomation");
-            await runHistoryAutomation(env);
-          }),
-          run("Standing-order recovery", () => repairStandingRuns(env)),
-          run("Wholesale Slack notifications", () => deliverSlackPosts(env)),
-          run("Royal Mail dispatch recovery", () => retryScannedRoyalMailOrders(env)),
-          run("Royal Mail booking checks", () => recoverRoyalMailBookings(env)),
-          run("Local bike courier notifications", () => drainBikeCourier(env)),
-          run("Dispatch emails", () => deliverDispatchEmails(env)),
-          run("Automatic invoicing", () => runAutoInvoicing(env)),
-          run("Invoice batches", () => runInvoiceBatches(env)),
-          run("Staff email delivery", () => deliverStaffEmails(env)),
-          run("Diary reminders", () => deliverDiaryReminders(env)),
-          run("Holiday reminders", () => runHolidayReminders(env, { diary: `https://${domain}/`, rota: env.ROTA_HOST ? `https://${env.ROTA_HOST}/` : `https://${domain}/rota/` }, at)),
-          run(quickBooksPaymentJob, async () => {
-            if (env.QUICKBOOKS_CLIENT_ID || env.QUICKBOOKS_PRODUCTION_CLIENT_ID || await env.DB.prepare('SELECT 1 FROM quickbooks_app_settings WHERE data IS NOT NULL LIMIT 1').first()) await runQuickBooksJobs(env);
-          }),
-        ]);
-      }));
-      return;
+    const domain = env.COOKIE_DOMAIN || "staffstrangerscoffee.com";
+    const links = { diary: `https://${domain}/`, rota: env.ROTA_HOST ? `https://${env.ROTA_HOST}/` : `https://${domain}/rota/` };
+    if (job === "*/5 * * * *") {
+      const at = env.SLACK_TEST_HOOKS === "1" && env.HOLIDAY_NOW ? new Date(env.HOLIDAY_NOW) : new Date();
+      tasks.push(
+        ["receipt-wake", async () => {
+          const { scheduleQuickBooksReceipts } = await import("./quickbooks/paymentReceiptBackground");
+          return scheduleQuickBooksReceipts(env);
+        }],
+        ["crm-delivery", async () => {
+          const { crmFeaturesEnabled } = await import("./crmFeatures");
+          if (!await crmFeaturesEnabled(env, "delivery")) return false;
+          const { runCrmDelivery } = await import("./crmDelivery");
+          await runCrmDelivery(env);
+        }],
+        ["quickbooks-history", async () => {
+          const { runHistoryAutomation } = await import("./quickbooks/historyAutomation");
+          await runHistoryAutomation(env);
+        }],
+        ["standing-recovery", () => repairStandingRuns(env)],
+        ["wholesale-slack", () => deliverSlackPosts(env)],
+        ["royal-mail-dispatch", () => retryScannedRoyalMailOrders(env)],
+        ["royal-mail-bookings", () => recoverRoyalMailBookings(env)],
+        ["bike-courier", () => drainBikeCourier(env)],
+        ["dispatch-emails", () => deliverDispatchEmails(env)],
+        ["automatic-invoices", () => runAutoInvoicing(env)],
+        ["invoice-batches", () => runInvoiceBatches(env)],
+        ["staff-emails", () => deliverStaffEmails(env)],
+        ["diary-reminders", () => deliverDiaryReminders(env)],
+        ["holiday-reminders", () => runHolidayReminders(env, links, at)],
+        ["quickbooks-payments", async () => {
+          if (!env.QUICKBOOKS_CLIENT_ID && !env.QUICKBOOKS_PRODUCTION_CLIENT_ID &&
+              !await env.DB.prepare("SELECT 1 FROM quickbooks_app_settings WHERE data IS NOT NULL LIMIT 1").first()) return false;
+          await runQuickBooksJobs(env);
+        }],
+      );
     }
-    if (event.cron === "30 6,7 * * 1") {
-      const domain = env.COOKIE_DOMAIN || "staffstrangerscoffee.com";
-      const base = { diary: `https://${domain}/`, rota: env.ROTA_HOST ? `https://${env.ROTA_HOST}/` : `https://${domain}/rota/` };
-      ctx.waitUntil(afterSchema(() => sendWeeklySummaries(env, base, { anyTime: env.WEEKLY_ANY_TIME === "1" })));
-      return;
+    if (job === "30 6,7 * * 1") {
+      const anyTime = env.WEEKLY_ANY_TIME === "1";
+      const hour = new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: "Europe/London" }).format(event.scheduledTime);
+      // The companion DST invocation must not mask failure evidence for the real weekly run.
+      if (anyTime || hour === "07") tasks.push(["weekly-summaries", () => sendWeeklySummaries(env, links, { anyTime })]);
     }
-    if (event.cron === "17 3 * * *") {
-      ctx.waitUntil(afterSchema(() => Promise.all([
-        makeBackup(env, "daily"),
-        pruneTrackingCheckHistory(env),
-        import("./quickbooks/historyFeedStore").then(({pruneHistoryEvents}) => pruneHistoryEvents(env,event.scheduledTime)),
-        import("./quickbooks/jobs").then(({pruneQuickBooksPaymentEvents}) => pruneQuickBooksPaymentEvents(env,event.scheduledTime)),
-      ])));
+    if (job === "17 3 * * *") {
+      tasks.push(
+        ["backup", () => makeBackup(env, "daily")],
+        ["tracking-retention", () => pruneTrackingCheckHistory(env)],
+        ["history-retention", () => import("./quickbooks/historyFeedStore").then(({ pruneHistoryEvents }) => pruneHistoryEvents(env, event.scheduledTime))],
+        ["payment-retention", () => import("./quickbooks/jobs").then(({ pruneQuickBooksPaymentEvents }) => pruneQuickBooksPaymentEvents(env, event.scheduledTime))],
+      );
     }
+    if (!tasks.length) return;
+    // The invocation shares schema readiness and a single completion record write.
+    // A monitoring failure never retries a task which may already have committed work.
+    const retry = (task: JobTask[1]) => async () => {
+      try { return await task(); }
+      catch (error) {
+        if (!isTransient(error)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        return task();
+      }
+    };
+    // Keep the existing transient retry policy for the five-minute operations.
+    const work = job === "*/5 * * * *"
+      ? tasks.map(([id, task]): JobTask => [id, id === "receipt-wake" || id === "crm-delivery" || id === "royal-mail-tracking" ? task : retry(task)])
+      : tasks;
+    const failures: Promise<void>[] = [];
+    ctx.waitUntil(ensureSchema(env).then(async () => {
+      await runScheduledTasks(env, event.scheduledTime, work,
+        (id, error) => failures.push(logScheduledFailure(env, id, error, job === "*/5 * * * *")));
+    }).catch(error => {
+      console.error("Scheduled invocation evidence unavailable", { cron: job, error: redactErrorText(String(error)) });
+      throw error;
+    }).finally(() => Promise.all(failures)));
   },
 } satisfies ExportedHandler<Env, IntegrationSignal>;
+
+// CRM automation used to follow refresh within the same invocation. Preserve that
+// ordering while collecting an independent outcome for each scheduled job.
+function crmQuarterHourTasks(env: Env): JobTask[] {
+  const features = () => import("./crmFeatures").then(({ crmFeaturesEnabled }) => crmFeaturesEnabled);
+  let workspace: Promise<boolean> | undefined;
+  const workspaceEnabled = () => workspace ??= features().then(enabled => enabled(env, "workspace"));
+  let refresh: Promise<false | void> | undefined;
+  const sync = () => refresh ??= (async () => {
+    if (!await workspaceEnabled() || env.CRM_SYNC_ENABLED === "0" || !(await (await features())(env, "sync.schedule"))) return false;
+    const { syncCrm } = await import("./crmSync");
+    await syncCrm(env, { maxPages: 3, scheduled: true });
+  })();
+  return [
+    ["crm-sync", sync],
+    ["crm-triggers", async () => {
+      if (!await workspaceEnabled() || !(await (await features())(env, "automations"))) return false;
+      // Keep triggers on the established refresh-before-automation path.
+      try { await sync(); } catch { return false; }
+      const { runCrmTriggers } = await import("./crmTriggers");
+      await runCrmTriggers(env);
+    }],
+  ];
+}
+
+// Keep the established Workers Logs messages when a scheduled task gains health evidence.
+const scheduledLogMessages: Partial<Record<ScheduledJobId, { message: string; details?: true }>> = {
+  "quickbooks-history-wake": { message: "QuickBooks historical verification failed", details: true },
+  "royal-mail-tracking": { message: "Scheduled Royal Mail public tracking check failed" },
+  "crm-sync": { message: "Scheduled CRM refresh did not complete" },
+  "crm-triggers": { message: "Scheduled CRM refresh did not complete" },
+  insights: { message: "Insights snapshot refresh failed", details: true },
+  "checkout-diagnostics-retention": { message: "Checkout diagnostics cleanup did not complete" },
+  "receipt-wake": { message: "Scheduled QuickBooks receipt sync did not start", details: true },
+  "crm-delivery": { message: "CRM message delivery check did not complete" },
+};
+
+async function logScheduledFailure(env: Env, id: ScheduledJobId, error: unknown, fiveMinutes: boolean) {
+  const [name] = jobs[id];
+  const limit = d1CapacityLimit(error);
+  const page = "scheduled / five-minute jobs";
+  const message = `${name} did not complete.`;
+  if (id === "quickbooks-payments") {
+    // The shared reference links Workers Logs to Activity without exposing provider diagnostics.
+    const detail = limit ? `D1 capacity limit: ${limit}.` : undefined;
+    const ref = await recordError(env, { source: "server", app: "worker", page, message, detail });
+    console.error("Scheduled QuickBooks jobs did not complete", { ref, limit });
+    return;
+  }
+  const diagnostic = scheduledLogMessages[id];
+  const reportActivity = fiveMinutes && !diagnostic;
+  console.error(diagnostic?.message ?? (reportActivity ? `Scheduled task failed: ${name}` : "Scheduled task did not complete"), {
+    id, limit, ...(!diagnostic || diagnostic.details ? { error: redactErrorText(String(error)) } : {}),
+  });
+  if (!reportActivity) return;
+  const e = error as Error;
+  const detail = [String(e?.message || e), ...(String(e?.stack || "").split("\n").slice(1, 8))].join("\n");
+  await recordError(env, { source: "server", app: "worker", page, message, detail });
+}
 
 /** How far out a device's clock must be before the admin section mentions it. */
 const CLOCK_FLAG_MS = 5 * 60 * 1000;

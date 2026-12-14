@@ -1422,3 +1422,19 @@ html[data-hide-figures] .w-sensitive :is(h2,h3) :is(.num,small){filter:blur(7px)
 .w-courier-switch>p{margin:0;margin-right:auto;font-size:14.5px}.w-courier-switch>p>span{color:var(--muted)}
 .w-courier-parcel{flex-basis:100%;display:grid;gap:8px;border:0;padding:0;margin:0}.w-courier-parcel legend{font-weight:600;font-size:14px;padding:0}
 .w-courier-parcel .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+
+.health-job-runs{border-block:1px solid var(--line)}
+.health-job-runs summary{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:44px;cursor:pointer;font-size:14px;font-weight:650}
+.health-job-runs summary::-webkit-details-marker{display:none}
+.health-job-runs[open] summary svg{transform:rotate(90deg)}
+.health-job-runs>p{color:var(--muted);padding-bottom:8px}
+.health-job-runs ul{list-style:none;margin:0;padding:0}
+.health-job-runs li{display:grid;gap:5px;padding:10px 0;border-top:1px solid var(--line);font-size:13px}
+.health-job-runs li header{justify-content:space-between}
+.health-job-runs strong{font-weight:650}
+.health-job-status{color:var(--muted);font-size:12px}
+.health-job-status[data-state="attention"]{color:var(--bad)}
+.health-job-status:is([data-state="stale"],[data-state="overdue"]){color:var(--warn)}
+.health-job-runs dl{display:flex;flex-wrap:wrap;gap:5px 14px;color:var(--muted);font-size:12px}
+.health-job-runs dt,.health-job-runs dd{display:inline;margin:0}
+.health-job-runs dt{margin-inline-end:4px;color:var(--fg)}

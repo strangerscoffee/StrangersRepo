@@ -21,6 +21,8 @@ const business = 'Limehouse Bread Co';
 const accountId = 'fixture-limehouse';
 const storedName = 'Canal Bakery Wholesale';
 const postcode = 'EX1 2AB';
+const branch = {id:'00000000-0000-4000-8000-000000000001',name:'Market branch',address:'1 Market Street',postcode:'EX1 2AB'};
+const orderId = 'WS-00000000000000000000000000000111';
 const tokenKey = Buffer.alloc(32, 7).toString('base64');
 const screenshots = process.env.PAYMENT_CUSTOMER_SCREENSHOTS;
 
@@ -58,7 +60,7 @@ async function seed(fixture) {
       covered_from,covered_through,last_success_at) VALUES('production',?,?,1,'cdc',?,?,?,?)`).bind(realm, generation, now, day, now, now),
     db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('customer',?,?,1,?)")
       .bind(accountId, JSON.stringify({ business, status:'Active', quickbooksName:storedName, postcode,
-        accountsEmail:'books@fixture.example.invalid' }), now),
+        accountsEmail:'books@fixture.example.invalid', locations:[branch] }), now),
     db.prepare(`INSERT INTO qb_payment_receipts(environment,realm_id,payment_id,connection_generation,connection_version,
       customer_id,customer_name,reference,txn_date,currency,total_pence,unapplied_pence,effect,status,reason,sync_token,
       provider_updated_at,read_started_at,observed_at,evidence_key,write_key)
@@ -231,6 +233,26 @@ for (const [layout, viewport, hasTouch] of [
       assert.equal(linkedReceipt.customerId, remoteId);
       assert.equal(linkedReceipt.accountId, accountId);
       assert.equal(await detail.getByRole('button', { name:'Review match', exact:true }).count(), 0);
+      await detail.getByRole('region',{name:'Linked account details'}).getByText(storedName,{exact:true}).waitFor();
+
+      await db.batch([
+        db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order',?,?,1,1)")
+          .bind(orderId, JSON.stringify({customerId:accountId,preview:false,locationId:branch.id,locationSnapshot:branch})),
+        db.prepare(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,
+          txn_date,total_pence,order_total_pence,actor,created_at,remote_customer_id)
+          VALUES(?,?,'production',?,'74','FIXTURE-74','2026-12-10',1000,1000,'fixture',1,?)`)
+          .bind(orderId,accountId,realm,remoteId),
+        db.prepare(`INSERT INTO qb_payment_allocations(environment,realm_id,payment_id,line_number,link_number,txn_type,txn_id,amount_pence)
+          VALUES('production',?,?,0,0,'Invoice','74',1000)`).bind(realm,paymentId),
+      ]);
+      await page.goto(url);
+      const branchLink = detail.getByRole('link',{name:branch.name,exact:true});
+      await branchLink.waitFor();
+      assert.equal(await branchLink.getAttribute('href'), '#payment-hub/invoices?tool=account&customer=' + accountId + '&branch=' + branch.id);
+      await capture(page, layout + "-verified-location");
+      await branchLink.click();
+      await page.waitForURL(value => value.hash.endsWith('branch=' + branch.id));
+
 
       const resolvedOwnership = ownershipResponse();
       await page.goto(payments + `queue=ownership&${scope}`);

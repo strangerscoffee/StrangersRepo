@@ -83,7 +83,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     return html`<div class="stats ins-tiles" role="group" aria-label="This period at a glance">
       ${t("Sales", money(sum(now, "pence")), change(sum(now, "pence"), sum(before, "pence"), comparable))}
       ${t("Coffee", kg(sum(now, "grams"), 0), change(sum(now, "grams"), sum(before, "grams"), comparable))}
-      ${t("Bags", n(sum(now, "bags")), html`<span class="s">${n(sum(now, "quarter"))} × 250 g · ${n(sum(now, "kilo"))} × 1 kg${sum(now, "other") ? ` · ${n(sum(now, "other"))} other` : ""}</span>`)}
+      ${t("Bags", n(sum(now, "bags")), html`<span class="s">${n(sum(now, "quarter"))} × 250 g · ${n(sum(now, "half"))} × 500 g · ${n(sum(now, "kilo"))} × 1 kg${sum(now, "other") ? ` · ${n(sum(now, "other"))} other` : ""}</span>`)}
       ${t("Orders", n(sum(now, "orders")), html`<span class="s">${data.customer ? "in the period" : `${customers.size} ${customers.size === 1 ? "customer" : "customers"} ordered`}</span>`)}</div>`;
   }
 
@@ -94,7 +94,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     for (const w of weeks) {
       const k = w.week.slice(0, 7), b = by.get(k) || { label: month(k + "-01"), tip: day(k + "-01", { month: "long", year: "numeric" }), pence: 0, grams: 0, byCoffee: {} };
       b.pence += w.pence; b.grams += w.grams;
-      for (const [c, v] of Object.entries(w.byCoffee)) { const e = b.byCoffee[c] || (b.byCoffee[c] = [0, 0, 0, 0]); v.forEach((x, i) => (e[i] += x)); }
+      for (const [c, v] of Object.entries(w.byCoffee)) { const e = b.byCoffee[c] || (b.byCoffee[c] = [0, 0, 0, 0, 0]); v.forEach((x, i) => (e[i] += x)); }
       by.set(k, b);
     }
     return [...by.values()];
@@ -217,7 +217,166 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   const OTHER = "__other__";
   const titleOf = (k) => k === OTHER ? "Other coffees" : data.coffees.find((c) => c.key === k)?.title || data.forecast.byCoffee.find((c) => c.key === k)?.title || k;
   /** Coffees in a run of weeks, biggest first: key → [grams, pence, 250 g bags, 1 kg bags]. */
-  const coffeeTotals = (rows) => { const m = new Map(); for (const w of rows) for (const [k, v] of Object.entries(w.byCoffee)) { const e = m.get(k) || [0, 0, 0, 0]; v.forEach((x, i) => (e[i] += x)); m.set(k, e); } return m; };
+  const coffeeTotals = (rows) => { const m = new Map(); for (const w of rows) for (const [k, v] of Object.entries(w.byCoffee)) { const e = m.get(k) || [0, 0, 0, 0, 0]; v.forEach((x, i) => (e[i] += x)); m.set(k, e); } return m; };
+
+  /* ---------- dispatch planning ---------- */
+  let dispatchModule, salesModule, counts = [], dispatchFailure = "", dispatchDay = "", scenario = { kind: "expected" };
+  let evidence, followups, salesDrivers, extraError = "", salesFilters = { channel: "external", coffee: "", branch: "" };
+  const localTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" });
+  const figureHidden = () => document.documentElement.hasAttribute("data-hide-figures");
+  const signedMoney = pence => (pence > 0 ? "+" : "") + amount(pence);
+  const orderLink = (order, label = order.reference) => /^WS-[A-F0-9]{32}$/.test(order.id)
+    ? html`<a class="link" href="#wholesale/orders?order=${encodeURIComponent(order.id)}">${label}</a>`
+    : html`<span>${label}</span>`;
+  const planKg = grams => kg(grams, 3);
+  const plan = () => dispatchModule.planDispatch(data.dispatch, data.customer ? [] : counts, data.roast, scenario);
+  const stockLabel = row => row.stockStatus === "counted" ? `${planKg(row.count.grams)} counted today` :
+    row.stockStatus === "stale" ? `Stale count · ${planKg(row.count.grams)} on ${day(row.count.countedDay)}` : "Stock unknown";
+  const bagLabel = { quarter: "250 g", half: "500 g", kilo: "1 kg", other: "Other packs" };
+
+  function dispatchDetails(row) {
+    const fact = (label, grams) => html`<div><dt>${label}</dt><dd>${planKg(grams)}</dd></div>`;
+    return html`<div class="ins-dispatch-detail">
+      <dl class="ins-facts">
+        ${fact("Booked in total", row.booked)}${fact("Already packed", row.packed)}
+        ${row.backlog ? fact("Overdue backlog", row.backlog) : ""}${row.undated ? fact("Dispatch date missing", row.undated) : ""}
+        ${fact("Additional expected", row.extra)}${fact("Total needed unpacked", row.booked - row.packed + row.extra)}
+        ${fact("Opening usable stock + carry", row.opening)}${fact("Roasted by planned batches", row.roasted)}
+        ${fact("Expected stock after dispatch", row.stock)}
+        ${scenario.kind === "high" || scenario.kind === "light" ? html`${fact("Scenario demand", row.trialDemand)}${fact("Scenario yield per batch", row.trialYield)}${fact("Scenario stock after dispatch", Math.max(0, row.trial))}` : ""}
+      </dl>
+      ${Object.keys(row.bags).length ? html`<p class="hint">Booked bags still to pack · ${Object.entries(row.bags).map(([pack, bags]) => `${n(bags)} × ${bagLabel[pack]}`).join(" · ")}</p>` : ""}
+      ${row.orders.length ? html`<h5>Booked orders</h5><ul class="ins-evidence-list">${row.orders.map(order => html`<li>
+        <span>${orderLink(order)} · ${order.business}<small>${order.day ? "Due " + longDay(order.day) : "Dispatch date missing"}${order.originalDay !== order.day ? ` · moved from ${longDay(order.originalDay)} in this scenario` : ""}${order.standing ? " · standing delivery" : ""}</small></span>
+        <strong>${planKg(order.grams - order.packed)} unpacked</strong></li>`)}</ul>` : ""}
+      ${!row.active || !row.available ? html`<p class="hint">This coffee is paused or out of stock in the catalogue. Confirm booked orders with the roaster.</p>` : ""}
+    </div>`;
+  }
+
+  function dispatchView() {
+    if (!dispatchModule || !data.dispatch) return html`<section class="ins-section glass"><h3 id="insRoast">Dispatch roast plan</h3><p role="alert">The dispatch calculation could not load. Reload to try again.</p></section>`;
+    const input = data.dispatch, result = plan();
+    const chosen = result.days.find(value => value.day === dispatchDay) || result.days[0];
+    const shortages = chosen.rows.reduce((sum, row) => sum + row.short, 0);
+    const needs = chosen.rows.reduce((sum, row) => sum + row.need, 0);
+    const expectedBatches = chosen.rows.reduce((sum, row) => sum + row.batches, 0);
+    const outstanding = chosen.rows.reduce((sum, row) => sum + row.backlog + row.undated, 0);
+    const verify = chosen.rows.filter(row => row.stockStatus !== "counted" && row.need > 0).length;
+    const standing = input.orders.filter(order => order.standing && order.day && order.day >= input.start);
+    const nextDate = result.days.find(value => value.rows.some(row => row.need > 0))?.day || "";
+    return html`<section class="ins-section ins-dispatch glass" aria-labelledby="insRoast">
+      <header class="ins-head"><div><h3 id="insRoast">Dispatch roast plan</h3><p class="hint">${longDay(input.start)} to ${longDay(input.end)} · UK dates</p></div>
+        <div class="row"><button class="btn sm soft" type="button" data-act="wh-ins-batch">${svg("pen")}${data.roast.batchKg} kg green → ${data.roast.yieldKg} kg roasted</button></div></header>
+      ${privateReportNote()}
+      <div class="ins-private-value ins-dispatch-content">
+      ${dispatchFailure ? html`<p class="ins-note" role="alert">${dispatchFailure}</p>` : ""}
+      <div class="ins-dispatch-days" role="group" aria-label="Dispatch day">${result.days.map(value => html`<button type="button" class="ins-day-button" data-act="wh-ins-dispatch-day" data-id="${value.day}" aria-pressed="${value.day === chosen.day}">
+        <span>${value.day === input.start ? "Today" : day(value.day, { weekday: "short" })}</span><b>${day(value.day)}</b>
+        <small>${value.rows.some(row => row.short > 0) ? "Short" : value.rows.some(row => row.need > 0) ? "Roast needed" : value.rows.some(row => row.booked > 0) ? "Booked" : "—"}</small></button>`)}</div>
+      <div class="ins-plan-focus">
+        <div><span class="ins-plan-date">${day(chosen.day, { weekday: "long", day: "numeric", month: "long" })}</span>
+          <strong>${planKg(shortages || needs)}</strong><span>${shortages ? "short in this scenario" : "still to roast"}</span></div>
+        <div class="ins-plan-context"><b>${n(expectedBatches)} ${expectedBatches === 1 ? "batch" : "batches"} planned</b>
+          ${verify ? html`<span>${verify} ${verify === 1 ? "coffee needs" : "coffees need"} a stock check</span>` : ""}
+          ${outstanding ? html`<span>${planKg(outstanding)} backlog or undated</span>` : ""}
+          ${nextDate && nextDate !== chosen.day ? html`<button class="link" type="button" data-act="wh-ins-dispatch-day" data-id="${nextDate}">First roast needed · ${day(nextDate)}</button>` : ""}</div>
+      </div>
+      <div class="ins-plan-controls">
+        <label class="field"><span class="fl">Planning scenario</span><select id="insScenario">${Object.entries(dispatchModule.dispatchScenarios).map(([value, label]) => html`<option value="${value}" ${scenario.kind === value ? raw("selected") : ""}>${label}</option>`)}</select></label>
+        ${scenario.kind === "standing" ? html`<label class="field"><span class="fl">Standing delivery</span><select id="insMoveOrder"><option value="">Choose a delivery</option>${standing.map(order => html`<option value="${order.id}" ${scenario.order === order.id ? raw("selected") : ""}>${order.business} · ${day(order.day)} · ${order.reference}</option>`)}</select></label>
+          <label class="field"><span class="fl">Try a dispatch date</span><input id="insMoveDay" type="date" min="${input.start}" value="${scenario.day || ""}"></label>` : ""}
+        <div class="row">${!data.customer ? html`<button class="btn sm soft" type="button" data-act="wh-ins-stock">${svg("pen")}Record stock</button>` : ""}
+          <button class="btn sm soft" type="button" data-act="wh-ins-print-roast">${svg("doc")}Print plan</button>
+          <button class="btn sm soft" type="button" data-act="wh-ins-csv-plan">${svg("dl")}Plan CSV</button></div>
+      </div>
+      <p class="hint">${scenario.kind === "light" || scenario.kind === "high" ? "The expected batches stay fixed so you can see where the plan runs short." :
+        scenario.kind === "standing" ? "This previews a change to packing and roasting. The live standing delivery keeps its saved date." :
+        "Booked coffee counts once. The plan adds only unbooked demand and carries the expected stock forward once."}
+        ${data.customer ? "Stock counts apply only to the full plan." : "Today's counts contribute usable stock. Recount older stock before committing batches."}</p>
+      ${chosen.rows.length ? html`<div class="ins-dispatch-rows">${chosen.rows.map(row => html`<details class="ins-dispatch-row">
+        <summary><div class="ins-dispatch-coffee">${swatch(row.coffee, row.title)}<span><b>${row.title}</b><small>${stockLabel(row)}</small></span></div>
+          <div><small>Booked unpacked</small><b>${planKg(row.booked - row.packed)}</b></div>
+          <div><small>Extra expected</small><b>${planKg(row.extra)}</b></div>
+          <div><small>${row.stockStatus === "counted" ? "Still to roast" : "To roast if stock is zero"}</small><b>${planKg(row.need)}</b></div>
+          <div class="${row.short ? "ins-short" : ""}"><small>${row.short ? "Scenario short" : "Planned batches"}</small><b>${row.short ? planKg(row.short) : n(row.batches)}</b></div>
+          <span class="ins-dispatch-chevron" aria-hidden="true">⌄</span></summary>
+        ${row.moreBatches ? html`<p class="ins-note">${planKg(row.short)} cumulative shortage. Cover it with ${row.moreBatches} additional ${row.moreBatches === 1 ? "batch" : "batches"} by this dispatch.</p>` : ""}
+        ${dispatchDetails(row)}</details>`)}</div>` : html`<p class="ins-dispatch-empty">No orders or extra demand on this dispatch day.</p>`}
+      <details class="ins-source-details"><summary>Planning sources and assumptions</summary><p class="hint">Dispatch dates come from booked orders. Unpacked orders with past or missing dates are shown today. Estimates use complete weeks of observed site dispatches and the last eight complete weeks’ dispatch pattern. Where timing evidence is sparse, expected demand is spread across weekdays. Plan batches before the booked dispatch day ends. Roast resting times and courier cutoffs are not recorded here.</p>
+      <p class="hint">Calculated ${localTime.format(data.generatedAt)}. Orders in the next seven calendar days are included. Use Orders &amp; dispatch to confirm deadlines and resolve missing dates.</p></details>
+      <details class="ins-source-details"><summary>Weekly forecast and batch calculation</summary>${roast()}</details>
+      </div></section>`;
+  }
+
+  function enterStock() {
+    const choices = data.dispatch.coffees.filter(coffee => data.palette.some(product => product.id === coffee.id));
+    if (!choices.length) { toast("There is no coffee in the dispatch plan yet."); return; }
+    const fill = () => {
+      const count = counts.find(value => value.coffee === $("#insCountCoffee").value);
+      $("#insCountKg").value = count?.countedDay === data.today ? count.grams / 1000 : "";
+      $("#insCountDay").value = data.today;
+      $("#insCountExisting").textContent = count ? `Previous count ${planKg(count.grams)} · ${longDay(count.countedDay)}` : "No recorded count";
+    };
+    let saving = false;
+    openSheet(html`<div class="w-sheet ins-stock-sheet"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Record usable roasted stock</h2><p class="hint">Count unallocated roasted coffee. Leave packed orders out.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
+      <label class="field"><span class="fl">Coffee</span><select id="insCountCoffee">${choices.map(coffee => html`<option value="${coffee.id}">${coffee.title}</option>`)}</select></label>
+      <p class="hint" id="insCountExisting"></p><label class="field"><span class="fl">Usable stock (kg)</span><input id="insCountKg" type="number" inputmode="decimal" required min="0" max="5000" step="0.001"></label>
+      <label class="field"><span class="fl">Count date</span><input id="insCountDay" type="date" required max="${data.today}"></label>
+      <p class="err" id="insStockError" role="alert" hidden></p><div class="row w-actions"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button type="button" class="btn" data-sheet="save">Save count</button></div></div>`, async (action, button) => {
+      if (action !== "save" || saving) return;
+      const field = $("#insCountKg"), problem = $("#insStockError"), coffee = $("#insCountCoffee").value;
+      if (!field.reportValidity() || !$("#insCountDay").reportValidity()) return;
+      const prior = counts.find(value => value.coffee === coffee);
+      saving = true; button.disabled = true;
+      try {
+        await api("PUT", root + "/stock", { coffee, grams: Math.round(Number(field.value) * 1000), countedDay: $("#insCountDay").value, ifVersion: prior?.version || 0 });
+        closeSheet(); await showSelection({ focus: '[data-act="wh-ins-stock"]' }); toast("Stock count saved");
+      } catch (error) { if (problem.isConnected) { problem.textContent = error.message; problem.hidden = false; } }
+      finally { saving = false; button.disabled = false; }
+    });
+    $("#insCountCoffee").addEventListener("change", fill);
+    fill();
+  }
+
+  const planHeaders = ["Coffee", "Booked", "Already packed", "Backlog", "Undated", "Additional expected", "Total unpacked + extra", "Starting usable stock", "Stock evidence", "Still to roast", "Batches", "Green coffee", "Expected carry", "Scenario demand", "Scenario yield", "Scenario short", "Additional batches"];
+  const planCells = row => [row.title, row.booked / 1000, row.packed / 1000, row.backlog / 1000, row.undated / 1000, row.extra / 1000,
+    (row.booked - row.packed + row.extra) / 1000, row.opening / 1000, stockLabel(row), row.need / 1000, row.batches, row.greenKg,
+    row.stock / 1000, row.trialDemand / 1000, row.trialYield / 1000, row.short / 1000, row.moreBatches];
+  function printDispatch() {
+    if (figureHidden() || !dispatchModule) return;
+    const { el } = SC;
+    const detail = (...labels) => el("td", {}, ...labels.map(label => el("div", {}, label)));
+    const pages = plan().days.map(value => el("article", { class: "wp-page" },
+      el("header", { class: "wp-head" }, el("div", {}, el("p", { class: "wp-kicker" }, "Strangers Coffee · Dispatch roast plan"),
+        el("h2", {}, longDay(value.day)), el("p", { class: "wp-id" }, `${dispatchModule.dispatchScenarios[scenario.kind]} · ${data.roast.batchKg} kg green → ${data.roast.yieldKg} kg roasted per batch`))),
+      value.rows.length ? el("table", { class: "wp-table ins-dispatch-print" },
+        el("thead", {}, el("tr", {}, ...["Coffee", "Booked orders", "Additional expected", "Usable stock", "Roast plan", "Scenario"].map(heading => el("th", { scope: "col" }, heading)))),
+        el("tbody", {}, ...value.rows.map(row => el("tr", {},
+          el("th", { scope: "row" }, row.title),
+          detail(`${planKg(row.booked)} booked · ${planKg(row.packed)} packed`, `${planKg(row.backlog)} backlog · ${planKg(row.undated)} undated`),
+          detail(planKg(row.extra), `${planKg(row.booked - row.packed + row.extra)} total needed unpacked`),
+          detail(stockLabel(row), `${planKg(row.opening)} opening · ${planKg(row.stock)} expected carry`),
+          detail(`${planKg(row.need)} to roast · ${row.batches} batches`, `${planKg(row.greenKg * 1000)} green coffee`),
+          detail(`${planKg(row.trialDemand)} demand · ${planKg(row.trialYield)} yield`, `${planKg(row.short)} short · ${row.moreBatches} extra batches`)))),
+        el("tfoot", {}, el("tr", {}, el("th", { scope: "row" }, "Total"), el("td", { colspan: "5" }, `${value.rows.reduce((total, row) => total + row.batches, 0)} batches`))))
+        : el("p", {}, "No orders or extra demand on this dispatch day."),
+      ...value.rows.filter(row => row.orders.length).map(row => el("p", { class: "wp-id" }, `${row.title} · ${row.orders.map(order => `${order.reference} ${planKg(order.grams - order.packed)} unpacked ${order.day ? "for " + day(order.day) : "(no date)"}`).join(" · ")}`)),
+      el("p", { class: "wp-id" }, `Calculated ${localTime.format(data.generatedAt)} · Recount stale or unknown stock before roasting.`)
+    ));
+    SCWholesalePacking.print(pages);
+  }
+
+  async function csvDispatch() {
+    if (figureHidden() || !dispatchModule) return;
+    const weighted = new Set([1, 2, 3, 4, 5, 6, 7, 9, 11, 12, 13, 14, 15]);
+    const rows = [["Dispatch day", "Scenario", ...planHeaders.map((column, index) => weighted.has(index) ? column + " (kg)" : column), "250 g bags to pack", "500 g bags to pack", "1 kg bags to pack", "Other bags to pack", "Orders"]];
+    for (const value of plan().days) {
+      if (!value.rows.length) rows.push([value.day, dispatchModule.dispatchScenarios[scenario.kind], ...Array(rows[0].length - 2).fill("")]);
+      for (const row of value.rows) rows.push([value.day, dispatchModule.dispatchScenarios[scenario.kind], ...planCells(row), row.bags.quarter || 0,
+        row.bags.half || 0, row.bags.kilo || 0, row.bags.other || 0, row.orders.map(order => order.reference).join(" ")]);
+    }
+    await saveCsv(rows, `strangers-dispatch-roast-plan-${data.today}.csv`);
+  }
 
   /* ---------- roast plan ---------- */
   function roastRow(r) {
@@ -227,14 +386,14 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
   function roast() {
     const rows = data.roast.rows.map(roastRow), totalBatches = rows.reduce((t, r) => t + r.batches, 0), green = rows.reduce((t, r) => t + r.green, 0);
-    return html`<section class="ins-section glass ins-roast" aria-labelledby="insRoast"><header class="ins-head"><h3 id="insRoast">${data.customer ? `${data.customer.name}'s share of the roast` : "Roast plan"} · week of ${longDay(data.roast.week)}</h3>
-      <div class="row"><button class="btn sm soft" type="button" data-act="wh-ins-batch">${svg("pen")}${data.roast.batchKg} kg batches → ${data.roast.yieldKg} kg</button><button class="btn sm soft" type="button" data-act="wh-ins-print-roast" ${rows.length ? "" : raw("disabled")}>${svg("doc")}Print</button></div></header>
+    return html`<section class="ins-section glass ins-roast" aria-labelledby="insRoastWeekly"><header class="ins-head"><h3 id="insRoastWeekly">${data.customer ? `${data.customer.name}'s share of the roast` : "Roast plan"} · week of ${longDay(data.roast.week)}</h3>
+      <div class="row"><button class="btn sm soft" type="button" data-act="wh-ins-batch">${svg("pen")}${data.roast.batchKg} kg batches → ${data.roast.yieldKg} kg</button><button class="btn sm soft" type="button" data-act="wh-ins-print-week" ${rows.length ? "" : raw("disabled")}>${svg("doc")}Print</button></div></header>
       <p class="hint">Unpacked orders due by next week, including backlog, plus forecast demand not already booked for next week. Later scheduled deliveries are excluded. Add roasted coffee already in stock to take it off.</p>
-      ${rows.length ? html`<div class="ins-table-wrap"><table class="ins-table" id="insRoastTable"><thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Ordered, not packed</th><th scope="col" class="num">Additional expected</th><th scope="col" class="num">In stock (kg)</th><th scope="col" class="num">Batches</th><th scope="col" class="num">Green coffee</th></tr></thead>
+      ${rows.length ? html`<div class="ins-table-wrap"><table class="ins-table" id="insRoastTable"><thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Ordered, not packed</th><th scope="col" class="num">Additional expected</th><th scope="col" class="num">Total demand</th><th scope="col" class="num">In stock (kg)</th><th scope="col" class="num">Batches</th><th scope="col" class="num">Green coffee</th></tr></thead>
         <tbody>${rows.map((r) => html`<tr data-roast="${r.key}" class="${roastExpanded.has(r.key) ? "ins-roast-expanded" : ""}"><th scope="row">${swatch(r.key, r.title)}${r.title}<button class="link ins-roast-toggle" type="button" data-act="wh-ins-roast-details" data-id="${r.key}" aria-label="Calculation for ${r.title}" aria-expanded="${roastExpanded.has(r.key)}">Calculation ${svg("chev")}</button></th><td class="num" data-label="Ordered, not packed">${kg(r.openGrams)}</td><td class="num" data-label="Additional expected">${kg(r.additionalForecastGrams ?? r.forecastGrams)}</td>
-          <td class="num" data-label="Roasted stock"><input class="ins-stock" type="number" inputmode="decimal" min="0" step="0.5" value="${stock[r.key] || ""}" placeholder="0" data-ins-stock="${r.key}" aria-label="Roasted ${r.title} in stock, kg"></td>
+          <td class="num" data-label="Total demand">${kg(r.neededGrams)}</td><td class="num" data-label="Roasted stock"><input class="ins-stock" type="number" inputmode="decimal" min="0" step="0.5" value="${stock[r.key] || ""}" placeholder="0" data-ins-stock="${r.key}" aria-label="Roasted ${r.title} in stock, kg"></td>
           <td class="num" data-label="Batches"><b data-batches>${r.batches}</b></td><td class="num" data-label="Green coffee" data-green>${r.green} kg</td></tr>`)}</tbody>
-        <tfoot><tr><th scope="row">Total</th><td class="num">${kg(rows.reduce((t, r) => t + r.openGrams, 0))}</td><td class="num">${kg(rows.reduce((t, r) => t + (r.additionalForecastGrams ?? r.forecastGrams), 0))}</td><td></td><td class="num"><b id="insBatches">${totalBatches}</b></td><td class="num" id="insGreen">${green} kg</td></tr></tfoot></table></div>`
+        <tfoot><tr><th scope="row">Total</th><td class="num">${kg(rows.reduce((t, r) => t + r.openGrams, 0))}</td><td class="num">${kg(rows.reduce((t, r) => t + (r.additionalForecastGrams ?? r.forecastGrams), 0))}</td><td class="num">${kg(rows.reduce((t, r) => t + r.neededGrams, 0))}</td><td></td><td class="num"><b id="insBatches">${totalBatches}</b></td><td class="num" id="insGreen">${green} kg</td></tr></tfoot></table></div>`
         : html`<p class="hint">Nothing ordered or expected next week yet.</p>`}</section>`;
   }
   function updateRoast(key, value) {
@@ -247,14 +406,15 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
   document.addEventListener("input", (e) => { const t = e.target; if (t?.dataset?.insStock !== undefined && data) updateRoast(t.dataset.insStock, t.value); });
   function printRoast() {
-    const { el } = SC, rows = data.roast.rows.map(roastRow).filter((r) => r.batches > 0);
+    if (figureHidden()) return;
+    const { el } = SC, rows = data.roast.rows.map(roastRow);
     const page = el("article", { class: "wp-page" },
       el("header", { class: "wp-head" }, el("div", {}, el("p", { class: "wp-kicker" }, "Strangers Coffee · Roast plan"), el("h2", {}, `Week of ${longDay(data.roast.week)}`), el("p", { class: "wp-id" }, `${data.roast.batchKg} kg batches, about ${data.roast.yieldKg} kg roasted each`)),
         el("div", { class: "wp-when" }, el("span", {}, "Printed"), el("b", {}, new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" }).format(new Date())))),
       el("table", { class: "wp-table" },
-        el("thead", {}, el("tr", {}, ...["Coffee", "Ordered, not packed", "Expected", "In stock", "Batches", "Green coffee", "Done"].map((h) => el("th", { scope: "col" }, h)))),
-        el("tbody", {}, ...rows.map((r) => el("tr", {}, el("th", { scope: "row" }, r.title), el("td", {}, kg(r.openGrams)), el("td", {}, kg(r.forecastGrams)), el("td", {}, r.have ? kg(r.have) : "–"), el("td", {}, el("b", {}, String(r.batches))), el("td", {}, `${r.green} kg`), el("td", { class: "wp-tick" }, el("span", { class: "wp-box" }))))),
-        el("tfoot", {}, el("tr", {}, el("th", { scope: "row" }, "Total"), el("td"), el("td"), el("td"), el("td", {}, el("b", {}, String(rows.reduce((t, r) => t + r.batches, 0)))), el("td", {}, `${rows.reduce((t, r) => t + r.green, 0)} kg`), el("td")))));
+        el("thead", {}, el("tr", {}, ...["Coffee", "Ordered, not packed", "Additional expected", "Total demand", "In stock", "Batches", "Green coffee", "Done"].map((h) => el("th", { scope: "col" }, h)))),
+        el("tbody", {}, ...rows.map((r) => el("tr", {}, el("th", { scope: "row" }, r.title), el("td", {}, kg(r.openGrams)), el("td", {}, kg(r.additionalForecastGrams)), el("td", {}, kg(r.neededGrams)), el("td", {}, r.have ? kg(r.have) : "–"), el("td", {}, el("b", {}, String(r.batches))), el("td", {}, `${r.green} kg`), el("td", { class: "wp-tick" }, el("span", { class: "wp-box" }))))),
+        el("tfoot", {}, el("tr", {}, el("th", { scope: "row" }, "Total"), el("td"), el("td"), el("td"), el("td"), el("td", {}, el("b", {}, String(rows.reduce((t, r) => t + r.batches, 0)))), el("td", {}, `${rows.reduce((t, r) => t + r.green, 0)} kg`), el("td")))));
     SCWholesalePacking.print([page]);
   }
 
@@ -265,9 +425,9 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const title = titleOf;
     const rows = [...cur.entries()].sort((a, b) => b[1][0] - a[1][0]);
     return html`<section class="ins-section glass" aria-labelledby="insCoffee"><header class="ins-head"><h3 id="insCoffee">By coffee</h3></header>
-      ${rows.length ? html`<div class="ins-table-wrap" tabindex="0" role="region" aria-label="Sales by coffee"><table class="ins-table"><thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Weight</th><th scope="col" class="num">250 g bags</th><th scope="col" class="num">1 kg bags</th><th scope="col" class="num">Sales</th>${showShare ? html`<th scope="col" class="num">Share</th>` : ""}<th scope="col" class="ins-trend-h">Last 12 weeks</th>${comparable ? html`<th scope="col" class="num">Change</th>` : ""}</tr></thead>
+      ${rows.length ? html`<div class="ins-table-wrap" tabindex="0" role="region" aria-label="Sales by coffee"><table class="ins-table"><thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Weight</th><th scope="col" class="num">250 g bags</th><th scope="col" class="num">500 g bags</th><th scope="col" class="num">1 kg bags</th><th scope="col" class="num">Sales</th>${showShare ? html`<th scope="col" class="num">Share</th>` : ""}<th scope="col" class="ins-trend-h">Last 12 weeks</th>${comparable ? html`<th scope="col" class="num">Change</th>` : ""}</tr></thead>
         <tbody>${rows.map(([k, v]) => { const p = prev.get(k)?.[0] || 0, c = p ? Math.round(((v[0] - p) / p) * 100) : null;
-          return html`<tr><th scope="row">${swatch(k, title(k))}${title(k)}</th><td class="num">${kg(v[0])}</td><td class="num">${n(v[2])}</td><td class="num">${n(v[3])}</td><td class="num">${money(v[1])}</td>
+          return html`<tr><th scope="row">${swatch(k, title(k))}${title(k)}</th><td class="num">${kg(v[0])}</td><td class="num">${n(v[2])}</td><td class="num">${n(v[4])}</td><td class="num">${n(v[3])}</td><td class="num">${money(v[1])}</td>
             ${showShare ? html`<td class="num"><span class="ins-share"><span style="width:${(v[0] / total) * 100}%;--w-coffee:${fillOf(k, title(k))}"></span></span>${Math.round((v[0] / total) * 100)}%</td>` : ""}<td class="ins-trend">${spark(k, 12)}</td>${comparable ? html`<td class="num ins-change ${c > 0 ? "up" : c < 0 ? "down" : ""}">${c === null ? "new" : `${c > 0 ? "▲" : c < 0 ? "▼" : ""} ${Math.abs(c)}%`}</td>` : ""}</tr>`; })}</tbody></table></div>`
         : html`<p class="hint">No coffee sold in this period.</p>`}</section>`;
   }
@@ -439,13 +599,13 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const rows = [...coffeeTotals(now)].sort((a, b) => b[1][1] - a[1][1]);
     const targeted = rows.find(([key]) => key === salesCoffee);
     const dateRange = now.length ? `${longDay(now[0].week)} – ${longDay(data.today)}` : "";
-    const title = salesSelection === "forecast" ? "Coffee forecast" : salesSelection === "customer" ? "By customer" : "Wholesale sales";
+    const title = salesSelection === "drivers" ? "Sales drivers" : salesSelection === "forecast" ? "Coffee forecast" : salesSelection === "customer" ? "By customer" : "Wholesale sales";
     const salesTab = (id, label) => html`<button class="btn soft sm" type="button" data-act="wh-ins-sales-view" data-id="${id}" aria-pressed="${String(salesSelection === id)}">${label}</button>`;
     const customerPicker = html`<button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${data.customer ? privateName(data.customer.name) : "Choose customer"}</button>
       ${data.customer ? html`<button class="btn soft sm" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}All customers</button>` : ""}`;
     const totals = targeted?.[1];
     const coffeeFacts = targeted ? html`<dl class="iw-pairs ins-private-value"><div><dt>Coffee sold</dt><dd>${kg(totals[0])}</dd></div>
-      <div><dt>250 g bags</dt><dd>${n(totals[2])}</dd></div><div><dt>1 kg bags</dt><dd>${n(totals[3])}</dd></div></dl>` : "";
+      <div><dt>250 g bags</dt><dd>${n(totals[2])}</dd></div><div><dt>500 g bags</dt><dd>${n(totals[4])}</dd></div><div><dt>1 kg bags</dt><dd>${n(totals[3])}</dd></div></dl>` : "";
     const summary = html`<div class="ph-work-identity"><h4>${targeted ? titleOf(targeted[0]) : customerLabel}</h4><p class="hint">${dateRange}</p>
       <strong class="ph-work-amount ins-private-value">${money(totals?.[1] ?? sum(now, "pence"))}</strong></div>
       ${coffeeFacts}${!targeted ? html`${overTime(cut)}${tiles(cut)}${movers(cut)}` : ""}${byCoffee(cut)}
@@ -457,13 +617,214 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
           ${rows.length ? html`<div class="iw-list">${rows.map(([key, values]) => html`<button class="item ph-row" type="button" data-act="wh-ins-sales-coffee" data-id="${key}" ${salesCoffee === key ? raw('data-selected="true" aria-current="true"') : ""}>
             <span class="ic acc" aria-hidden="true">${svg("coffee")}</span><span class="tx"><b>${titleOf(key)}</b><span class="ins-private-value">${kg(values[0])}</span></span><strong class="ins-private-value num">${money(values[1])}</strong></button>`)}</div>`
             : html`<p class="hint ins-sales-empty">${empty ? "No sales to show yet" : "No coffee sold in this period."}</p>`}</section>
-        <footer class="ph-work-footer">${salesTab("customer", "By customer")}${salesTab("overview", "By coffee")}${salesTab("forecast", "Forecast")}</footer>
+        <footer class="ph-work-footer">${salesTab("customer", "By customer")}${salesTab("overview", "By coffee")}${salesTab("forecast", "Forecast")}${salesTab("drivers", "Sales drivers")}</footer>
       </section>
       <section class="group glass iw-panel ins-sales-detail ins-results" aria-labelledby="insSalesTitle"><header>
         <button class="btn soft sm ins-sales-back" type="button" data-act="wh-ins-sales-back">${svg("chev")} Back</button><h3 id="insSalesTitle" tabindex="-1">${title}</h3></header>
-        <div class="iw-panel-body">${salesSelection === "forecast" ? html`${forecast()}<div class="ph-record-actions">${salesTab("overview", "Review historical sales")}</div>`
+        <div class="iw-panel-body">${salesSelection === "drivers" ? salesDriversView() : salesSelection === "forecast" ? html`${forecast()}<div class="ph-record-actions">${salesTab("overview", "Review historical sales")}</div>`
           : salesSelection === "customer" ? html`<div class="ph-record-actions">${customerPicker}</div>${data.customer ? customerCard(data.customer) : customers()}` : summary}</div></section>
     </div>`;
+  }
+
+  function orderEvidence(rows) {
+    if (!rows.length) return html`<p class="hint">No source orders for this period.</p>`;
+    return html`<ul class="ins-evidence-list">${rows.map(row => html`<li><span>${row.source === "site" ? orderLink(row) : row.reference}
+      <small>${longDay(row.day)} · ${row.source === "site" ? "Site order" : row.source === "csv" ? "Imported CSV" : "Reviewed QuickBooks"}${row.adjustment ? " · credit or refund" : ""}</small></span>
+      <strong>${kg(row.grams)}${row.pence !== undefined ? " · " + amount(row.pence) : ""}</strong></li>`)}</ul>`;
+  }
+
+  function sourceCoverage(coverage) {
+    if (!coverage) return "";
+    const gap = coverage.siteFrom && coverage.historyTo && Date.parse(coverage.siteFrom) - Date.parse(coverage.historyTo) > 864e5;
+    return html`<details class="ins-source-details"><summary>Source coverage</summary>
+      <p class="hint">Site orders from ${longDay(coverage.siteFrom)}. ${coverage.historyFrom ? `Reviewed QuickBooks from ${longDay(coverage.historyFrom)} through ${longDay(coverage.historyTo)} for this report.` : "No reviewed QuickBooks history in this report."}
+      ${coverage.adjustmentThrough ? ` Reviewed credits and refunds through ${longDay(coverage.adjustmentThrough)}.` : ""}
+      ${gap ? `Records between ${longDay(coverage.historyTo)} and ${longDay(coverage.siteFrom)} may be missing at changeover.` : ""}</p>
+      ${coverage.unresolved ? html`<p class="hint">${n(coverage.unresolved)} QuickBooks documents include lines outside the confirmed matches. Check product, bag and account links in QuickBooks activity.</p>` : ""}
+      ${coverage.csvUnassigned ? html`<p class="hint">${n(coverage.csvUnassigned)} imported CSV documents have no verified account and are excluded here. Open the classic Sales reports to review them.</p>` : ""}
+      ${coverage.legacyMissingDispatch ? html`<p class="hint">${n(coverage.legacyMissingDispatch)} older dispatched orders have no timestamp and are excluded from dispatch-date sales comparisons.</p>` : ""}
+      <p class="hint">Report opened ${localTime.format(coverage.generatedAt)} · <a class="link" href="#payment-hub/reconciliation?tool=quickbooks">QuickBooks activity</a></p>
+    </details>`;
+  }
+
+  function followupView() {
+    if (!followups) return actionUnavailable("Customer follow-ups");
+    const { rows, start, end, prior, priorEnd, year, yearEnd, coverage, unresolved } = followups;
+    const names = new Map();
+    for (const row of rows) names.set(row.name, (names.get(row.name) || 0) + 1);
+    const counts = [rows.filter(row => row.falling).length, rows.filter(row => row.reorder).length, rows.filter(row => row.unusual).length];
+    return html`<section class="ins-section glass ins-followups" aria-labelledby="insFollowups"><header class="ins-head">
+      <h3 id="insFollowups">Customer follow-ups</h3><a class="btn sm soft" href="#crm/customers?source=wholesale">Open Customers</a></header>${privateReportNote()}
+      <div class="ins-private-value ins-dispatch-content">
+        <p class="hint">${longDay(start)} to ${longDay(end)} vs ${longDay(prior)} to ${longDay(priorEnd)}. Ranked by kilograms at stake. Order dates for one-off purchases, dispatch dates for fulfilled standing deliveries, and transaction dates for reviewed QuickBooks history.</p>
+        <div class="ins-followup-summary">${["Falling volume", "Due to reorder", "Unusual order volume"].map((label, i) => html`<div><b>${counts[i]}</b><span>${label}</span></div>`)}</div>
+        ${rows.length ? html`<div class="ins-dispatch-rows">${rows.map(row => html`<details class="ins-dispatch-row ins-followup-row">
+          <summary><div><b>${row.name}</b>${names.get(row.name) > 1 ? html`<small>Account ending ${row.id.slice(-8)}</small>` : ""}<small>${row.falling ? "Falling volume" : ""}${row.falling && row.reorder ? " · " : ""}${row.reorder ? "Reorder due" : ""}
+            ${row.unusual ? (row.falling || row.reorder ? " · " : "") + "Unusual volume" : ""}${row.hold || row.paused ? " · On hold or paused" : ""}</small></div>
+            <div><small>Kg at stake</small><b>${kg(row.score)}</b></div><div><small>Last four weeks</small><b>${kg(row.current)}</b></div>
+            <div><small>Four weeks before</small><b>${kg(row.previous)}</b></div><span class="ins-dispatch-chevron" aria-hidden="true">⌄</span></summary>
+          <div class="ins-dispatch-detail">
+            <p>${row.hold || row.paused || row.skipped ? "Check the pause or skipped deliveries before contacting this account." :
+              row.falling && row.standing.length ? "Ask whether the regular standing quantity still suits this account." :
+              row.falling ? "Check whether the change reflects a branch closure, holiday or buying change." :
+              row.reorder ? "Check if the account needs its usual coffee order." : "Check whether the most recent week was a one-off."}</p>
+            <a class="btn sm soft" href="#crm/customers/${encodeURIComponent("wholesale:" + row.id)}?source=wholesale">Open customer history</a>
+            <dl class="ins-facts"><div><dt>Last purchase</dt><dd>${longDay(row.last)}</dd></div>
+              <div><dt>Expected reorder</dt><dd>${row.due ? longDay(row.due) : "More evidence needed"}</dd></div>
+              <div><dt>Latest week vs typical</dt><dd>${kg(row.recentWeek)} vs ${kg(row.typical)}</dd></div>
+              <div><dt>Comparable weeks last year</dt><dd>${row.priorYear === null ? "No linked purchases" : kg(row.priorYear)}</dd></div>
+              ${row.creditPence ? html`<div><dt>Recent credits and refunds</dt><dd>${amount(row.creditPence)}</dd></div>` : ""}
+              ${row.skipped ? html`<div><dt>Skipped standing deliveries</dt><dd>${n(row.skipped)}</dd></div>` : ""}</dl>
+            ${row.branches.length ? html`<h5>Sales by branch</h5><ul class="ins-evidence-list">${row.branches.map(branch => html`<li><span>${branch.name}</span><strong>${kg(branch.current)} vs ${kg(branch.previous)}</strong></li>`)}</ul>` : ""}
+            ${row.next.length ? html`<h5>Upcoming booked deliveries</h5><ul class="ins-evidence-list">${row.next.map(order => html`<li><span>${orderLink(order)} · ${order.day ? longDay(order.day) : "Date missing"}</span><strong>${kg(order.grams)}</strong></li>`)}</ul>` : ""}
+            ${row.standing.length ? html`<h5>Standing orders to review</h5><ul class="ins-evidence-list">${row.standing.map(order => html`<li><span>${orderLink(order)} · ${order.day ? longDay(order.day) : "Date missing"}</span><strong>${kg(order.grams)}</strong></li>`)}</ul>` : ""}
+            <details class="ins-source-details"><summary>Orders behind the comparison</summary>${orderEvidence(row.orders)}</details>
+            ${row.saleOrders.length ? html`<details class="ins-source-details"><summary>Same period last year · ${day(year)} to ${day(yearEnd)}</summary>${orderEvidence(row.saleOrders)}</details>` : ""}
+          </div></details>`)}</div>` : html`<p class="ins-dispatch-empty">No verified accounts have fallen in volume, reached their reorder date or changed unusually in this period.</p>`}
+        ${unresolved.length ? html`<details class="ins-source-details"><summary>Unconfirmed orders</summary><p class="hint">Up to 50 recent orders awaiting account identification.</p>${orderEvidence(unresolved)}</details>` : ""}
+        ${sourceCoverage(coverage)}
+      </div></section>`;
+  }
+
+  function actionUnavailable(title) {
+    return html`<section class="ins-section glass"><h3>${title}</h3><p role="status">${extraError || "The report could not load."}</p><div><button type="button" class="btn sm soft" data-act="wh-ins-refresh">Reload</button></div></section>`;
+  }
+
+  const conditionLabels = { observed: "No known supply interruption", stockout: "Stockout", paused: "Product paused" };
+
+  function openForecastObservation(id) {
+    const [week, coffee] = id.split("|");
+    const saved = evidence?.weeks.find(value => value.closed && value.week === week);
+    const row = saved?.rows.find(value => value.coffee === coffee);
+    if (!row) return;
+    const previous = row.observation;
+    openSheet(html`<div class="w-sheet ins-stock-sheet"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Record dispatch outcome</h2>
+      <p class="hint">${row.title} · week of ${longDay(week)}</p></div><button type="button" class="btn soft" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
+      <label class="field"><span class="fl">Availability during the dispatch week</span><select id="insObservationCondition">${Object.entries(conditionLabels).map(([value, label]) =>
+        html`<option value="${value}" ${(previous?.condition || "observed") === value ? raw("selected") : ""}>${label}</option>`)}</select></label>
+      <label class="field"><span class="fl">Extra batches after planning (optional)</span><input id="insObservationTopUp" type="number" min="0" max="1000" step="1" inputmode="numeric" value="${previous?.topUps ?? ""}"></label>
+      <label class="field"><span class="fl">Usable stock left after the week in kg (optional)</span><input id="insObservationStock" type="number" min="0" max="5000" step="0.001" inputmode="decimal" value="${previous?.leftoverGrams == null ? "" : previous.leftoverGrams / 1000}"></label>
+      <p class="err" id="insObservationError" role="alert" hidden></p><div class="row w-actions"><button type="button" class="btn soft" data-sheet="close">Cancel</button><button type="button" class="btn" data-sheet="save">Save outcome</button></div></div>`, async (action, button) => {
+      if (action !== "save" || button.disabled) return;
+      const top = $("#insObservationTopUp"), stock = $("#insObservationStock"), error = $("#insObservationError");
+      if (!top.reportValidity() || !stock.reportValidity()) return;
+      button.disabled = true;
+      try {
+        await api("PUT", root + "/forecast-evidence/observation", { week, coffee, condition: $("#insObservationCondition").value,
+          topUps: top.value === "" ? null : Number(top.value), leftoverGrams: stock.value === "" ? null : Math.round(Number(stock.value) * 1000),
+          ifVersion: previous?.version || 0 });
+        closeSheet(); toast("Dispatch outcome saved"); await showSelection({ focus: "#insEvidence" });
+      } catch (failure) { if (error.isConnected) { error.textContent = failure.message; error.hidden = false; } }
+      finally { button.disabled = false; }
+    });
+  }
+
+  function forecastEvidenceView() {
+    if (data.customer) return "";
+    if (!evidence) return actionUnavailable("Forecast decisions");
+    const proposed = data.dispatch.coffees.filter(coffee => coffee.forecast && coffee.forecast.grams > 0);
+    const saved = evidence.weeks.find(week => week.week === data.dispatch.nextWeek);
+    const stats = evidence.stats;
+    return html`<section class="ins-section glass ins-forecast-evidence" aria-labelledby="insEvidence"><header class="ins-head"><h3 id="insEvidence" tabindex="-1">Forecast decisions</h3></header>
+      ${privateReportNote()}<div class="ins-private-value ins-dispatch-content">
+      <p class="hint">Capture the dispatch estimate before roasting for the week of ${longDay(data.dispatch.nextWeek)}. This uses recorded site dispatches and booked quantities.</p>
+      ${saved ? html`<p class="ins-note">The planning estimate for this week was saved on ${localTime.format(saved.at)}.</p>` :
+        proposed.length ? html`<details class="ins-source-details"><summary>Review the estimate to save</summary><ul class="ins-evidence-list">${proposed.map(coffee => html`<li><span>${coffee.title}</span><strong>${kg(coffee.forecast.grams)} · ${kgNum(coffee.forecast.low)}–${kg(coffee.forecast.high)}</strong></li>`)}</ul></details>
+          <div><button type="button" class="btn sm" data-act="wh-ins-capture">Save this dispatch forecast</button></div>` :
+        html`<p class="hint">No forecast or scheduled coffee to capture yet.</p>`}
+      ${stats.n ? html`<div class="ins-followup-summary">
+        <div><b>${kg(stats.mae)}</b><span>Average error</span></div><div><b>${kg(Math.abs(stats.bias))}</b><span>${stats.bias > 0 ? "Average overestimate" : stats.bias < 0 ? "Average underestimate" : "Average bias"}</span></div>
+        <div><b>${stats.inside} / ${stats.n}</b><span>Within estimated range</span></div></div>` :
+        html`<p class="hint">Accuracy becomes available once a saved week has closed and there are eligible dispatch observations.</p>`}
+      ${stats.comparison ? html`<p class="hint">On ${stats.comparison.size} comparable coffee-weeks, average error was ${kg(stats.comparison.forecast)} for the saved estimate and ${kg(stats.comparison.baseline)} for the four-week average.</p>` : ""}
+      ${evidence.coffees.length ? html`<details class="ins-source-details"><summary>Accuracy by coffee</summary><ul class="ins-evidence-list">${evidence.coffees.map(coffee => html`<li><span>${coffee.title}<small>${coffee.inside} of ${coffee.n} within range · bias ${kg(coffee.bias)} (positive means overforecast)</small></span><strong>${kg(coffee.mae)} average error</strong></li>`)}</ul></details>` : ""}
+      ${evidence.weeks.map(week => html`<details class="ins-source-details"><summary>Week of ${longDay(week.week)} · ${week.closed ? "Closed" : "Pending dispatch"}</summary>
+        <ul class="ins-evidence-list">${week.rows.map(row => html`<li><div><b>${row.title}</b><small>${kg(row.grams)} forecast (${kgNum(row.low)}–${kg(row.high)}) · ${row.actual === null ? "Pending" : kg(row.actual) + " dispatched"}${row.available ? "" : " · unavailable at capture"}${row.outstanding ? ` · ${row.outstanding} still unconfirmed` : ""}${row.late ? ` · ${row.late} late` : ""}</small>
+          ${row.observation ? html`<small>${conditionLabels[row.observation.condition]}${row.observation.topUps === null ? "" : ` · ${row.observation.topUps} extra batches`}${row.observation.leftoverGrams === null ? "" : ` · ${kg(row.observation.leftoverGrams)} left`}</small>` : ""}
+          ${week.closed ? html`<button class="btn sm soft" type="button" data-act="wh-ins-observe" data-id="${week.week}|${row.coffee}">${row.observation ? "Edit outcome" : "Record outcome"}</button>` : ""}
+          ${row.orders.length ? html`<details><summary>Dispatched orders</summary>${row.orders.map(order => html`<p>${orderLink(order)} · ${day(order.day)}</p>`)}</details>` : ""}</div></li>`)}</ul></details>`)}
+      <p class="hint">Actuals use recorded dispatches against the promised week, or dispatch date for orders without a promise. Accuracy omits interrupted coffee sales and unconfirmed dispatches. After the week closes, record top-up batches, leftover stock or an availability change for each coffee.</p>
+      </div></section>`;
+  }
+
+  const channelLabel = { external: "External customers", shops: "Internal shops", unassigned: "Unconfirmed accounts", all: "All channels" };
+  const saleLines = () => salesDrivers.lines.filter(line => (salesFilters.channel === "all" || line.channel === salesFilters.channel) &&
+    (!salesFilters.coffee || line.coffee === salesFilters.coffee) && (!salesFilters.branch || line.branch === salesFilters.branch));
+  function driverOrders(lines) {
+    const display = new Map();
+    for (const line of lines) {
+      const row = display.get(line.order) || { id: line.order, reference: line.reference, day: line.day, source: line.source, adjustment: line.adjustment, grams: 0, pence: 0 };
+      if (!line.adjustment) row.grams += line.grams;
+      row.pence += line.pence;
+      display.set(line.order, row);
+    }
+    return [...display.values()].sort((a, b) => b.day.localeCompare(a.day) || a.reference.localeCompare(b.reference));
+  }
+
+  function marginPreview(lines) {
+    if (!salesFilters.coffee || salesFilters.channel !== "external") return html`<p class="hint">Choose one coffee and External customers to estimate its contribution using known costs.</p>`;
+    const current = lines.filter(line => line.day >= salesDrivers.from);
+    const weight = current.filter(line => !line.adjustment).reduce((t, line) => t + line.grams, 0);
+    const bags = current.filter(line => !line.adjustment).reduce((t, line) => t + line.bags, 0);
+    if (!(weight > 0 && bags > 0)) return html`<p class="hint">This selection needs sale quantities to estimate contribution.</p>`;
+    return html`<details class="ins-source-details"><summary>Estimate contribution with known costs</summary>
+      <p class="hint">Use costs for ${longDay(salesDrivers.from)} to ${longDay(salesDrivers.to)} in this selection. Counts include coffees sold. Credits reduce revenue without assuming stock came back.</p>
+      <form id="insMargin" data-grams="${weight}" data-bags="${bags}" data-net="${sum(current, "pence")}" class="ins-margin">
+        ${[["green", "Green coffee (£ per kg)", "0", "10000"], ["yield", "Roasted yield (%)", "0.01", "100"], ["packing", "Packaging (£ per bag)", "0", "10000"], ["fulfilment", "Total allocated fulfilment (£)", "0", "10000000"]].map(([id, label, min, max]) =>
+          html`<label class="field"><span class="fl">${label}</span><input name="${id}" type="number" min="${min}" max="${max}" step="0.01" inputmode="decimal" required></label>`)}
+        <p class="hint ins-margin-result" id="insMarginResult" role="status">Enter all four costs to calculate contribution.</p>
+      </form></details>`;
+  }
+
+  function salesDriversView() {
+    if (!salesDrivers || !salesModule) return actionUnavailable("What changed in coffee sales");
+    const { from, to, priorFrom, priorTo, coverage } = salesDrivers;
+    const lines = saleLines(), bridge = salesModule.salesBridge(lines, from);
+    const coffees = new Map(salesDrivers.lines.map(line => [line.coffee, line.title]));
+    const branches = new Map(salesDrivers.lines.filter(line => line.branch && (salesFilters.channel === "all" || line.channel === salesFilters.channel))
+      .map(line => [line.branch, line.branchName]));
+    const renderOptions = (options, value) => [...options].map(([id, label]) => html`<option value="${id}" ${id === value ? raw("selected") : ""}>${label}</option>`);
+    const metrics = [["Volume effect", bridge.volume], ["Coffee mix effect", bridge.mix], ["Price effect", bridge.price], ["Credits and other adjustments", bridge.adjustments]];
+    const siteCoversPrevious = coverage.siteFrom && coverage.siteFrom <= priorFrom;
+    const accountingCoversPrevious = coverage.historyFrom && coverage.historyFrom <= priorFrom && coverage.historyTo && (coverage.historyTo >= to ||
+      (coverage.siteFrom && Date.parse(coverage.siteFrom) - Date.parse(coverage.historyTo) <= 864e5));
+    const full = siteCoversPrevious || accountingCoversPrevious;
+    return html`<section class="ins-section glass ins-drivers" aria-labelledby="insDrivers"><header class="ins-head"><h3 id="insDrivers">What changed in coffee sales</h3>
+      <a class="btn sm soft" href="#payment-hub/reconciliation">Open Payment Hub</a></header>${privateReportNote()}
+      <div class="ins-private-value ins-dispatch-content">
+        <p class="hint">${longDay(from)} to ${longDay(to)} vs ${longDay(priorFrom)} to ${longDay(priorTo)}. Complete weeks. Website orders use dispatch dates. Verified QuickBooks purchases before site orders and linked adjustments use transaction dates.</p>
+        ${!full ? html`<p class="ins-note">Recorded sources do not cover the full comparison. Treat these figures as partial.</p>` : ""}
+        <div class="ins-plan-controls"><label class="field"><span class="fl">Channel</span><select id="insDriverChannel" aria-label="Channel">${renderOptions(Object.entries(channelLabel), salesFilters.channel)}</select></label>
+          <label class="field"><span class="fl">Coffee</span><select id="insDriverCoffee" aria-label="Coffee"><option value="">All coffees</option>${renderOptions(coffees, salesFilters.coffee)}</select></label>
+          <label class="field"><span class="fl">Location</span><select id="insDriverBranch" aria-label="Location"><option value="">All locations</option>${renderOptions(branches, salesFilters.branch)}</select></label>
+          <button type="button" class="btn sm soft" data-act="wh-ins-driver-csv">${svg("dl")}Download comparison</button></div>
+        <div class="ins-followup-summary">
+          <div><b>${lines.length ? amount(bridge.current.net) : "—"}</b><span>Current net coffee sales · ${amount(bridge.before.net)} before</span></div>
+          <div><b>${kg(bridge.current.grams)}</b><span>Purchase volume · ${kg(bridge.before.grams)} before</span></div>
+          <div><b>${bridge.current.perKg === null ? "—" : amount(bridge.current.perKg)}</b><span>Realised price per kg · ${bridge.before.perKg === null ? "—" : amount(bridge.before.perKg)} before</span></div>
+        </div>
+        ${salesFilters.channel === "shops" ? html`<p class="hint">Shop order values are internal pricing references. Use the volume for production planning.</p>` : ""}
+        ${salesFilters.channel === "all" ? html`<p class="hint">All channels combines external sales and internal transfer values. Select External customers for the revenue view.</p>` : ""}
+        <h4>Change in recorded value · ${signedMoney(bridge.change)}</h4>
+        <dl class="ins-facts ins-driver-effects">${metrics.map(([label, value]) => html`<div><dt>${label}</dt><dd>${value === null ? "More volume data needed" : signedMoney(value)}</dd></div>`)}</dl>
+        <p class="hint">Volume uses the previous mix and realised prices. Mix applies current coffee shares at previous prices. Price accounts for the remaining price changes. New coffees use their first available price. Credits and refunds affect net value; returned stock requires separate evidence. Check delivery, VAT and money received in Payment Hub.</p>
+        ${marginPreview(lines)}
+        <details class="ins-source-details"><summary>Orders and documents behind these figures</summary>${orderEvidence(driverOrders(lines))}</details>
+        ${sourceCoverage(coverage)}
+      </div></section>`;
+  }
+
+  async function exportDrivers() {
+    if (!salesDrivers || !salesModule || figureHidden()) return;
+    const lines = saleLines(), bridge = salesModule.salesBridge(lines, salesDrivers.from);
+    const exported = [["Period", "From", "To", "Net coffee value (£)", "Volume (kg)", "Price per kg (£)"],
+      ["Current", salesDrivers.from, salesDrivers.to, bridge.current.net / 100, bridge.current.grams / 1000, bridge.current.perKg === null ? "" : bridge.current.perKg / 100],
+      ["Prior", salesDrivers.priorFrom, salesDrivers.priorTo, bridge.before.net / 100, bridge.before.grams / 1000, bridge.before.perKg === null ? "" : bridge.before.perKg / 100],
+      [], ["Channel", channelLabel[salesFilters.channel]], ["Coffee", salesFilters.coffee || "All"], ["Location", salesFilters.branch || "All"], [],
+      ["Effect", "Change (£)"], ...[["Volume", bridge.volume], ["Coffee mix", bridge.mix], ["Realised price", bridge.price], ["Adjustments", bridge.adjustments], ["Total change", bridge.change]].map(([key, value]) => [key, value === null ? "" : value / 100]),
+      [], ["Source", "Order or document", "Date", "Coffee", "250 g", "500 g", "1 kg", "Other bags", "Booked or adjusted kg", "Value (£)"]];
+    for (const line of lines) exported.push([line.source, line.reference, line.day, line.title, ...["quarter", "half", "kilo", "other"].map(size => size === line.pack ? line.bags : 0), line.grams / 1000, line.pence / 100]);
+    await saveCsv(exported, `strangers-coffee-sales-change-${salesDrivers.to}.csv`);
   }
 
   /* ---------- the page ---------- */
@@ -487,7 +848,29 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       catch (error) { issue = error.message || "Could not load reviewed QuickBooks history."; }
       if (reading !== viewRevision || workspace !== "accounting" || path !== accountingPath()) return html``;
     }
-    const views = finance || empty ? [] : [["roast","Roast plan"],["forecast","Forecast"]];
+    const operationalRead = workspace === "roast" ? "stock" : workspace === "forecast" && !data.customer ? "forecast-evidence" :
+      workspace === "followups" ? "followups" : workspace === "drivers" || workspace === "sales" && salesSelection === "drivers" ? "sales-explained" : "";
+    let supplemental, error;
+    try {
+      if (operationalRead === "stock") {
+        const [module, response] = await Promise.all([import("/shared/dispatch-plan.js"), read(root + "/stock").catch(() => null)]);
+        supplemental = { module, response };
+      } else if (operationalRead === "sales-explained") {
+        const [module, response] = await Promise.all([import("/shared/sales-bridge.js"), read(root + "/" + operationalRead)]);
+        supplemental = { module, response };
+      } else if (operationalRead) supplemental = await read(root + "/" + operationalRead);
+    } catch (failure) { error = failure.message; }
+    if (reading !== viewRevision) return html``;
+    extraError = error || "";
+    if (operationalRead === "stock") {
+      dispatchModule = supplemental?.module;
+      counts = supplemental?.response?.counts || [];
+      dispatchFailure = supplemental?.response ? "" : "Stock counts are unavailable. Recount usable stock before committing to a batch plan.";
+    }
+    if (operationalRead === "forecast-evidence") evidence = supplemental;
+    if (operationalRead === "followups") followups = supplemental;
+    if (operationalRead === "sales-explained") { salesModule = supplemental?.module; salesDrivers = supplemental?.response; }
+    const views = finance ? [] : [["roast", "Roast plan"], ["forecast", "Forecast"], ["followups", "Customer follow-ups"], ["drivers", "Sales drivers"]];
     const customerLabel = finance && data.customer ? privateName(data.customer.name) : data.customer?.name || "All customers";
     return html`<div class="ins-workspace${finance ? " ins-finance" : ""}">${finance ? privateReportNote() : ""}${workspace === "accounting" ? "" : html`<div class="toolbar"><p class="hint${finance ? " ins-private-value" : ""}">${sourceText}</p>
       ${finance ? html`<div class="row ins-actions"><button class="btn soft" type="button" data-act="wh-ins-import">${svg("plus")}Import QuickBooks history</button>${s.historyRows ? html`<button class="btn soft" type="button" data-act="wh-ins-products">QuickBooks products${s.unreviewedProducts ? html` <span class="badge ins-private-value">${s.unreviewedProducts}</span>` : ""}</button>` : ""}${empty ? "" : html`<button class="btn soft" type="button" data-act="wh-ins-csv">${svg("dl")}Download CSV</button>`}</div>`
@@ -495,26 +878,31 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       ${finance && s.unreviewedProducts ? html`<div class="ins-note group"><p><b><span class="ins-private-value">${s.unreviewedProducts} QuickBooks ${s.unreviewedProducts === 1 ? "product needs" : "products need"} checking.</span><span class="ins-private-mask">QuickBooks products need checking.</span></b> Check the coffee and bag size mappings for the imported history.</p><button class="btn sm soft" type="button" data-act="wh-ins-products">Check products</button></div>` : ""}`}
       ${views.length ? html`<div class="w-queue-controls" role="group" aria-label="Insights views">${views.map(([id,label]) => html`<button class="btn sm soft" type="button" data-act="wh-ins-view" data-id="${id}" aria-pressed="${workspace === id}">${label}</button>`)}</div>` : ""}
       ${workspace === "accounting" ? html`<div class="ins-results">${accountingReport(accounting, issue)}</div>` :
-      workspace === "sales" ? salesRegister(cut, empty, customerLabel) : empty ? html`<div class="w-empty"><span class="ic mut">${svg("pulse")}</span><h3>No sales to show yet</h3><p>Sales history appears as customer orders arrive or reports are imported.</p></div>` : html`
-        <div class="ins-filters"><button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${customerLabel}</button>${data.customer ? html`<button class="btn soft sm" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}All customers</button>` : ""}</div>
-        <div class="ins-results">${workspace === "forecast" ? forecast() : roast()}</div>`}</div>`;
+      workspace === "sales" ? salesRegister(cut, empty, customerLabel) :
+      workspace === "followups" ? html`<div class="ins-results">${followupView()}</div>` :
+      workspace === "drivers" ? html`<div class="ins-results">${salesDriversView()}</div>` : html`
+        ${!empty ? html`<div class="ins-filters ins-private-value"><button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${customerLabel}</button>${data.customer ? html`<button class="btn soft sm" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}All customers</button>` : ""}</div>` : ""}
+        <div class="ins-results">${workspace === "forecast" ? html`${forecastEvidenceView()}${forecast()}` : dispatchView()}</div>`}</div>`;
   }
 
   /* ---------- CSV ---------- */
-  async function downloadCsv() {
+  async function saveCsv(lines, filename, { allowWhileHidden = false } = {}) {
     let cell;
     try { ({ csvCell: cell } = await import("/shared/csv.js")); }
     catch { toast("The CSV helper could not load. Try again."); return; }
-    if (!data) return;
-    const q = value => cell(value);
-    const title = (k) => data.coffees.find((c) => c.key === k)?.title || k;
-    const lines = [["Week starting", "Coffee", "Coffee (kg)", "250 g bags", "1 kg bags", "Sales (£)"]];
-    for (const w of data.weekly) for (const [k, v] of Object.entries(w.byCoffee)) lines.push([w.week, title(k), Number((v[0] / 1000).toFixed(2)), v[2], v[3], Number((v[1] / 100).toFixed(2))]);
+    if (!allowWhileHidden && figureHidden()) return;
+    const blob = new Blob([lines.map(line => line.map(value => cell(value)).join(",")).join("\r\n")], { type: "text/csv" });
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: filename });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  async function downloadCsv() {
+    if (!data || workspace !== "sales") return;
+    const lines = [["Week starting", "Coffee", "Coffee (kg)", "250 g bags", "500 g bags", "1 kg bags", "Sales (£)"]];
+    for (const w of data.weekly) for (const [k, v] of Object.entries(w.byCoffee)) lines.push([w.week, titleOf(k), Number((v[0] / 1000).toFixed(2)), v[2], v[4], v[3], Number((v[1] / 100).toFixed(2))]);
     lines.push([], ["Forecast week starting", "Coffee", "Expected (kg)", "Low (kg)", "High (kg)"]);
     for (const c of data.forecast.byCoffee) for (const p of c.weeks) lines.push([p.week, c.title, Number((p.grams / 1000).toFixed(2)), Number((p.low / 1000).toFixed(2)), Number((p.high / 1000).toFixed(2))]);
-    const blob = new Blob([lines.map((l) => l.map(q).join(",")).join("\r\n")], { type: "text/csv" });
-    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: `strangers-wholesale-insights-${data.customer ? data.customer.key.replace(/\s+/g, "-") + "-" : ""}${data.today}.csv` });
-    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    // The Sales reports toolbar provides an explicit download while its on-screen figures are hidden.
+    await saveCsv(lines, `strangers-wholesale-insights-${data.today}.csv`, { allowWhileHidden: true });
   }
 
   /* ---------- batch settings ---------- */
@@ -666,15 +1054,46 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     document.querySelectorAll("[data-product-row]").forEach((tr) => { tr.querySelector("[data-map-pack]").disabled = !tr.querySelector("[data-map-coffee]").value; });
   }
 
+  let capturePending = false;
+  document.addEventListener("change", event => {
+    const control = event.target;
+    if (control.id === "insScenario") scenario = { kind: control.value };
+    else if (control.id === "insMoveOrder") scenario = { ...scenario, order: control.value };
+    else if (control.id === "insMoveDay" && control.reportValidity()) scenario = { ...scenario, day: control.value };
+    else if (control.id === "insDriverChannel") salesFilters = { ...salesFilters, channel: control.value, branch: "" };
+    else if (control.id === "insDriverCoffee") salesFilters = { ...salesFilters, coffee: control.value };
+    else if (control.id === "insDriverBranch") salesFilters = { ...salesFilters, branch: control.value };
+    else return;
+    if (control.id.startsWith("insDriver")) {
+      const section = $(".ins-drivers");
+      if (section) put(section.parentElement, salesDriversView());
+    } else {
+      const section = $(".ins-dispatch");
+      if (section) put(section.parentElement, dispatchView());
+    }
+    $("#" + control.id)?.focus({ preventScroll: true });
+  });
+  document.addEventListener("input", event => {
+    const form = event.target.closest?.("#insMargin");
+    if (!form) return;
+    const output = $("#insMarginResult");
+    const values = Object.fromEntries(new FormData(form));
+    if (!form.checkValidity()) { output.textContent = "Enter all four valid cost figures to calculate contribution."; return; }
+    const yieldRate = Number(values.yield) / 100;
+    const cost = (Number(form.dataset.grams) / 1000 / yieldRate * Number(values.green) + Number(form.dataset.bags) * Number(values.packing) + Number(values.fulfilment)) * 100;
+    const contribution = Number(form.dataset.net) - Math.round(cost);
+    output.textContent = `Modelled contribution ${amount(contribution)} after ${amount(Math.round(cost))} in entered costs.`;
+  });
+
   return {
     view, settingsView,
     state: () => ({ operationsView, period, measure, customer, accountingYear, accountingAccount, accountingMonth, salesSelection, salesCoffee, salesDetailOpen }),
     restore(saved) { if (saved) ({ operationsView = "roast", period, measure, customer, accountingYear = "", accountingAccount = "", accountingMonth = "",
       salesSelection = "overview", salesCoffee = "", salesDetailOpen = false } = saved); },
-    openRoastPlan() { operationsView = "roast"; customer = null; },
-    clear() { generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = operationsView = "roast"; period = "13"; measure = "pence"; accountingYear = accountingAccount = accountingMonth = salesCoffee = ""; salesSelection = "overview"; salesDetailOpen = false; roastExpanded.clear(); },
+    openRoastPlan() { operationsView = "roast"; customer = null; dispatchDay = ""; },
+    clear() { generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = operationsView = "roast"; period = "13"; measure = "pence"; accountingYear = accountingAccount = accountingMonth = salesCoffee = ""; salesSelection = "overview"; salesDetailOpen = false; roastExpanded.clear(); counts = []; dispatchDay = ""; scenario = { kind: "expected" }; evidence = followups = salesDrivers = null; salesFilters = { channel: "external", coffee: "", branch: "" }; },
     async act(name, id) {
-      if (name === "wh-ins-view" && ["roast","forecast"].includes(id) && operationsView !== id) {
+      if (name === "wh-ins-view" && ["roast","forecast","followups","drivers"].includes(id) && operationsView !== id) {
         operationsView = id;
         await showSelection({ focus: `[data-act="wh-ins-view"][data-id="${id}"]` });
       }
@@ -685,7 +1104,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       }
       if (name === "wh-ins-accounting-pick") openAccountingPicker();
       if (name === "wh-ins-accounting-reset") { accountingYear = accountingAccount = accountingMonth = ""; await showSelection(); }
-      if (name === "wh-ins-sales-view" && ["overview", "customer", "forecast"].includes(id)) {
+      if (name === "wh-ins-sales-view" && ["overview", "customer", "forecast", "drivers"].includes(id)) {
         salesSelection = id; salesCoffee = ""; salesDetailOpen = true;
         await showSelection({ focus: "#insSalesTitle" });
       }
@@ -714,7 +1133,28 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       if (name === "wh-ins-products") await openProducts();
       if (name === "wh-ins-csv" && data) downloadCsv();
       if (name === "wh-ins-batch" && (batchSettings || data?.settings)) openBatch(batchSettings || data.settings);
-      if (name === "wh-ins-print-roast" && data) printRoast();
+      if (name === "wh-ins-print-week" && data) printRoast();
+      if (name === "wh-ins-print-roast" && data) printDispatch();
+      if (name === "wh-ins-csv-plan" && data) await csvDispatch();
+      if (name === "wh-ins-driver-csv") await exportDrivers();
+      if (name === "wh-ins-stock" && dispatchModule && !data.customer && !figureHidden()) enterStock();
+      if (name === "wh-ins-refresh") await refresh();
+      if (name === "wh-ins-observe" && !figureHidden()) openForecastObservation(id);
+      if (name === "wh-ins-dispatch-day" && /^\d{4}-\d{2}-\d{2}$/.test(id)) {
+        dispatchDay = id;
+        const section = $(".ins-dispatch");
+        if (section) put(section.parentElement, dispatchView());
+        $(`[data-act="wh-ins-dispatch-day"][data-id="${id}"]`)?.focus({ preventScroll: true });
+      }
+      if (name === "wh-ins-capture" && data.dispatch && !data.customer && !figureHidden() && !capturePending) {
+        const proposal = { week: data.dispatch.nextWeek, generatedAt: data.generatedAt, key: data.dispatchForecastKey };
+        capturePending = true;
+        const button = $('[data-act="wh-ins-capture"]');
+        button.disabled = true;
+        try { await api("POST", root + "/forecast-evidence", proposal); toast("Dispatch forecast saved"); await refresh(); }
+        catch (error) { toast(error.message); await refresh(); }
+        finally { capturePending = false; }
+      }
     },
   };
 };

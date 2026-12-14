@@ -462,7 +462,8 @@ for (const [device, viewport] of [['phone', {width:393,height:852}], ['desktop',
       let requested;
       await page.route('**/api/wholesale/session', async route => {
         const notify = requested;
-        if (!notify) return route.continue();
+        // The shared session guard also reads this URL. Only delay the Account request.
+        if (!notify || route.request().headers()['x-sc-session-check'] === '1') return route.continue();
         requested = null;
         let release;
         const gate = new Promise(resolve => { release = resolve; });
@@ -534,7 +535,14 @@ for (const [device, viewport] of [['phone', {width:393,height:852}], ['desktop',
       await page.locator('#review-order').click();
       const review = page.locator('#review-dialog');
       await review.waitFor();
-      finish = await begin(() => review.locator('#review-account').click());
+      finish = await begin(async () => {
+        // The guard can verify the session as Account opens. Let its request arrive first.
+        const guard = page.waitForRequest(request => new URL(request.url()).pathname === '/api/wholesale/session'
+          && request.headers()['x-sc-session-check'] === '1');
+        await page.evaluate(() => { void SC.ensureSession({ force: true, afterPending: true }); });
+        await guard;
+        await review.locator('#review-account').click();
+      });
       assert.equal(await review.getAttribute('open'), null);
       await finish('Checkout fixture buyer');
       await account.waitFor();
