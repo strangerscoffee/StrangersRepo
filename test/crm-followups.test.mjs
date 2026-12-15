@@ -5,9 +5,9 @@ import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 
 const bundle = await build({ stdin: { resolveDir: fileURLToPath(new URL("../", import.meta.url)), contents: `
-  export * from "./src/crmFollowups"; export { applySchema } from "./src/schema";` },
+  export * from "./src/crmFollowups"; export { migrateCrmReorderReview, syncCrm } from "./src/crmSync"; export { applySchema } from "./src/schema";` },
   bundle: true, platform: "node", format: "esm", write: false });
-const { applySchema, listCrmFollowups, paidCohort, handleCrmFollowups, crmContactHeld } =
+const { applySchema, listCrmFollowups, paidCohort, handleCrmFollowups, crmContactHeld, migrateCrmReorderReview, syncCrm } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 
 const DAY = 86_400_000, now = Date.now();
@@ -99,6 +99,60 @@ test("refill and first-order reviews require delivered bag evidence and keep per
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM crm_delivery_outbox").first("n"), 1); // Only the manually seeded receipt.
 });
 
+test("indexed reorder reviews include newer candidates beyond the first 200 and page every eligible record", async () => {
+  const generation = 13;
+  const older = Array.from({ length: 205 }, (_, i) => ({
+    id: "older-" + String(i).padStart(3, "0"),
+    orders: [paid("old-" + i, 53, { coffee: bag, deliveredAt: now - 52 * DAY })],
+  }));
+  const newest = [
+    { id: "ready-after-200", orders: [paid("ready-bag", 21, { coffee: bag, deliveredAt: now - 20 * DAY })] },
+    { id: "fresh-future", orders: [paid("fresh-bag", 16, { coffee: bag, deliveredAt: now - 15 * DAY })] },
+    { id: "outside-review", orders: [paid("outside-bag", 61, { coffee: bag, deliveredAt: now - 60 * DAY })] },
+    { id: "not-reorderable", orders: [paid("unavailable-bag", 22, { coffee: { ...bag, availableForReorder: false }, deliveredAt: now - 21 * DAY })] },
+  ];
+  for (const batch of [older, newest]) {
+    await run(`INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,email,status,order_count,last_order_at,orders_json)
+      SELECT 'consumer',?,value->>'$.id',value->>'$.id',value->>'$.id',(value->>'$.id')||'@fixture.home.arpa','active',
+        json_array_length(value,'$.orders'),value->>'$.orders[0].at',value->'$.orders'
+      FROM json_each(?)`, generation, JSON.stringify(batch));
+  }
+  await run("UPDATE crm_sources SET generation=?,active_generation=? WHERE id='consumer'", generation, generation);
+  try {
+    await migrateCrmReorderReview(env);
+    await run(`INSERT INTO crm_delivery_contacts VALUES('consumer','ready-after-200','email','ready-after-200@fixture.home.arpa','large-hash','rev',?,'admin','fixture'),
+      ('consumer','fresh-future','email','fresh-future@fixture.home.arpa','future-hash','rev',?,'admin','fixture')`, now - DAY, now - DAY);
+    await run(`INSERT INTO crm_delivery_consent VALUES('consumer','ready-after-200','email','second-order','large-hash',1,?,'admin','fixture'),
+      ('consumer','fresh-future','email','second-order','future-hash',1,?,'admin','fixture')`, now - DAY, now - DAY);
+    const read = (status, page = 0, bindings = env) => handleCrmFollowups(
+      new Request(`https://admin.invalid/?category=orders&status=${status}&page=${page}&casesOnly=1`),
+      bindings, "followups", actor).then(response => response.json());
+    const ready = await read("ready");
+    assert.deepEqual(ready.followUps.map(item => [item.id, item.type]), [["consumer:ready-after-200", "second_order"]]);
+    assert.equal(ready.hasMore, false);
+    assert.deepEqual((await read("upcoming")).followUps.map(item => item.id), ["consumer:fresh-future"]);
+    assert.deepEqual((await list("consumer", "ready-after-200")).map(item => item.dueAt), ready.followUps.map(item => item.dueAt));
+
+    const ids = [];
+    for (let page = 0; page < 6; page++) {
+      const held = await read("held", page);
+      assert.equal(held.hasMore, page < 5);
+      ids.push(...held.followUps.map(item => item.id));
+    }
+    assert.deepEqual(ids, older.map(item => "consumer:" + item.id));
+    await run("INSERT INTO crm_delivery_optouts VALUES('email','large-hash',?)", now);
+    assert.deepEqual((await read("ready")).followUps, []);
+    assert.deepEqual((await read("held", 5)).followUps.map(item => item.id).slice(-1), ["consumer:ready-after-200"]);
+    assert.deepEqual((await read("held", 0, { ...env, CRM_CONSUMER_LIVE: "0" })).followUps, []);
+  } finally {
+    await run("UPDATE crm_sources SET generation=1,active_generation=1 WHERE id='consumer'");
+    await run("DELETE FROM crm_profiles WHERE source='consumer' AND generation=?", generation);
+    await run("DELETE FROM crm_delivery_contacts WHERE external_id IN ('ready-after-200','fresh-future')");
+    await run("DELETE FROM crm_delivery_consent WHERE external_id IN ('ready-after-200','fresh-future')");
+    await run("DELETE FROM crm_delivery_optouts WHERE destination_hash='large-hash'");
+  }
+});
+
 test("standing and missed runs are per location, overdue invoices respect ownership, payment and UK due dates", async () => {
   const business = "cafe";
   await account("wholesale", business);
@@ -161,4 +215,30 @@ test("holds at a removed location can be resolved by ID within their original sc
   await assert.rejects(update("wholesale", id, { type: "resolve_care", locationId: "bar", holdId }), /hold changed/i);
   assert.equal(await db.prepare("SELECT COUNT(*) AS total FROM crm_contacts_log WHERE external_id=? AND type='resolve_care' AND location_id='bar'")
     .bind(id).first("total"), 1);
+});
+
+test("a completed consumer source refresh replaces the indexed review when the latest purchase changes", async t => {
+  const id = "projection-refresh";
+  const orders = [paid("first-bag", 21, { coffee: bag, deliveredAt: now - 20 * DAY })];
+  const nativeFetch = globalThis.fetch;
+  const feed = t.mock.method(globalThis, "fetch", async (input, options) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname === "127.0.0.1") return nativeFetch(input, options);
+    assert.equal(url.hostname, "strangers-coffee-retail-demo.magicloom512.chatgpt.site");
+    assert.equal(url.pathname, "/api/control/consumer/crm");
+    assert.equal(options.method, "GET");
+    return Response.json({ schemaVersion: 1, mode: "live", nextCursor: null, profiles: [{
+      externalId: id, name: id, email: null, status: "active", orderCount: orders.length,
+      lastOrderAt: orders[0].at, netPaidPence: 1800, outstandingPence: 0, orders,
+    }] });
+  });
+  await syncCrm(env, { force: true });
+  assert.ok((await listCrmFollowups(env)).some(item => item.id === "consumer:" + id && item.type === "second_order"));
+  const firstGeneration = await db.prepare("SELECT active_generation FROM crm_sources WHERE id='consumer'").first("active_generation");
+  orders.unshift(paid("latest-bag", 1, { status: "Preparing" }));
+  await syncCrm(env, { force: true });
+  assert.equal(await db.prepare("SELECT active_generation FROM crm_sources WHERE id='consumer'").first("active_generation"), firstGeneration + 1);
+  assert.ok(!(await listCrmFollowups(env)).some(item => item.id === "consumer:" + id));
+  assert.deepEqual(await list("consumer", id), []);
+  assert.equal(feed.mock.calls.filter(call => String(call.arguments[0]).includes("/api/control/consumer/crm")).length, 2);
 });

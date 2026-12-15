@@ -5,6 +5,7 @@ import { bookingConnection, validRoyalMailCredential, validRoyalMailService } fr
 import { readPublicTrackingPause } from "./wholesale/publicTrackingSchedule";
 import { readRecentTrackingChecks } from "./wholesale/trackingCheckHistory";
 import { object, text, version } from "./wholesaleStore";
+import { publicTrackingAvailable } from "./workers/royalMailTrackingClient";
 
 interface RoyalMailPolicy {
   enabled: number;
@@ -100,8 +101,8 @@ async function trackingSettings(env: Env, connections: Awaited<ReturnType<typeof
   const key = connections.booking.key;
   const scheduled = env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes";
   const noCheckData = { lastCheckedAt: null, lastMatchedAt: null, pauseUntil: null, pauseReason: null };
-  if (!scheduled || !env.ROYAL_MAIL_BROWSER || !key) {
-    const state = !scheduled ? "off" : !env.ROYAL_MAIL_BROWSER ? "browser-unavailable"
+  if (!publicTrackingAvailable(env) || !key) {
+    const state = !scheduled ? "off" : !publicTrackingAvailable(env) ? "browser-unavailable"
       : connections.credentialSetup.bookingReadable ? "missing-key" : "unreadable-key";
     return { publicTrackingEnabled: false, publicTrackingHealth: { state, ...noCheckData } };
   }

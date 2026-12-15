@@ -1,7 +1,7 @@
 // An email to Strangers (sales@strangerscoffee.com unless Admin changes it) for every new customer wholesale order,
 // sent from orders@staffstrangerscoffee.com (the domain the rota's emails already use with Resend) after the order
 // is saved, so it never slows or blocks checkout. Staff previews, retries of an order already placed and orders
-// with no RESEND_API_KEY send nothing.
+// with no configured delivery path send nothing.
 import { audit } from "../audit";
 import "../../public/shared/wholesale-preparation.js";
 import { LOCAL_BIKE_DELIVERY, isPostalDelivery, isWholesaleDelivery } from "../../public/wholesale/shipping.js";
@@ -11,13 +11,13 @@ import { emailSetup, emailDns } from "./health";
 import { emailDeliveryStatus } from "./delivery";
 import { orderSender } from "./sender";
 import { notificationStatus } from "../notificationStatus";
-import { deliverDispatchEmails, retryDispatchEmails, dispatchEvent } from "./outbox";
-import { wakeIntegration } from "../integrationSignals";
+import { retryDispatchEmails, dispatchEvent } from "./outbox";
+import { wakeOrderNotifications } from "../workers/notificationClient";
 import { cleanEmail, emailReady, send, type Outgoing } from "./send";
 import { esc } from "./templates";
 const everyText = (every?: number | string) => every === "month" ? "every month" : every === 1 ? "every week" : every ? `every ${every} weeks` : "standing";
-import { sendSlackTest, slackReady, retrySlackPosts, deliverSlackPosts } from "../slackOrders";
-import { DEFAULT_ORDER_EMAIL, orderEmailAddress, orderEmailSettings } from "./orderSettings";
+import { sendSlackTest, slackReady, retrySlackPosts } from "../slackOrders";
+import { DEFAULT_ORDER_EMAIL, orderEmailAddress, orderEmailAdminSettings, orderEmailDeliveryAvailable, orderEmailSettings } from "./orderSettings";
 
 const FROM = orderSender;
 const MAX_RECIPIENTS = 5;
@@ -150,7 +150,7 @@ export async function prepareCheckoutEmails(env: Env, order: MailOrder, opts: { 
   { emailCustomer: false } | { emailCustomer: boolean; showPrices: boolean; ordersUrl: string }
 )) {
   const messages: {key: string; outgoing: import("./outbox").OrderOutboxMail}[] = [];
-  if (!emailReady(env)) return messages;
+  if (!orderEmailDeliveryAvailable(env)) return messages;
   const [settings, email] = await Promise.all([orderEmailSettings(env), orderEmailAddress(env, order.customerId)]);
   if (settings.enabled) {
     const mail = buildOrderEmail(order, ordersPageUrl(opts.diaryBase, order.id));
@@ -259,7 +259,7 @@ ${order.lines.map((l) => `<tr><td style="${cell}font-weight:700;width:40px;">${l
 }
 
 export async function prepareReadyEmail(env: Env, order: MailOrder, ordersUrl: string): Promise<Outgoing | null> {
-  if (!emailReady(env) || isWholesaleDelivery(order.delivery)) return null;
+  if (!orderEmailDeliveryAvailable(env) || isWholesaleDelivery(order.delivery)) return null;
   const [settings, email] = await Promise.all([orderEmailSettings(env), orderEmailAddress(env, order.customerId)]);
   if (!settings.confirmCustomers || !email) return null;
   const mail = buildReadyEmail(order, ordersUrl), name = order.business || "a wholesale customer";
@@ -268,7 +268,7 @@ export async function prepareReadyEmail(env: Env, order: MailOrder, ordersUrl: s
 
 /** Freeze a dispatch notification before committing its durable event with the status change. */
 export async function prepareDispatchEmail(env: Env, order: MailOrder, ordersUrl: string): Promise<Outgoing | null> {
-  if (!emailReady(env)) return null;
+  if (!orderEmailDeliveryAvailable(env)) return null;
   const [settings, email] = await Promise.all([orderEmailSettings(env), orderEmailAddress(env, order.customerId)]);
   if (!settings.confirmCustomers || !email) return null;
   const mail = buildDispatchEmail(order, ordersUrl), name = order.business || "a wholesale customer";
@@ -440,7 +440,7 @@ export async function notifyCourierReply(env: Env, reply: { orderId: string | nu
 export async function handleOrderEmailsAdmin(req: Request, env: Env, route: string, actor: string, diaryBase: string, ctx?: ExecutionContext): Promise<Response | null> {
   if (route === "order-emails/delivery/dns" && req.method === "GET") return json(await emailDns(env,req.url));
   if (route === "order-emails/delivery" && req.method === "GET") return json({...await emailDeliveryStatus(env),setup:emailSetup(env,req.url)});
-  if (route === "order-emails" && req.method === "GET") return json({ ...await orderEmailSettings(env), delivery: await notificationStatus(env) });
+  if (route === "order-emails" && req.method === "GET") return json({ ...await orderEmailAdminSettings(env), delivery: await notificationStatus(env) });
   if (route === "order-emails/legacy-retry" && req.method === "POST") {
     const body = object(await readJson(req, 2048));
     if (body.acknowledgeUnknown !== true) throw new ApiError(409, "delivery_unknown", "Check whether the dispatch email arrived before explicitly retrying it.");
@@ -453,7 +453,7 @@ export async function handleOrderEmailsAdmin(req: Request, env: Env, route: stri
     const inserted = await dispatchEvent(env, order.id, order.version, outgoing).run();
     if (!inserted.meta.changes) throw new ApiError(409, "delivery_changed", "The order changed or its notification is already tracked. Reload before retrying.");
     await audit(env, "wholesale_email_retry", actor, `${actor} reviewed and retried the legacy dispatch email for ${order.id}.`);
-    const delivery = wakeIntegration(env.DISPATCH_EMAIL_QUEUE, { key: "dispatch:" + order.id }, () => deliverDispatchEmails(env, "dispatch:" + order.id)).catch(() => {});
+    const delivery = wakeOrderNotifications(env, "email", "dispatch:" + order.id).catch(() => {});
     if (ctx) ctx.waitUntil(delivery); else await delivery;
     return json({ queued: 1, delivery: await notificationStatus(env) });
   }
@@ -462,8 +462,8 @@ export async function handleOrderEmailsAdmin(req: Request, env: Env, route: stri
     const body = object(await readJson(req, 2048));
     if (body.acknowledgeUnknown !== undefined && typeof body.acknowledgeUnknown !== "boolean") throw invalid("Explicitly confirm whether uncertain delivery was reviewed.");
     const queued = retry[1] === "email" ? await retryDispatchEmails(env, actor, body.acknowledgeUnknown === true) : await retrySlackPosts(env, actor, body.acknowledgeUnknown === true);
-    const delivery = (retry[1] === "email" ? wakeIntegration(env.DISPATCH_EMAIL_QUEUE, {}, () => deliverDispatchEmails(env))
-      : wakeIntegration(env.SLACK_ORDERS_QUEUE, {}, () => deliverSlackPosts(env))).catch(() => {});
+    const delivery = (retry[1] === "email" ? wakeOrderNotifications(env, "email")
+      : wakeOrderNotifications(env, "slack")).catch(() => {});
     if (ctx) ctx.waitUntil(delivery); else await delivery;
     return json({ queued, delivery: await notificationStatus(env) });
   }
@@ -484,7 +484,7 @@ export async function handleOrderEmailsAdmin(req: Request, env: Env, route: stri
       : await env.DB.prepare("UPDATE wholesale_order_emails SET data=?,version=version+1,updated_at=? WHERE id=1 AND version=?").bind(data, at, expected).run();
     if (!result.meta.changes) throw new ApiError(409, "conflict", "Order emails were changed on another device. Reload and try again.");
     await audit(env, "wholesale_order_emails", actor, `${actor} ${body.enabled ? `set new-order emails to ${(to as string[]).join(", ")}` : "switched new-order emails off"}.`);
-    return json(await orderEmailSettings(env));
+    return json(await orderEmailAdminSettings(env));
   }
   if (route === "order-emails/slack-test" && req.method === "POST") {
     if (!slackReady(env)) throw new ApiError(409, "slack_off", "Slack isn't set up on this site (no SLACK_ORDERS_WEBHOOK_URL).");

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
-import { admin, openLocalBrowser, startEditorFixture } from './editor-integration-fixture.mjs';
+import { admin, holdHashChange, openLocalBrowser, startEditorFixture } from './editor-integration-fixture.mjs';
 
 const sourceName = 'consumer-directory-fixture';
 const statusUrl = 'https://fixture.invalid/overview-reads';
@@ -152,7 +152,11 @@ test('Consumer Customers opens the matching preview directory and keeps a search
   const lastBranch=phonePage.getByRole('link',{name:/Robin Bean Branch 30/});
   await lastBranch.tap();
   await phonePage.getByRole('heading',{name:'Robin Bean Branch 30',exact:true}).waitFor();
+  const releaseHashChange = await holdHashChange(phonePage, directory);
   await phonePage.getByRole('link',{name:/^‹\s+Directory$/}).tap();
+  await customerSearch.waitFor();
+  assert.equal(await customerSearch.inputValue(),'robin bean');
+  await releaseHashChange();
   await lastBranch.waitFor();
   assert.equal(await customerSearch.inputValue(),'robin bean');
   assert.equal(await phonePage.locator('.crm-directory-list > li').count(),32);

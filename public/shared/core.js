@@ -671,7 +671,8 @@
   function liveConnect() {
     if (!liveFns.size || sessionInvalid || ws || document.hidden || !("WebSocket" in window)) return;
     clearTimeout(retryT);
-    try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/live"); } catch (e) { ws = null; return; }
+    const workspace = /^\/rota(?:\/|$)/.test(location.pathname) ? "?workspace=rota" : "";
+    try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/live" + workspace); } catch (e) { ws = null; return; }
     const me = ws;
     me.onopen = () => { if (ws !== me) return; wsOpen = true; retries = 0; lastPong = Date.now(); tell({ open: true }); };
     me.onmessage = (e) => {
@@ -720,14 +721,14 @@
 
   // While the live line is open, checks only this often anyway (in case a message was missed).
   const LIVE_CHECK_MS = 60000;
-  function watchChanges(ms, keyOf, canRedraw, redraw, now) {
+  function watchChanges(ms, keyOf, canRedraw, redraw, now, { redrawInitially = false } = {}) {
     const lifetime = new AbortController();
     let known = null, pending = false, last = -Infinity, checking = false, pushed = null;
     const seen = (c) => {
       const key = keyOf(c);
-      if (known !== null && key !== known) pending = true;
+      if (known === null ? redrawInitially : key !== known) pending = true;
       known = key;
-      if (pending && canRedraw()) { pending = false; redraw(); }
+      if (pending && canRedraw()) { pending = false; redraw(key); }
     };
     const check = async () => {
       if (document.hidden || checking || lifetime.signal.aborted) return;

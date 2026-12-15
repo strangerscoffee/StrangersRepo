@@ -44,6 +44,17 @@ async function storefrontNavigation(page) {
 test('storefront links and Browser Back animate across documents and keep keyboard search focus', async () => {
   const context = await browser.newContext({ viewport: { width: 1360, height: 880 }, reducedMotion: 'no-preference' });
   try {
+    // Back can request a fresh document. Buffer the public pages and let the
+    // browser wait for the existing dialog near the end of each document.
+    const publicPages = new Set(['/about/', '/location/', '/coffee/']);
+    await context.route(url => url.origin === server.base && publicPages.has(url.pathname), async route => {
+      if (route.request().resourceType() !== 'document') return route.continue();
+      const response = await route.fetch();
+      const body = (await response.text()).replace('<head>', '<head>\n<link rel="expect" blocking="render" href="#dialog">');
+      return route.fulfill({ response, body });
+    });
+    await context.route(url => url.origin === server.base && url.pathname === '/api/retail/products',
+      route => route.fulfill({ json: { products } }));
     await observeStorefrontNavigation(context);
     const page = await context.newPage();
     await page.goto(server.base + '/about/');
@@ -113,27 +124,59 @@ test('a phone can follow another link during the menu-to-page transition', async
   } finally { await context.close(); }
 });
 
-test('a reveal before the new header is ready falls back to native navigation', async () => {
+test('a reveal before the new header is ready falls back without a page error', async () => {
   const context = await browser.newContext({ reducedMotion: 'no-preference' });
   try {
-    await observeStorefrontNavigation(context);
     await context.addInitScript(() => {
-      window.addEventListener('pagereveal', () => {
-        if (location.pathname !== '/location/') return;
+      window.addEventListener('pagereveal', ({ viewTransition }) => {
+        if (location.pathname !== '/location/' || !viewTransition) return;
+        const skip = viewTransition.skipTransition.bind(viewTransition);
+        viewTransition.skipTransition = () => {
+          window.storefrontSkippedTransition = true;
+          skip();
+        };
         // Model a streamed response whose header has not arrived at snapshot time.
         const header = document.querySelector('.storefront-header');
         if (header) header.hidden = true;
       });
     });
     const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
     await page.goto(server.base + '/about/');
     await page.getByRole('link', { name: 'Our locations', exact: true }).press('Enter');
     await page.waitForURL(server.base + '/location/');
     await page.getByRole('heading', { name: 'Strangers Coffee Shop Locations' }).waitFor();
-    const navigation = await storefrontNavigation(page);
-    if (navigation) assert.equal(navigation.snapshots, undefined, JSON.stringify(navigation));
+    await page.waitForFunction(() => window.storefrontSkippedTransition === true);
     await page.locator('.storefront-header').evaluate(header => { header.hidden = false; });
     await page.getByRole('link', { name: 'Search for coffee' }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test('pausing motion before transition readiness keeps the storefront usable without a page error', async () => {
+  const context = await browser.newContext({ reducedMotion: 'no-preference' });
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(server.base + '/about/');
+    const motion = page.getByRole('button', { name: 'Pause motion', exact: true });
+    await motion.waitFor();
+    await motion.evaluate(async button => {
+      // Exercise the real Chromium promise while holding snapshot readiness
+      // until the storefront receives the same transition as an arriving page.
+      const commit = Promise.withResolvers();
+      const viewTransition = document.startViewTransition(() => commit.promise);
+      const reveal = new Event('pagereveal');
+      Object.defineProperty(reveal, 'viewTransition', { value: viewTransition });
+      window.dispatchEvent(reveal);
+      button.click();
+      commit.resolve();
+      await viewTransition.finished;
+    });
+    await page.getByRole('button', { name: 'Resume motion', exact: true }).waitFor();
+    assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
 

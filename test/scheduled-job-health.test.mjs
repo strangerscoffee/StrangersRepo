@@ -70,3 +70,13 @@ test("a delayed older run retains history without overriding the latest schedule
   assert.equal(recovered.lastFailure, now + 50);
   assert.equal(recovered.lastSuccess, now + 5 * minute + 50);
 });
+
+test("tracking job health includes a private reader without a local browser", async t => {
+  const { env, read } = fixture(t);
+  env.ROYAL_MAIL_TRACKING_READ = {};
+  assert.equal((await read())["royal-mail-tracking"], undefined);
+  env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING = "yes";
+  env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE = "busy";
+  assert.equal((await read())["royal-mail-tracking"].state, "missing");
+  assert.equal((await read(now + 21 * minute))["royal-mail-tracking"].state, "overdue");
+});

@@ -5,7 +5,8 @@ import { cleanEmail } from "./email/address";
 import { sendRetailAccountMail } from "./retailAccountMail";
 import { retailInstagram } from "./retailInstagram";
 import { retailServicePublicKey, retailServiceRequest } from "./retailService";
-import { readConsumerCatalogue, retailCatalogueResponse, retailProductPhoto } from "./consumerCatalogue";
+import { retailCatalogueResponse, retailProductPhoto } from "./consumerCatalogue";
+import { anonymousRetailRequest, canUseCatalogueEdition, type DisplayCatalogue, readRetailDesignEdition, readRetailDisplayCatalogue } from "./consumerPublication";
 import { noStore, staticFile, withFingerprints } from "./siteAssets";
 import { applyStaticConsumerFields, customConsumerContent, applyConsumerFooterLinks } from "./consumerEditorStatic";
 import { applyConsumerPageMetadata } from "./consumerEditorMetadata";
@@ -29,6 +30,10 @@ const PAGES = new Set([
   "/", "/coffee/", "/checkout/", "/account/", "/location/", "/about/", "/brewguides/", "/contact/",
   "/shipping/", "/privacy-policy/", "/terms-conditions/",
 ]);
+function isRetailVoucher(id: string | undefined) {
+  return id === "online-gift-card" || id === "in-store-gift-card";
+}
+
 function proof(value: unknown): value is string {
   return typeof value === "string" && PROOF.test(value);
 }
@@ -365,13 +370,17 @@ async function retailWriteApi(req: Request, env: Env, path: string, maxBytes: nu
     "Checkout is temporarily unavailable. Try again to confirm this order." }, 503);
 }
 
-async function retailPage(req: Request, env: Env, url: URL, page = url.pathname, product?: ProductRoute, catalogue?: ProductRoute[]): Promise<Response> {
+async function retailPage(req: Request, env: Env, url: URL, page = url.pathname, product?: ProductRoute, catalogue?: DisplayCatalogue): Promise<Response> {
   const path = "/consumer-preview" + page;
   const custom = /^\/pages\/([a-z0-9-]+)\/$/.exec(url.pathname)?.[1];
+  const display = page !== "/account/" && page !== "/checkout/";
+  const edition = display && anonymousRetailRequest(req) && env.RETAIL_PUBLICATION;
+  const releaseForPage = async () => (edition ? await readRetailDesignEdition(env) : null)
+    ?? readPublishedConsumerEditor(env).catch(() => undefined);
   // The released design is display data only. An unavailable editor must leave the shop usable.
   const [asset, release] = await Promise.all([
     env.ASSETS.fetch(new Request(new URL(path, url), { method: req.method })),
-    req.method === "HEAD" && !custom ? null : readPublishedConsumerEditor(env).catch(() => undefined),
+    req.method === "HEAD" && !custom ? null : releaseForPage(),
   ]);
   if (!asset.ok || !(asset.headers.get("content-type") || "").startsWith("text/html")) {
     await asset.body?.cancel();
@@ -451,8 +460,11 @@ async function retailPage(req: Request, env: Env, url: URL, page = url.pathname,
     if (proof(pageSession)) html.on("body", {
       element(element) { element.setAttribute("data-retail-signed-in", ""); },
     });
+    if (display && !isRetailVoucher(product?.id) && canUseCatalogueEdition(env, req)) html.on("body", {
+      element(element) { element.setAttribute("data-retail-catalogue-display", ""); },
+    });
     if (catalogue) html.on("head", { element(element) {
-      const data = JSON.stringify({products: catalogue}).replace(/</g, "\\u003c");
+      const data = JSON.stringify(catalogue).replace(/</g, "\\u003c");
       element.append('<script type="application/json" id="retail-catalogue">' + data + '</script>', {html:true});
     } });
     applyConsumerPageMetadata(html, resolvePageSeo(scope, {pages, product, origin:url.origin}));
@@ -478,7 +490,14 @@ export async function handleBrandedRetail(req: Request, env: Env, url: URL, ctx?
     "/consumer-orders-service/orders" + (order[1] ? "/" + order[1] : ""), order[1] ? 2048 : 24 * 1024);
   if (path === CHECKOUT_DIAGNOSTICS_PATH) return handleCheckoutDiagnostics(req, env, url);
   if (path === "/api/retail/support") return retailWriteApi(req, env, "/consumer-support-service/message", 12 * 1024);
-  if (path === "/api/retail/products") return req.method === "GET" ? retailCatalogueResponse(env) : methodNotAllowed("GET");
+  if (path === "/api/retail/products") {
+    if (req.method !== "GET") return methodNotAllowed("GET");
+    if (url.searchParams.get("display") === "1" && canUseCatalogueEdition(env, req)) {
+      const catalogue = await readRetailDisplayCatalogue(env, true);
+      return catalogue ? json(catalogue) : json({error: "catalogue_unavailable", message: "The shop catalogue is temporarily unavailable. Try again shortly."}, 503);
+    }
+    return retailCatalogueResponse(env);
+  }
   if (path === "/api/retail/collection") return req.method === "GET" ? retailCollection(env, url) : methodNotAllowed("GET");
   const productPhoto = /^\/consumer-product-media\/([a-f0-9]{64})$/.exec(path)?.[1];
   if (productPhoto) return reading ? retailProductPhoto(env, productPhoto, false, req.method) : methodNotAllowed("GET, HEAD");
@@ -530,14 +549,14 @@ export async function handleBrandedRetail(req: Request, env: Env, url: URL, ctx?
   if (isRetailProductPath(path)) {
     if (!path.endsWith("/")) return redirect(path + "/" + url.search, 308);
     const voucher = productFromPath(path);
-    if (voucher?.id === "online-gift-card" || voucher?.id === "in-store-gift-card") {
+    if (voucher && isRetailVoucher(voucher.id)) {
       return retailPage(req, env, url, "/product/", voucher);
     }
-    const catalogue = await readConsumerCatalogue(env);
+    const catalogue = await readRetailDisplayCatalogue(env, canUseCatalogueEdition(env, req));
     if (!catalogue) return new Response("The product catalogue is temporarily unavailable. Please try again.", {
       status: 503, headers: {"cache-control":"no-store","retry-after":"30"},
     });
-    const product = productFromPath(path, catalogue);
+    const product = productFromPath(path, catalogue.products);
     if (product) return retailPage(req, env, url, "/product/", product, catalogue);
   }
   return undefined;

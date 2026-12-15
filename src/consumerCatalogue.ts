@@ -10,11 +10,11 @@ function stringList(value: unknown) {
 const MAX_CATALOGUE_BYTES = 2 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 220 * 1024;
 
-type RetailProduct = Record<string, unknown> & { id: string; name: string };
+export type RetailProduct = Record<string, unknown> & { id: string; name: string };
 
-export async function readConsumerCatalogue(env: Env): Promise<RetailProduct[] | null> {
+export async function readConsumerCatalogue(env: Env, signal?: AbortSignal): Promise<RetailProduct[] | null> {
   try {
-    const response = await retailServiceRequest(env, "/consumer-bridge/catalogue", {method: "GET"});
+    const response = await retailServiceRequest(env, "/consumer-bridge/catalogue", {method: "GET", signal});
     if (response.status !== 200 || !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") || "")) {
       await response.body?.cancel();
       return null;

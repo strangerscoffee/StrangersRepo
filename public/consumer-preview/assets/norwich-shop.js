@@ -1,45 +1,76 @@
 import { originalProduct, products } from './products.js';
 import { productFromPath } from './product-paths.js';
 import { coffeeSortModes, readCoffeeSort } from './coffee-filters.js';
+import { coffeeProvenance } from './coffee-provenance.js';
+import { escapeHtml as html } from './html.js';
 
 const labelArt = {
-  'house-blend': ['sage', 'house-blend'],
-  rocko: ['rose', 'ethiopia-rocko-mountain-natural'],
-  'bom-jesus': ['sun', 'brazil-fazenda-bom-jesus-natural'],
-  'fine-city-blend': ['sky', 'fine-city-blend'],
-  'cherry-bomb': ['peach', 'ethiopia-cherry-bomb'],
-  anserma: ['lilac', 'colombia-anserma-natural'],
-  'ethiopia-idido-anaerobic-natural': ['sage', 'ethiopia-idido-anaerobic-natural'],
-  decaf: ['sky', 'decaf-colombia-san-lorenzo'],
-  'roasters-blend': ['mint', 'roasters-blend'],
-  'twin-peaks-blend': ['lilac', 'twin-peaks-blend'],
-  'half-caff-blend': ['sun', 'half-caff-blend'],
-  'colombia-campo-santo-washed': ['rose', 'colombia-campo-santo-washed'],
-  'christmas-blend': ['mint', 'christmas-blend'],
-  'boozy-santa-blend': ['peach', 'boozy-santa-blend'],
-  'honduras-rosalina-ramos-natural': ['sage', 'honduras-rosalina-ramos-natural'],
-  'roasters-tasting-flight': ['sky', 'brazil-fazenda-bom-jesus-natural', 'ethiopia-rocko-mountain-natural', 'colombia-anserma-natural'],
+  'house-blend': ['sage', 'House Blend'],
+  rocko: ['rose', 'Ethiopia', 'Rocko Mountain'],
+  'bom-jesus': ['teal', 'Brazil', 'Bom Jesus'],
+  'fine-city-blend': ['sky', 'Fine City Blend'],
+  'cherry-bomb': ['peach', 'Ethiopia', 'Cherry Bomb'],
+  anserma: ['lilac', 'Colombia', 'Anserma'],
+  'ethiopia-idido-anaerobic-natural': ['sage', 'Ethiopia', 'Idido'],
+  decaf: ['sky', 'Decaf Colombia', 'San Lorenzo'],
+  'roasters-blend': ['mint', 'Roasters Blend'],
+  'twin-peaks-blend': ['lilac', 'Twin Peaks Blend'],
+  'half-caff-blend': ['sun', 'Half Caff Blend'],
+  'colombia-campo-santo-washed': ['rose', 'Colombia', 'Campo Santo'],
+  'christmas-blend': ['mint', 'Christmas Blend'],
+  'boozy-santa-blend': ['peach', 'Boozy Santa Blend'],
+  'honduras-rosalina-ramos-natural': ['sage', 'Honduras', 'Rosalina Ramos'],
 };
 
-// The movement sits on the subject of each label. The printed name and
-// photographs stay sharp and in their original positions.
-const labelMotion = {
-  'house-blend': ['ink', 'M2 68q9-19 24-19M75 78q11 0 23 16'],
-  'ethiopia-rocko-mountain-natural': ['light', 'M6 71h5m-2-3v6m80-65h6m-3-3v6m0 60h5m-2-2v4'],
-  'brazil-fazenda-bom-jesus-natural': ['air', 'M0 8q18-4 32 0m37 4q16-4 31-1M2 17q11-2 17 0'],
-  'fine-city-blend': ['city', 'M11 86h3m6 4h2m10-9h2m41 9h3m11-5h3'],
-  'ethiopia-cherry-bomb': ['light', 'M9 32h5m-2-2v4m75-7h6m-3-3v6m2 47h5m-2-2v4M9 88h5m-2-2v4'],
-  'colombia-anserma-natural': ['light', 'M6 13h5m-2-2v4m81 3h5m-2-2v4M8 80h6m-3-3v6m77 9h5m-2-2v4'],
-  'ethiopia-idido-anaerobic-natural': ['air', 'M0 51q8-3 18-1m64-9q7-2 18 1M3 58q9-3 14-2'],
-  'decaf-colombia-san-lorenzo': ['light', 'M3 84h6m-3-3v6m83-2h6m-3-3v6m0 6h5m-2-2v4'],
-  'roasters-blend': ['ink', 'M2 69q10-17 22-20m52 30q11 2 23 16'],
-  'twin-peaks-blend': ['ridge', 'M30 82l9-9 5 5 6-6 10 10m2 1 6-7 9 7'],
-  'half-caff-blend': ['ink', 'M2 71q10-18 22-20m53 26q11 3 22 19'],
-  'colombia-campo-santo-washed': ['ridge', 'M4 34q10-9 16-6m63 34q7-7 17-9m-16 16q9-6 16-5'],
-  'christmas-blend': ['snow', 'M7 15h4m-2-2v4m79 1h5m-2-2v4M5 84h5m-2-2v4m84-10h5m-2-2v4M16 97h5m-2-2v4m70 2h4m-2-2v4'],
-  'boozy-santa-blend': ['snow', 'M8 24h5m-2-2v4m79 4h6m-3-3v6M9 76h6m-3-3v6m76 11h5m-2-2v4M19 98h4m-2-2v4'],
-  'honduras-rosalina-ramos-natural': ['light', 'M7 36h5m-2-2v4m85-4h5m-2-2v4M8 88h5m-2-2v4m69-5h6m-3-3v6'],
+const labelFields = ['Process', 'Altitude', 'Variety', 'Location'];
+const brazilLabel = {
+  notes: ['Hazelnut', 'Milk Chocolate', 'Praline'],
+  provenance: {
+    Process: 'Natural',
+    Altitude: '1000 MASL',
+    Variety: 'Mundo Nuovo',
+    Location: 'Cristais Paulistas, Alta Mogiana',
+  },
 };
+
+let nextStampId = 0;
+
+function pouchMarkup(id, size, animated) {
+  const [tone, firstLine, secondLine] = labelArt[id];
+  const product = originalProduct(id);
+  const { notes, provenance } = id === 'bom-jesus'
+    ? brazilLabel
+    : { notes: product.notes, provenance: Object.fromEntries(coffeeProvenance[id] ?? []) };
+  const facts = labelFields.filter(field => provenance[field]);
+  const stampId = `norwich-label-stamp-${nextStampId++}`;
+  return `<span class="norwich-pouch norwich-tone-${tone}">
+    <span class="norwich-pouch-face">
+      <span class="norwich-pouch-brand">
+        <span class="norwich-pouch-mark"></span>
+        <strong>Strangers</strong><span>Coffee Company</span><small>Est. 2009</small>
+      </span>
+      <span class="norwich-label">
+        <span class="norwich-label-name">${html(firstLine)}${secondLine ? `<br>${html(secondLine)}` : ''}</span>
+        <svg class="norwich-label-stamp" viewBox="0 0 44 44" focusable="false">
+          <defs>
+            <path id="${stampId}-top" d="M 8,24 A 14,14 0 0,1 36,24"/>
+            <path id="${stampId}-bottom" d="M 4,23 A 18,18 0 0,0 40,23"/>
+          </defs>
+          <text><textPath href="#${stampId}-top" startOffset="50%">Strangers</textPath></text>
+          <image href="/consumer-preview/assets/mark.svg" x="13.5" y="13.5" width="17" height="17"/>
+          <text><textPath href="#${stampId}-bottom" startOffset="50%">Coffee Company</textPath></text>
+        </svg>
+        <span class="norwich-label-notes">${html(notes.join(', '))}</span>
+        ${facts.length ? `<span class="norwich-label-facts">${facts.map(field =>
+          `<span><b>${html(field)}</b><span>${html(provenance[field])}</span></span>`).join('')}</span>` : ''}
+        <span class="norwich-label-roasted">Date roasted</span>
+        ${animated ? '<span class="norwich-label-detail"></span>' : ''}
+      </span>
+      <span class="norwich-pouch-weight" data-net-weight="${html(size ? size + ' NET' : '')}"></span>
+      <span class="norwich-pouch-site">strangerscoffee.com</span>
+    </span>
+  </span>`;
+}
 
 const assets = new URL('/consumer-preview/assets/', location.origin);
 const ambientPacks = '.product-image, .home-coffee figure, .retail-product-figure, .shop-gift, .finder-best-photo, .detail-media, .retail-related-card';
@@ -104,7 +135,8 @@ function imageProductId(image) {
 function paint(image) {
   const id = imageProductId(image);
   const original = originalProduct(id);
-  const art = Object.hasOwn(labelArt, id) && labelArt[id];
+  const flight = id === 'roasters-tasting-flight';
+  const art = flight || Object.hasOwn(labelArt, id);
   const current = image.nextElementSibling;
   // Source comparisons keep catalogue, editor, and gallery photograph changes
   // in charge of the displayed image.
@@ -118,27 +150,21 @@ function paint(image) {
   }
   if (!useArt || current?.dataset.norwichArt === id) return;
 
-  const [tone, ...labels] = art;
+  const tone = flight ? 'sky' : labelArt[id][0];
   const pack = document.createElement('span');
   pack.setAttribute('aria-hidden', 'true');
   pack.dataset.norwichArt = id;
   pack.className = 'norwich-pack norwich-tone-' + tone;
   function fillPack() {
-    for (const label of labels) {
-      const pouch = document.createElement('span');
-      pouch.className = 'norwich-pouch';
-      const face = document.createElement('span');
-      face.className = 'norwich-label';
-      face.style.backgroundImage = 'url("' + new URL('norwich-label-' + label + '.webp', assets).href + '")';
-      pouch.append(face);
-      const motion = labelMotion[label];
-      if (motion && pack.parentElement?.closest(ambientPacks)) {
-        const [effect, path] = motion;
-        face.insertAdjacentHTML('afterend', `<svg class="norwich-label-detail" data-label-effect="${effect}" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><path d="${path}"/></svg>`);
-      }
-      pack.append(pouch);
+    const animated = Boolean(pack.parentElement?.closest(ambientPacks));
+    if (flight) {
+      pack.innerHTML = original.contents.map(coffee => pouchMarkup(coffee, '100g', animated)).join('');
+    } else {
+      const flightSample = image.closest('.retail-product-gallery') && productFromPath(location.pathname, products)?.category === 'flight';
+      const defaultSize = flightSample ? '100g' : Object.hasOwn(original.prices, '250g') ? '250g' : '';
+      pack.innerHTML = pouchMarkup(id, image.dataset.norwichSize ?? defaultSize, animated);
     }
-    if (pack.querySelector('.norwich-label-detail')) {
+    if (animated) {
       pack.classList.add('norwich-pack-scene');
       watchArt(pack);
     }

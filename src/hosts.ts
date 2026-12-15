@@ -98,3 +98,14 @@ export function unifiedSignin(url: URL, cookieDomain: string | undefined): strin
   target.searchParams.set("next", `https://${h}${back}`);
   return target.toString();
 }
+
+/** The employee origins eligible for host-local session and passkey checks. */
+export function staffSessionOrigin(url: URL, env: {
+  STAFF_HOST_SESSIONS?: string; COOKIE_DOMAIN?: string; ADMIN_HOST?: string; ROTA_HOST?: string;
+}): string | undefined {
+  if (env.STAFF_HOST_SESSIONS !== "1" || url.protocol !== "https:" || url.port || url.username || url.password) return;
+  const root = (env.COOKIE_DOMAIN || "").trim().toLowerCase().replace(/^\./, "");
+  const host = url.hostname;
+  if (!root || (host !== root && !host.endsWith("." + root))) return;
+  if (host === root || host === env.ADMIN_HOST?.toLowerCase() || host === env.ROTA_HOST?.toLowerCase()) return url.origin;
+}

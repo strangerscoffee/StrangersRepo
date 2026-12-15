@@ -353,6 +353,8 @@ function updateProductPrice(form) {
   const product = currentProduct(form.dataset.id);
   const { size, grind } = form.elements;
   const price = product?.prices[size.value];
+  const media = body.querySelector('.detail-media');
+  media?.style.setProperty('--norwich-pack-weight', /^\d{1,5}(?:g|kg)$/i.test(size.value) ? `"${size.value} NET"` : '""');
   dock.querySelector('#add-to-bag').textContent = price === undefined
     ? 'Add to cart' : `Add to cart · ${money(price * productQty)}`;
   const link = body.querySelector('[data-product-details]');
@@ -398,9 +400,9 @@ function checkDrawerStock(opener, onSuccess, { force = false } = {}) {
 function refreshStockView() {
   if (stockViewRevision === availability.revision) return;
   stockViewRevision = availability.revision;
-  const resumeFromRetry = stockNotice?.contains(document.activeElement);
-  stockNotice?.remove();
-  store.refresh(true);
+  const resumeFromRetry = !availability.display && stockNotice?.contains(document.activeElement);
+  if (!availability.display) stockNotice?.remove();
+  store.refresh(availability.verified);
   if (shelf) {
     renderShelf();
     const gifts = document.querySelector('[data-catalogue-gifts]');
@@ -410,7 +412,9 @@ function refreshStockView() {
     }
   }
   renderShopExtras?.();
-  if (home) void import('./home.js').then(({ showHighlights }) => showHighlights(products));
+  if (home) void import('./home.js').then(({ showHighlights }) => {
+    showHighlights(availability.display ? products.map(product => ({...product, available:true})) : products);
+  });
   renderProductPage?.();
   refreshFinderMatch();
   refreshComparison();
@@ -554,14 +558,14 @@ function showBag(opener, message) {
   bagMessage = message;
   store.refresh();
   bagCount();
-  if (!availability.known && !cartCheck) cartStock = undefined;
+  if (!availability.verified && !cartCheck) cartStock = undefined;
   const { content, actions } = cartView(store, Boolean(retailCheckout), message, cartMethod, cartAvailability());
   showPanel('bag', 'Your cart', content, opener, actions);
-  if (!availability.known && store.selectionCount()) void checkCartStock();
+  if (!availability.verified && store.selectionCount()) void checkCartStock();
 }
 
 function cartAvailability() {
-  return availability.known ? '' : cartStock ?? 'checking';
+  return availability.verified ? '' : cartStock ?? 'checking';
 }
 
 async function checkCartStock() {
@@ -825,6 +829,8 @@ if (productPage) {
   });
 }
 const stockSurface = shelf || productPage || retailCheckout || home && document.querySelector('#home-roasting-grid');
+const displayCatalogue = !retailCheckout && document.body.hasAttribute('data-retail-catalogue-display');
+let displayCheck;
 async function checkStock(force = false) {
   const addButton = productPage?.querySelector('#retail-product-options [type=submit]');
   if (addButton) {
@@ -842,7 +848,7 @@ async function checkStock(force = false) {
     retry.textContent = 'Try again';
     retry.hidden = true;
     retry.addEventListener('click', () => {
-      if (retry.getAttribute('aria-disabled') !== 'true') void checkStock();
+      if (retry.getAttribute('aria-disabled') !== 'true') void checkStock(true);
     });
     stockNotice.append(status, ' ', retry);
     stockSurface.before(stockNotice);
@@ -851,9 +857,18 @@ async function checkStock(force = false) {
   const retry = stockNotice?.querySelector('button');
   if (status) status.textContent = 'Checking coffee availability…';
   retry?.setAttribute('aria-disabled', 'true');
-  if (await availability.refresh(force)) {
+  clearTimeout(displayCheck);
+  if (await availability.refresh(force, displayCatalogue)) {
     refreshStockView();
-    return true;
+    if (availability.display && status && retry) {
+      status.textContent = 'Showing the recently published range. Live prices and availability are temporarily unavailable.';
+      retry.hidden = false;
+      retry.removeAttribute('aria-disabled');
+      displayCheck = setTimeout(() => {
+        if (availability.display && document.visibilityState === 'visible') void checkStock(true);
+      }, 30_000);
+    }
+    return availability.verified;
   } else {
     const focused = document.activeElement;
     renderProductPage?.();
@@ -878,6 +893,28 @@ async function checkStock(force = false) {
 }
 if (performance.getEntriesByType('navigation')[0]?.type === 'back_forward') restoreFinderReturn();
 else takeFinderReturn();
+if (displayCatalogue) {
+  document.addEventListener('retail-catalogue-display-expired', () => {
+    if (productPage) {
+      productPage.replaceChildren();
+      productPage.removeAttribute('aria-busy');
+    }
+    shelf?.replaceChildren();
+    if (comparisonBar) comparisonBar.hidden = true;
+    document.querySelectorAll('[data-catalogue-gifts] [data-catalogue-id], #home-roasting-grid [data-catalogue-id]').forEach(card => card.remove());
+    if (dialog.open && dialog.dataset.view !== 'bag') closePanel();
+    if (stockNotice?.isConnected) {
+      stockNotice.querySelector('[role=status]').textContent = 'We couldn’t check coffee availability.';
+      const retry = stockNotice.querySelector('button');
+      retry.hidden = false;
+      retry.removeAttribute('aria-disabled');
+    }
+    syncCart();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (availability.display && document.visibilityState === 'visible') void checkStock(true);
+  });
+}
 if (stockSurface) void checkStock();
 if (home) {
   void import('./home.js').then(({ populateHome }) => populateHome());
@@ -909,7 +946,7 @@ function syncCart() {
     const retryFocused = focused.matches('[data-retry-cart-stock]');
     // Background cart updates should never move the user onto the Checkout action.
     updateBag(retryFocused ? '[data-retry-cart-stock]' : body.contains(focused) || dock.contains(focused) ? target : undefined, null);
-    if (!availability.known && !cartStock && store.selectionCount()) void checkCartStock();
+    if (!availability.verified && !cartStock && store.selectionCount()) void checkCartStock();
   }
 }
 window.addEventListener('storage', event => {

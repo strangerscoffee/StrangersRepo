@@ -102,7 +102,7 @@ export function cartView(store, retailCheckout, message, method = 'delivery', st
       ${notice}
       ${stockNotice}
       ${awaiting ? `<p role="status">${awaiting} saved ${awaiting === 1 ? 'item' : 'items'} will appear after we check the current catalogue.</p>` : ''}
-      ${cart.length ? `<ul class="cart-lines" aria-label="Cart items">${cart.map(line => `<li class="cart-line" data-catalogue-id="${html(line.id)}"><img src="${html(line.product.image)}" alt="" width="76" height="76" loading="lazy" decoding="async">
+      ${cart.length ? `<ul class="cart-lines" aria-label="Cart items">${cart.map(line => `<li class="cart-line" data-catalogue-id="${html(line.id)}"><img data-norwich-size="${html(/^\d{1,5}(?:g|kg)$/i.test(line.size) ? line.size : '')}" src="${html(line.product.image)}" alt="" width="76" height="76" loading="lazy" decoding="async">
         <div><div class="cart-line-head"><div><h3>${html(line.product.name)}</h3><p>${html(lineOptions(line))}</p></div>${stock ? '' : `<strong class="line-price">${money(line.unitPrice * line.qty)}</strong>`}</div>
         ${!stock && line.product.available === false ? '<p class="cart-line-unavailable">Currently unavailable</p>' : ''}
         <div class="cart-controls">${quantityMarkup(line.qty, [line.product.name, lineOptions(line)].join(', '), line.key)}<button type="button" class="remove" data-remove="${html(line.key)}"><span data-cart-remove-label>Remove</span><span class="sr-only"> ${html(line.product.name)}, ${html(lineOptions(line))}</span></button></div></div></li>`).join('')}</ul>` : ''}

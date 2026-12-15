@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "strangers-slack-orders",
+  "main": "src/workers/slackOrders.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "d1_databases": [{ "binding": "DB", "database_name": "kitchen-diary" }],
+  "version_metadata": { "binding": "WORKER_VERSION" },
+  "vars": { "SCHEMA_DEPLOY_ONLY": "1" },
+  "queues": { "consumers": [{
+    "queue": "strangers-slack-orders",
+    "max_batch_size": 5,
+    "max_batch_timeout": 1,
+    "max_concurrency": 1,
+    "max_retries": 3,
+    "dead_letter_queue": "strangers-integration-recovery"
+  }] },
+  "observability": { "enabled": true }
+}

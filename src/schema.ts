@@ -14,6 +14,7 @@ import { migratePayroll } from "./rota/payrollSchema";
 import { migrateSickness } from "./rota/sickness";
 import { migrateStaffingPlanning } from "./rota/staffingPlanningSchema";
 import { migrateInvites } from "./wholesaleImport";
+import { migrateCataloguePhotoLookup } from "./wholesale/photoLookup";
 import { migrateAnnouncement } from "./wholesaleAnnouncement";
 import { migrateResets } from "./wholesaleReset";
 import { migrateInsights } from "./insights";
@@ -1139,6 +1140,11 @@ const MIGRATIONS: Migration[] = [
   { id: 114, name: "Anonymous retail checkout diagnostics", run: async env => {
     const { migrateCheckoutDiagnostics } = await import("./checkoutDiagnostics");
     await migrateCheckoutDiagnostics(env);
+  } },
+  { id: 115, name: "Wholesale catalogue photo lookup", run: migrateCataloguePhotoLookup },
+  { id: 116, name: "Indexed CRM consumer reorder reviews", run: async env => {
+    const { migrateCrmReorderReview } = await import("./crmSync");
+    await migrateCrmReorderReview(env);
   } },
 ];
 

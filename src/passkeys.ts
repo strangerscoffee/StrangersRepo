@@ -9,6 +9,7 @@ import {
 import { COSEALG, decodeAttestationObject, decodeClientDataJSON, isoBase64URL } from "@simplewebauthn/server/helpers";
 import { audit } from "./audit";
 import { cleanName, completePasskeySignIn, newId, reauthenticateStaffPassword, type StaffSession, type UserRow } from "./auth";
+import { staffSessionOrigin } from "./hosts";
 import { ApiError, invalid, json, readJson, SQL_NOW_MS, type Env } from "./http";
 
 const ROOT = "/api/auth/passkeys";
@@ -53,7 +54,7 @@ function relyingParty(url: URL, env: Env): RelyingParty | null {
   if (env.STAFF_PASSKEYS_LOCAL === "1" && host === "localhost" && (url.protocol === "http:" || url.protocol === "https:")) {
     return { origin: url.origin, rpId: "localhost" };
   }
-  if (rpId.includes(".") && host === rpId && url.protocol === "https:" && !url.port) {
+  if (rpId.includes(".") && (host === rpId || staffSessionOrigin(url, env)) && url.protocol === "https:" && !url.port) {
     return { origin: url.origin, rpId };
   }
   return null;

@@ -3,7 +3,8 @@ import { products as originals, type SourceCoffee } from "./wholesale/catalogue.
 import { newId } from "./auth";
 import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson, readBytes } from "./http";
-import { list, object, save, text, version } from "./wholesaleStore";
+import { decode, list, object, save, text, version } from "./wholesaleStore";
+import { CATALOGUE_READ_LIMIT, cataloguePhotoRows } from "./wholesale/photoLookup";
 import { canOrder, editedRecipe, editedWhiteLabel, isCustomCoffee } from "./wholesaleWhiteLabel";
 
 import { defaultGrinds, validGrindId, type GrindOption } from "../public/wholesale/grinds.js";
@@ -30,7 +31,7 @@ function decorate(product: SourceCoffee, settings: Settings | null, version: num
   };
 }
 export async function catalogue(env: Env, admin = false): Promise<Coffee[]> {
-  const entries = await list<Settings>(env, "catalogue", 1000);
+  const entries = await list<Settings>(env, "catalogue", CATALOGUE_READ_LIMIT);
   const sourced = originals.map((source) => {
     const entry = entries.find((row) => row.id === source.id);
     return decorate(entry?.product || source, entry || null, entry?.version || 0, admin);
@@ -38,6 +39,24 @@ export async function catalogue(env: Env, admin = false): Promise<Coffee[]> {
   const added = entries.filter((row) => row.product && !originals.some((source) => source.id === row.id)).map((entry) => decorate(entry.product!, entry, entry.version, admin));
   return [...sourced, ...added];
 }
+async function coffeesForPhoto(env: Env, reference: string, ids: string[]): Promise<Coffee[]> {
+  const rows = await cataloguePhotoRows(env, reference, ids);
+  if (!rows) return catalogue(env);
+  const entries = rows.map(decode<Settings>);
+  return ids.flatMap(id => {
+    const entry = entries.find(row => row.id === id);
+    const product = entry?.product || originals.find(source => source.id === id);
+    return product ? [decorate(product, entry ?? null, entry?.version ?? 0, false)] : [];
+  });
+}
+
+export async function canViewBundledPhoto(env: Env, filename: string, customerId: string): Promise<boolean> {
+  const reference = "source:" + filename;
+  const ids = originals.filter(source => source.image === filename).map(source => source.id);
+  const candidates = await coffeesForPhoto(env, reference, ids);
+  return candidates.some(coffee => coffee.active && coffee.images.includes(reference) && canOrder(coffee, customerId));
+}
+
 // Version zero represents a bundled coffee with no saved override.
 export const CATALOGUE_REVISIONS_MATCH_SQL = `NOT EXISTS (
   SELECT 1 FROM json_each(?) AS expected
@@ -154,7 +173,9 @@ export async function serveCatalogueImage(env: Env, id: string, customerId: stri
   if (!/^[a-f0-9]{32}$/.test(id)) throw missing();
   const stored = await env.FILES.getWithMetadata<ImageMeta>(PHOTO_PREFIX + id, { type: "stream" });
   if (!stored.value || !stored.metadata) throw missing();
-  const coffee = (await catalogue(env)).find((row) => row.id === stored.metadata!.productId);
+  const { productId } = stored.metadata;
+  if (typeof productId !== "string") throw missing();
+  const coffee = (await coffeesForPhoto(env, "product:" + productId, [productId])).find(row => row.id === productId);
   if (!coffee?.images.includes("upload:" + id) || !canOrder(coffee, customerId)) throw missing();
   return new Response(stored.value, { headers: { "content-type": stored.metadata.contentType, "content-length": String(stored.metadata.size), "x-content-type-options": "nosniff", "cache-control": "private, no-store" } });
 }

@@ -27,6 +27,7 @@ interface RequestOptions {
   body?: string;
   client?: string | null;
   session?: string | null;
+  signal?: AbortSignal;
 }
 
 // Save only completed key imports. Cloudflare I/O belongs to the current request.
@@ -93,7 +94,7 @@ function retailServiceUrl(path: string): URL {
   return url;
 }
 
-export async function retailServiceRequest(env: Env, path: string, { method, body, client, session }: RequestOptions): Promise<Response> {
+export async function retailServiceRequest(env: Env, path: string, { method, body, client, session, signal }: RequestOptions): Promise<Response> {
   const url = retailServiceUrl(path);
   const content = encoder.encode(body ?? "");
   const limit = method === "POST" && path === "/api/control/consumer/product-photos" ? PRODUCT_UPLOAD_LIMIT : MAX_BODY_BYTES;
@@ -124,5 +125,5 @@ export async function retailServiceRequest(env: Env, path: string, { method, bod
   if (session) headers.set("authorization", "Bearer " + session);
   if (origin) headers.set("origin", origin);
   if (body !== undefined) headers.set("content-type", "application/json");
-  return fetch(url, { method, headers, body, redirect: "manual", signal: AbortSignal.timeout(8000) });
+  return fetch(url, { method, headers, body, redirect: "manual", signal: signal ?? AbortSignal.timeout(8000) });
 }

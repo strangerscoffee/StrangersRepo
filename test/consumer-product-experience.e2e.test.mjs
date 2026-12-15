@@ -126,6 +126,54 @@ for (const width of [390, 1440]) {
   });
 }
 
+test('reference packaging uses each coffee’s print and the selected net weight', async () => {
+  const context = await openLocalBrowser(fixture, browser, { width: 1200, height: 880 });
+  try {
+    const page = await context.newPage();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const artwork = page.locator('.retail-product-figure .norwich-pack');
+    const printedWeights = stage => stage.locator('.norwich-pouch-weight').evaluateAll(weights =>
+      weights.map(weight => getComputedStyle(weight, '::before').content));
+    await page.goto(retail + '/coffee/p/brazil-fazenda-bom-jesus-natural/');
+    await artwork.waitFor();
+    assert.equal(await artwork.getAttribute('aria-hidden'), 'true');
+    assert.match(await artwork.locator('.norwich-label-name').textContent(), /BrazilBom Jesus/);
+    assert.equal(await artwork.locator('.norwich-label-notes').textContent(), 'Hazelnut, Milk Chocolate, Praline');
+    assert.deepEqual(await artwork.locator('.norwich-label-facts > span').allTextContents(),
+      ['ProcessNatural', 'Altitude1000 MASL', 'VarietyMundo Nuovo', 'LocationCristais Paulistas, Alta Mogiana']);
+    assert.notEqual(await artwork.locator('.norwich-pouch-face').evaluate(face => getComputedStyle(face).clipPath), 'none');
+    assert.deepEqual(await printedWeights(artwork), ['"250g NET"']);
+    await page.getByRole('radio', { name: /1 kg/ }).check();
+    assert.deepEqual(await printedWeights(artwork), ['"1kg NET"']);
+    const coverPhoto = page.getByRole('img', { name: 'Brazil Fazenda Bom Jesus Natural', exact: true });
+    assert.ok(await coverPhoto.isVisible());
+
+    await page.getByRole('button', { name: /coffee label/i }).click();
+    await artwork.waitFor({ state: 'detached' });
+    assert.match(await page.locator('[data-gallery-main]').getAttribute('src'), /-detail\.webp$/);
+
+    await page.goto(retail + '/coffee/p/roasters-tasting-flight/');
+    await artwork.locator('.norwich-pouch').last().waitFor();
+    assert.deepEqual(await artwork.locator('.norwich-label-name').allTextContents(), ['BrazilBom Jesus', 'EthiopiaRocko Mountain', 'ColombiaAnserma']);
+    assert.deepEqual(await printedWeights(artwork), ['"100g NET"', '"100g NET"', '"100g NET"']);
+    await page.getByRole('button', { name: 'Brazil Fazenda Bom Jesus Natural', exact: true }).click();
+    await artwork.locator('.norwich-pouch').waitFor();
+    assert.deepEqual(await printedWeights(artwork), ['"100g NET"']);
+
+    await page.goto(retail + '/coffee/');
+    await page.getByRole('button', { name: 'Quick view Brazil Fazenda Bom Jesus Natural' }).click();
+    const drawer = page.getByRole('dialog');
+    const quickPack = drawer.locator('.detail-media .norwich-pack');
+    await quickPack.waitFor();
+    await drawer.getByRole('radio', { name: /500 g/ }).check();
+    assert.deepEqual(await printedWeights(quickPack), ['"500g NET"']);
+    await drawer.getByRole('button', { name: /Add to cart/ }).click();
+    const cartPack = drawer.locator('.cart-line .norwich-pack');
+    await cartPack.locator('.norwich-pouch').waitFor();
+    assert.deepEqual(await printedWeights(cartPack), ['"500g NET"']);
+  } finally { await context.close(); }
+});
+
 test('custom catalogue products use merchant copy and a compatible recipe', () => {
   const standalone = {
     id: 'new-coffee', name: 'New coffee', image: '/consumer-preview/assets/roastery.webp',
@@ -151,6 +199,8 @@ test('published editor note, origin image and brew link overrides remain in use 
   const document = emptyDocument();
   document.pages['product:cherry-bomb'] = { fields: {
     'note-1': 'Cherry jam',
+    'product-image': 'asset:all-saints-green.webp',
+    'product-image-alt': 'Coffee at All Saints Green',
     'gallery-1': 'asset:roastery.webp',
     'gallery-1-alt': 'Inside the roastery',
     'brew-image': 'asset:extraction.webp',
@@ -169,6 +219,9 @@ test('published editor note, origin image and brew link overrides remain in use 
     await page.goto(retail + cherry);
     await page.getByRole('button', { name: 'Cherry jam', exact: true }).waitFor();
     assert.equal(await page.locator('[data-taste-title]').textContent(), 'Cherry jam');
+    const cover = page.locator('.retail-product-figure').getByRole('img', { name: 'Coffee at All Saints Green' });
+    assert.match(await cover.getAttribute('src'), /all-saints-green\.webp$/);
+    assert.equal(await page.locator('.retail-product-figure .norwich-pack').count(), 0);
     const origin = page.locator('[data-origin-photo]');
     assert.match(await origin.getAttribute('src'), /roastery\.webp$/);
     assert.equal(await origin.getAttribute('alt'), 'Inside the roastery');

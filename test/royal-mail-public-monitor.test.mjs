@@ -191,20 +191,28 @@ test("only a current, unambiguous, real parcel on the active booking account get
   }
 });
 
-test("overlapping runs and a rebooked label cannot publish an earlier parcel response", async t => {
-  const { sql, check, observation, order } = await setup(t);
+test("overlapping private reads and a rebooked label cannot publish an earlier parcel response", async t => {
+  const { env, sql, check, observation, order } = await setup(t);
   await order(1);
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   const calls = [];
-  const slowCheck = check(async (_browser, ref) => {
-    calls.push(ref);
-    entered.resolve();
-    await release.promise;
-    return { kind: "observed", status: "in-transit", royalMailHasParcel: true };
-  });
+  delete env.ROYAL_MAIL_BROWSER;
+  env.ROYAL_MAIL_TRACKING_READ = { async fetch(url, init) {
+    assert.equal(url, "https://royal-mail-tracking.internal/v1/observe");
+    const { reference } = JSON.parse(init.body);
+    calls.push(reference);
+    if (reference === number(1)) {
+      entered.resolve();
+      await release.promise;
+      return Response.json({ kind: "observed", status: "in-transit", royalMailHasParcel: true });
+    }
+    return Response.json({ kind: "observed", status: "awaiting" });
+  } };
+  const local = () => assert.fail("The private reader owns lookups");
+  const slowCheck = check(local);
   try {
     await Promise.race([entered.promise, slowCheck.then(() => { throw Error("Expected a lookup"); })]);
-    await check(async (_browser, ref) => { calls.push(ref); return { kind: "unavailable" }; });
+    await check(local);
     await sql("UPDATE wholesale_royal_mail_shipments SET operation='replacement',tracking_number=?,provider_id=42 WHERE order_id=?",
       number(42), orderId(1)).run();
   } finally {
@@ -212,7 +220,7 @@ test("overlapping runs and a rebooked label cannot publish an earlier parcel res
     await slowCheck;
   }
   assert.equal((await observation(1))?.status ?? null, null);
-  await check(async (_browser, ref) => { calls.push(ref); return { kind: "observed", status: "awaiting" }; }, now + 2 * hour);
+  await check(local, now + 2 * hour);
   assert.deepEqual(calls, [number(1), number(42)]);
   const row = await observation(1);
   assert.equal(row.booking_operation, "replacement");

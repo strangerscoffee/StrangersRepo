@@ -8,11 +8,13 @@
 // morning, or one Slack refused, still goes out. Staff previews and retries of an order already placed post nothing.
 import { audit } from "./audit";
 import { ApiError, Env } from "./http";
-import { wakeIntegration } from "./integrationSignals";
+import { runOrderNotifications, wakeOrderNotifications } from "./workers/notificationClient";
 import { buildSlackChange, buildSlackCourierReply, buildSlackOrder, SlackChange, SlackOrder, slackPostTime } from "./slackOrderText";
 
 export const slackReady = (env: Env) => /^https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+$/.test(env.SLACK_ORDERS_WEBHOOK_URL || "")
   || (env.SLACK_TEST_HOOKS === "1" && /^http:\/\/127\.0\.0\.1:\d+\//.test(env.SLACK_ORDERS_WEBHOOK_URL || ""));
+
+export const slackOrderDeliveryAvailable = (env: Env) => !!env.SLACK_ORDER_DELIVERY || slackReady(env);
 
 const MAX_ATTEMPTS = 6;
 class SlackRefusal extends Error {}
@@ -88,7 +90,7 @@ export async function retrySlackPosts(env: Env, actor: string, acknowledgeUnknow
 
 /** Stores the new-order Slack intent atomically with its order. */
 export function checkoutSlackEvent(env: Env, order: SlackOrder, diaryBase: string, record: string) {
-  if (!slackReady(env)) return null;
+  if (!slackOrderDeliveryAvailable(env)) return null;
   const sendAfter = slackPostTime(order.createdAt);
   const payload = JSON.stringify(buildSlackOrder(order, `${diaryBase.replace(/\/$/, "")}/orders`, sendAfter > order.createdAt));
   return env.DB.prepare(`INSERT OR IGNORE INTO slack_order_posts(order_id,payload,send_after,created_at,attempts)
@@ -99,14 +101,14 @@ export function checkoutSlackEvent(env: Env, order: SlackOrder, diaryBase: strin
 /** Queues (and in business hours sends) a post when a customer changes or skips a standing delivery themselves.
  *  Keyed by order, change and version, so each change posts once. Never throws. */
 export async function notifySlackChange(env: Env, ctx: ExecutionContext | undefined, order: SlackChange & { version?: number }, change: "skipped" | "once" | "ongoing", diaryBase: string) {
-  if (!slackReady(env)) return;
+  if (!slackOrderDeliveryAvailable(env)) return;
   const key = `${order.id}:${change}:${order.version ?? Date.now()}`;
   try {
     const now = Date.now(), sendAfter = slackPostTime(now);
     const payload = JSON.stringify(buildSlackChange(order, change, `${diaryBase.replace(/\/$/, "")}/orders#${encodeURIComponent(order.id)}`, now, sendAfter > now));
     await env.DB.prepare("INSERT OR IGNORE INTO slack_order_posts (order_id, payload, send_after, created_at, attempts) VALUES (?, ?, ?, ?, 0)").bind(key, payload, sendAfter, now).run();
     if (sendAfter <= Date.now()) {
-      const delivery = wakeIntegration(env.SLACK_ORDERS_QUEUE, { key }, () => deliverSlackPosts(env, key));
+      const delivery = wakeOrderNotifications(env, "slack", key);
       if (ctx) ctx.waitUntil(delivery.catch(error => console.error("Slack delivery", error))); else await delivery;
     }
   } catch (error) {
@@ -117,12 +119,12 @@ export async function notifySlackChange(env: Env, ctx: ExecutionContext | undefi
 /** A reply from the bike courier, posted straight away whatever the time (he only replies when he's working).
  *  Queued like every other post, keyed by WhatsApp's message ID, so it goes once and a refusal is retried. */
 export async function notifySlackCourierReply(env: Env, reply: { messageId: string; orderId: string | null; business: string | null; matched: string; text: string; sentAt: number }, diaryBase: string) {
-  if (!slackReady(env)) return;
+  if (!slackOrderDeliveryAvailable(env)) return;
   const key = `courier-reply:${reply.messageId}`, now = Date.now();
   const url = `${diaryBase.replace(/\/$/, "")}/orders${reply.orderId ? "#" + encodeURIComponent(reply.orderId) : ""}`;
   await env.DB.prepare("INSERT OR IGNORE INTO slack_order_posts (order_id, payload, send_after, created_at, attempts) VALUES (?, ?, ?, ?, 0)")
     .bind(key, JSON.stringify(buildSlackCourierReply(reply, url)), now, now).run();
-  await deliverSlackPosts(env, key);
+  await runOrderNotifications(env, "slack", key);
 }
 
 /** The 5-minute cron: posts held for the morning, and retries of any Slack refused. */

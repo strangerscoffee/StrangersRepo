@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "strangers-royal-mail-tracking",
+  "main": "src/workers/royalMailTracking.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "browser": { "binding": "ROYAL_MAIL_BROWSER" },
+  "version_metadata": { "binding": "WORKER_VERSION" },
+  "observability": { "enabled": true }
+}
