@@ -63,8 +63,19 @@ test('Admin publishes and withdraws the display-only fallback with keyboard conf
     });
     const page = await productsPage(context);
     const summary = page.locator('summary').filter({hasText:'Retail editions'});
+    const openEditions = async () => {
+      // The panel displays its previous status while checking the edition again.
+      // Keyboard events sent during that read cannot activate its disabled buttons.
+      await summary.waitFor();
+      await Promise.all([
+        page.waitForResponse(response => response.url() === admin + api &&
+          response.request().method() === 'GET' && response.ok()),
+        summary.press('Enter'),
+      ]);
+      await page.getByRole('button', {name:'Refresh edition status', exact:true, disabled:false}).waitFor();
+    };
     await page.getByRole('button', {name:'Edit Fixture roast', exact:true}).waitFor();
-    await summary.press('Enter');
+    await openEditions();
     await page.getByRole('region', {name:'Published design', exact:true}).getByText('Unpublished', {exact:true}).waitFor();
     const catalogue = page.getByRole('region', {name:'Catalogue fallback', exact:true});
     const publish = catalogue.getByRole('button', {name:'Publish catalogue fallback', exact:true});
@@ -91,7 +102,7 @@ test('Admin publishes and withdraws the display-only fallback with keyboard conf
     // The management panel can withdraw an existing edition during a live product outage.
     await context.route(admin + productPath, route => route.fulfill({status:503, json:{message:'Fixture product outage'}}));
     await page.reload();
-    await summary.press('Enter');
+    await openEditions();
     await page.getByRole('heading', {name:'Products unavailable', exact:true}).waitFor();
     await catalogue.getByText('Active', {exact:true}).waitFor();
     assert.ok(await publish.isDisabled());
