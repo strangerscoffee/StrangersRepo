@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
-import { verifyReleaseAssets } from './verify-release-assets.mjs';
 
 const workersBuild = process.argv.includes('--workers-ci');
 if (workersBuild && process.env.WORKERS_CI) {
@@ -22,6 +21,7 @@ if (workersBuild || root === fileURLToPath(new URL('../public', import.meta.url)
 }
 if (workersBuild && !process.env.WORKERS_CI) process.exit(0);
 
+const { verifyReleaseAssets } = await import('./verify-release-assets.mjs');
 const { browserAssetGraphs, isRetailBrowserCode } = await import('./browser-asset-graphs.mjs');
 const { isAdminBrowserAsset, minifiedAdminAssets } = await import('./admin-browser-assets.mjs');
 
