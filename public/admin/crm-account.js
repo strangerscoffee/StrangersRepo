@@ -5,6 +5,8 @@
   const money = p => Number.isFinite(p) ? (p / 100).toLocaleString('en-GB', {style:'currency',currency:'GBP'}) : 'Unconfirmed';
   const dayLabel = d => d ? new Date(typeof d === 'number' ? d : d + 'T12:00:00Z').toLocaleDateString('en-GB', {day:'numeric',month:'short',year:'numeric',timeZone:'Europe/London'}) : 'No date';
   const day = (ms = Date.now()) => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).format(ms);
+  const overviewKinds = ['task','equipment','onboarding','training'];
+  const dueOrder = (a,b) => (a.due||'9999').localeCompare(b.due||'9999') || a.title.localeCompare(b.title);
   const pack = p => ({kilo:'1 kg',half:'500 g',quarter:'250 g'}[p] || p);
   const note = s => el('p',{class:'ac-note'},s);
   const badge = (s,tone='neutral') => el('span',{class:'ac-chip','data-tone':tone},s);
@@ -32,10 +34,10 @@
   const names = {task:'Task',contact:'Contact',onboarding:'Onboarding',equipment:'Equipment',training:'Training',preferences:'Coffee preferences'};
   const stageNames = ['Enquiry','Sample sent','Tasting','Pricing agreed','First order'];
   const roles = ['Purchasing','Delivery','Billing','Manager'];
-  function mount(host,{customer,data,accountRequest,signal,item,history=[],back,route={},financeOnly=false,onBranch}) {
+  function mount(host,{customer,data,accountRequest,signal,item,history=[],back,route={},financeOnly=false,onBranch,onAccountLocationChange}) {
     const tabNames={overview:'Overview',coffee:'Coffee & orders',billing:'Billing & delivery',people:data.features.includes('access')?'People & access':'People',
       onboarding:'Onboarding',service:'Service & training',preferences:'Coffee preferences',history:'History'};
-    let state=data, tab=tabNames[route.tab] || 'Overview', branch='all', orderId=route.order, viewController;
+    let state=data, tab=tabNames[route.tab] || 'Overview', branch='all', orderId=route.order, viewController, completedOpen=false;
     if (data.wholesale?.locations.some(l=>l.id===route.branch)) branch=route.branch;
     signal.addEventListener('abort',()=>viewController?.abort(),{once:true});
     const wholesale=!!state.wholesale;
@@ -52,13 +54,11 @@
       r.extra.locations.includes('all')||r.extra.locations.includes(branch):r.branch==='all'||r.branch===branch));
     const visibleLocations=()=>locs().filter(l=>branch==='all'||l.id===branch);
     const schedule=()=>company().standing.filter(o=>branch==='all'||o.branch===branch);
-    const dueRecords=()=>saved().filter(r=>!r.complete&&r.due&&r.due<=day(Date.now()+7*86400000)&&['task','equipment','onboarding','training'].includes(r.kind));
     const shell=el('article',{class:'ac-workspace ac-consolidated','data-source':customer.source});
     const billingHref = (params = {}) => '#payment-hub/invoices?' + new URLSearchParams({tool:'account', customer:customer.id.replace(/^wholesale:/, ''), branch, ...params});
     const stage=el('div',{class:'ac-stage'});
     const status=el('p',{class:'ac-status',role:'status'});
     host.replaceChildren(shell);
-    const dueBadge=r=>badge(r.due===day()?'Due today':r.due<day()?'Overdue':dayLabel(r.due),r.due<=day()?'amber':'neutral');
     const choices=()=>[['all','Whole account'],...locs().map(l=>[l.id,l.name])];
     const showStatus=s=>{status.textContent=s;};
     function focusSection() {
@@ -68,9 +68,17 @@
     async function refresh() {
       const fresh=await accountRequest();
       if(signal.aborted)return;
-      const hadFocus=shell.contains(document.activeElement);
+      const active=document.activeElement;
+      const hadFocus=shell.contains(active);
+      const taskId=active?.dataset.overviewRecord;
       state=fresh;draw();
-      if(hadFocus&&document.activeElement===document.body)focusSection();
+      if(!hadFocus||document.activeElement!==document.body)return;
+      const replacement=taskId&&[...shell.querySelectorAll('[data-overview-record]')].find(node=>node.dataset.overviewRecord===taskId);
+      if(replacement){
+        const completed=replacement.closest('.ac-completed-tasks');
+        if(completed&&!completed.open)completed.querySelector('summary').focus();
+        else replacement.focus({preventScroll:true});
+      }else focusSection();
     }
     function openSection(next, options={}) {
       tab=tabNames[next]||next;
@@ -102,6 +110,8 @@
       return holder;
     }
     function draw() {
+      const previousCompleted=shell.querySelector('.ac-completed-tasks');
+      if(previousCompleted)completedOpen=previousCompleted.open;
       viewController?.abort();
       viewController=new AbortController();
       const tabs=sections();
@@ -116,7 +126,18 @@
         stage.replaceChildren(has('billing') || has('ledger') ? billing() : note('Billing tools are unavailable for this account.'));
         return;
       }
-      if (chooser) chooser.onchange=()=>{branch=chooser.value;orderId=undefined;draw();shell.querySelector('.ac-top select')?.focus({preventScroll:true});};
+      if (chooser) chooser.onchange=()=>{
+        if(onAccountLocationChange?.(chooser.value)===false){
+          chooser.value=branch;
+          if(tab!=='History')showStatus('Open History to finish or discard the follow-up draft before changing location.');
+          return;
+        }
+        branch=chooser.value;
+        orderId=undefined;
+        showStatus('');
+        draw();
+        shell.querySelector('.ac-top select')?.focus({preventScroll:true});
+      };
       const hero=el('header',{class:'ac-hero'},el('div',{class:'ac-hero-main'},
         el('span',{class:'ac-monogram','aria-hidden':'true'},initials(customer.name)),
         el('div',{},el('div',{class:'ac-eyebrow'},identity),el('h1',{},customer.name),
@@ -134,20 +155,41 @@
       stage.replaceChildren(views[tab]());
     }
     function listOr(items,empty){return items.length?rows(...items):note(empty);}
-    function recordRow(r) {
-      const meta = [names[r.kind],r.owner,wholesale?locationName(r.branch):'',r.due&&dayLabel(r.due)].filter(Boolean).join(' · ');
-      return row(r.title,meta,action(r.complete?'View':'Review',()=>recordForm(r.kind,r)),r.detail);
+    function nextActionRow(record,today,showNotes=false) {
+      const name=record.complete?'View':'Review';
+      const button=action(name,()=>recordForm(record.kind,record));
+      button.setAttribute('aria-label',name+' '+record.title);
+      button.dataset.overviewRecord=record.id;
+      const urgency=record.due&&record.due<today?'Overdue':record.due===today?'Due today':'';
+      return el('li',{class:'ac-next-action'},
+        el('div',{class:'ac-next-action-body'},
+          el('div',{class:'ac-next-action-meta'},el('span',{},names[record.kind]),
+            !record.complete&&urgency?badge(urgency,'amber'):null,
+            !record.complete&&record.due?el('time',{datetime:record.due},dayLabel(record.due)):null),
+          el('strong',{},record.title),
+          el('small',{},[record.owner,wholesale?locationName(record.branch):''].filter(Boolean).join(' · ')),
+          showNotes&&record.detail?note(record.detail):null),
+        button);
     }
     function overview() {
-      const due=dueRecords();
-      const attention=block('Needs attention',listOr(due.map(r=>row(r.title,[r.owner,wholesale?locationName(r.branch):null].filter(Boolean).join(' · '),
-        el('div',{class:'ac-row-actions'},dueBadge(r),action('Review',()=>recordForm(r.kind,r))))),'Nothing due in the next seven days.'),has('tasks')?action('Add task',()=>recordForm('task'),true):null);
-      const tasks=saved().filter(r=>r.kind==='task'&&(r.complete||!due.includes(r)));
+      const today=day();
+      const nextWeek=day(Date.parse(today+'T12:00:00Z')+7*86400000);
+      const records=saved().filter(r=>overviewKinds.includes(r.kind)).sort(dueOrder);
+      const due=records.filter(r=>!r.complete&&r.due&&r.due<=nextWeek);
+      const later=records.filter(r=>r.kind==='task'&&!r.complete&&(!r.due||r.due>nextWeek));
+      const completed=records.filter(r=>r.kind==='task'&&r.complete);
+      const actionList=(items,label,showNotes=false)=>el('ul',{class:'ac-next-actions','aria-label':label},...items.map(r=>nextActionRow(r,today,showNotes)));
+      const attention=block('Needs attention',el('div',{class:'ac-task-groups'},
+        due.length?actionList(due,'Due in the next seven days or overdue'):note('Nothing due in the next seven days.'),
+        later.length?el('div',{class:'ac-task-group'},el('h3',{},'Later tasks'),actionList(later,'Later tasks',true)):null,
+        completed.length?el('details',{class:'ac-task-group ac-completed-tasks',open:completedOpen},
+          el('summary',{},'Completed tasks ('+completed.length+')'),actionList(completed,'Completed tasks',true)):null),
+      has('tasks')?action('Add task',()=>recordForm('task'),true):null);
       const other=has('standing')?block('Next dispatch',schedule().length?standingRow(schedule()[0]):note('No upcoming standing order for this location.')):
         has('preferences')?block('Last fulfilled purchase',lastPurchase()):null;
-      const overviewCards=[due.length||has('tasks')?attention:null,other,tasks.length?block('Other tasks',rows(...tasks.map(recordRow))):null].filter(Boolean);
-      if (!overviewCards.length) overviewCards.push(block('Account sections',rows(...sections().filter(t=>t!=='Overview').map(t=>row(t,'',action('Open',()=>{tab=t;draw();}))))));
-      return el('div',{class:'ac-grid'},...overviewCards);
+      const overviewCards=[due.length||has('tasks')?attention:null,other].filter(Boolean);
+      if (!overviewCards.length) overviewCards.push(block('Account sections',rows(...sections().filter(t=>t!=='Overview').map(t=>row(t,'',action('Open',()=>openSection(t)))))));
+      return el('div',{class:'ac-grid ac-overview-grid'},...overviewCards);
     }
     function standingRow(o) {
       const cadence=o.every==='month'?'Monthly':Number(o.every)===1?'Weekly':'Every '+o.every+' weeks';
@@ -236,8 +278,16 @@
       const contacts=saved().filter(r=>r.kind==='contact');
       return el('div',{class:'ac-grid'},
         has('access')?extension('crm','AdminCrmAccountDirectory','access'):null,
-        block('People',el('div',{},note('Responsibilities by location. The business uses its existing wholesale login.'),
-        listOr(contacts.map(r=>row(r.title,r.extra.locations.map(locationName).join(' · '),el('div',{class:'ac-row-actions'},badge(r.extra.role,'teal'),action('Edit',()=>recordForm('contact',r))),r.extra.email)),'No contacts recorded.')),action('Add contact',()=>recordForm('contact'),true)));
+        block('People',listOr(contacts.map(r=>{
+          const email=r.extra.email;
+          const address=/^[^@\s\u0000-\u001f\u007f]+@[^@\s\u0000-\u001f\u007f]+\.[^@\s\u0000-\u001f\u007f]+$/.test(email||'')
+            ? el('a',{class:'ac-contact-email',href:'mailto:'+encodeURIComponent(email)},email)
+            : email || 'No email recorded';
+          return el('div',{class:'ac-row'},
+            el('div',{class:'ac-row-text'},el('strong',{},r.title),el('small',{},r.extra.locations.map(locationName).join(' · ')),
+              el('small',{},address),r.detail?el('p',{class:'ac-note ac-contact-notes'},r.detail):null),
+            el('div',{class:'ac-row-actions'},badge(r.extra.role,'teal'),action('Edit',()=>recordForm('contact',r))));
+        }),'No contacts recorded.'),action('Add contact',()=>recordForm('contact'),true)));
     }
     function onboarding(){
       const items=saved().filter(r=>r.kind==='onboarding');
@@ -309,9 +359,29 @@
         }
         if(kind==='contact'){
           add('role','Responsibility',select(roles,extra.role));add('email','Contact email',input(extra.email,'email'));
-          const options=choices(),checks=options.map(([id,label])=>{const box=input(id,'checkbox',{checked:(extra.locations||[branch]).includes(id)});return [box,el('label',{},box,label)];});
-          fields.push(el('fieldset',{class:'ac-checks'},el('legend',{},'Locations'),...checks.map(x=>x[1])));
-          inputs.locations=()=>checks.filter(x=>x[0].checked).map(x=>x[0].value);
+          const selected=extra.locations||[branch];
+          const options=choices();
+          const hasFormerLocation=selected.some(id=>!options.some(([available])=>available===id));
+          const checks=options.map(([id,label])=>{
+            const checked=selected.includes('all')?id==='all':selected.includes(id);
+            const checkbox=input(id,'checkbox',{checked});
+            return {checkbox,label:el('label',{},checkbox,label)};
+          });
+          const [whole,...locations]=checks.map(({checkbox})=>checkbox);
+          inputs.locations=()=>checks.filter(({checkbox})=>checkbox.checked).map(({checkbox})=>checkbox.value);
+          const validate=()=>whole.setCustomValidity(inputs.locations().length?'':'Choose the whole account or at least one location.');
+          for(const {checkbox} of checks)checkbox.onchange=()=>{
+            if(checkbox.checked){
+              if(checkbox===whole)locations.forEach(location=>{location.checked=false;});
+              else whole.checked=false;
+            }
+            validate();
+          };
+          validate();
+          fields.push(el('fieldset',{class:'ac-checks'},el('legend',{},'Locations'),
+            note('Choose Whole account for every location, or select individual locations.'),...checks.map(({label})=>label),
+            hasFormerLocation?note('This contact has assignments to former locations. Confirm their removal to save changes.'):null,
+            hasFormerLocation?el('label',{},input('on','checkbox',{required:true}),'Remove former location assignments'):null));
         }else{
           if(kind==='onboarding'){add('stage','Stage',select(stageNames,extra.stage));add('sample','Sample coffee',input(extra.sample));add('feedback','Tasting feedback',area(extra.feedback));}
           if(kind==='equipment'){add('serial','Asset or serial number',input(extra.serial));add('lastService','Last serviced',input(extra.lastService,'date'));}

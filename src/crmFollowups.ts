@@ -10,6 +10,15 @@ import { crmOrderEvents, type TriggerProfile } from "./crmTriggerRules";
 
 const DAY = 86_400_000;
 const FRESH_FOR = 30 * 60_000;
+const FOLLOWUP_PAGE_SIZE = 40;
+const followupTypes = {
+  orders: ["missed_order", "standing_order", "second_order", "refill"],
+  billing: ["invoice"],
+  care: ["care_case"],
+  access: [],
+  support: [],
+};
+type FollowupPage = {offset:number;status:string|null;types:string[]|null};
 export const CRM_FOLLOWUP_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS crm_followup_holds (id TEXT NOT NULL UNIQUE,source TEXT NOT NULL,mode TEXT NOT NULL,external_id TEXT NOT NULL,
     location_id TEXT NOT NULL DEFAULT '',type TEXT NOT NULL,note TEXT NOT NULL,until_day TEXT,at INTEGER NOT NULL,
@@ -18,8 +27,8 @@ export const CRM_FOLLOWUP_SCHEMA = [
     location_id TEXT NOT NULL DEFAULT '',type TEXT NOT NULL,note TEXT NOT NULL,actor_id TEXT NOT NULL,at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS crm_contacts_by_account ON crm_contacts_log(source,mode,external_id,at DESC)`,
 ];
-const names: Record<string,string>={contact:"Call logged",snooze:"Follow-up snoozed",close_season:"Seasonal closure",hold_care:"Customer care case",clear_hold:"Hold cleared",resolve_care:"Care case resolved"};
-type Case = {id:string;name:string;source:CrmSource;mode:CrmMode;locationId:string|null;locationName?:string;reason:string;detail:string;dueAt:number;type:string;status:"ready"|"held"|"upcoming"};
+const names: Record<string,string>={contact:"Conversation recorded",snooze:"Follow-up snoozed",close_season:"Seasonal closure",hold_care:"Customer care case",clear_hold:"Hold cleared",resolve_care:"Care case resolved"};
+type Case = {id:string;name:string;source:CrmSource;mode:CrmMode;locationId:string|null;locationName?:string;reason:string;detail:string;blockedReason?:string;dueAt:number;type:string;status:"ready"|"held"|"upcoming"};
 type Account={id:string;source:CrmSource;mode:CrmMode;name:string;last_sync_at:number;error:string|null;external_id:string};
 type Target=ReturnType<typeof parseCrmCustomer>;
 
@@ -89,11 +98,11 @@ async function consumerOpportunities(env: Env, now: number, target?: Target) {
   })));
 }
 
-export async function listCrmFollowups(env:Env,target?:Target):Promise<Case[]> {
+export async function listCrmFollowups(env:Env,target?:Target,page?:FollowupPage):Promise<Case[]> {
   const flags = target ? ["followups", "sources." + target.source] : ["followups"];
-  if (!await crmFeaturesEnabled(env, ...flags)) return [];
+  if (page?.types?.length === 0 || !await crmFeaturesEnabled(env, ...flags)) return [];
   const now=Date.now(), today=ukDay(now);
-  const coffee = await consumerOpportunities(env, now, target);
+  const coffee = !page?.types || page.types.includes("refill") ? await consumerOpportunities(env, now, target) : [];
   const accounts=`SELECT p.external_id,p.name,s.id AS source,s.mode,p.generation,p.last_order_at,
     p.email,(s.error IS NOT NULL OR COALESCE(s.last_sync_at,0) NOT BETWEEN ?1 AND ?4) AS stale ${crmView(env)}
     WHERE lower(p.status)='active' AND ${crmFeatureSQL("followups")} AND (?2 IS NULL OR (p.source=?2 AND p.external_id=?3))`;
@@ -152,18 +161,23 @@ export async function listCrmFollowups(env:Env,target?:Target):Promise<Case[]> {
       THEN 'No verified contact with current permission for this reminder.' END AS contactBlock
     FROM cases_list c JOIN accounts a ON a.source=c.source AND a.external_id=c.external_id
     LEFT JOIN coffee f ON c.source='consumer' AND f.external_id=c.external_id AND c.type=replace(f.occasion,'-','_')
-  ) SELECT a.source,a.mode,a.external_id,a.name,a.stale,c.*,
+    WHERE ?8 IS NULL OR c.type IN (SELECT value FROM json_each(?8))
+  ), candidates AS (SELECT a.source,a.mode,a.external_id,a.name,a.stale,c.*,
     CASE WHEN c.type='care_case' THEN 0 ELSE (
       c.contactBlock IS NOT NULL OR EXISTS(SELECT 1 FROM crm_followup_holds h WHERE h.source=a.source AND h.mode=a.mode AND h.external_id=a.external_id
         AND (h.location_id='' OR c.locationId IS NULL OR h.location_id=c.locationId) AND (h.until_day IS NULL OR h.until_day>=?5))
       OR EXISTS(SELECT 1 FROM crm_contacts_log h WHERE h.source=a.source AND h.mode=a.mode AND h.external_id=a.external_id AND h.type='contact' AND h.at>?6
         AND (h.location_id='' OR c.locationId IS NULL OR h.location_id=c.locationId))) END AS held
-  FROM cases c JOIN accounts a ON a.source=c.source AND a.external_id=c.external_id
-  ORDER BY a.stale,held,c.upcoming,c.type='care_case' DESC,c.dueAt,a.name LIMIT 80`;
-  const {results}=await env.DB.prepare(query).bind(now-FRESH_FOR,target?.source??null,target?.externalId??null,now,today,now-2*DAY,JSON.stringify(coffee)).all<CandidateRow>();
+  FROM cases c JOIN accounts a ON a.source=c.source AND a.external_id=c.external_id)
+  SELECT * FROM candidates
+  WHERE ?9 IS NULL OR CASE WHEN stale OR held THEN 'held' WHEN upcoming THEN 'upcoming' ELSE 'ready' END=?9
+  ORDER BY stale,held,upcoming,type='care_case' DESC,dueAt,name,source,external_id,locationId,type,detail LIMIT ?10 OFFSET ?11`;
+  const {results}=await env.DB.prepare(query)
+    .bind(now-FRESH_FOR,target?.source??null,target?.externalId??null,now,today,now-2*DAY,JSON.stringify(coffee),
+      page?.types ? JSON.stringify(page.types) : null,page?.status??null,page ? FOLLOWUP_PAGE_SIZE+1 : 80,page?.offset??0).all<CandidateRow>();
   const cases:Case[]=results.map(r=>({id:r.source+":"+r.external_id,name:r.name,source:r.source,mode:r.mode,locationId:r.locationId,
-    locationName:r.locationName??undefined,type:r.type,dueAt:r.dueAt,reason:r.reason,detail:r.stale?"Waiting for a fresh source snapshot.":
-      r.contactBlock || (r.held ? "An outreach hold or recent contact applies." : r.detail),
+    locationName:r.locationName??undefined,type:r.type,dueAt:r.dueAt,reason:r.reason,detail:r.detail,blockedReason:r.stale?"Waiting for a fresh source snapshot.":
+      r.contactBlock || (r.held ? "An outreach hold or recent contact applies." : undefined),
     status:r.stale || r.held ? "held" : r.upcoming ? "upcoming" : "ready"}));
   return cases;
 }
@@ -186,9 +200,23 @@ export async function handleCrmFollowups(req:Request,env:Env,route:string,actor:
     return json({activity:[...notes,...changes.results.map(r=>({id:"audit:"+r.id,at:r.at,title:r.text,detail:r.actor}))].sort((a,b)=>b.at-a.at).slice(0,60)});
   }
   if (route==="followups" && req.method==="GET") {
-    const [followUps, pending] = await Promise.all([listCrmFollowups(env),
-      crmFeaturesEnabled(env,"account.access").then(on => on ? crmPendingWholesale(env) : null)]);
-    return json({followUps, applications:pending?.items || [], applicationCount:pending?.count || 0});
+    const params=new URL(req.url).searchParams;
+    const rawPage=params.get("page");
+    let page:FollowupPage|undefined;
+    if(rawPage!==null) {
+      const offset=Number(rawPage)*FOLLOWUP_PAGE_SIZE;
+      const category=params.get("category"),status=params.get("status");
+      if(!/^\d+$/.test(rawPage) || !Number.isSafeInteger(offset) ||
+        (category!==null && !Object.hasOwn(followupTypes,category)) ||
+        (status!==null && !["ready","held","upcoming"].includes(status))) throw invalid("Choose a valid follow-up view.");
+      page={offset,status,types:category===null ? null : followupTypes[category as keyof typeof followupTypes]};
+    }
+    const includeApplications=!page || params.get("casesOnly")!=="1";
+    const [rows, pending] = await Promise.all([listCrmFollowups(env,undefined,page),
+      includeApplications ? crmFeaturesEnabled(env,"account.access").then(on => on ? crmPendingWholesale(env) : null) : null]);
+    const followUps=page ? rows.slice(0,FOLLOWUP_PAGE_SIZE) : rows;
+    return json({followUps, ...(includeApplications ? {applications:pending?.items || [],applicationCount:pending?.count || 0} : {}),
+      ...(page ? {hasMore:rows.length>FOLLOWUP_PAGE_SIZE} : {})});
   }
   const match=/^customers\/([^/]+)\/followups$/.exec(route);
   if(!match) throw new ApiError(404,"not_found","Unknown CRM action.");
@@ -205,7 +233,10 @@ export async function handleCrmFollowups(req:Request,env:Env,route:string,actor:
   if(!data || Array.isArray(data) || Object.keys(data).some(k=>!["type","locationId","note","until","holdId"].includes(k)) ||
     typeof data.type!=="string" || !Object.hasOwn(names,data.type)) throw invalid("Choose a follow-up action.");
   const type=data.type,locationId=data.locationId??"",rawNote=data.note??"",until=data.until||null;
-  if(locationId!=="" && !locations.some(l=>l.id===locationId)) throw invalid("Choose a location for this account.");
+  const removesHold=type==="clear_hold" || type==="resolve_care";
+  if(typeof locationId!=="string" || (!removesHold && locationId!=="" && !locations.some(l=>l.id===locationId))) {
+    throw invalid("Choose a location for this account.");
+  }
   if(typeof rawNote!=="string" || rawNote.length>600 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(rawNote)) throw invalid("Check the note.");
   const note=rawNote.trim(),now=Date.now();
   if((type==="contact" || type==="hold_care") && !note) throw invalid("Enter a brief note.");
@@ -220,10 +251,10 @@ export async function handleCrmFollowups(req:Request,env:Env,route:string,actor:
   const gateArgs=[target.source,owner.mode,target.externalId,...(fresh ? [now-FRESH_FOR,now] : [])];
   const scope=[target.source,owner.mode,target.externalId,locationId];
   const statements:D1PreparedStatement[]=[];
-  if(type==="clear_hold" || type==="resolve_care") {
+  if(removesHold) {
     if(typeof data.holdId!=="string") throw invalid("Choose an active hold.");
     statements.push(env.DB.prepare(`DELETE FROM crm_followup_holds WHERE source=? AND mode=? AND external_id=? AND location_id=? AND id=? AND
-      ${type==="resolve_care"?"type='hold_care'":"type<>'hold_care'"} AND ${gate}`).bind(...scope,data.holdId,...gateArgs));
+      ${type==="resolve_care"?"type='hold_care'":"type<>'hold_care'"} AND ${activeHold} AND ${gate}`).bind(...scope,data.holdId,ukDay(now),...gateArgs));
   } else if(type!=="contact"){
     statements.push(env.DB.prepare(`INSERT INTO crm_followup_holds (source,mode,external_id,location_id,id,type,note,until_day,at)
       SELECT ?,?,?,?,?,?,?,?,? WHERE ${gate} ON CONFLICT(source,mode,external_id,location_id,type) DO UPDATE

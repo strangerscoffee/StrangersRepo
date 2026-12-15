@@ -67,10 +67,19 @@ export async function runCrmTriggers(env: Env): Promise<void> {
     .first<{ after_id: string; revision: number }>();
   if (!cursor) throw new Error("CRM trigger cursor is missing");
   const now = Date.now();
-  const { results } = await env.DB.prepare(profileSql + " AND c.external_id>? ORDER BY c.external_id LIMIT ?")
-    .bind(now - SNAPSHOT_MAX_AGE, now, cursor.after_id, PAGE_SIZE).all<Profile>();
+  // A slash cannot appear in an external ID. Keep legacy profile-only cursors
+  // and use the suffix to resume after an attempted event within a profile.
+  const separator = cursor.after_id.indexOf("/");
+  const afterId = separator < 0 ? cursor.after_id : cursor.after_id.slice(0, separator);
+  const afterEvent = separator < 0 ? "" : cursor.after_id.slice(separator + 1);
+  const comparison = afterEvent ? ">=" : ">";
+  const { results } = await env.DB.prepare(profileSql + ` AND c.external_id${comparison}? ORDER BY c.external_id LIMIT ?`)
+    .bind(now - SNAPSHOT_MAX_AGE, now, afterId, PAGE_SIZE).all<Profile>();
   const page = results.map(profile => ({ profile, events: crmOrderEvents(profile, now)
-    .filter(event => eligible(profile, event, watermarks[scheduledOccasions.indexOf(event.occasion)])) }));
+    .map(event => ({ ...event, position: event.occasion + " " + event.eventKey }))
+    .filter(event => (profile.external_id !== afterId || event.position > afterEvent) &&
+      eligible(profile, event, watermarks[scheduledOccasions.indexOf(event.occasion)]))
+    .sort((a, b) => a.position < b.position ? -1 : Number(a.position > b.position)) }));
   const keys = page.flatMap(({ profile, events }) => events.map(event => [profile.external_id, event.occasion, event.eventKey]));
   const handled = new Set<string>();
   if (keys.length) {
@@ -80,18 +89,26 @@ export async function runCrmTriggers(env: Env): Promise<void> {
         AND o.event_key=json_extract(k.value,'$[2]')`).bind(JSON.stringify(keys)).all<{ key: string }>();
     for (const row of rows.results) handled.add(row.key);
   }
-  let visited = 0, attempts = 0;
-  for (const { profile, events } of page) {
-    if (attempts >= QUEUE_BUDGET) break;
-    visited++;
+  let completed = 0, attempts = 0, partial = "";
+  profiles: for (const { profile, events } of page) {
+    let lastAttempt = "";
     for (const event of events) {
       if (handled.has(JSON.stringify([profile.external_id, event.occasion, event.eventKey]))) continue;
+      if (attempts >= QUEUE_BUDGET) {
+        if (lastAttempt) partial = profile.external_id + "/" + lastAttempt;
+        break profiles;
+      }
       attempts++;
       await enqueueCrmCandidate(env, { customerId: "consumer:" + profile.external_id, channel: "email",
         occasion: event.occasion, eventKey: event.eventKey, occurredAt: event.occurredAt, context: event.context });
+      // A suppressed candidate may never have an outbox row. Resume after
+      // the attempt so its profile cannot monopolise the next invocation.
+      lastAttempt = event.position;
     }
+    completed++;
   }
-  const next = visited < page.length || page.length === PAGE_SIZE ? page[visited - 1].profile.external_id : "";
+  const more = completed < page.length || page.length === PAGE_SIZE;
+  const next = partial || (more ? page[completed - 1].profile.external_id : "");
   if (next !== cursor.after_id) {
     // Overlapping workers can process the same page (the outbox deduplicates it),
     // but a slow invocation cannot rewind the cursor after another advances it.

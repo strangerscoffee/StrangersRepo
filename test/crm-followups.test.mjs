@@ -67,7 +67,7 @@ test("refill and first-order reviews require delivered bag evidence and keep per
   await account("consumer", id, [paid("SC-1", 18, { coffee: bag, deliveredAt: now - 16 * DAY })]);
   let cases = await list("consumer", id);
   assert.deepEqual(cases.map(c => [c.type, c.status]), [["second_order", "held"]]);
-  assert.match(cases[0].detail, /permission/);
+  assert.match(cases[0].blockedReason, /permission/);
   await run("INSERT INTO crm_delivery_contacts VALUES('consumer',?,'email',?,'a-hash','rev',?,'admin','fixture')", id, id + "@fixture.home.arpa", now - DAY);
   await run("INSERT INTO crm_delivery_consent VALUES('consumer',?,'email','second-order','a-hash',1,?,'admin','fixture')", id, now - DAY);
   assert.equal((await list("consumer", id))[0].status, "ready");
@@ -80,7 +80,7 @@ test("refill and first-order reviews require delivered bag evidence and keep per
   assert.equal(await crmContactHeld(env, "consumer", "preview", id), false);
   await run("UPDATE crm_contacts_log SET at=? WHERE external_id=?", now - 3 * DAY, id);
   await run("UPDATE crm_sources SET last_sync_at=? WHERE id='consumer'", now - DAY);
-  assert.match((await list("consumer", id))[0].detail, /fresh source/);
+  assert.match((await list("consumer", id))[0].blockedReason, /fresh source/);
   await assert.rejects(update("consumer", id, { type: "contact", note: "Log" }), /Refresh the source/);
   await run("UPDATE crm_sources SET last_sync_at=? WHERE id='consumer'", now);
   const latest = paid("SC-2", 24, { coffee: bag, deliveredAt: now - 20 * DAY });
@@ -93,7 +93,7 @@ test("refill and first-order reviews require delivered bag evidence and keep per
   await run(`INSERT INTO crm_delivery_outbox(id,source,external_id,channel,occasion,purpose,request_key,intent_hash,event_key,
     destination_hash,contact_revision,subject,text,state,created_at,created_by,next_attempt_at)
     VALUES('old-send','consumer',?,'email','refill','marketing','request','intent','order:SC-2','a-hash','rev','Fixture','Fixture','sent',?,'fixture',?)`, id, now, now);
-  assert.match((await list("consumer", id))[0].detail, /already recorded/);
+  assert.match((await list("consumer", id))[0].blockedReason, /already recorded/);
   await account("consumer", id, [{ ...latest, deliveredAt: undefined }, paid("SC-0", 52, { coffee: bag })]);
   assert.deepEqual(await list("consumer", id), []);
   assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM crm_delivery_outbox").first("n"), 1); // Only the manually seeded receipt.
@@ -146,4 +146,19 @@ test("standing and missed runs are per location, overdue invoices respect owners
   await run("UPDATE crm_features SET enabled=0 WHERE id='sources.wholesale'");
   assert.deepEqual(await list("wholesale", business), []);
   await enable("sources.wholesale");
+});
+
+test("holds at a removed location can be resolved by ID within their original scope", async () => {
+  const id = "former-branch-cafe";
+  await account("wholesale", id);
+  await saveWholesale("customer", id, { business: "Fixture Cafe", locations: [{ id: "bar", name: "Bar" }] });
+  await update("wholesale", id, { type: "hold_care", locationId: "bar", note: "Check the delivery before calling." });
+  const holdId = await db.prepare("SELECT id FROM crm_followup_holds WHERE external_id=?").bind(id).first("id");
+  await saveWholesale("customer", id, { business: "Fixture Cafe", locations: [] });
+  await assert.rejects(update("wholesale", id, { type: "contact", locationId: "bar", note: "Called." }), /Choose a location/);
+  await assert.rejects(update("wholesale", id, { type: "resolve_care", holdId }), /hold changed/i);
+  await update("wholesale", id, { type: "resolve_care", locationId: "bar", holdId });
+  await assert.rejects(update("wholesale", id, { type: "resolve_care", locationId: "bar", holdId }), /hold changed/i);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS total FROM crm_contacts_log WHERE external_id=? AND type='resolve_care' AND location_id='bar'")
+    .bind(id).first("total"), 1);
 });

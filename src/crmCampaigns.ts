@@ -49,6 +49,12 @@ export async function crmDraftIncludes(env:Env,draftId:string,externalId:string)
   const {sql,params}=candidates(env,data.segment);
   return !!await env.DB.prepare(`SELECT 1 AS present ${sql} AND p.external_id=? AND s.mode='live'`).bind(...params,externalId).first();
 }
+async function campaignRecipientExists(env:Env,draftId:string,externalId:string,destinationHash:string) {
+  return !!await env.DB.prepare(`SELECT 1 AS present FROM crm_campaign_recipients
+    WHERE draft_id=? AND (external_id=? OR destination_hash=?) LIMIT 1`)
+    .bind(draftId,externalId,destinationHash).first();
+}
+
 const flags=(channel:DeliveryChannel)=>["campaigns","sources.consumer","channel."+channel,"occasion.general"];
 
 async function reviewPage(env:Env,actor:Actor,draft:Draft,segment:Segment,channel:DeliveryChannel,after:string) {
@@ -56,17 +62,42 @@ async function reviewPage(env:Env,actor:Actor,draft:Draft,segment:Segment,channe
   const startedAt=Date.now();
   await requireCrmFeatures(env,...flags(channel));
   const {sql,params}=candidates(env,segment);
-  const {results}=await env.DB.prepare(`SELECT p.external_id,p.name ${sql} AND p.external_id>? ORDER BY p.external_id LIMIT ?`)
-    .bind(...params,after,pageSize+1).all<{external_id:string;name:string}>();
-  const targets:Target[]=[];
-  const recipients:Array<{id:string;name:string;eligible:boolean;reason:string}>=[];
-  const seen=new Set<string>();
+  const {results}=await env.DB.prepare(`SELECT p.external_id,p.name,EXISTS(
+    SELECT 1 FROM crm_campaign_recipients WHERE draft_id=? AND external_id=p.external_id
+  ) AS already_queued ${sql} AND p.external_id>? ORDER BY p.external_id LIMIT ?`)
+    .bind(draft.id,...params,after,pageSize+1).all<{external_id:string;name:string;already_queued:number}>();
+  const checks=[];
   for(const row of results.slice(0,pageSize)){
     const id="consumer:"+row.external_id;
-    const check=await reviewCrmRecipient(env,id,channel,"general");
+    const check=row.already_queued?null:await reviewCrmRecipient(env,id,channel,"general");
+    checks.push({row,id,check});
+  }
+  const candidatesToCheck=checks.flatMap(({row,check})=>check?.destinationHash
+    ? [{externalId:row.external_id,destinationHash:check.destinationHash}] : []);
+  const queued=new Set<string>();
+  if(candidatesToCheck.length){
+    const {results}=await env.DB.prepare(`SELECT json_extract(candidate.value,'$.externalId') AS external_id
+      FROM json_each(?) candidate WHERE EXISTS (
+        SELECT 1 FROM crm_campaign_recipients saved
+        WHERE saved.draft_id=? AND saved.external_id=json_extract(candidate.value,'$.externalId')
+      ) OR EXISTS (
+        SELECT 1 FROM crm_campaign_recipients saved
+        WHERE saved.draft_id=? AND saved.destination_hash=json_extract(candidate.value,'$.destinationHash')
+      )`).bind(JSON.stringify(candidatesToCheck),draft.id,draft.id).all<{external_id:string}>();
+    for(const row of results) queued.add(row.external_id);
+  }
+  const targets:Target[]=[];
+  const recipients:Array<{id:string;name:string;eligible:boolean;alreadyQueued:boolean;reason:string}>=[];
+  const seen=new Set<string>();
+  for(const {row,id,check} of checks){
+    if(!check){
+      recipients.push({id,name:row.name,eligible:false,alreadyQueued:true,reason:"This customer was already queued for this campaign."});
+      continue;
+    }
+    const alreadyQueued=queued.has(row.external_id);
     const duplicate=!!check.destinationHash && seen.has(check.destinationHash);
-    const eligible=!!(check.eligible && check.destinationHash && check.revision && !duplicate);
-    recipients.push({id,name:row.name,eligible,reason:duplicate?"Another contact here uses the same destination.":check.reason});
+    const eligible=!!(check.eligible && check.destinationHash && check.revision && !alreadyQueued && !duplicate);
+    recipients.push({id,name:row.name,eligible,alreadyQueued,reason:alreadyQueued?"This destination was already queued for this campaign.":duplicate?"Another contact here uses the same destination.":check.reason});
     if(eligible){
       seen.add(check.destinationHash!);
       targets.push({id,destinationHash:check.destinationHash!,revision:check.revision!});
@@ -82,8 +113,9 @@ async function reviewPage(env:Env,actor:Actor,draft:Draft,segment:Segment,channe
     .bind(id,draft.id,actor.id,channel,JSON.stringify(targets),startedAt,expiresAt,startedAt,"channel."+channel,draft.id));
   const written=await env.DB.batch(statements);
   if(targets.length && !written.at(-1)?.meta.changes) throw new ApiError(409,"review_unavailable","Review this page again.");
+  const alreadyQueuedCount=recipients.filter(recipient=>recipient.alreadyQueued).length;
   return json({reviewId:targets.length?id:null,channel,occasion:"general",matchedCount:recipients.length,eligibleCount:targets.length,
-    heldCount:recipients.length-targets.length,recipients,nextCursor:results.length>pageSize?results[pageSize-1].external_id:null,expiresAt});
+    alreadyQueuedCount,heldCount:recipients.length-targets.length-alreadyQueuedCount,recipients,nextCursor:results.length>pageSize?results[pageSize-1].external_id:null,expiresAt});
 }
 
 export async function handleCrmCampaign(req:Request,env:Env,actor:Actor,draftId:string,action:string) {
@@ -107,7 +139,9 @@ export async function handleCrmCampaign(req:Request,env:Env,actor:Actor,draftId:
   if(enabledSince===null || enabledSince>review.created_at) throw new ApiError(409,"review_expired","The campaign settings changed. Review the recipients again.");
   let queued=0,alreadyQueued=0,held=0;
   for(const target of JSON.parse(review.targets) as Target[]){
-    if(!await crmDraftIncludes(env,draftId,target.id.slice("consumer:".length))) {held++;continue;}
+    const externalId=target.id.slice("consumer:".length);
+    if(await campaignRecipientExists(env,draftId,externalId,target.destinationHash)) {alreadyQueued++;continue;}
+    if(!await crmDraftIncludes(env,draftId,externalId)) {held++;continue;}
     try {
       const result=await queueCrmCampaignContact(env,{draftId,customerId:target.id,channel:review.channel,subject:saved.draft.subject,body:saved.draft.body,
         destinationHash:target.destinationHash,revision:target.revision,reviewedAt:review.created_at},actor);
