@@ -98,8 +98,8 @@ async function overviewNotices(env: Env, now: number, today: string) {
     recentOverviewAudit(env, "profile_changed", "profile:", now - 7 * 864e5),
     recentOverviewAudit(env, "clock_off", "clock:", now - 864e5),
     sicknessNotices(env, now),
-    env.DB.prepare(`SELECT COUNT(*) OVER() AS n, business, reason FROM wholesale_auto_invoices WHERE state = 'held' ORDER BY updated_at DESC LIMIT 1`)
-      .first<{ n: number; business: string; reason: string }>().catch(() => null),
+    env.DB.prepare(`SELECT COUNT(*) OVER() AS n, source, business, reason FROM wholesale_auto_invoices WHERE state = 'held' ORDER BY updated_at DESC, source LIMIT 1`)
+      .first<{ n: number; source: string; business: string; reason: string }>().catch(() => null),
     env.DB.prepare("SELECT COUNT(*) AS n FROM email_delivery_messages WHERE stream='rota' AND accepted_at>?").bind(now - 864e5).first<{ n: number }>().catch(() => null),
   ]);
   const dismissals = await env.DB.prepare("SELECT key, at FROM admin_dismissed WHERE key IN (SELECT value FROM json_each(?))")
@@ -206,7 +206,10 @@ export async function overview(env: Env, links: { rota: string; diary: string },
   // Automatic invoices that stopped (src/autoInvoice.ts), e.g. a number already taken by an invoice typed into QuickBooks: say which and why.
   if (heldInvoices && heldInvoices.n) {
     attention.push({ tone: "warn", icon: "warn", title: heldInvoices.n === 1 ? `${heldInvoices.business}'s invoice needs attention` : `${heldInvoices.n} automatic invoices need attention`,
-      detail: numberConflictMessage(heldInvoices.reason || "").replace(/^QuickBooks: /, "").slice(0, 220), action: { label: "Open Payment Hub", href: "#payment-hub" } });
+      detail: numberConflictMessage(heldInvoices.reason || "").replace(/^QuickBooks: /, "").slice(0, 220), action: {
+        label: heldInvoices.n === 1 ? "Review invoice" : "Review automatic invoices",
+        href: "#payment-hub?" + new URLSearchParams({ tool: "automatic", ...(heldInvoices.n === 1 ? { focus: heldInvoices.source } : {}) }),
+      } });
   }
   if (slackFails && slackFails.n) {
     attention.push({ tone: "warn", icon: "warn", title: `${slackFails.n} Slack ${slackFails.n === 1 ? "notification needs" : "notifications need"} attention`,

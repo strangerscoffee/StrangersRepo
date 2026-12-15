@@ -289,3 +289,71 @@ test('Order details show current billing cadence and resolve stale Today rows be
   await form.getByRole('button', { name:'Preview invoice', exact:true }).click();
   await page.locator('#wiPreviewForm').getByText('Manually reviewed billing address', { exact:true }).waitFor();
 });
+
+test('a taken Live invoice number is one Today task even with no receipts to review', { timeout: 60000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await seedQueue(fixture), now = Date.now();
+  const order = 'WS-' + '2'.repeat(32), source = 'order:' + order, number = '10293';
+  const reason = 'Number taken: QuickBooks already has an invoice ' + number +
+    ' (Roastery Account, £42.00, 15 Dec). Compare it with the website invoice for Maple & Rye and try again once the number is available.';
+  await invoice(db, number, order, day, 0, now).run();
+  const id = await db.prepare('SELECT seq FROM wholesale_invoices WHERE order_id=?').bind(order).first('seq');
+  await db.batch([
+    db.prepare(`INSERT INTO quickbooks_exports
+      (environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,payload_hash,source_hash,
+       created_by,preview,profiles,connection_generation,mapping_version,state,remote_id,created_at,updated_at,auto,last_error,number_conflict)
+      VALUES ('production',?,'Example UK Company','',?,'fixture','hash','{}','hash','hash','Fixture','{}','[]','fixture-live',1,'review','',?,?,1,?,?)`)
+      .bind(realm,id,now,now,reason,JSON.stringify({kind:'Invoice',remoteId:'123',customerRef:'9'})),
+    db.prepare(`INSERT INTO wholesale_auto_invoices(source,customer_id,business,invoice_id,state,reason,retry_at,created_at,updated_at)
+      VALUES(?,?,'Maple & Rye',?,'held',?,?,?,?)`).bind(source,customer,id,'QuickBooks: ' + reason,now + 600000,now,now),
+  ]);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+  for (const width of [390, 1440]) {
+    if (width === 1440) {
+      await db.prepare("UPDATE wholesale_invoices SET data=json_set(data,'$.dueDate','2020-01-01') WHERE seq=?").bind(id).run();
+    }
+    const context = await openLocalBrowser(fixture,browser,{width,height:844},true,{hasTouch:width < 500});
+    try {
+      const page = await context.newPage();
+      const writes = [];
+      page.on('request', request => {
+        if (request.method() === 'POST' && /quickbooks|auto-invoicing/.test(request.url())) writes.push(request.url());
+      });
+      await page.goto(hub + '/payments?queue=review');
+      const toToday = page.getByRole('link', {name:'Check invoice holds in Today'});
+      await toToday.waitFor();
+      assert.equal(await page.locator('[data-receipt-list] [data-ph-row]').count(), 0);
+      await toToday.click();
+      const task = page.getByRole('button',{name:/Maple & Rye.*10293.*Number already in use in QuickBooks/});
+      await task.waitFor();
+      assert.equal(await task.count(),1);
+      assert.match(await page.locator('.ph-work-head').first().textContent(), /1 task/);
+      assert.equal(await page.getByText('Nothing needs attention today.', {exact:true}).count(), 0);
+      await page.getByText('Queue totals', {exact:true}).click();
+      assert.match(await page.locator('.ph-work-totals').innerText(), /Needs review\s+1/);
+      if (width === 1440) {
+        assert.match(await task.textContent(), /Overdue/);
+        assert.equal(await page.locator('[data-act="wh-invoice-today-invoice"]').count(), 0);
+        assert.match(await page.locator('.ph-work-totals').innerText(), /Overdue\s+£25\.44/);
+      }
+      await task.click();
+      await page.getByRole('button', {name:'Use next available number'}).waitFor();
+      const held = page.locator('.wi-auto-item[data-state="held"]');
+      assert.match(await held.innerText(), /Maple & Rye[\s\S]+Roastery Account/);
+      assert.doesNotMatch(await held.innerText(), /once the number is available/);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      if (width === 1440) {
+        // A later, uncertain posting must route the same alert to recovery, never renumbering.
+        await db.prepare("UPDATE quickbooks_exports SET write_started_at=?,last_error='Posting unconfirmed', number_conflict='' WHERE invoice_id=?")
+          .bind(now,id).run();
+        await page.reload();
+        await page.locator('.ph-today-selection [data-act="wh-invoice-recovery-open"]').waitFor({ timeout: 8000 });
+        assert.equal(await page.getByRole('button', {name:'Use next available number'}).count(), 0);
+        assert.equal(await page.getByText(/This hold is no longer/).count(), 0);
+      }
+      assert.deepEqual(writes, []);
+    } finally { await context.close(); }
+  }
+});
