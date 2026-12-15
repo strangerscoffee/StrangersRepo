@@ -959,7 +959,7 @@
       if (nextPage === "settings" && settingsTopic && (fromHistory ? history.state?.fromSettingsIndex : fromSettingsIndex)) entry.fromSettingsIndex = true;
       if (!fromHistory && location.hash !== hash && history.state?.adminEntry) history.pushState(entry, "", hash);
       else history.replaceState(entry, "", hash);
-      crmReturnRouteEntry = crm?.section === "customers" || crm?.section === "followups" ? entry.adminEntry : undefined;
+      crmReturnRouteEntry = ["customers", "followups", "intelligence"].includes(crm?.section) ? entry.adminEntry : undefined;
     }
     renderNav();
     document.title = `${PAGE_LABELS.get(S.page)} · Strangers Coffee Admin`;
@@ -2548,7 +2548,7 @@
   const routeChanged = event => {
     if (checkingStartup) { preloadRoute(startupRoute()); return; }
     // A fragment navigation can deliver popstate and hashchange in separate frames.
-    // The companion event must leave the restored directory or follow-up queue intact.
+    // The companion event must leave restored CRM filters, rows and focus intact.
     const entry = history.state;
     if (event.type === "hashchange" && crmReturnRouteEntry !== undefined &&
         entry?.adminEntry === crmReturnRouteEntry && entry.adminRoute === location.hash) return;

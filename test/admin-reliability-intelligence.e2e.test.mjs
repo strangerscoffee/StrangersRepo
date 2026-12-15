@@ -107,6 +107,12 @@ test("Admin moves between checks, releases, incidents and wholesale trends", asy
         } else await dialog.getByRole("button",{name:"Cancel"}).click();
         await page.locator(".ac-top a").first().click();
         await account.locator(".ci-body").waitFor();
+        // Some browsers deliver the companion hashchange in a later frame.
+        assert.ok(await account.evaluate(async row => {
+          window.dispatchEvent(new HashChangeEvent("hashchange", {newURL: location.href}));
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          return row.isConnected && row.open;
+        }), "the delayed history event keeps the restored account open");
         assert.equal(await page.locator(".ci-tools input").inputValue(),"bridge");
         assert.equal(await page.locator(".ci-tools select").inputValue(),"risk");
         await page.getByRole("button",{name:"Clear filters"}).click();
