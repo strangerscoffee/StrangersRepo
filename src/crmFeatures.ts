@@ -28,7 +28,7 @@ const definitions: Definition[] = [
   feature("account.shipping", "Account parcel tracking", "Account management", "Review the booked destination, parcel scans and the business’s Royal Mail service.", "account.billing"),
   feature("account.tab", "Wholesale order tabs", "Account management", "Review open tabs and select orders to clear for a wholesale business.", "customers", "sources.wholesale"),
   feature("account.rules", "Ordering rules and private labels", "Account management", "Manage the business’s ordering minimum, portal price visibility and private-label assignments.", "customers", "sources.wholesale"),
-  feature("account.buying", "Wholesale buying patterns", "Account management", "Review fulfilled coffee volumes, coffee mix and order intervals by location.", "customers", "sources.wholesale", "insights"),
+  feature("account.buying", "Wholesale buying patterns", "Account management", "Open Customer intelligence for wholesale order trends and review coffee volumes, mix and intervals by location.", "customers", "sources.wholesale", "insights"),
   feature("account.support", "Linked consumer enquiries", "Account management", "Review and resolve enquiries verified against the signed-in consumer account.", "customers", "sources.consumer"),
   feature("account.onboarding", "Wholesale onboarding", "Account management", "Follow samples, tastings, agreed pricing and first orders.", "customers", "sources.wholesale"),
   feature("account.service", "Service and training", "Account management", "Record branch equipment, service dates and team training.", "customers", "sources.wholesale"),

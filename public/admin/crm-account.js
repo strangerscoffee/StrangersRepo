@@ -433,6 +433,9 @@
     draw();
     const target=item&&state.records.find(r=>r.id===item);
     if(target)recordForm(target.kind,target);
+    else if(wholesale && !financeOnly && has('tasks') && route.from==='intelligence' && route.task==='new'){
+      recordForm('task');
+    }
   }
   window.AdminCrmAccount=Object.freeze({mount});
 })();

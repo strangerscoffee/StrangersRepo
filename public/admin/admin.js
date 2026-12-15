@@ -201,7 +201,7 @@
   const NAV_GROUPS = [
     ["Work", [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["consumer", "Consumer (Preview)", "bag"], ["crm", "Customers", "people"], ["payment-hub", "Payment Hub", "doc"]]],
     ["Team and sites", [["people", "People", "people"], ["sickness", "Sickness", "heart"]]],
-    ["System", [["system-health", "System health", "shield"], ["activity", "Activity", "pulse"], ["settings", "Settings", "tune"]]],
+    ["System", [["reliability", "Reliability and deployment", "pulse"], ["system-health", "System health", "shield"], ["activity", "Activity", "pulse"], ["settings", "Settings", "tune"]]],
   ];
   const TABS = [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["people", "People", "people"], ["activity", "Activity", "pulse"], ["more", "More", "more"]];
   const PAGE_LABELS = new Map([...NAV_GROUPS.flatMap(([, items]) => items), TABS.at(-1)].map(([id, title]) => [id, title]));
@@ -256,6 +256,7 @@
     ...[["orders/all", "Wholesale orders", "coffee"], ["orders/dispatch", "Dispatch queue", "bag"],
       ["orders/postal", "Royal Mail", "bag"], ["insights", "Insights", "pulse"]]
       .map(([id, title, icon]) => ({ id: "wholesale/" + id, title, icon, group: "Wholesale" })),
+    { id: "crm/intelligence", title: "Customer intelligence", icon: "pulse", group: "Customers" },
     { id: "crm/customers", title: "Customer directory", icon: "people", group: "Customers" },
   ];
   const searchScopes = [["all","All"], ["orders","Orders"], ["money","Money"], ["people","People"], ["customers","Customers"], ["pages","Pages"]];
@@ -644,7 +645,7 @@
     $("#workspaceSection").textContent = pageTitle;
     const mobileTitle = $("#mobileWorkspaceSection");
     if (mobileTitle) {
-      mobileTitle.textContent = pageTitle;
+      mobileTitle.textContent = S.page === "reliability" ? "Reliability" : pageTitle;
       mobileTitle.hidden = S.page === "overview";
     }
     const workspaceDate = $("#workspaceDate");
@@ -721,8 +722,8 @@
     if (section === "customers") {
       let customerId;
       try { if (view) customerId = decodeURIComponent(view); } catch { /* Open the directory for a malformed account link. */ }
-      const from = get("from", /^(today|followups)$/);
-      return { section, customerId, item: get("item", /^(?:[0-9a-f-]{36}|HELP-[A-Z0-9-]{1,80})$/i),
+      const from = get("from", /^(today|followups|intelligence)$/);
+      return { section, customerId, task: from === "intelligence" ? get("task", /^new$/) : undefined, item: get("item", /^(?:[0-9a-f-]{36}|HELP-[A-Z0-9-]{1,80})$/i),
         tab: get("tab", /^(overview|coffee|billing|people|onboarding|service|preferences|history)$/),
         order: get("order", /^WS-[a-f0-9]{32}$/i), branch: get("branch", /^[a-z0-9_-]{1,80}$/i),
         from, source: get("source", /^(wholesale|consumer)$/),
@@ -731,7 +732,7 @@
     }
     if (section === "drafts") return { section, segmentId: /^[a-z0-9-]{1,80}$/.test(view || "") ? view : undefined };
     if (section === "followups") return {section, category:get("category", followupCategory), status:get("status", followupStatus), queuePage};
-    return { section: ["segments", "drafts", "messages", "activity", "health", "settings"].includes(section) ? section : "today" };
+    return { section: ["intelligence", "segments", "drafts", "messages", "activity", "health", "settings"].includes(section) ? section : "today" };
   }
   const workPaths = new Map([["all","open"],["packing","prepare"],["dispatch","ready"],["attention","attention"],["history","history"]]);
   const hubViews = new Set(["invoices", "payments", "reconciliation"]);
@@ -759,7 +760,7 @@
       const { section, customerId, segmentId } = target;
       const id = customerId || segmentId;
       const params = new URLSearchParams();
-      for (const key of ["item","tab","order","branch","from","source","status","category"]) {
+      for (const key of ["item","tab","order","branch","from","source","status","category","task"]) {
         if (target[key]) params.set(key, target[key]);
       }
       if (target.queuePage) params.set("page", target.queuePage);
@@ -958,7 +959,7 @@
       if (nextPage === "settings" && settingsTopic && (fromHistory ? history.state?.fromSettingsIndex : fromSettingsIndex)) entry.fromSettingsIndex = true;
       if (!fromHistory && location.hash !== hash && history.state?.adminEntry) history.pushState(entry, "", hash);
       else history.replaceState(entry, "", hash);
-      crmReturnRouteEntry = crm?.section === "customers" || crm?.section === "followups" ? entry.adminEntry : undefined;
+      crmReturnRouteEntry = ["customers", "followups", "intelligence"].includes(crm?.section) ? entry.adminEntry : undefined;
     }
     renderNav();
     document.title = `${PAGE_LABELS.get(S.page)} · Strangers Coffee Admin`;
@@ -1151,6 +1152,10 @@
       }
     } catch (e) {
       if (my !== seq) return false;
+      if (nextPage === "reliability" && keepScroll && $("#rel-error")) {
+        $("#rel-error").textContent = "Checks failed. The previous results are still shown.";
+        return false;
+      }
       if (nextPage === "system-health" && keepScroll && $("#systemHealthSnapshot")) {
         $("#systemHealthRefreshError").textContent = "Refresh failed. The previous snapshot is still shown.";
         return false;
@@ -1206,7 +1211,7 @@
   let cache = {};
   const initializedSections = new Set();
   const sectionGroups = {
-    overview: "overview", wholesale: "wholesale", "payment-hub": "wholesale", consumer: "consumer", sickness: "sickness", crm: "crm", settings: "settings",
+    reliability: "reliability", overview: "overview", wholesale: "wholesale", "payment-hub": "wholesale", consumer: "consumer", sickness: "sickness", crm: "crm", settings: "settings",
     people: "team", sites: "team", activity: "team", security: "team", data: "team",
   };
   const pageReadPaths = {
@@ -1783,6 +1788,12 @@
   const systemHealthDate = new Intl.DateTimeFormat("en-GB", { ...LON, dateStyle: "medium", timeStyle: "short" });
   const systemHealthTime = at => html`<time datetime="${new Date(at).toISOString()}">${systemHealthDate.format(at)}</time>`;
 
+  VIEWS.reliability = async read => {
+    const data = await read("/api/admin/reliability");
+    const active = $(".rel-tabs [aria-pressed=true]")?.dataset.id || "services";
+    return window.AdminReliability({ html, svg, head, cards: systemHealthCards, states: systemHealthStates, time: systemHealthTime }, data, active);
+  };
+
   VIEWS["system-health"] = async read => {
     const { checkedAt, checks } = await read("/api/admin/system-health");
     const attention = Object.values(checks).filter(check => check.state === "attention" || check.state === "stale").length;
@@ -2252,6 +2263,26 @@
         if (await reload()) toast("Overview updated");
         el.removeAttribute("aria-disabled");
         return;
+      case "rel-refresh":
+        if ($("#main").getAttribute("aria-busy") === "true") return;
+        el.setAttribute("aria-disabled", "true");
+        $("#rel-error").textContent = "";
+        if (await reload()) toast("Checks updated");
+        el.removeAttribute("aria-disabled");
+        return;
+      case "rel-tab": {
+        const tab = [...document.querySelectorAll(".rel-tabs button")].find(button => button.dataset.id === id);
+        if (!tab) return;
+        for (const button of tab.parentElement.children) button.setAttribute("aria-pressed", String(button === tab));
+        for (const panel of document.querySelectorAll(".rel-pane")) panel.hidden = panel.id !== tab.getAttribute("aria-controls");
+        if (el.hasAttribute("data-jobs")) {
+          const job = $("#rel-services .rel-block:last-child h2");
+          job.tabIndex = -1;
+          job.focus({preventScroll:true});
+          job.scrollIntoView({block:"center"});
+        } else tab.focus();
+        return;
+      }
       case "system-health-refresh":
         if ($("#main").getAttribute("aria-busy") === "true") return;
         el.setAttribute("aria-disabled", "true");
@@ -2259,9 +2290,10 @@
         if (await reload()) toast("System health updated");
         el.removeAttribute("aria-disabled");
         return;
+      case "rel-error":
       case "system-health-errors":
         saveRoute();
-        Object.assign(S, { feed: "errors", fq: "", activityFrom: "", activityTo: "" });
+        Object.assign(S, { feed: "errors", fq: name === "rel-error" ? id : "", activityFrom: "", activityTo: "" });
         await show("activity", {focusContent: true});
         return;
       case "errors": saveRoute(); S.feed = "errors"; show("activity"); return;
@@ -2516,7 +2548,7 @@
   const routeChanged = event => {
     if (checkingStartup) { preloadRoute(startupRoute()); return; }
     // A fragment navigation can deliver popstate and hashchange in separate frames.
-    // The companion event must leave the restored directory or follow-up queue intact.
+    // The companion event must leave restored CRM filters, rows and focus intact.
     const entry = history.state;
     if (event.type === "hashchange" && crmReturnRouteEntry !== undefined &&
         entry?.adminEntry === crmReturnRouteEntry && entry.adminRoute === location.hash) return;
@@ -2579,7 +2611,7 @@
   const typing = () => document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
   function watchAdminChanges() {
     SC.watchChanges(15000, (c) => `${c.accounts}.${c.rota}.${S.page === "overview" || S.page === "activity" ? c.docs : ""}`,
-      () => !!S.me && !["consumer", "crm", "settings", "system-health"].includes(S.page) && $("#scrim").hidden && !$("#iwRecovery, dialog[open]") && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => { refreshSick(); return reload(); });
+      () => !!S.me && !["consumer", "crm", "settings", "system-health", "reliability"].includes(S.page) && $("#scrim").hidden && !$("#iwRecovery, dialog[open]") && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => { refreshSick(); return reload(); });
   }
   // Deadlines and the UK date can change without a write. Never refresh over an open editor.
   setInterval(() => {

@@ -330,6 +330,12 @@ Every mutation uses the existing authentication/identity/origin/rate-limit bound
 
 Custom catalogue records may set `customerOnly: true` alongside the existing `whiteLabel` customer-ID allowlist. This marker keeps a custom coffee private when its allowlist is empty. Legacy nonempty allowlists remain private automatically. Admin writes validate the boolean, customer IDs and record version; omitted visibility preserves private access, including for legacy nonempty allowlists. New allowlists automatically set the private marker. Explicit `customerOnly: false` with an empty allowlist returns it to the general range. Customer responses omit both visibility metadata and recipes; only authorised coffees carry `yours: true`. Catalogue, new-order validation and uploaded-photo access use the same restriction. Historical order snapshots retain their original details.
 
+### Reliability and deployment
+
+Open **System → Reliability and deployment** at `#reliability`. Admin-only `GET /api/admin/reliability` returns a fresh, uncached snapshot. It includes the seven System health checks and job evidence, schema readiness, the Cloudflare Worker version and upload time when available, and the release served by the asset binding. The browser compares the package revision with its open tab. Missing evidence stays unknown. The seven file probes use HEAD requests against the Worker’s own assets and check response status, type and reported size. Public route verification still runs in the deployment workflow.
+
+Incidents count distinct error reports last seen in the previous 24 hours. The newest 20 carry an Activity reference and a lifetime occurrence count. Open the reference for the corresponding report. Downloads request a fresh snapshot. They omit report text, stack traces, device details and customer information. Running checks does not execute jobs or retry external writes.
+
 ### Daily Admin overview
 
 Admin-only `GET /api/admin/overview` retains its existing fields and adds `daily`: server `asOf`, real customer order aggregates, invoice overdue/review summary, pending account/annual/other-absence/shift counts, approved annual-leave people on next Monday, current site deadlines, operational alerts and next-week publication summary. No private data moves to public assets or nonadmin endpoints. `GET /api/admin/wholesale/orders?queue=prepare|ready` uses the existing keyset pagination/search with real-customer and nondeleted-record filters, applied before counting and paging. This read-only filter never updates order status.
@@ -399,6 +405,10 @@ The browser loads Mozilla PDF.js 6.5.438 from same-origin release assets when a 
 ### Customer CRM
 
 Open **Settings → Customer CRM** on the Admin site. A fresh installation has 33 switches, all off. The master switch pauses all CRM processing. Each customer source, scheduled refresh, workflow, contact channel and occasion has its own setting. Turning on a parent preserves the choices made for its children. Changing a setting takes effect for all administrators and workers. Existing commerce, invoice and staff notifications continue on their own delivery paths.
+
+**Customers → Tools → Customer intelligence** opens `#crm/intelligence`. Admin-only `GET /api/admin/crm/intelligence` accepts a business name substring in `q` (100 characters), a one-based `page` and a `segment` of `all`, `risk`, `growing`, `steady`, `baseline`, `inactive`, `incomplete` or `tasks`. Each page returns up to 25 accounts. Counts cover the full name search before the segment filter. Enable Customers, Customer directory, Wholesale accounts, Purchase insights and Wholesale buying patterns. Account tasks controls task counts, the task filter and the link to the existing task editor. Only saving in that editor writes an account record.
+
+The view joins the active live wholesale CRM directory to dispatched orders by customer ID across all locations. Twelve seven-day periods end at the start of today in London. The date placed determines the bucket. Preview, skipped, deleted and future standing orders are excluded. The value is the order total in pence including recorded delivery. It is separate from paid receipts and settled revenue. An earlier positive six-week total is required. A fall of at least 20% flags an account for review, and growth starts at 15%. Unpriced orders prevent a trend classification. Empty and zero-baseline periods stay distinct. Migration 117 adds a partial date index on dispatched orders. No second copy of the order history is stored.
 
 | Task | Controls and behaviour |
 | --- | --- |

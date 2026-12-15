@@ -1146,6 +1146,13 @@ const MIGRATIONS: Migration[] = [
     const { migrateCrmReorderReview } = await import("./crmSync");
     await migrateCrmReorderReview(env);
   } },
+  { id: 117, name: "Index dispatched wholesale orders for customer trends", run: async env => {
+    await env.DB.prepare(`CREATE INDEX IF NOT EXISTS wholesale_dispatched_trends
+      ON wholesale_preview(kind,json_extract(data,'$.createdAt'),json_extract(data,'$.customerId'))
+      WHERE kind='order' AND json_type(data,'$.createdAt')='integer'
+        AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.deletedAt') IS NULL
+        AND COALESCE(json_extract(data,'$.skipped'),0)=0 AND json_extract(data,'$.status')='Dispatched'`).run();
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

@@ -14,6 +14,7 @@ export interface Env {
   RETAIL_CATALOGUE_SNAPSHOT?: string; // Opt-in catalogue generation under exclusive writer control.
   FILES: KVNamespace;
   ASSETS: Fetcher;
+  WORKER_VERSION?: WorkerVersionMetadata;
   SCHEMA_DEPLOY_ONLY?: string;
   ROYAL_MAIL_TRACKING_READ?: Fetcher;
   DISPATCH_EMAIL_DELIVERY?: Fetcher;

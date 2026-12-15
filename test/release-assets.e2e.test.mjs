@@ -47,10 +47,13 @@ test('asset builds reuse independent files and retain earlier release graphs', a
       });
       return JSON.parse(await readFile(join(assets, '_releases', 'manifest.json'), 'utf8'));
     };
-    const { retained, current, previous, byContent, byGraph, applications, version } = await build('HEAD^');
+    const { retained, current, previous, byContent, byGraph, applications, version, history, verifiedFiles } = await build('HEAD^');
     assert.equal(version, '2026.12.12.0004');
     assert.deepEqual(retained.slice(0, 2), [current, previous]);
     assert.equal(retained.length, 3);
+    assert.equal(history.length,2);
+    assert.deepEqual(history[0], {id:previous,source:git('rev-parse','HEAD^').toString().trim(),version});
+    assert.ok(verifiedFiles > 0);
     assert.deepEqual(await Promise.all(retained.map(id => readFile(join(assets, '_releases', id, 'theme.css'), 'utf8'))),
       ['/* new */', '/* middle */', '/* old */']);
     assert.deepEqual(Object.keys(byContent).sort(), ['/admin/admin.js', '/shared/core.js', '/theme.css']);

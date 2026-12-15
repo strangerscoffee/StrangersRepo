@@ -33,6 +33,7 @@
     ['today', 'Today', '#crm', 'overview'],
     ['customers', 'Directory', '#crm/customers', 'customers'],
     ['followups', 'Follow-ups', '#crm/followups', 'followups'],
+    ['intelligence', 'Customer intelligence', '#crm/intelligence', 'account.buying'],
     ['activity', 'Customer activity', '#crm/activity', 'activity'],
     ['segments', 'Segments', '#crm/segments', 'segments'],
     ['drafts', 'Drafts', '#crm/drafts', 'drafts'],
@@ -42,9 +43,9 @@
   ];
   const secondarySections = [
     ['Campaigns', ['segments', 'drafts', 'messages']],
-    ['Tools', ['activity', 'health', 'settings']],
+    ['Tools', ['intelligence', 'activity', 'health', 'settings']],
   ];
-  const menuIcons = { segments: 'people', drafts: 'pen', messages: 'mail', activity: 'pulse', health: 'db', settings: 'tune' };
+  const menuIcons = { intelligence: 'pulse', segments: 'people', drafts: 'pen', messages: 'mail', activity: 'pulse', health: 'db', settings: 'tune' };
   const ruleName = rule => rules.find(([value]) => value === rule)?.[1] || label(rule);
   const stateInfo = {
     waiting: ['Awaiting first sync', 'warn'], syncing: ['Syncing', ''], current: ['Current', 'ok'], stale: ['Out of date', 'warn'], error: ['Needs attention', 'bad'],
@@ -67,7 +68,7 @@
   const rowEnd = (...children) => el('div', { class: 'crm-row-end' }, ...children);
   const actions = (...controls) => el('div', { class: 'crm-actions' }, ...controls);
   // Keep one directory excursion in memory. Search terms can contain contact details.
-  let directoryReturn, followupReturn;
+  let directoryReturn, followupReturn, intelligenceReturn;
   const normalLinkClick = event => !event.defaultPrevented && event.button === 0 &&
     !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
   const profileUrl = (id, params = {}) => {
@@ -75,6 +76,7 @@
     return '#crm/customers/'+encodeURIComponent(id)+(query.size?'?'+query:'');
   };
   const profileBack = ({from, source, status, category, queuePage}) => {
+    if (from==='intelligence') return {href:'#crm/intelligence',label:'Customer intelligence'};
     if (from==='today') return {href:'#crm',label:'Today'};
     const followups=from==='followups';
     const params=new URLSearchParams();
@@ -401,7 +403,7 @@
           ? el('a', { class: 'crm-stat-link', href, 'aria-label': `Browse ${count} ${source} profiles` }, count)
           : count);
       }
-      const overview = el('section', { class: 'crm-card crm-overview' }, el('h2', {}, 'Customer overview'),
+      const overview = el('section', { class: 'crm-card crm-overview' }, heading('Customer overview', null, enabled('account.buying') ? link('Customer intelligence', '#crm/intelligence') : null),
         stats(profileCount('Profiles', data.totalProfiles, '#crm/customers', 'customer'),
           ...availableSources.map(source => profileCount(sourceName(source.id, source.mode), source.count, '#crm/customers?source=' + source.id)),
           stat('Live buyers in the last 30 days', formatCount(data.recentAccounts))));
@@ -707,6 +709,7 @@
           content.closest('.admin-crm').classList.add('crm-account-page');
           window.AdminCrmAccount.mount(content, { customer, data, accountRequest, signal: controller.signal,
             item: route.item, route, back, onAccountLocationChange, history: kids(orderActivity, forecast, customerActivity, delivery) });
+          if (route.task) replaceRoute?.('customers', {...route,task:undefined});
         } catch (error) {
           if (current()) content.replaceChildren(...original,card(heading('Account management unavailable'), sub(error.message),
             button('Reload profile', () => location.reload())));
@@ -2125,8 +2128,23 @@
       showSources(data.sources);
     }
 
+    async function intelligence() {
+      content.replaceChildren(skeleton({rows:4,label:'Loading customer intelligence…'}));
+      try {
+        await window.SCAdminAssets.load('crm-intelligence');
+        if (!current()) return;
+        window.AdminCrmIntelligence({content,fetchData,current,enabled,refreshFeatureAfterError,icon,
+          profileUrl,link,button,formatMoney,formatCount,sub,card,date,badge,arrow,normalLinkClick,
+          previous:intelligenceReturn, remember: state => { intelligenceReturn=state; }});
+        intelligenceReturn = undefined;
+      } catch {
+        if (current()) content.replaceChildren(card(sub('Couldn’t open customer intelligence.'),button('Try again', intelligence)));
+      }
+    }
+
     function showSection(notice) {
       if (section === 'settings') return settings(notice);
+      if (section === 'intelligence') return intelligence();
       if (section === 'today') return load('/overview', today, 'Today');
       if (section === 'customers') return route.customerId ? load(`/customers/${encodeURIComponent(route.customerId)}`, profile) : customers();
       if (section === 'segments') return load('/segments', segments);
@@ -2143,5 +2161,5 @@
     };
   }
 
-  window.AdminCrm = Object.freeze({ mount, clearDirectoryReturn: () => { directoryReturn = followupReturn = undefined; } });
+  window.AdminCrm = Object.freeze({ mount, clearDirectoryReturn: () => { directoryReturn = followupReturn = intelligenceReturn = undefined; } });
 })();
