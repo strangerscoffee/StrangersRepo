@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
+import { verifyReleaseAssets } from './verify-release-assets.mjs';
 
 const workersBuild = process.argv.includes('--workers-ci');
 if (workersBuild && process.env.WORKERS_CI) {
@@ -183,6 +184,8 @@ try {
   }
   // Prepare both profiles for this revision so toggling selection is safe even at the same SHA.
   const current = await release(root, { adminProfile: true });
+  // A retained browser build is a comparison point, not proof of a production deployment.
+  const history = [];
   let previous = null;
   if (parent.status === 0) {
     const commits = execFileSync('git', ['rev-list', '--first-parent', `--max-count=${historyLimit}`, parent.stdout.trim()], { encoding: 'utf8' }).trim().split('\n');
@@ -193,18 +196,26 @@ try {
       trees.add(tree.stdout);
       const archived = await archivedRelease(commit);
       if (!previous) previous = archived.id;
+      if (history.length < 8 && !history.some(item => item.id === archived.id)) {
+        const time = execFileSync('git', ['show', '--no-show-signature', '-s', '--format=%cI', commit], { encoding: 'utf8' }).trim();
+        history.push({ source: commit, version: versionForTimestamp(time), id: archived.id });
+      }
       if (retained.size >= releaseLimit) break;
     }
   }
   const useAdminProfile = process.env.STRANGERS_ADMIN_ASSET_MINIFICATION === '1';
   const applications = { ...current.applications };
   if (useAdminProfile && current.adminApplication) applications.admin = current.adminApplication;
-  await writeFile(join(staged, 'manifest.json'), JSON.stringify({
+  const manifest = {
     source, version, current: current.id, files: current.files, byContent: current.byContent,
-    byGraph: current.byGraph, applications, previous, retained: [...retained],
+    byGraph: current.byGraph, applications, previous, history, retained: [...retained],
     byAdmin: useAdminProfile ? current.byAdmin : undefined,
     retainedGraphIds: [...retainedGraphs],
-  }));
+  };
+  manifest.verifiedFiles = await verifyReleaseAssets(staged, manifest, {
+    adminPage: root === fileURLToPath(new URL('../public', import.meta.url)) ? join(root, 'admin/index.html') : undefined,
+  });
+  await writeFile(join(staged, 'manifest.json'), JSON.stringify(manifest));
   await rm(output, { recursive: true, force: true });
   await rename(staged, output);
   console.log('Browser assets', current.id, 'retained releases', retained.size, 'application graphs', applications);

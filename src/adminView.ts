@@ -566,6 +566,13 @@ async function dismiss(env: Env, user: User, body: any) {
 /** The admin section's routes. Returns null for routes it doesn't handle (accounts and backups are elsewhere). */
 export async function handleAdminView(req: Request, env: Env, route: string, user: User, links: { rota: string; diary: string }): Promise<Response | null> {
   const m = req.method;
+  if (route === "reliability") {
+    const url = new URL(req.url);
+    if (env.ADMIN_HOST && url.hostname !== env.ADMIN_HOST) throw new ApiError(404, "not_found", "Open Reliability on the Admin site.");
+    if (m !== "GET") throw new ApiError(405, "method_not_allowed", "Use GET for Reliability.");
+    const { reliability } = await import("./reliability");
+    return json(await reliability(env, url));
+  }
   if (route === "system-health") {
     if (env.ADMIN_HOST && new URL(req.url).hostname !== env.ADMIN_HOST) throw new ApiError(404, "not_found", "Open System health on the Admin site.");
     if (m !== "GET") throw new ApiError(405, "method_not_allowed", "Use GET for System health.");

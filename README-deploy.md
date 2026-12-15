@@ -63,6 +63,12 @@ For a signed-in smoke test, create a fictional Admin in the review database and 
 
 Data lives in a D1 database (`kitchen-diary`); allergen PDFs and uploaded catalogue photos use the existing `FILES` KV namespace. Cloudflare creates both on the first deploy and the Worker creates its own tables, so there are no ids to copy and no migrations to run. The only required secret is the **setup code**.
 
+## Check the release package
+
+The asset build checks the files referenced by the selected release and the Admin shell before replacing the previous output. Missing, empty or unlisted dependencies stop packaging. The manifest records the file count and up to eight earlier retained browser builds with their Git revisions and UTC versions. An archived build may never have reached production.
+
+Use **Admin → Reliability and deployment → Releases** to compare the open tab, browser build and Worker version, check migration and file evidence, and inspect earlier changes in GitHub. A Worker timestamp records upload time. Confirm the active deployment separately before recovery. Use the existing protected change workflow for a revert and verify the deployed revision afterwards.
+
 ## Report the deployed version
 
 After deploying Strangers to production, every deployer, including every AI assistant, must include the verified release in their final update. Use `Version YYYY.MM.DD.HHMM · Build abcdef12`, exactly as shown in **Admin → Settings → About Strangers**.
