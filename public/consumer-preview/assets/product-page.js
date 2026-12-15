@@ -466,6 +466,7 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
       figure.style.setProperty('--pack-scale', Math.min(1.14, Math.max(.96, 1 + (grams - 250) / 3750)));
       packWeight.textContent = sizeNames[size.value] ?? `${weight[1]} ${weight[2]}`;
     } else figure.style.removeProperty('--pack-scale');
+    figure.style.setProperty('--norwich-pack-weight', weight ? `"${size.value} NET"` : '""');
     if (previousBagSize && weight && mainPhoto.dataset.galleryCurrent === '0' && document.documentElement.dataset.motion !== 'paused'
       && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
       packWeight.getAnimations().forEach(animation => animation.cancel());

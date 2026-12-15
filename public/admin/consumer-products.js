@@ -83,8 +83,127 @@ async function uploadPhoto(api, blob) {
   return image;
 }
 
+const publicationPath = '/api/admin/consumer/publication';
+const publicationStates = {
+  unpublished: 'Unpublished', active: 'Active', expired: 'Expired', withdrawn: 'Withdrawn',
+  writing: 'Change pending', unavailable: 'Status unavailable',
+};
+const publicationDate = new Intl.DateTimeFormat('en-GB', {dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/London'});
+
+function publicationPanel({api, confirmSheet, canPublishCatalogue}) {
+  let editions = {}, reading = false, writing = false, ready = false, active = true, expiryTimer;
+  const summary = node('summary', {}, 'Retail editions');
+  const feedback = node('p', {class: 'cp-hint', role: 'status'});
+  const refreshButton = btn('Refresh edition status', () => void refresh(true));
+  const rows = Object.fromEntries(Object.entries({design: 'Published design', catalogue: 'Catalogue fallback'}).map(([kind, title]) => {
+    const status = node('span', {class: 'pill'});
+    const metadata = help('');
+    const pending = help('');
+    const publish = btn('Publish ' + (kind === 'design' ? 'design edition' : 'catalogue fallback'), () => void change(kind, 'POST', publish));
+    const withdraw = btn('Withdraw ' + (kind === 'design' ? 'design edition' : 'catalogue fallback'), () => void change(kind, 'DELETE', withdraw));
+    const section = node('section', {class: 'cp-publication-row', 'aria-label': title},
+      node('div', {class: 'cp-publication-label'}, node('h3', {}, title), status),
+      help(kind === 'design' ? 'Uses the current published editor design for anonymous browsing.'
+        : 'Display only for anonymous shoppers during a catalogue outage. Checkout checks the live service.'),
+      metadata, pending, node('div', {class: 'cp-publication-actions'}, publish, withdraw));
+    return [kind, {section, status, metadata, pending, publish, withdraw}];
+  }));
+  const root = node('details', {class: 'glass group cp-card cp-publication', hidden: true}, summary,
+    node('div', {class: 'cp-publication-body'}, Object.values(rows).map(row => row.section), feedback, refreshButton));
+
+  function draw() {
+    clearTimeout(expiryTimer);
+    root.hidden = !Object.keys(editions).length;
+    refreshButton.disabled = reading || writing;
+    for (const [kind, row] of Object.entries(rows)) {
+      const edition = editions[kind];
+      row.section.hidden = !edition;
+      if (!edition) continue;
+      const expiresIn = Number.isFinite(edition.expiresAt) ? edition.expiresAt - Date.now() : null;
+      const state = edition.state === 'active' && expiresIn !== null && expiresIn <= 0 ? 'expired' : edition.state;
+      row.status.textContent = ready ? publicationStates[state] : publicationStates.unavailable;
+      row.status.className = 'pill ' + (ready && state === 'active' ? 'ok' : 'warn');
+      const verified = edition.publishedAt ?? edition.lastVerifiedAt;
+      row.metadata.replaceChildren();
+      if (Number.isFinite(verified)) row.metadata.append('Last verified ', node('time', {datetime: new Date(verified).toISOString()}, publicationDate.format(verified)), ' UK time');
+      if (expiresIn !== null) row.metadata.append(' · ' + (state === 'expired' ? 'Expired ' : 'Expires '),
+        node('time', {datetime: new Date(edition.expiresAt).toISOString()}, publicationDate.format(edition.expiresAt)), ' UK time');
+      if (Number.isSafeInteger(edition.sourceRevision)) row.metadata.append(' · Editor revision ' + edition.sourceRevision);
+      row.metadata.hidden = !row.metadata.textContent;
+      row.pending.replaceChildren();
+      if (state === 'writing') row.pending.append('Confirm the original change with the retail service owner before following the recovery runbook. Change ID ', node('code', {}, edition.id));
+      if (state === 'unavailable') row.pending.append('Refresh edition status before making a change.');
+      if (kind === 'catalogue' && !canPublishCatalogue() && !['writing', 'unavailable'].includes(state)) {
+        row.pending.append('Load and review the live product list before publishing a fallback.');
+      }
+      row.pending.hidden = !row.pending.textContent;
+      const blocked = !ready || reading || writing || state === 'writing' || state === 'unavailable';
+      row.publish.disabled = blocked || kind === 'catalogue' && !canPublishCatalogue();
+      row.withdraw.disabled = blocked || !['active', 'expired'].includes(state);
+      if (state === 'active' && expiresIn > 0) expiryTimer = setTimeout(draw, expiresIn);
+    }
+  }
+
+  async function refresh(manual = false) {
+    if (reading || !active) return false;
+    reading = true;
+    if (manual) feedback.textContent = 'Checking edition status…';
+    draw();
+    try {
+      const status = await api('GET', publicationPath);
+      if (!active) return false;
+      if (!status.editions || typeof status.editions !== 'object' || Array.isArray(status.editions)) throw new Error();
+      editions = status.editions;
+      ready = true;
+      if (manual) feedback.textContent = Object.values(editions).some(edition => edition.state === 'unavailable')
+        ? 'Some edition status is unavailable.' : 'Edition status refreshed.';
+      return true;
+    } catch {
+      ready = false;
+      if (active && manual) feedback.textContent = 'Edition status is unavailable. Refresh to check before making a change.';
+      return false;
+    } finally {
+      reading = false;
+      if (active) draw();
+    }
+  }
+
+  async function change(kind, method, opener) {
+    if (opener.disabled || writing) return;
+    const publish = method === 'POST';
+    const title = kind === 'design' ? 'design edition' : 'catalogue fallback';
+    const text = publish ? (kind === 'design' ? 'Use the current published editor revision for anonymous browsing.'
+      : 'Confirm you have reviewed the current listed products. The approved range can be shown for up to 15 minutes during an outage.')
+      : (kind === 'design' ? 'Anonymous pages will read the published design from the editor again.'
+        : 'Anonymous shoppers will need the live catalogue to browse products.');
+    const verb = publish ? 'Publish ' : 'Withdraw ';
+    if (!await confirmSheet({title: verb + title + '?', text, confirm: verb + title, danger: !publish}) || !root.isConnected || opener.disabled) return;
+    writing = true;
+    feedback.textContent = publish ? 'Publishing edition…' : 'Withdrawing edition…';
+    draw();
+    let failure;
+    try { await api(method, publicationPath + '/' + kind); }
+    catch (error) { failure = error.message; }
+    const refreshed = await refresh();
+    if (!active) return;
+    writing = false;
+    draw();
+    const uncertain = !refreshed || !editions[kind] || ['writing', 'unavailable'].includes(editions[kind].state);
+    feedback.textContent = uncertain ? 'Edition status requires a check. Refresh status before retrying.'
+      : failure || (publish ? 'Edition published.' : 'Edition withdrawn.');
+    if (root.isConnected && root.open && (document.activeElement === opener || document.activeElement === document.body)) {
+      (opener.disabled ? refreshButton : opener).focus({preventScroll: true});
+    }
+  }
+
+  root.addEventListener('toggle', () => { if (root.open && !writing) void refresh(); });
+  return {root, refresh, draw, destroy() { active = false; clearTimeout(expiryTimer); }};
+}
+
 export function mountConsumerProducts(host, { api, confirmSheet, editSeo }) {
   host.classList.add('consumer-products');
+  let catalogueReady = false;
+  const publication = publicationPanel({api, confirmSheet, canPublishCatalogue: () => catalogueReady});
   let products = [], artwork = [], search = '', status = 'active', listScroll = 0, active = true, busy = false;
   let form, original = '', fileUrl = '', photoSequence = 0, photoBusy = false, pendingPhoto, uploadedPhoto;
   let call = 0, alertBox, publishedPages;
@@ -142,11 +261,12 @@ export function mountConsumerProducts(host, { api, confirmSheet, editSeo }) {
     searchInput.addEventListener('input', () => { search = searchInput.value; draw(); });
     filter.addEventListener('change', () => { status = filter.value; draw(); });
     alertBox = node('p', { class: 'consumer-message', role: 'status', hidden: !message }, message);
-    host.replaceChildren(alertBox, node('section', { class: 'glass group cp-shelf', 'aria-label': 'Product catalogue' },
+    host.replaceChildren(publication.root, alertBox, node('section', { class: 'glass group cp-shelf', 'aria-label': 'Product catalogue' },
       node('header', { class: 'cp-shelf-head' }, node('div', {}, node('h2', {}, 'Catalogue'), count), add),
       node('div', { class: 'cp-tools' }, field('Search products', searchInput), field('Product status', filter)), results, empty));
     draw();
     if (focusId !== undefined) {
+      void publication.refresh();
       const row = [...results.querySelectorAll('button')].find(el => el.dataset.productId === focusId);
       (row || add).focus({ preventScroll: true });
       window.scrollTo(0, listScroll);
@@ -154,13 +274,17 @@ export function mountConsumerProducts(host, { api, confirmSheet, editSeo }) {
   }
   async function load() {
     const seq = ++call;
+    catalogueReady = false;
     clearForm();
-    host.replaceChildren(node('p', { class: 'consumer-message', role: 'status' }, 'Loading products…'));
+    host.replaceChildren(publication.root, node('p', { class: 'consumer-message', role: 'status' }, 'Loading products…'));
+    void publication.refresh();
     try {
       const response = await api('GET', productsPath);
       if (!active || seq !== call) return;
       if (!Array.isArray(response.products)) throw new Error('The catalogue could not be read.');
       products = response.products;
+      catalogueReady = true;
+      publication.draw();
       artwork = [...new Set(['/assets/roastery.webp', ...(response.artwork || products.map(p => p.image))].flatMap(path => {
         const filename = bundledImage.exec(path)?.[1];
         return filename ? [filename] : [];
@@ -168,7 +292,7 @@ export function mountConsumerProducts(host, { api, confirmSheet, editSeo }) {
       list();
     } catch (error) {
       if (!active || seq !== call) return;
-      host.replaceChildren(node('div', { class: 'glass group cp-card', role: 'alert' }, node('h2', {}, 'Products unavailable'), help(error.message), btn('Try again', load)));
+      host.replaceChildren(publication.root, node('div', { class: 'glass group cp-card', role: 'alert' }, node('h2', {}, 'Products unavailable'), help(error.message), btn('Try again', load)));
     }
   }
   function openForm(product) {
@@ -411,5 +535,5 @@ export function mountConsumerProducts(host, { api, confirmSheet, editSeo }) {
     event.preventDefault(); event.returnValue = '';
   }, { signal: events.signal });
   load();
-  return { isDirty, canLeave, destroy() { active = false; call++; clearForm(); events.abort(); host.replaceChildren(); host.classList.remove('consumer-products'); } };
+  return { isDirty, canLeave, destroy() { active = false; call++; publication.destroy(); clearForm(); events.abort(); host.replaceChildren(); host.classList.remove('consumer-products'); } };
 }

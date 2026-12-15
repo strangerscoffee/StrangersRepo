@@ -120,7 +120,7 @@ test('explicit device preferences remember the finder and exact bag options and 
 
     await finder.getByRole('button', { name: 'Compare top two' }).press('Enter');
     const comparison = page.getByRole('dialog', { name: 'Compare coffees' });
-    await comparison.getByRole('columnheader').getByText('Roasters Blend').waitFor();
+    await comparison.getByRole('columnheader', { name: 'Roasters Blend', exact: true }).waitFor();
     await comparison.getByRole('button', { name: 'Back to my match' }).press('Enter');
     await finder.getByRole('heading', { name: 'Your coffee match' }).waitFor();
     if (evidence) await page.screenshot({ path: `${evidence}/finder-match.png` });

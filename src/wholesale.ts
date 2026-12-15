@@ -22,9 +22,9 @@ import { manageWholesaleAccount, publicCustomer, wholesaleAccounts, wholesaleCus
 import { buyerLocationDrafts, customerLocations, editedCustomerLocations, locationDefaults, validLocationId, type CustomerLocation } from "./wholesaleCustomers";
 import { notifyCustomerChange, standingChangeToCustomer, standingRequestToCustomer, prepareCheckoutEmails, prepareDispatchEmail, prepareReadyEmail, handleOrderEmailsAdmin } from "./email/orders";
 import { DEFAULT_ORDER_EMAIL, orderEmailSettings } from "./email/orderSettings";
-import { checkoutEmailEvent, dispatchEvent, deliverDispatchEmails } from "./email/outbox";
-import { wakeIntegration } from "./integrationSignals";
-import { checkoutSlackEvent, notifySlackChange, deliverSlackPosts } from "./slackOrders";
+import { checkoutEmailEvent, dispatchEvent } from "./email/outbox";
+import { wakeOrderNotifications } from "./workers/notificationClient";
+import { checkoutSlackEvent, notifySlackChange } from "./slackOrders";
 import { handleInsights } from "./insights";
 import { autoTabFor, clearTab, listTabs, setOnTab } from "./wholesaleTabs";
 import { importCustomers, inviteCustomer, inviteStates, matchAccountsEmails } from "./wholesaleImport";
@@ -351,9 +351,9 @@ async function placeOrder(req: Request, env: Env, user: OrderingUser, links: Lin
     : `${user.name} placed ${customer ? "wholesale" : "staff preview"} order ${body.id}.`);
   const wake = async () => {
     for (const {key} of email) {
-      await wakeIntegration(env.DISPATCH_EMAIL_QUEUE, { key }, () => deliverDispatchEmails(env, key)).catch(() => {});
+      await wakeOrderNotifications(env, "email", key).catch(() => {});
     }
-    if (slack) await wakeIntegration(env.SLACK_ORDERS_QUEUE, {key: saved.id}, () => deliverSlackPosts(env, saved.id)).catch(() => {});
+    if (slack) await wakeOrderNotifications(env, "slack", saved.id).catch(() => {});
   };
   if (email.length || slack) { if (ctx) ctx.waitUntil(wake()); else await wake(); }
   return { order: saved, created: true };
@@ -709,7 +709,7 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
     `${actor} marked ${order.preview === false ? "wholesale" : "staff preview"} order ${id} as ${body.status}${manualHandover ? " without a Royal Mail scan" : ""}.${collection?.request ? ` Handover reported by ${collection.request.by}.` : ""}${emailQueued ? " Customer email queued." : ""}${requestDecision ? ` ${requestDecision === "approved" ? "Approved" : "Declined"} the customer's standing order request.` : ""}`);
   if ((body.status === "Dispatched" || emailQueued && emailKind === "ready") && notify) {
     const key = (body.status === "Dispatched" ? "dispatch:" : "ready:") + id;
-    const delivery = wakeIntegration(env.DISPATCH_EMAIL_QUEUE, { key }, () => deliverDispatchEmails(env, key)).catch(() => {});
+    const delivery = wakeOrderNotifications(env, "email", key).catch(() => {});
     if (notify.ctx) notify.ctx.waitUntil(delivery); else await delivery;
   }
   if (bikeEvent && notify?.ctx) notify.ctx.waitUntil(drainBikeCourier(env, id));

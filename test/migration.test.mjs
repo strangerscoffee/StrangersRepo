@@ -119,6 +119,8 @@ test("migrations run once each, in order, and are recorded; the list indexes are
     { id: 112, name: "Insights stock counts and forecast decisions" },
     { id: 113, name: "Rota staffing plan and training revisions" },
     { id: 114, name: "Anonymous retail checkout diagnostics" },
+    { id: 115, name: "Wholesale catalogue photo lookup" },
+    { id: 116, name: "Indexed CRM consumer reorder reviews" },
   ];
   assert.deepEqual(done.map(({ id }) => id), [...Array.from({ length: 93 }, (_, index) => index + 1), ...recent.map(({ id }) => id)]);
   assert.deepEqual(done.slice(-recent.length), recent);
@@ -160,6 +162,12 @@ test("migrations run once each, in order, and are recorded; the list indexes are
     {booking_connection:"old-account",checked_at:previousCheck,failure_source:"carrier"},
     {booking_connection:"other-account",checked_at:previousCheck,failure_source:null},
   ], "the upgrade recovers a source only for the matching saved attempt");
+  const photoLookup = srv.sql("EXPLAIN QUERY PLAN SELECT catalogue_id FROM wholesale_catalogue_photo_refs WHERE ref='source:fixture'");
+  assert.match(photoLookup[0].detail, /USING COVERING INDEX .*wholesale_catalogue_photo_refs/);
+  const reorderLookup = srv.sql(`EXPLAIN QUERY PLAN SELECT external_id FROM crm_profiles
+    WHERE source='consumer' AND generation=1 AND reorder_review IS NOT NULL
+      AND json_extract(reorder_review,'$.dueAt') BETWEEN 1 AND 2`);
+  assert.match(reorderLookup[0].detail, /USING INDEX crm_profiles_reorder_due.*<expr>>\?/);
   const custodyLookup = srv.sql("EXPLAIN QUERY PLAN SELECT shipment_id FROM wholesale_royal_mail_custody WHERE number='test'");
   assert.match(custodyLookup[0].detail, /USING INDEX wholesale_royal_mail_custody_number/);
   assert.deepEqual(srv.sql("SELECT enabled, version, booking_config, tracking_config FROM wholesale_royal_mail_settings"),

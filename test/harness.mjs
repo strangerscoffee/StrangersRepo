@@ -1,11 +1,12 @@
 // Starts `wrangler dev` on a fresh local D1/R2 (in a temp dir) for the tests.
 import { spawn, execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { globSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createServer } from "node:net";
+import { DatabaseSync } from "node:sqlite";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const SETUP_CODE = "test-setup-code-0123456789abcdef0123456789abcdef";
@@ -81,6 +82,14 @@ export async function startServer({ writeLimit, preSql, scheduled, vars = {}, ho
       sql(command) {
         const out = execFileSync(WRANGLER, sqlArgs(command), { ...sqlOptions(), stdio: "pipe" }).toString();
         return JSON.parse(out)[0].results;
+      },
+      /** Inspects the running fixture's D1 database without starting another writable Wrangler instance. */
+      readSql(command) {
+        const paths = globSync("v3/d1/*/*.sqlite", { cwd: state }).filter(path => basename(path) !== "metadata.sqlite");
+        if (paths.length !== 1) throw new Error(`Expected one local D1 database in ${state}, found ${paths.length}.`);
+        const db = new DatabaseSync(join(state, paths[0]), { readOnly: true });
+        try { return db.prepare(command).all(); }
+        finally { db.close(); }
       },
       /** Longer seed operations can keep the HTTP client’s socket timers and close events running. */
       async sqlAsync(command) {

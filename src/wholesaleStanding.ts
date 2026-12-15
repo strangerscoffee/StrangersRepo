@@ -18,9 +18,9 @@ import { canOrder, isCustomCoffee, recipeText } from "./wholesaleWhiteLabel";
 import { ApiError, type Env, invalid } from "./http";
 import { INVOICED_SQL } from "./wholesaleInvoices";
 import { prepareCheckoutEmails } from "./email/orders";
-import { checkoutEmailEvent, deliverDispatchEmails } from "./email/outbox";
-import { wakeIntegration } from "./integrationSignals";
-import { checkoutSlackEvent, deliverSlackPosts } from "./slackOrders";
+import { checkoutEmailEvent } from "./email/outbox";
+import { wakeOrderNotifications } from "./workers/notificationClient";
+import { checkoutSlackEvent } from "./slackOrders";
 import { isDay } from "./rota/util";
 import { HELD_ROYAL_MAIL_OPERATION } from "./royalMailBookingState";
 import { pauseBikePickup } from "./wholesale/bikeCourierOutbox";
@@ -152,9 +152,9 @@ export async function rollStanding(env: Env, saved: AnyOrder, actor: string, ctx
   if (intents.length) {
     const wake = async () => {
       for (const { key } of email) {
-        await wakeIntegration(env.DISPATCH_EMAIL_QUEUE, { key }, () => deliverDispatchEmails(env, key)).catch(() => {});
+        await wakeOrderNotifications(env, "email", key).catch(() => {});
       }
-      if (slack) await wakeIntegration(env.SLACK_ORDERS_QUEUE, { key: id }, () => deliverSlackPosts(env, id)).catch(() => {});
+      if (slack) await wakeOrderNotifications(env, "slack", id).catch(() => {});
     };
     if (ctx) ctx.waitUntil(wake()); else await wake();
   }

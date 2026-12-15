@@ -2,6 +2,7 @@ import { crmFeatureSQL, getCrmFeatures } from "./crmFeatures";
 import type { Env } from "./http";
 import { crmExternalId, readRetailCrmPage } from "./crmRetail";
 import type { CrmMode, CrmSource } from "./crmTypes";
+import { crmReorderReviewIndex, type TriggerProfile } from "./crmTriggerRules";
 import { readWholesaleCrmPage } from "./crmWholesale";
 
 const PAGE_SIZE = 50;
@@ -70,21 +71,28 @@ async function syncSource(env: Env, source: CrmSource, force: boolean, scheduled
 
     // Referencing the lease in both writes makes a timed-out invocation harmless.
     const completedAt = Date.now();
-    const values = profiles.map(profile => ({ ...profile, sortName: profile.name.toLowerCase() }));
+    const values = profiles.map(profile => {
+      const review = source === "consumer" && mode === "live" && profile.status.toLowerCase() === "active"
+        ? crmReorderReviewIndex({
+          order_count: profile.orderCount, last_order_at: profile.lastOrderAt, orders_json: JSON.stringify(profile.orders),
+        }, completedAt)
+        : null;
+      return { ...profile, sortName: profile.name.toLowerCase(), review: review ? JSON.stringify(review) : null };
+    });
     await env.DB.batch([
       env.DB.prepare(`
         INSERT INTO crm_profiles (
-          source, generation, external_id, name, sort_name, email, status, order_count, last_order_at, net_paid_pence, outstanding_pence, orders_json
+          source, generation, external_id, name, sort_name, email, status, order_count, last_order_at, net_paid_pence, outstanding_pence, orders_json, reorder_review
         )
         SELECT ?, ?, json_extract(value, '$.externalId'), json_extract(value, '$.name'),
           json_extract(value, '$.sortName'), json_extract(value, '$.email'), json_extract(value, '$.status'),
           json_extract(value, '$.orderCount'), json_extract(value, '$.lastOrderAt'), json_extract(value, '$.netPaidPence'),
-          json_extract(value, '$.outstandingPence'), json_extract(value, '$.orders')
+          json_extract(value, '$.outstandingPence'), json_extract(value, '$.orders'), json_extract(value, '$.review')
         FROM json_each(?)
         WHERE ${gate} AND EXISTS (SELECT 1 FROM crm_sources WHERE id = ? AND lease_token = ?)
         ON CONFLICT(source,generation,external_id) DO UPDATE SET name=excluded.name, sort_name=excluded.sort_name,
           email=excluded.email, status=excluded.status, order_count=excluded.order_count, last_order_at=excluded.last_order_at,
-          net_paid_pence=excluded.net_paid_pence, outstanding_pence=excluded.outstanding_pence, orders_json=excluded.orders_json
+          net_paid_pence=excluded.net_paid_pence, outstanding_pence=excluded.outstanding_pence, orders_json=excluded.orders_json, reorder_review=excluded.reorder_review
       `).bind(source, claim.generation, JSON.stringify(values), source, token),
       env.DB.prepare(`
         UPDATE crm_sources SET cursor = ?, lease_token = NULL, lease_until = 0,
@@ -120,4 +128,47 @@ export async function syncCrm(env: Env, { force = false, maxPages = 1, scheduled
     }
   }));
   return crmSources(env);
+}
+
+export async function migrateCrmReorderReview(env: Env) {
+  const columns = await env.DB.prepare("PRAGMA table_info(crm_profiles)").all<{ name: string }>();
+  if (!columns.results.some(column => column.name === "reorder_review")) {
+    await env.DB.prepare("ALTER TABLE crm_profiles ADD COLUMN reorder_review TEXT").run();
+  }
+  await env.DB.prepare(`CREATE INDEX IF NOT EXISTS crm_profiles_reorder_due
+    ON crm_profiles(source,generation,json_extract(reorder_review,'$.dueAt'))
+    WHERE reorder_review IS NOT NULL`).run();
+
+  // The last completed generation can remain visible while a refresh is in
+  // flight. Backfill both generations in index order, a bounded page at a time.
+  const state = await env.DB.prepare(`SELECT active_generation,generation,mode,pending_mode
+    FROM crm_sources WHERE id='consumer'`).first<{ active_generation: number; generation: number; mode: string; pending_mode: string | null }>();
+  if (!state) return;
+  const generations = new Set<number>();
+  if (state.mode === "live") generations.add(state.active_generation);
+  if (state.pending_mode === "live") generations.add(state.generation);
+  const now = Date.now();
+  const cutoff = now - 100 * 86_400_000;
+  for (const generation of generations) {
+    let at = cutoff, id = "";
+    while (true) {
+      const page = await env.DB.prepare(`SELECT external_id,order_count,last_order_at,orders_json FROM crm_profiles
+        WHERE source='consumer' AND generation=?1 AND last_order_at BETWEEN ?2 AND ?3
+          AND (last_order_at,external_id)>(?2,?4) AND lower(status)='active'
+        ORDER BY last_order_at,external_id LIMIT 80`).bind(generation, at, now, id)
+        .all<TriggerProfile & { external_id: string; last_order_at: number }>();
+      if (!page.results.length) break;
+      const updates = page.results.flatMap(profile => {
+        const review = crmReorderReviewIndex(profile, now);
+        return review ? [env.DB.prepare(`UPDATE crm_profiles SET reorder_review=? WHERE source='consumer' AND generation=?
+          AND external_id=? AND orders_json=? AND order_count=? AND last_order_at=?
+          AND lower(status)='active' AND reorder_review IS NULL`)
+          .bind(JSON.stringify(review), generation, profile.external_id, profile.orders_json, profile.order_count, profile.last_order_at)] : [];
+      });
+      if (updates.length) await env.DB.batch(updates);
+      const last = page.results[page.results.length - 1];
+      at = last.last_order_at;
+      id = last.external_id;
+    }
+  }
 }

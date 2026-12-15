@@ -97,7 +97,7 @@ test("Automatic invoicing is full width while the invoice settings are unfinishe
 });
 
 test("Admin Overview opens the held invoice number correction on a phone and desktop", { timeout: 60000 }, async () => {
-  const source = 'order:WS-' + 'A'.repeat(32), reason = 'QuickBooks invoice 10293 belongs to Roastery Account (£4,174.43). The Old Dairy export is held.';
+  const source = 'order:WS-' + 'A'.repeat(32), reason = 'QuickBooks: Number taken: QuickBooks already has an invoice 10293 (Roastery Account, £4,174.43, 15 Dec). Compare it with the website invoice for The Old Dairy and try again once the number is available.';
   srv.sql(`UPDATE wholesale_auto_invoices SET business='The Old Dairy',reason='${reason}' WHERE source='${source}'`);
   for (const width of [390, 1440]) {
     const phone = width === 390;
@@ -108,7 +108,7 @@ test("Admin Overview opens the held invoice number correction on a phone and des
     const posts = [];
     let reads = 0;
     try {
-      await page.route('**/api/admin/wholesale/auto-invoicing', async route => {
+      await page.route(url => url.pathname === '/api/admin/wholesale/auto-invoicing', async route => {
         const response = await route.fetch(), data = await response.json();
         data.items[0] = { ...data.items[0], invoiceNumber: '10293', quickbooks: { id: 987, environment: 'production', state: 'review', numberConflict: true } };
         await route.fulfill({ response, json: data });
@@ -127,8 +127,19 @@ test("Admin Overview opens the held invoice number correction on a phone and des
       });
       await page.goto(srv.base + '/admin');
       await page.getByRole('link', { name: /The Old Dairy.*invoice needs attention/i }).click();
-      await page.getByRole('link', { name:'Automatic invoices', exact:true }).click();
-      await page.getByRole('button', { name:/The Old Dairy/ }).click();
+      await page.waitForURL(url => new URLSearchParams(url.hash.split('?')[1]).get('focus') === source);
+      await page.getByRole('button', { name:'Use next available number' }).waitFor();
+      assert.equal(reads, 0, 'opening the notice does not start a numbering change');
+      await page.goto(srv.base + '/admin#payment-hub');
+      const task = page.locator('[data-act="wh-invoice-today-held"]').filter({hasText:'The Old Dairy'});
+      await task.waitFor();
+      assert.match(await task.textContent(), /Number already in use in QuickBooks/);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      assert.equal(await page.getByText('Nothing needs attention today.', {exact:true}).count(),0);
+      assert.match(await page.locator('.ph-work-head').first().textContent(), /1 task/);
+      await page.getByText('Queue totals', {exact:true}).click();
+      assert.match(await page.locator('.ph-work-totals').innerText(), /Needs review\s+1/);
+      await task.press('Enter');
       const held = page.locator('.wi-auto-item[data-state="held"]').filter({ hasText: 'The Old Dairy' });
       const open = held.getByRole('button', { name: 'Use next available number' });
       await open.focus(); await open.press('Enter'); await checking.promise;
@@ -163,6 +174,10 @@ test("Admin Overview opens the held invoice number correction on a phone and des
         { nextNumber: '10294', ifVersion: 2, reviewed: true }, { nextNumber: '10295', ifVersion: 3, reviewed: true },
       ]);
       assert.notEqual(posts[0].requestKey, posts[1].requestKey);
+      await page.goto(srv.base + '/admin#payment-hub?tool=automatic&focus=order%3Amissing');
+      await page.getByText(/This hold is no longer in the queue/).waitFor();
+      assert.equal(await page.getByRole('button', { name:'Use next available number' }).count(), 0);
+      assert.equal(posts.length, 2);
     } finally { checked.resolve(); saved.resolve(); await page.unrouteAll({ behavior: 'wait' }); await ctx.close(); }
   }
 });

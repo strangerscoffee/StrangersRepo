@@ -42,6 +42,9 @@ describe("branded retail routes on the Worker", () => {
 
   test("the branded hostname serves the new retail pages and their same-origin assets", async () => {
     const fontPaths = ["nunito-sans.woff2", "sansita-700.woff2"].map(name => `/consumer-preview/assets/${name}`);
+    const servedFonts = new Set(fontPaths);
+    const homeStyles = [];
+    const versionPrefix = /^\/_releases\/[a-f0-9]{20}(?=\/)/;
     let appPath;
     for (const path of ["/", "/account/", "/coffee/", "/coffee/p/ethiopia-rocko-mountain-natural/", "/checkout/", "/location/", "/about/", "/brewguides/", "/contact/", "/shipping/", "/privacy-policy/", "/terms-conditions/"]) {
       const page = await request(branded.base, path);
@@ -54,10 +57,15 @@ describe("branded retail routes on the Worker", () => {
       const text = await page.text();
       assert.match(text, /Strangers Coffee/i, path);
       assert.match(text, /\/consumer-preview\/assets\//, path);
-      for (const fontPath of fontPaths) {
-        assert.ok(text.includes(`<link rel="preload" href="${fontPath}" as="font" type="font/woff2" crossorigin>`), `${path} preloads ${fontPath}`);
+      const preloads = [...text.matchAll(/<link rel="preload" href="([^"\s]+)" as="font" type="font\/woff2" crossorigin>/g)]
+        .map(([, url]) => url);
+      assert.deepEqual(preloads.map(url => url.replace(versionPrefix, "")).sort(), [...fontPaths].sort(), `${path} preloads the branded fonts`);
+      for (const url of preloads) servedFonts.add(url);
+      if (path === "/") {
+        const styles = [...text.matchAll(/<link rel="stylesheet" href="([^"\s]+\.css(?:\?v=[\w-]+)?)">/g)].map(([, url]) => url);
+        for (const url of styles) homeStyles.push(await request(branded.base, url).then(response => response.text()));
+        for (const url of preloads) assert.ok(homeStyles.some(css => css.includes(`url("${url}")`)), `${url} matches a home stylesheet font`);
       }
-      assert.doesNotMatch(text, /<link rel="preload" href="\/consumer-preview\/assets\/dm-sans\.woff2"/, path);
       if (path === "/account/") {
         assert.match(text, /My account/i);
         assert.doesNotMatch(text, /<body[^>]*\bdata-retail-signed-in/);
@@ -77,7 +85,7 @@ describe("branded retail routes on the Worker", () => {
       assert.equal((await request(wholesale.base, path)).status, 404, path);
       assert.equal((await request(diary.base, path)).status, 404, path);
     }
-    for (const fontPath of fontPaths) {
+    for (const fontPath of servedFonts) {
       const font = await request(branded.base, fontPath);
       assert.equal(font.status, 200, fontPath);
       assert.match(font.headers.get("content-type"), /font\/woff2/, fontPath);

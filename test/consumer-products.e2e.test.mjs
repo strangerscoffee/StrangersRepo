@@ -201,8 +201,8 @@ describe("consumer product management through both local Workers", {
         assert.match(photo, /^\/consumer-product-media\/[a-f0-9]{64}$/);
         assert.equal((await fixture.request(retail, photo)).status, 200);
         await shopper.getByRole("button", {name:"Add to cart", exact:true}).click();
-        const cartLine = shopper.locator(".cart-line");
-        await cartLine.getByText(name, {exact:true}).waitFor();
+        const cartItems = shopper.getByRole("dialog", {name:"Your cart"}).getByRole("list", {name:"Cart items"});
+        await cartItems.getByRole("heading", {name, level:3, exact:true}).waitFor();
         await shopper.getByRole("link", {name:"Checkout", exact:true}).click();
         await shopper.getByRole("button", {name:"Fill sample details", exact:true}).click();
         await shopper.getByRole("button", {name:"Review order", exact:true}).click();

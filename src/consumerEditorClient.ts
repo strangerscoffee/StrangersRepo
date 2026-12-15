@@ -12,7 +12,7 @@ function binding(env: Env) {
   return env.CONSUMER_EDITOR.get(env.CONSUMER_EDITOR.idFromName("consumer-storefront"));
 }
 
-export function handleConsumerEditorAdmin(req: Request, env: Env, path: string): Promise<Response> {
+export function handleConsumerEditorAdmin(req: Request, env: Env, path: string, publish?: (send: () => Promise<Response>) => Promise<Response>): Promise<Response> {
   if (path !== "/" && path !== "/publish" && path !== "/published" && path !== "/restore" && path !== "/media" && !editorMediaPath.test(path)) throw notFound();
   const body = ["PUT", "POST"].includes(req.method);
   if (body && !/^application\/json(?:\s*;|$)/i.test(req.headers.get("content-type") || "")) {
@@ -24,7 +24,8 @@ export function handleConsumerEditorAdmin(req: Request, env: Env, path: string):
     const length = req.headers.get("content-length");
     if (length) headers.set("content-length", length);
   }
-  return binding(env).fetch(BASE + "/admin" + path, {method: req.method, headers, body: body ? req.body : undefined});
+  const send = () => binding(env).fetch(BASE + "/admin" + path, {method: req.method, headers, body: body ? req.body : undefined});
+  return path === "/publish" && req.method === "POST" && publish ? publish(send) : send();
 }
 
 export async function readPublishedConsumerEditor(env: Env): Promise<{ revision: number; document: EditorDocument } | null> {

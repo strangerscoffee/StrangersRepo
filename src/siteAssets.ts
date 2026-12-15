@@ -3,8 +3,24 @@ interface AssetEnv { ASSETS: Fetcher }
 // Existing pages retain their release's module graph. Independent files keep their URL across unrelated deploys.
 // Local builds without a release manifest use the asset binding's ETag as a fingerprint.
 const fingerprints = new WeakMap<Fetcher, Map<string, string>>();
-type ReleaseAssets = { source: string; version?: string; current: string; files: string[]; byContent?: Record<string, string> };
-type PublishedAssets = { id: string; source: string; version?: string; files: Set<string>; byContent: Map<string, string> };
+type ReleaseAssets = {
+  source: string;
+  version?: string;
+  current: string;
+  files: string[];
+  byContent?: Record<string, string>;
+  byGraph?: Record<string, string>;
+  byAdmin?: Record<string, string>;
+};
+type PublishedAssets = {
+  id: string;
+  source: string;
+  version?: string;
+  files: Set<string>;
+  byContent: Map<string, string>;
+  byGraph: Map<string, string>;
+  byAdmin: Map<string, string>;
+};
 const releases = new WeakMap<Fetcher, PublishedAssets | null>();
 async function currentRelease(env: AssetEnv, url: URL) {
   const cached = releases.get(env.ASSETS);
@@ -15,6 +31,8 @@ async function currentRelease(env: AssetEnv, url: URL) {
   const result = release ? {
     id: release.current, source: release.source, version: release.version, files: new Set(release.files),
     byContent: new Map(Object.entries(release.byContent ?? {})),
+    byGraph: new Map(Object.entries(release.byGraph ?? {})),
+    byAdmin: new Map(Object.entries(release.byAdmin ?? {})),
   } : null;
   // Local development has no manifest. A temporary binding failure should be retried on the next page.
   if (result || manifest.status === 404) releases.set(env.ASSETS, result);
@@ -33,17 +51,18 @@ async function fingerprint(env: AssetEnv, url: URL, path: string): Promise<strin
 }
 /** A page (HTML) with its own scripts and stylesheets linked by fingerprint. */
 export function withFingerprints(
-  res: Response, env: AssetEnv, url: URL, aliases?: ReadonlyMap<string, string>, options?: { includeVersion?: boolean },
+  res: Response, env: AssetEnv, url: URL, aliases?: ReadonlyMap<string, string>, options?: { includeVersion?: boolean; assetProfile?: "admin" },
 ): Response {
   if (!res.ok || !res.body || !(res.headers.get("content-type") || "").includes("text/html")) return res;
   const release = currentRelease(env, url).catch(() => null);
-  const pin = (attr: string) => ({
+  const pin = (attr: string, extensions = /\.(js|css)$/) => ({
     async element(e: Element) {
       const v = e.getAttribute(attr);
-      if (!v || !/^\/[^/?#]*(\/[^/?#]+)*\.(js|css)$/.test(v)) return;
+      if (!v || !/^\/[^/?#]*(\/[^/?#]+)*$/.test(v) || !extensions.test(v)) return;
       const published = await release;
       if (published?.files.has(v)) {
-        const contentId = published.byContent.get(v);
+        const profileId = options?.assetProfile === "admin" ? published.byAdmin.get(v) : undefined;
+        const contentId = profileId ?? published.byGraph.get(v) ?? published.byContent.get(v);
         const stableId = contentId && /^[a-f0-9]{20}$/.test(contentId) ? contentId : null;
         // The standalone reporter stays reachable when a page outlives its archived module graph.
         if (v !== "/errors.js" || stableId) {
@@ -51,6 +70,8 @@ export function withFingerprints(
           return;
         }
       }
+      // Font preloads remain canonical in development and when serving a legacy graph.
+      if (v.endsWith(".woff2")) return;
       const tag = await fingerprint(env, url, aliases?.get(v) ?? v);
       if (tag) e.setAttribute(attr, `${v}?v=${tag}`);
     },
@@ -63,7 +84,11 @@ export function withFingerprints(
         element.prepend(`<meta name="sc-version" content="${published.version}">`, { html: true });
       }
     }
-  } }).on("script[src]", pin("src")).on('link[rel="stylesheet"][href]', pin("href")).transform(res);
+  } }).on("script[src]", pin("src"))
+    .on('link[rel="stylesheet"][href]', pin("href"))
+    .on('link[rel="modulepreload"][href], link[rel="preload"][as="script"][href], link[rel="preload"][as="style"][href]', pin("href"))
+    .on('link[rel="preload"][as="font"][href]', pin("href", /\.woff2$/))
+    .transform(res);
 }
 
 /** A file from public/. Fingerprinted ones (?v=) are kept for a year; otherwise scripts and styles for a minute, then

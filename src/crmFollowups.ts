@@ -82,27 +82,22 @@ async function locationsFor(env:Env,target:Target): Promise<Array<{id:string;nam
 type CandidateRow={external_id:string;name:string;source:CrmSource;mode:CrmMode;stale:number;locationId:string|null;locationName:string|null;type:string;
   detail:string;reason:string;dueAt:number;upcoming:number;held:number;contactBlock:string|null};
 
-async function consumerOpportunities(env: Env, now: number, target?: Target) {
-  if (env.CRM_CONSUMER_LIVE !== "1" || target?.source === "wholesale" || !await crmFeaturesEnabled(env, "sources.consumer")) return [];
-  // Only up to ten orders per account enter the signed source snapshot. Bound
-  // the overview shortlist separately; opening an individual profile evaluates it directly.
-  const { results } = await env.DB.prepare(`SELECT p.generation,p.external_id,p.order_count,p.last_order_at,p.orders_json ${crmView(env)}
-    WHERE p.source='consumer' AND s.mode='live' AND lower(p.status)='active' AND (?1 IS NULL OR p.external_id=?1)
-      AND p.last_order_at BETWEEN ?2 AND ?3 AND EXISTS(SELECT 1 FROM json_each(p.orders_json) o
-        WHERE json_extract(o.value,'$.at')=p.last_order_at AND json_extract(o.value,'$.payment')='paid'
-          AND lower(json_extract(o.value,'$.status'))='delivered' AND json_extract(o.value,'$.coffee.availableForReorder')=1)
-    ORDER BY p.last_order_at,p.external_id LIMIT 200`).bind(target?.externalId ?? null, now - 100 * DAY, now)
-    .all<TriggerProfile & { external_id: string; generation: number }>();
-  return results.flatMap(row => crmOrderEvents(row, now, "refill-review").map(event => ({
+async function consumerOpportunities(env: Env, now: number, target: Target) {
+  const row = await env.DB.prepare(`SELECT p.generation,p.external_id,p.order_count,p.last_order_at,p.orders_json ${crmView(env)}
+    WHERE p.source='consumer' AND s.mode='live' AND lower(p.status)='active' AND p.external_id=?`)
+    .bind(target.externalId).first<TriggerProfile & { external_id: string; generation: number }>();
+  return row ? crmOrderEvents(row, now, "refill-review").map(event => ({
     id: row.external_id, generation: row.generation, occasion: event.occasion, eventKey: event.eventKey, due: event.occurredAt,
-  })));
+  })) : [];
 }
 
 export async function listCrmFollowups(env:Env,target?:Target,page?:FollowupPage):Promise<Case[]> {
   const flags = target ? ["followups", "sources." + target.source] : ["followups"];
   if (page?.types?.length === 0 || !await crmFeaturesEnabled(env, ...flags)) return [];
   const now=Date.now(), today=ukDay(now);
-  const coffee = !page?.types || page.types.includes("refill") ? await consumerOpportunities(env, now, target) : [];
+  const includeReorders = env.CRM_CONSUMER_LIVE === "1" && target?.source !== "wholesale" &&
+    (!page?.types || page.types.some(type => type === "refill" || type === "second_order"));
+  const coffee = includeReorders && target ? await consumerOpportunities(env, now, target) : [];
   const accounts=`SELECT p.external_id,p.name,s.id AS source,s.mode,p.generation,p.last_order_at,
     p.email,(s.error IS NOT NULL OR COALESCE(s.last_sync_at,0) NOT BETWEEN ?1 AND ?4) AS stale ${crmView(env)}
     WHERE lower(p.status)='active' AND ${crmFeatureSQL("followups")} AND (?2 IS NULL OR (p.source=?2 AND p.external_id=?3))`;
@@ -124,6 +119,15 @@ export async function listCrmFollowups(env:Env,target?:Target,page?:FollowupPage
     SELECT a.external_id,json_extract(k.value,'$.occasion'),json_extract(k.value,'$.eventKey'),json_extract(k.value,'$.due')
     FROM json_each(?7) k JOIN accounts a ON a.source='consumer' AND a.mode='live' AND a.generation=json_extract(k.value,'$.generation')
       AND a.external_id=json_extract(k.value,'$.id')
+    UNION ALL
+    SELECT p.external_id,json_extract(p.reorder_review,'$.occasion'),json_extract(p.reorder_review,'$.eventKey'),
+      json_extract(p.reorder_review,'$.dueAt')
+    FROM crm_sources s JOIN crm_profiles p INDEXED BY crm_profiles_reorder_due
+      ON p.source=s.id AND p.generation=s.active_generation
+    WHERE ?12=1 AND s.id='consumer' AND s.mode='live' AND ${crmFeatureSQL("sources.consumer")}
+      AND p.reorder_review IS NOT NULL AND lower(p.status)='active'
+      AND json_extract(p.reorder_review,'$.dueAt') BETWEEN ?13 AND ?14
+      AND json_extract(p.reorder_review,'$.expiresAt')>=?4
   ), cases_list(source,external_id,locationId,locationName,type,reason,detail,dueAt,upcoming) AS (
     SELECT 'wholesale',t.external_id,t.lid,t.lname,'missed_order','Usual reorder is due','Based on the recent fulfilled orders for this location.',t.last+t.cadence,0
     FROM timing t WHERE t.last+t.cadence<=?4 AND NOT EXISTS(SELECT 1 FROM worders w WHERE w.external_id=t.external_id AND w.lid=t.lid AND w.status IN ('New','Preparing','Ready'))
@@ -174,7 +178,8 @@ export async function listCrmFollowups(env:Env,target?:Target,page?:FollowupPage
   ORDER BY stale,held,upcoming,type='care_case' DESC,dueAt,name,source,external_id,locationId,type,detail LIMIT ?10 OFFSET ?11`;
   const {results}=await env.DB.prepare(query)
     .bind(now-FRESH_FOR,target?.source??null,target?.externalId??null,now,today,now-2*DAY,JSON.stringify(coffee),
-      page?.types ? JSON.stringify(page.types) : null,page?.status??null,page ? FOLLOWUP_PAGE_SIZE+1 : 80,page?.offset??0).all<CandidateRow>();
+      page?.types ? JSON.stringify(page.types) : null,page?.status??null,page ? FOLLOWUP_PAGE_SIZE+1 : 80,page?.offset??0,
+      Number(includeReorders && !target),now-45*DAY,now+7*DAY).all<CandidateRow>();
   const cases:Case[]=results.map(r=>({id:r.source+":"+r.external_id,name:r.name,source:r.source,mode:r.mode,locationId:r.locationId,
     locationName:r.locationName??undefined,type:r.type,dueAt:r.dueAt,reason:r.reason,detail:r.detail,blockedReason:r.stale?"Waiting for a fresh source snapshot.":
       r.contactBlock || (r.held ? "An outreach hold or recent contact applies." : undefined),

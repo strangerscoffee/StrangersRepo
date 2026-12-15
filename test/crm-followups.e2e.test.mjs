@@ -2,7 +2,25 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
-import { admin, openLocalBrowser, startEditorFixture } from './editor-integration-fixture.mjs';
+import { admin, holdHashChange, openLocalBrowser, startEditorFixture } from './editor-integration-fixture.mjs';
+
+async function openFollowup(row) {
+  // The browser can scroll the row into view while performing the click.
+  // Capture the position from the same activation that saves the return point.
+  await row.evaluate(node => {
+    node.addEventListener('click', () => {
+      window.followupDepartureTop = node.getBoundingClientRect().top;
+    }, {capture:true, once:true});
+  });
+  await row.click();
+  const top = await row.page().evaluate(() => {
+    const departure = window.followupDepartureTop;
+    delete window.followupDepartureTop;
+    return departure;
+  });
+  assert.ok(Number.isFinite(top),'the clicked row has a recorded viewport position');
+  return top;
+}
 
 test('A follow-up opens its location, survives a failed save, and returns to the filtered queue', async t => {
   const fixture = await startEditorFixture({ assetsDirectory: process.env.CRM_FOLLOWUP_ASSETS });
@@ -169,18 +187,24 @@ test('A follow-up opens its location, survives a failed save, and returns to the
           await page.getByRole('button',{name:'Next page'}).click();
           const picked=queue.getByRole('link',{name:/queue-cafe-45/});
           await picked.evaluate(node=>node.scrollIntoView({block:'center'}));
-          const top=await picked.evaluate(node=>node.getBoundingClientRect().top);
           if (output) await page.screenshot({path:output+'/'+layout+'-queue.png',animations:'disabled'});
-          await picked.click();
+          const top=await openFollowup(picked);
           await page.getByRole('link',{name:/‹\s*Follow-ups/}).waitFor();
           await page.goBack();
           await picked.waitFor({timeout:5000});
           assert.ok(await picked.evaluate(node=>node===document.activeElement));
           assert.ok(Math.abs(await picked.evaluate(node=>node.getBoundingClientRect().top)-top)<50);
-          await picked.click();
-          await page.getByRole('link',{name:/‹\s*Follow-ups/}).click();
+          const returnTop=await openFollowup(picked);
+          const back=page.getByRole('link',{name:/‹\s*Follow-ups/});
+          const releaseHashChange=await holdHashChange(page,await back.getAttribute('href'));
+          await back.click();
           await picked.waitFor();
           assert.ok(await picked.evaluate(node=>node===document.activeElement));
+          await releaseHashChange();
+          await picked.waitFor();
+          assert.ok(await picked.evaluate(node=>node===document.activeElement),'the companion history event preserves focus');
+          const restoredTop=await picked.evaluate(node=>node.getBoundingClientRect().top);
+          assert.ok(Math.abs(restoredTop-returnTop)<50,`expected row near ${returnTop}px after the companion event, got ${restoredTop}px`);
           assert.match(new URL(page.url()).hash, /[?&]page=2(?:&|$)/);
           if (output) await page.screenshot({path:output+'/'+layout+'-returned.png',animations:'disabled'});
         } finally {await context.close();}

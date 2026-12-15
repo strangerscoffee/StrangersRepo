@@ -1,11 +1,10 @@
-import { deliverDispatchEmails } from "./email/outbox";
 import type { Env } from "./http";
 import type { IntegrationSignal } from "./integrationSignals";
 import { machineRequest, processEvents } from "./quickbooks/jobs";
 import { processExport } from "./quickbooks/ledger";
 import { processAutoInvoice } from "./autoInvoice";
 import { ensureSchema } from "./schema";
-import { deliverSlackPosts } from "./slackOrders";
+import { notificationQueues, runOrderNotifications } from "./workers/notificationClient";
 
 export async function deliverIntegrationBatch(batch: MessageBatch<IntegrationSignal>, env: Env) {
   await ensureSchema(env);
@@ -13,11 +12,11 @@ export async function deliverIntegrationBatch(batch: MessageBatch<IntegrationSig
     const signal = message.body;
     try {
       switch (batch.queue) {
-        case "strangers-dispatch-email":
-          await deliverDispatchEmails(env, signal.key);
+        case notificationQueues.email:
+          await runOrderNotifications(env, "email", signal.key);
           break;
-        case "strangers-slack-orders":
-          await deliverSlackPosts(env, signal.key);
+        case notificationQueues.slack:
+          await runOrderNotifications(env, "slack", signal.key);
           break;
         case "strangers-quickbooks": {
           if (Object.hasOwn(signal,'history')) {

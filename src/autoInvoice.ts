@@ -8,7 +8,7 @@
 import { audit } from "./audit";
 import type { User } from "./auth";
 import { ApiError, type Env, invalid, json, readJson } from "./http";
-import { object, version } from "./wholesaleStore";
+import { object, text, version } from "./wholesaleStore";
 import { issueForOrder, issueForTab, InvoiceHold } from "./wholesaleInvoices";
 import { wakeIntegration } from "./integrationSignals";
 import { machineRequest } from "./quickbooks/jobs";
@@ -143,7 +143,7 @@ export async function runAutoInvoicing(env: Env) {
   for (const row of due) await wakeIntegration(env.QUICKBOOKS_QUEUE, { key: "auto:" + row.source }, () => processAutoInvoice(env, row.source, req));
 }
 
-async function overview(env: Env) {
+async function overview(env: Env, focus = "") {
   const [{ settings, version: v }, rows, waiting] = await Promise.all([
     autoSettings(env),
     env.DB.prepare(`SELECT a.*, i.invoice_number, i.issued_at, json_extract(i.data,'$.totals.grossPence') AS total_pence,
@@ -158,7 +158,8 @@ async function overview(env: Env) {
       FROM wholesale_auto_invoices a
       LEFT JOIN wholesale_invoices i ON i.seq=a.invoice_id
       LEFT JOIN quickbooks_exports e ON e.id=(SELECT id FROM quickbooks_exports WHERE invoice_id=a.invoice_id ORDER BY auto DESC,id DESC LIMIT 1)
-      ORDER BY CASE WHEN a.state='held' THEN 0 ELSE 1 END, a.updated_at DESC LIMIT 60`).all<AutoRow & { invoice_number: string | null; issued_at: number | null; total_pence: number | null; order_reference: string | null; export_id: number | null; export_state: string | null; export_error: string | null; environment: string | null; email_state: string | null; number_conflict: number; recovery_required: number }>(),
+      ORDER BY CASE WHEN a.state='held' AND a.source=? THEN -1 WHEN a.state='held' THEN 0 ELSE 1 END,
+        a.updated_at DESC LIMIT 60`).bind(focus).all<AutoRow & { invoice_number: string | null; issued_at: number | null; total_pence: number | null; order_reference: string | null; export_id: number | null; export_state: string | null; export_error: string | null; environment: string | null; email_state: string | null; number_conflict: number; recovery_required: number }>(),
     env.DB.prepare("SELECT state, COUNT(*) AS n FROM wholesale_auto_invoices WHERE state IN ('pending','issued','exporting','held') GROUP BY state").all<{ state: string; n: number }>(),
   ]);
   return {
@@ -179,7 +180,10 @@ async function overview(env: Env) {
 }
 
 export async function handleAutoInvoiceAdmin(req: Request, env: Env, route: string, user: User, ctx?: ExecutionContext): Promise<Response | null> {
-  if (route === "auto-invoicing" && req.method === "GET") return json(await overview(env));
+  if (route === "auto-invoicing" && req.method === "GET") {
+    const focus = text(new URL(req.url).searchParams.get("focus") || "", "automatic invoice source", 100);
+    return json(await overview(env, focus));
+  }
   if (route === "auto-invoicing" && req.method === "PUT") {
     const body = object(await readJson(req, 2048)), expected = version(body.ifVersion);
     for (const key of ["issue", "quickbooks", "email"]) if (typeof body[key] !== "boolean") throw invalid("Choose each automatic invoicing switch.");

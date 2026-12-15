@@ -2,9 +2,9 @@ import { audit } from "../audit";
 import type { User } from "../auth";
 import { ApiError, type Env, invalid, json, readJson } from "../http";
 import {
-  accountingSummary, INVOICE_REVIEW_SQL, LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, PAYMENT_DUE_SQL, POSTING_REVIEW_SQL, UNCONFIRMED_BALANCE_SQL,
+  accountingSummary, INVOICE_REVIEW_SQL, INVOICE_WORK_REVIEW_SQL, LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, PAYMENT_DUE_SQL, POSTING_REVIEW_SQL, UNCONFIRMED_BALANCE_SQL,
 } from "../quickbooks/observations";
-import type { ExportOperation } from "../quickbooks/operationTypes";
+import { numberConflictMessage, type ExportOperation } from "../quickbooks/operationTypes";
 import { originalRetryCompany, recoveryDTO, recoveryPending } from "../quickbooks/recoveryState";
 import { digest } from "../quickbooks/crypto";
 import { object, text } from "../wholesaleStore";
@@ -55,10 +55,46 @@ async function postingRecovery(env: Env, after: number | null, now: number, q: s
     next: pending.results.length > 8 ? String(pending.results[7].id) : null };
 }
 
+// The invoice summary already counts accounting and recovery issues. A hold can
+// also predate issuance, so start with the job and exclude any existing review.
+async function heldInvoices(env: Env, q: string) {
+  type Held = { source: string; business: string; invoiceId: number | null; invoiceNumber: string | null;
+    orderReference: string | null; reason: string };
+  const { results } = await env.DB.prepare(`WITH held AS (
+      SELECT a.source, a.updated_at, a.reason, i.seq AS invoiceId, i.invoice_number AS invoiceNumber,
+        (${PAYMENT_DUE_SQL}<?1 AND ${OUTSTANDING_BALANCE_SQL}>0) AS overdue,
+        i.order_id AS orderId, json_extract(i.data,'$.billTo.name') AS billTo,
+        COALESCE(NULLIF(a.business,''),json_extract(i.data,'$.billTo.name'),json_extract(ord.data,'$.business'),'') AS business,
+        COALESCE(NULLIF(json_extract(i.data,'$.orderReference'),''),NULLIF(json_extract(ord.data,'$.reference'),''),
+          i.order_id,CASE WHEN substr(a.source,1,6)='order:' THEN substr(a.source,7) END) AS orderReference
+      FROM wholesale_auto_invoices a
+      LEFT JOIN wholesale_invoices i ON i.seq=a.invoice_id
+      ${LIVE_ACCOUNTING_JOIN}
+      LEFT JOIN wholesale_preview ord ON ord.kind='order' AND substr(a.source,1,6)='order:' AND ord.id=substr(a.source,7)
+      WHERE a.state='held' AND (i.seq IS NULL OR NOT ${INVOICE_WORK_REVIEW_SQL})
+    ), page AS (
+      SELECT source, business, invoiceId, invoiceNumber, orderReference, reason, overdue, updated_at, COUNT(*) OVER() AS matches
+      FROM held
+      ${q ? `WHERE instr(lower(business),?2)>0 OR instr(lower(billTo),?2)>0 OR instr(lower(invoiceNumber),?2)>0
+        OR instr(lower(orderReference),?2)>0 OR instr(lower(orderId),?2)>0 OR instr(lower(source),?2)>0 OR instr(lower(reason),?2)>0` : ""}
+      ORDER BY updated_at DESC, source LIMIT 8
+    )
+    SELECT totals.*, page.* FROM (SELECT COUNT(*) AS count, COUNT(*) FILTER (WHERE overdue) AS overdueCount FROM held) totals
+    LEFT JOIN page ON 1 ORDER BY page.updated_at DESC, page.source`)
+    .bind(day(), ...matches(q, 1)).all<{ count: number; overdue: number | null; overdueCount: number; matches: number | null; updated_at: number | null } & Held>();
+  return { count: results[0].count, overdueCount: results[0].overdueCount, matches: results[0].matches ?? 0,
+    items: results.filter(row => row.source).map(({ source, business, invoiceId, invoiceNumber, orderReference, reason, overdue }) =>
+      ({ source, business, invoiceId, invoiceNumber, orderReference, ...(overdue ? { overdue: true } : {}), reason: numberConflictMessage(reason) })) };
+}
+
+// A held order belongs in the review queue until its automatic invoice can proceed.
+const readyForToday = `${UNBILLED_ORDERS} AND ${OUTSIDE_TAB} AND NOT EXISTS (
+  SELECT 1 FROM wholesale_auto_invoices h WHERE h.source='order:' || o.id AND h.state='held')`;
+
 export async function todayWorkspace(env: Env, recoveryAfter: number | null = null, search = "", focusRecovery: number | null = null) {
   const period = periodOf(month());
   const q = search.trim().toLowerCase();
-  const [summary, issues, dues, dispatches, recovery, ready, confirmation] = await Promise.all([
+  const [summary, issues, dues, dispatches, recovery, ready, confirmation, held] = await Promise.all([
     accountingSummary(env, undefined, true),
     reviewQueue(env, undefined, true, q),
     env.DB.prepare(`SELECT i.seq AS id,i.invoice_number AS number,json_extract(i.data,'$.billTo.name') AS business,
@@ -66,21 +102,21 @@ export async function todayWorkspace(env: Env, recoveryAfter: number | null = nu
       FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN}
       WHERE ${PAYMENT_DUE_SQL}<? AND ${OUTSTANDING_BALANCE_SQL}>0 ${q ? `AND ${searchInvoices}` : ""}
       ORDER BY due,i.seq LIMIT 5`).bind(day(), ...matches(q, 5)).all(),
-    env.DB.prepare(`SELECT COUNT(*) AS count ${UNBILLED_ORDERS}
-      AND ${OUTSIDE_TAB} AND ${DISPATCHED}>=? AND ${DISPATCHED}<? AND COALESCE(a.cadence,'dispatch')='dispatch'`)
+    env.DB.prepare(`SELECT COUNT(*) AS count ${readyForToday} AND ${DISPATCHED}>=? AND ${DISPATCHED}<? AND COALESCE(a.cadence,'dispatch')='dispatch'`)
       .bind(period.from, period.until).first<{ count: number }>(),
     postingRecovery(env, recoveryAfter, midnight(day()), q, focusRecovery),
     env.DB.prepare(`SELECT o.id,c.id AS customerId,COALESCE(json_extract(c.data,'$.business'),json_extract(o.data,'$.business')) AS business,
       json_extract(o.data,'$.reference') AS reference,${wholesaleOrderTotalSql("o.data")} AS totalPence,
       ${DISPATCHED} AS dispatchedAt,COALESCE(a.cadence,'dispatch') AS cadence
-      ${UNBILLED_ORDERS} AND ${OUTSIDE_TAB} AND ${DISPATCHED}>0 AND ${DISPATCHED}<?
+      ${readyForToday} AND ${DISPATCHED}>0 AND ${DISPATCHED}<?
       AND (COALESCE(a.cadence,'dispatch')='dispatch' OR ${DISPATCHED}<?)
       ${q ? `AND (instr(lower(o.id),?)>0 OR instr(lower(json_extract(o.data,'$.reference')),?)>0 OR instr(lower(json_extract(c.data,'$.business')),?)>0)` : ""}
       ORDER BY ${DISPATCHED},o.id LIMIT 8`).bind(period.until, period.from, ...matches(q, 3)).all(),
     env.DB.prepare(`SELECT MAX(o.observed_at) AS lastConfirmedAt FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN}
       WHERE o.status<>'review' AND o.outstanding_pence IS NOT NULL`).first<{ lastConfirmedAt: number | null }>(),
+    heldInvoices(env, q),
   ]);
-  return { summary, issues: [...recovery.issues, ...issues], resolved: recovery.resolved, recoveryNext: recovery.next,
+  return { summary, held, issues: [...recovery.issues, ...issues], resolved: recovery.resolved, recoveryNext: recovery.next,
     overdue: dues.results, dispatched: dispatches?.count || 0, ready: ready.results, lastConfirmedAt: confirmation?.lastConfirmedAt || null };
 }
 

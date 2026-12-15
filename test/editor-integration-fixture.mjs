@@ -133,6 +133,29 @@ export async function openLocalBrowser(fixture, browser, viewport, signedIn = fa
   return context;
 }
 
+// Hold the hashchange after its paired popstate, then deliver it on a later frame.
+export async function holdHashChange(page, destination) {
+  await page.evaluate(hash => {
+    const previous = location.hash;
+    function hold(event) {
+      if (new URL(event.oldURL).hash !== previous || new URL(event.newURL).hash !== hash) return;
+      event.stopImmediatePropagation();
+      window.removeEventListener("hashchange", hold, true);
+      window.heldHashChange = { oldURL: event.oldURL, newURL: event.newURL };
+    }
+    window.addEventListener("hashchange", hold, true);
+  }, destination);
+  return async () => {
+    await page.waitForFunction(() => window.heldHashChange);
+    await page.evaluate(() => {
+      const change = window.heldHashChange;
+      delete window.heldHashChange;
+      window.dispatchEvent(new HashChangeEvent("hashchange", change));
+      return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+  };
+}
+
 // Hit the visible container through the scaled iframe without clicking an editable child.
 export async function clickBackground(page, container, {touch = false} = {}) {
   await container.scrollIntoViewIfNeeded();

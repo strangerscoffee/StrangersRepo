@@ -446,6 +446,8 @@ Backups now capture all table reads in one D1 batch transaction, retaining match
 
 Admin asset recovery serves implementation-only JS/CSS independently of session/database health, while pages, APIs, photos and source-price snapshots remain protected. The ordered Admin bootstrap retries failed network script loads once and stops dependants after a persistent failure; stylesheets also retry once. This fixes expired/cached Safari startup and prevents missing-core `SC` cascades. Existing fingerprint/cache behavior is retained. No new secret, migration, DNS or service is required.
 
+To test the compact Admin browser assets locally, run `STRANGERS_ADMIN_ASSET_MINIFICATION=1 npm run build`. A release build with the same setting selects minified first-party scripts and styles for Admin, including its copies of shared assets. An unset setting selects the standard profile. Both use immutable URLs and remain available to existing tabs through the release retention window.
+
 ## Email inbox placement and feedback (migration 31)
 
 Wholesale messages use `Strangers Wholesale <orders@staffstrangerscoffee.com>` with an optional `ORDER_EMAIL_FROM` override. Customer emails resolve the current order address. Before sending or retrying dispatch mail, the Worker checks the order status and the customer email preference. If the address changed after an unconfirmed attempt, Admin must review delivery before retrying. Sign-in links use the current order address and expire when that address changes.

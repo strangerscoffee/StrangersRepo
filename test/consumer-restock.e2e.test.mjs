@@ -126,7 +126,13 @@ test('restock estimates, skip, pause and editable cadence survive reload, then u
     assert.equal(await page.evaluate(key => localStorage.getItem(key), cartKey), null);
     await plan.getByRole('button', { name: 'Add to cart · £50.00' }).click();
     const cart = page.getByRole('dialog', { name: 'Your cart' });
-    await cart.getByText('House Blend', { exact: true }).waitFor();
+    const item = cart.getByRole('list', { name: 'Cart items' }).getByRole('listitem');
+    await item.getByRole('heading', { name: 'House Blend', level: 3, exact: true }).waitFor();
+    const artwork = item.locator('.norwich-pack');
+    await artwork.locator('.norwich-label-name').waitFor();
+    assert.equal(await artwork.getAttribute('aria-hidden'), 'true');
+    const accessibleTitle = /^\s*- (?:heading "House Blend" \[level=3\]|text: "?House Blend"?)$/gm;
+    assert.equal((await item.ariaSnapshot()).match(accessibleTitle)?.length, 1);
     assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), cartKey), [
       { id: house.id, size: '500g', grind: 'Filter / Medium', qty: 2 },
     ]);

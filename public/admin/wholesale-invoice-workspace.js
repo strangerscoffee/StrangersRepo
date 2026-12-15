@@ -207,15 +207,19 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
 
   function todayContent(model, review) {
     if (model.automaticView) return automaticContent(model, review);
-    const { summary, issues, resolved = [], overdue, dispatched, ready = [], recoveryNext } = model.data;
+    const { summary, issues, resolved = [], overdue: overdueRows, dispatched, ready = [], recoveryNext } = model.data;
     const { reviewCount = 0, overdueCount = 0, overduePence = 0, outstandingPence = 0 } = summary || {};
+    // The server excludes holds already represented by billing or posting reviews.
+    const held = model.data.held?.items || [];
+    const heldCount = model.data.held?.count ?? held.length;
+    const moreHeld = model.data.held?.matches > held.length;
     const reviewReceipts = model.receipts?.receipts || [];
     const split = model.receipts?.reviewFilter === "decision" ? receipts.reviewCounts?.(model.receipts, "decision") : null;
     const receiptCount = split?.decision ?? model.receipts?.summary?.reviewCount ?? reviewReceipts.length;
     const awaitingRefreshCount = split?.refresh;
     const environment = model.receipts?.company?.environment === "sandbox" ? "Sandbox" : "Live";
     const company = model.receipts?.company?.name || "QuickBooks";
-    const receiptWarning = receiptQueueNotice(model.receipts), reviewTotal = reviewCount + receiptCount;
+    const receiptWarning = receiptQueueNotice(model.receipts), reviewTotal = reviewCount + heldCount + receiptCount;
     const receiptSource = receiptWarning || `${receiptCountLabel(receiptCount)} ${split ? "for decision" : "in review"} · ${company} ${environment}`;
     const needsReview = receiptWarning ? html`<span aria-hidden="true">${reviewTotal ? `${reviewTotal}+` : "—"}</span>
       <span class="sc-sr-only">${reviewTotal ? `At least ${reviewTotal}. Receipt coverage is incomplete.` : "Unconfirmed"}</span>` : reviewTotal;
@@ -231,12 +235,15 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       ? "Invoice and receipt search is unavailable." : invoiceSearchUnavailable ? "Invoice search is unavailable."
       : receiptSearchUnavailable && model.receipts ? "Receipt search is unavailable." : "";
     const moreExceptions = !searching && reviewCount > issues.length && !recoveryNext;
-    const moreOverdue = !searching && overdueCount > overdue.length;
+    // A held invoice is one task. Keep the full overdue balance and the dedicated filter.
+    const overdue = all ? overdueRows.filter(invoice => !held.some(entry => entry.invoiceId === invoice.id)) : overdueRows;
+    const overdueTasks = Math.max(0, overdueCount - (model.data.held?.overdueCount || 0));
+    const moreOverdue = !searching && overdueCount > overdueRows.length;
     const dispatchCount = !searching ? dispatched : 0;
     const moreDispatches = dispatchCount > ready.filter(order => order.cadence !== "monthly").length;
     const batchReady = moreDispatches || ready.some(order => order.cadence === "monthly");
     const moreReceiptReviews = receiptCount > Math.min(reviewReceipts.length, 5);
-    const hasExceptions = issues.length || reviewReceipts.length || moreReceiptReviews || recoveryNext || moreExceptions;
+    const hasExceptions = held.length || moreHeld || issues.length || reviewReceipts.length || moreReceiptReviews || recoveryNext || moreExceptions;
     const showExceptions = shown("review") && (!all || hasExceptions);
     const showOverdue = shown("overdue") && (!all || overdue.length || moreOverdue);
     const showReady = shown("ready") && (!all || ready.length || batchReady);
@@ -249,16 +256,21 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
 
     const queue = html`<section class="glass group iw-panel ph-today-queue" aria-labelledby="phTodayQueueTitle">
       <h3 id="phTodayQueueTitle" class="sc-sr-only">Work queue</h3>
-      <div class="ph-work-head">${heading("Today", `${workDate(today())} · ${countLabel(reviewTotal + overdueCount + Math.max(dispatched, ready.length), "task")}${receiptWarning ? " in available queues" : ""}`, action("Create batch", "batch"))}</div>
+      <div class="ph-work-head">${heading("Today", `${workDate(today())} · ${countLabel(reviewTotal + overdueTasks + Math.max(dispatched, ready.length), "task")}${receiptWarning ? " in available queues" : ""}`, action("Create batch", "batch"))}</div>
       ${matchingInvoices.length ? todayGroup("Matching invoices", html`<div class="iw-list">${matchingInvoices.map(invoice => row({ name: invoice.billTo.name,
         detail: invoice.number, status: "Invoice", icon: "doc", action: "today-invoice", id: invoice.id, selected: selected("invoice", invoice.id) }))}</div>`) : ""}
       ${matchingReceipts.length ? todayGroup("Matching receipts", html`<div class="iw-list">${matchingReceipts.slice(0, 8).map(receipt => receipts.row(receipt, model.matchingReceipts.company, true, selected("payment", receipt.paymentId)))}</div>
         <div class="ph-queue-link"><a class="btn soft sm" href="${link("payments", { q: model.q })}">View matching receipts</a></div>`) : ""}
       ${showExceptions ? todayGroup("Needs a decision", html`
-        ${reviewReceipts.length || issues.length ? html`<div class="iw-list">${reviewReceipts.slice(0, 5).map(receipt => receipts.row(receipt, model.receipts.company, true, selected("payment", receipt.paymentId)))}
+        ${held.length || reviewReceipts.length || issues.length ? html`<div class="iw-list">${held.map(entry => row({
+          name: entry.business || "Customer", detail: [entry.invoiceNumber ? "Invoice " + entry.invoiceNumber : entry.orderReference, entry.overdue ? "Overdue" : "",
+            /^(?:QuickBooks: )?Number taken:/.test(entry.reason) ? "Number already in use in QuickBooks" : entry.reason || "Automatic invoice on hold"].filter(Boolean).join(" · "),
+          status: "Review invoice", tone: "warn", action: "today-held", id: entry.source,
+        }))}${reviewReceipts.slice(0, 5).map(receipt => receipts.row(receipt, model.receipts.company, true, selected("payment", receipt.paymentId)))}
           ${issues.map(invoice => invoice.recovery ? recoveryItem(invoice, model, review) : row({ name: invoice.business,
             detail: invoice.number + " · " + invoice.reason, status: "Review invoice", tone: "warn", icon: "warn", action: "today-invoice", id: invoice.id, selected: selected("invoice", invoice.id) }))}</div>`
           : !hasExceptions ? queueMessage(receiptNotice ? "No invoice exceptions in this queue." : "No billing or payment exceptions in this queue.", "ok") : ""}
+        ${moreHeld ? html`<div class="ph-queue-link">${workButtonLink(automaticLink(model.q), "View automatic invoices")}</div>` : ""}
         ${moreReceiptReviews ? html`<div class="ph-queue-link"><a class="btn soft sm" href="${reviewQueueLink(model.receipts, split ? "decision" : "review", model.q)}">${split ? "View receipts needing your decision" : "View receipt reviews"}</a></div>` : ""}
         ${recoveryNext ? html`<div class="w-more iw-recovery-pages">
           ${model.pageFailed ? html`<p class="hint" role="status">Couldn’t load more QuickBooks reviews.</p>` : ""}
@@ -290,7 +302,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       <div class="ph-today-selection" ${model.selectionPending ? raw('aria-busy="true"') : ""}>${model.selection || panel("Selected record", note("Choose a receipt, invoice or order from the work queue."))}</div>`;
     return html`${hasSelectable ? register(queue, selection, !!model.detailOpen) : queue}
       <details class="ph-work-totals"><summary>Queue totals</summary>${stats([["Confirmed outstanding", money(outstandingPence), "QuickBooks and Strangers records"], ["Overdue", money(overduePence), countLabel(overdueCount, "invoice")],
-      ["Needs review", needsReview, `${receiptSource} · ${countLabel(reviewCount, "invoice")}`]])}</details>`;
+      ["Needs review", needsReview, `${receiptSource} · ${countLabel(reviewCount + heldCount, "invoice")}`]])}</details>`;
   }
 
   const automaticWaiting = item => ["pending", "issued", "exporting", "held"].includes(item.state);
@@ -338,14 +350,22 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       ${workFooter(html`${workButtonLink(link("today", { q }), "Work queue")}${workButtonLink(automaticLink(q, !history), history ? "Automatic invoices" : "Retry history")}${workButtonLink("#settings/invoices", "Billing settings")}
         ${workFilters("Search activity", ui.search(q, "today"), Boolean(q))}`)}
     </section>`;
-    const preview = entries.find(entry => entry.source === selectedAuto) || (history ? completed[0] : waiting[0] || completed[0]);
-    const selectedRecovery = !selectedAuto && !review && (history ? recovered[0] : pending[0] || recovered[0]);
+    const preview = selectedAuto ? entries.find(entry => entry.source === selectedAuto) : history ? completed[0] : waiting[0] || completed[0];
+    const focusedJob = selectedAuto && automatic?.items.find(entry => entry.source === selectedAuto);
+    const selectedRecovery = !review && (selectedAuto
+      ? focusedJob?.invoiceId && recoveries.find(entry => entry.id === focusedJob.invoiceId)
+      : history ? recovered[0] : pending[0] || recovered[0]);
     const selection = html`<div class="iw-recovery-desktop"></div><div class="ph-today-selection">
       ${selectedRecovery ? detail({ title: "Posting status", publicTitle: true,
+        ...(selectedAuto ? { back: "Back to automatic invoices", backAction: "automatic-back", stickyBack: true } : {}),
         body: html`${workIdentity(selectedRecovery.business || "Customer", Number.isFinite(selectedRecovery.recovery.totalPence) ? money(selectedRecovery.recovery.totalPence) : "",
           html`Invoice ${privateValue(invoiceNumber(selectedRecovery.number))}`)}
           <div class="iw-recovery-status" data-tone="${recoveryDone(selectedRecovery.recovery) ? "ok" : "warn"}"><span class="ic ${recoveryDone(selectedRecovery.recovery) ? "ok" : "warn"}">${svg(recoveryDone(selectedRecovery.recovery) ? "ok" : "warn")}</span><div><h4>${recoveryLabel(selectedRecovery.recovery)[0]}</h4><p class="hint">${recoveryLabel(selectedRecovery.recovery)[1]}</p></div></div>`,
-        actions: recoveryButtonFor(selectedRecovery) }) : automaticDetail(preview)}
+        actions: recoveryButtonFor(selectedRecovery) }) : selectedAuto && !preview
+          ? detail({ title: "Automatic invoice", publicTitle: true, back: "Back to automatic invoices", backAction: "automatic-back", stickyBack: true,
+              body: note(automatic ? "This hold is no longer in the queue. Check the current invoice status before taking action." : "Automatic invoice activity is unavailable."),
+              actions: workButtonLink(link("today"), "Work queue") })
+          : automaticDetail(preview)}
     </div>`;
     return html`<div class="ph-automatic${review ? " ph-recovery-open" : ""}">${register(queue, selection, !!review || !!model.detailOpen)}</div>`;
   }
@@ -360,24 +380,29 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     const request = todayRequest, route = location.hash;
     const params = new URLSearchParams(route.split("?")[1]);
     const automaticView = params.get("tool") === "automatic";
+    const focus = automaticView && !routeSelection.recovery && !q && params.get("activity") !== "history" ? params.get("focus") : null;
     const [data, stock, matches, matchingReceipts, automatic] = await Promise.all([
       read(todayPath(q, "", routeSelection.recovery)), automaticView ? null : receipts.review(read, q, "decision"),
       !automaticView && q ? read("/api/admin/wholesale/invoices?" + new URLSearchParams({ q })).catch(() => null) : null,
       !automaticView && q ? receipts.search(read, q) : null,
-      automaticView ? read("/api/admin/wholesale/auto-invoicing").catch(() => null) : null,
+      automaticView ? read("/api/admin/wholesale/auto-invoicing" + (focus ? "?" + new URLSearchParams({ focus }) : "")).catch(() => null) : null,
     ]);
     if (automaticView) routeSelection.setAutomatic?.(automatic);
     const model = { data, q, receipts: stock, matches: matches?.invoices?.slice(0, 8), matchingReceipts, automaticView, automatic, history: params.get("activity") === "history", route, request, revision: 0, pending: new Map(), failures: new Map() };
     if (automaticView && previous?.route === route && automatic?.items.some(entry => entry.source === previous.selectedAuto)) {
       model.selectedAuto = previous.selectedAuto;
       model.detailOpen = previous.detailOpen;
+    } else if (focus) {
+      model.selectedAuto = focus;
+      model.detailOpen = true;
     }
     const firstIssue = data.issues.find(entry => !entry.recovery);
+    const firstOverdue = data.overdue.find(invoice => todayFilter !== "all" || !data.held?.items?.some(entry => entry.invoiceId === invoice.id));
     const firstReceipt = stock?.receipts?.[0];
     const selection = todaySelection || (routeSelection.order ? { kind: "order", id: routeSelection.order, open: true }
       : firstReceipt ? { kind: "payment", id: firstReceipt.paymentId }
       : firstIssue ? { kind: "invoice", id: firstIssue.id }
-      : data.overdue[0] ? { kind: "invoice", id: data.overdue[0].id }
+      : firstOverdue ? { kind: "invoice", id: firstOverdue.id }
       : data.ready?.[0] ? { kind: "order", id: data.ready[0].id } : null);
     if (!automaticView && selection) {
       model.record = { kind: selection.kind, id: String(selection.id) };
@@ -1743,6 +1768,10 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     if (name.startsWith("recovery-")) { await recoveryAct(name.slice("recovery-".length), id, trigger); return true; }
     if (name === "view") { location.hash = id === "collections" ? link("invoices", { queue: "overdue" }) : link(id); return true; }
     if (name === "today-filter") { todayFilter = todayFilters.some(([key]) => key === id) ? id : "all"; hideDetail(); await reload(); return true; }
+    if (name === "today-held") {
+      if (todayData?.data.held?.items.some(entry => entry.source === id)) location.hash = link("today", { tool: "automatic", focus: id });
+      return true;
+    }
     if (name === "today-automatic") {
       const model = todayData, host = trigger?.closest("#iwToday");
       if (!model?.automaticView || !visibleToday(model, host) || !model.automatic?.items.some(entry => entry.source === id)) return true;

@@ -168,7 +168,11 @@ test('cold Week discards prefetched team data when the admin role changes during
   const page = await context.newPage();
   const moduleStarted = Promise.withResolvers(), release = Promise.withResolvers(), leaks = [];
   // The new proof must detect the update even when the live socket never delivers a notification.
-  await page.routeWebSocket('**/api/live', socket => socket.onMessage(() => {}));
+  const rotaSocket = Promise.withResolvers();
+  await page.routeWebSocket(url => url.pathname === '/api/live', socket => {
+    rotaSocket.resolve(new URL(socket.url()).searchParams.get('workspace'));
+    socket.onMessage(() => {});
+  });
   await page.route(/\/rota\/planner\.js(?:\?|$)/, async route => {
     moduleStarted.resolve();
     await release.promise;
@@ -187,6 +191,7 @@ test('cold Week discards prefetched team data when the admin role changes during
         if (records.some(record => [...record.addedNodes].some(node => node.textContent.includes(marker)))) window.recordTeamMarker();
       }).observe(document.querySelector('#page'), { childList: true, subtree: true });
     }, marker);
+    assert.equal(await rotaSocket.promise, 'rota', 'the Rota socket must be intercepted before changing roles');
     await write('PATCH', '/api/admin/users/' + user.id, { role: 'staff' }, owner);
     const proof = Promise.withResolvers();
     await page.route('**/api/auth/me', async route => {

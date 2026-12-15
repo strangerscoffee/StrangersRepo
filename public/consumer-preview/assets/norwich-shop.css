@@ -1,12 +1,13 @@
-/* These are the approved label colours. The pack is decorative and the
-   original photograph retains its accessible name and editor bindings. */
-.norwich-tone-sage { --tint: #ccd9c6; --shade: #2a403c; }
-.norwich-tone-rose { --tint: #ebcad3; --shade: #4c3344; }
-.norwich-tone-sun { --tint: #f8e0a0; --shade: #4d4834; }
-.norwich-tone-sky { --tint: #c3daed; --shade: #2a3e58; }
-.norwich-tone-peach { --tint: #f6bfb2; --shade: #50313b; }
-.norwich-tone-lilac { --tint: #d6d4ea; --shade: #363855; }
-.norwich-tone-mint { --tint: #c4e1d9; --shade: #244349; }
+/* Catalogue artwork is decorative. The original image keeps its text and
+   editor bindings. Label inks are independent of the scene colours. */
+.norwich-tone-sage { --tint: #ccd9c6; --shade: #2a403c; --label-ink: #91aa86; }
+.norwich-tone-rose { --tint: #ebcad3; --shade: #4c3344; --label-ink: #d78fa6; }
+.norwich-tone-sun { --tint: #f8e0a0; --shade: #4d4834; --label-ink: #e7b952; }
+.norwich-tone-sky { --tint: #c3daed; --shade: #2a3e58; --label-ink: #8eb4d8; }
+.norwich-tone-peach { --tint: #f6bfb2; --shade: #50313b; --label-ink: #e69781; }
+.norwich-tone-lilac { --tint: #d6d4ea; --shade: #363855; --label-ink: #aaa0cd; }
+.norwich-tone-mint { --tint: #c4e1d9; --shade: #244349; --label-ink: #7eb5a9; }
+.norwich-tone-teal { --tint: #bfe5e4; --shade: #25454a; --label-ink: #4cbbb9; }
 
 .norwich-pack {
   position: relative;
@@ -27,27 +28,167 @@ html[data-scheme=dark] .norwich-pack {
 }
 
 .norwich-pouch {
+  --pouch-texture: url("/consumer-preview/assets/pouch.webp");
   position: relative;
   width: 55%;
-  aspect-ratio: 2 / 3;
-  background: url("/consumer-preview/assets/pouch.webp") center / contain no-repeat;
+  aspect-ratio: .69;
   filter: drop-shadow(1.45cqw 2.5cqw 2cqw #18253730) drop-shadow(.45cqw .7cqw .33cqw #13253638);
   transition: transform .65s var(--ease);
 }
 
-.norwich-label, .norwich-label-detail {
+.norwich-pouch-face {
   position: absolute;
-  inset: 25% auto auto 10%;
-  width: 80%;
-  aspect-ratio: 1;
+  inset: 0;
+  isolation: isolate;
+  container-type: inline-size;
+  clip-path: polygon(3% 1%, 97% 1%, 98% 3%, 98% 7%, 96.8% 7.9%, 98% 9%, 97% 44%, 98% 85%, 97% 98%, 94% 99.5%, 5% 99.5%, 2% 98%, 2% 82%, 3.5% 43%, 2% 9%, 3.5% 7.9%, 2% 7%, 2% 3%);
+  clip-path: shape(from 4% 1%,
+    curve to 96% 1% with 28% 0% / 73% 1.6%,
+    curve to 98.2% 2.4% with 97.8% 1%,
+    line to 98.2% 7.3%,
+    line to 96.8% 7.9%,
+    line to 98.1% 8.6%,
+    curve to 97.8% 67% with 97.7% 31% / 96% 43%,
+    curve to 97.2% 98% with 100% 91%,
+    curve to 94.2% 99.5% with 96.6% 99.4%,
+    curve to 5% 99.5% with 68% 99.1% / 31% 100%,
+    curve to 2.2% 97.6% with 2.8% 99.1%,
+    curve to 2.4% 65% with .8% 89%,
+    curve to 2.3% 8.6% with 4% 45% / 2.6% 19%,
+    line to 3.7% 7.9%,
+    line to 2.2% 7.3%,
+    line to 2.1% 2.4%,
+    curve to 4% 1% with 2.5% 1.2%,
+    close
+  );
+  background: var(--pouch-texture) center / 100% 100%, #f7f7f5;
+  color: #212222;
+  font: 800 10px/1.1 "Nunito Sans", Arial, sans-serif;
+  text-transform: uppercase;
 }
 
-.norwich-label {
-  background-color: white;
-  background-position: center;
-  background-size: cover;
+/* The ridges and graphite ink follow the folds in the shared pouch texture. */
+.norwich-pouch-face::before,
+.norwich-pouch-face::after {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  content: "";
+}
+.norwich-pouch-face::before {
+  background:
+    radial-gradient(ellipse 43% 13% at 53% 97%, #b8b8b83b, transparent),
+    linear-gradient(96deg, #202122, #444547 10%, #353638 23%, #404143 54%, #4c4d4f 79%, #2a2b2d);
+  clip-path: polygon(0 61.8%, 19% 62.2%, 77% 62.2%, 100% 61.6%, 100% 100%, 0 100%);
   mix-blend-mode: multiply;
 }
+.norwich-pouch-face::after {
+  opacity: .66;
+  background:
+    repeating-linear-gradient(90deg, #fff7 0 .6%, #7774 .6% .85%) center top / 100% 3.3% no-repeat,
+    linear-gradient(#fff4, #78787824 78%, #7775 87%, #fff6 95%) center top / 100% 3.3% no-repeat,
+    linear-gradient(0deg, #17171780, #8c8c8c48 21%, transparent 32%, #fff3 53%, #6e6e6e52 64%, transparent 83%) center bottom / 100% 4.3% no-repeat;
+}
+
+.norwich-pouch-brand {
+  position: absolute;
+  inset: 21.8% 0 auto;
+  display: grid;
+  justify-items: center;
+  gap: 1.1cqw;
+  font-size: 1.95cqw;
+  line-height: 1;
+  letter-spacing: .22em;
+}
+.norwich-pouch-mark {
+  display: block;
+  width: 8.2cqw;
+  aspect-ratio: 53.12 / 51;
+  background: currentColor;
+  mask: url("/consumer-preview/assets/mark.svg") center / contain no-repeat;
+}
+.norwich-pouch-brand strong { padding-left: .31em; font-size: 4.65cqw; font-weight: 1000; letter-spacing: .31em; }
+.norwich-pouch-brand small { font-size: 1.5cqw; letter-spacing: .31em; }
+
+.norwich-label {
+  position: absolute;
+  inset: 45% 15% 27%;
+  background: linear-gradient(180deg, var(--label-ink) 0 13%, transparent 13% 93%, var(--label-ink) 93%), #fbfaf7;
+  border-radius: .3cqw;
+  box-shadow: 0 .28cqw .8cqw #13171735;
+  letter-spacing: .055em;
+}
+
+.norwich-label-name {
+  position: absolute;
+  inset: 19% 25% auto 5.2%;
+  font-size: 3.85cqw;
+  font-weight: 1000;
+  letter-spacing: .105em;
+  line-height: 1.07;
+}
+.norwich-tone-teal .norwich-label-name {
+  font-size: 4.5cqw;
+  font-weight: 870;
+  letter-spacing: .17em;
+}
+.norwich-label-stamp {
+  position: absolute;
+  inset: 17.5% 4.6% auto auto;
+  width: 11.8cqw;
+  fill: currentColor;
+  font-size: 4.6px;
+  text-anchor: middle;
+  letter-spacing: .2px;
+  transform: rotate(-13deg);
+}
+.norwich-label-notes {
+  position: absolute;
+  inset: 46.5% 5.2% auto;
+  font-size: 2.25cqw;
+  font-weight: 950;
+  line-height: 1.07;
+}
+.norwich-label-facts {
+  position: absolute;
+  inset: 62% 5.2% auto;
+  display: flex;
+  gap: 1.15cqw;
+  padding-block: .65cqw .6cqw;
+  border-block: .24cqw solid var(--label-ink);
+  font-size: 1.56cqw;
+  line-height: 1.13;
+  letter-spacing: .025em;
+}
+.norwich-label-facts > span { flex: 1 1 0; min-width: 0; }
+.norwich-label-facts > span + span { border-inline-start: .2cqw solid #555a58; padding-inline-start: 1.15cqw; }
+.norwich-label-facts > span:last-child { flex-grow: 1.27; }
+.norwich-label-facts b { display: block; font-weight: 1000; }
+.norwich-label-facts b + span { display: block; margin-top: .25cqw; }
+.norwich-label-roasted {
+  position: absolute;
+  inset: auto 5.2% 9%;
+  font-size: 1.4cqw;
+  text-align: center;
+  letter-spacing: .11em;
+}
+
+.norwich-pouch-weight,
+.norwich-pouch-site {
+  position: absolute;
+  inset-inline: 0;
+  color: #f8f7f4;
+  text-align: center;
+  letter-spacing: .16em;
+}
+.norwich-pouch-weight { top: 76.8%; font-size: 2.5cqw; }
+.norwich-pouch-weight::before { content: var(--norwich-pack-weight, attr(data-net-weight)); }
+.norwich-pouch-site { bottom: 6.3%; font-size: 1.8cqw; letter-spacing: .23em; }
+.norwich-pack[data-norwich-art=roasters-tasting-flight],
+.retail-product-figure:has(> [data-gallery-current]:not([data-gallery-current="0"])) > .norwich-pack {
+  --norwich-pack-weight: initial;
+}
+.retail-product-figure:has(> .norwich-pack) .retail-product-pack-weight { display: none; }
 
 .norwich-pack[data-norwich-art=roasters-tasting-flight] .norwich-pouch { position: absolute; top: 21%; width: 34%; }
 .norwich-pack[data-norwich-art=roasters-tasting-flight] .norwich-pouch:first-child { left: 6%; transform: rotate(-7deg); }
@@ -85,45 +226,27 @@ img[data-norwich-painted]:has(+ .norwich-pack) { opacity: 0; }
   .retail-product-figure:hover .norwich-pack:not([data-norwich-art=roasters-tasting-flight]) .norwich-pouch { transform: scale(1.09); }
 }
 
-.norwich-label-detail {
-  color: #fff9dc;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.3;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  opacity: 0;
-}
-.norwich-label-detail[data-label-effect="city"] { color: #fff1ae; stroke-width: 2; }
-.norwich-label-detail[data-label-effect="snow"] { color: #8ec3be; }
-.norwich-label-detail[data-label-effect="ridge"] { color: #fff5cb; stroke-width: 1.8; }
+.norwich-label-detail,
 .norwich-pack-scene .norwich-pouch::after {
   position: absolute;
-  inset: 3% 10% auto;
-  height: 7%;
-  background: linear-gradient(108deg, transparent 15%, #fff8 48%, transparent 73%) 120% 0 / 48% 100% no-repeat;
+  inset: 0 0 auto;
+  height: 13%;
+  background: linear-gradient(108deg, transparent 15%, #fff7 48%, transparent 73%) 120% 0 / 48% 100% no-repeat;
   opacity: 0;
+}
+.norwich-pack-scene .norwich-pouch::after {
+  inset: 1% 4% auto;
+  height: 3%;
+  pointer-events: none;
   content: "";
 }
 
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-pouch::after {
-    animation: norwich-pouch-seal 2.9s .12s ease-out both;
+    animation: norwich-pouch-glint 2.9s .12s ease-out both;
   }
   html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-label-detail {
-    animation: norwich-label-light 4s .14s ease-in-out infinite;
-  }
-  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-label-detail[data-label-effect="air"] {
-    animation: norwich-label-air 7s ease-in-out infinite;
-  }
-  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-label-detail[data-label-effect="snow"] {
-    animation: norwich-label-snow 7.5s ease-in-out infinite;
-  }
-  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-label-detail[data-label-effect="ink"] {
-    animation: norwich-label-ink 6s ease-in-out infinite;
-  }
-  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-label-detail[data-label-effect="ridge"] {
-    animation: norwich-label-ridge 5.6s ease-in-out infinite;
+    animation: norwich-pouch-glint 6s .4s ease-in-out infinite;
   }
   html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.is-in-view .norwich-pouch:nth-child(2) .norwich-label-detail {
     animation-delay: -1.1s;
@@ -132,35 +255,10 @@ img[data-norwich-painted]:has(+ .norwich-pack) { opacity: 0; }
     animation-delay: -2.6s;
   }
 }
-@keyframes norwich-pouch-seal {
-  0%, 100% { opacity: 0; }
-  15%, 48% { opacity: .6; }
-  48%, 100% { background-position-x: -40%; }
-}
-@keyframes norwich-label-light {
-  0%, 19%, 60%, 100% { opacity: 0; }
-  32% { opacity: .85; }
-  42% { opacity: .24; }
-  47% { opacity: .48; }
-}
-@keyframes norwich-label-air {
-  0%, 100% { opacity: 0; transform: translateX(-5%); }
-  30% { opacity: .54; }
-  74% { opacity: .16; transform: translateX(5%); }
-}
-@keyframes norwich-label-snow {
-  0%, 100% { opacity: 0; transform: translateY(-6%); }
-  26%, 55% { opacity: .88; }
-  75% { opacity: 0; transform: translateY(8%); }
-}
-@keyframes norwich-label-ink {
-  0%, 12%, 79%, 100% { opacity: 0; stroke-dashoffset: 25; }
-  32%, 50% { opacity: .79; stroke-dashoffset: 0; }
-}
-.norwich-label-detail[data-label-effect="ink"] { stroke-dasharray: 25 45; }
-@keyframes norwich-label-ridge {
-  0%, 22%, 63%, 100% { opacity: 0; }
-  40% { opacity: .83; }
+@keyframes norwich-pouch-glint {
+  0%, 54%, 100% { opacity: 0; }
+  14%, 38% { opacity: .52; }
+  54%, 100% { background-position-x: -40%; }
 }
 
 /* Trace the ink already on the two voucher designs without moving the artwork. */

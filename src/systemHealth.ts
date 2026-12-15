@@ -4,8 +4,9 @@ import { emailReady } from "./email/send";
 import type { Env } from "./http";
 import { invoiceSyncFreshness } from "./quickbooks/paymentHealth";
 import { receiptHistoryComplete, RECEIPT_STALE_AFTER, type PaymentSync } from "./quickbooks/paymentReceiptSync";
-import { slackReady } from "./slackOrders";
+import { slackOrderDeliveryAvailable } from "./slackOrders";
 import { scheduledJobChecks } from "./scheduledJobHealth";
+import { providerWorkerReadiness } from "./workers/providerReadiness";
 
 const day = 24 * 60 * 60_000;
 const notificationDelay = 15 * 60_000;
@@ -13,6 +14,7 @@ const errorSampleSize = 100;
 
 type HealthState = "current" | "attention" | "stale" | "limited" | "unknown" | "unavailable";
 type Check = {
+  workers?: Awaited<ReturnType<typeof providerWorkerReadiness>>;
   state: HealthState;
   detail: string;
   evidence?: { label: string; at: number };
@@ -117,9 +119,9 @@ async function notifications(env: Env, now: number): Promise<Check> {
   ].filter(Boolean);
   if (findings.length) return { state: "attention", detail: findings.join(" "), evidence };
   const missing = [
-    !emailReady(env) ? "email sending" : "",
+    !emailReady(env) ? env.DISPATCH_EMAIL_DELIVERY ? "staff email sending" : "email sending" : "",
     !emailDeliveryFeedbackConfigured(env) ? "email delivery feedback" : "",
-    !slackReady(env) ? "Slack order posts" : "",
+    !slackOrderDeliveryAvailable(env) ? "Slack order posts" : "",
   ].filter(Boolean);
   if (missing.length) return { state: "limited", detail: `Setup is incomplete for ${missing.join(", ")}.`, evidence };
   return { state: at ? "limited" : "unknown", detail: at
@@ -128,7 +130,7 @@ async function notifications(env: Env, now: number): Promise<Check> {
 }
 
 async function background(env: Env, now: number): Promise<Check> {
-  const [jobs, row] = await Promise.all([scheduledJobChecks(env, now), env.DB.prepare(`WITH recent AS (
+  const [jobs, workers, row] = await Promise.all([scheduledJobChecks(env, now), providerWorkerReadiness(env), env.DB.prepare(`WITH recent AS (
     SELECT source,app,page,last_at FROM errors WHERE last_at>? ORDER BY last_at DESC LIMIT ?
   )
   SELECT COUNT(*) AS sampled, COUNT(*) FILTER (WHERE source='server' AND app='worker' AND page LIKE 'scheduled / %') AS reports,
@@ -147,14 +149,17 @@ async function background(env: Env, now: number): Promise<Check> {
     overdue ? `${overdue} job${overdue === 1 ? " has" : "s have"} passed the first expected run interval without a record.` : "",
     missing ? `${missing} job${missing === 1 ? " has" : "s have"} no observed run yet.` : "",
   ].filter(Boolean);
+  const unready = workers.filter(worker => !worker.ready).length;
   return {
-    state: failures || row.reports ? "attention" : stale || overdue ? "stale" : missing ? "limited" : "current",
+    state: failures || row.reports || unready ? "attention" : stale || overdue ? "stale" : missing ? "limited" : "current",
     detail: [
       ...findings,
       row.reports ? `${row.reports} distinct scheduled error ${row.reports === 1 ? "report" : "reports"} ${window}.` : "",
-      findings.length || row.reports ? "" : "All expected jobs have recent completion or skip evidence.",
+      unready ? `${unready} private provider worker${unready === 1 ? " is" : "s are"} unavailable or missing configuration.` : "",
+      findings.length || row.reports || unready ? "" : "All expected jobs have recent completion or skip evidence.",
     ].filter(Boolean).join(" "),
     jobs,
+    ...(workers.length ? { workers } : {}),
     ...(at ? { evidence: { label: "Last recorded error", at } } : {}),
   };
 }

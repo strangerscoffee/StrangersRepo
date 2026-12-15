@@ -51,6 +51,9 @@ after(async () => fixture?.stop());
 test('retail products and private photo administration require an admin session and same-site writes', async () => {
   const {request,cookie} = fixture;
   assert.equal((await request(admin,control)).status,401);
+  const publication = await request(admin,'/api/admin/consumer/publication','GET',undefined,cookie);
+  assert.equal(publication.status,200);
+  assert.deepEqual(await publication.json(), {editions:{}});
   assert.equal((await request(retail,control,'GET',undefined,cookie)).status,404);
   assert.equal((await request(diary,control,'GET',undefined,cookie)).status,404);
   assert.equal((await request(admin,photos+'/'+digest)).status,401);

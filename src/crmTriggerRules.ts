@@ -13,6 +13,7 @@ export type TriggerProfile = { order_count: number; last_order_at: number | null
 type EventContext = { orderReference?: string; dispatchConfirmed?: boolean };
 type Event = {
   occasion: ScheduledOccasion; eventKey: string; occurredAt: number; evidenceAt: number; context: EventContext;
+  reviewThrough?: number;
 };
 
 function paidOrder(order: CrmOrder, now: number) {
@@ -32,19 +33,19 @@ function refillDays(latest: CrmOrder, paidCoffee: CrmOrder[]) {
   return Math.round(.4 * baseline + .6 * median);
 }
 
-export function crmOrderEvents(profile: TriggerProfile, now: number, purpose: "schedule" | "refill-review" = "schedule"): Event[] {
+export function crmOrderEvents(profile: TriggerProfile, now: number, purpose: "schedule" | "refill-review" | "refill-index" = "schedule"): Event[] {
   const history: CrmOrder[] = JSON.parse(profile.orders_json);
   if (!history.length || history.length > 10 || profile.order_count < history.length ||
       history.some(order => !validRef.test(order.reference)) || new Set(history.map(order => order.reference)).size !== history.length) return [];
   history.sort((a, b) => b.at - a.at || a.reference.localeCompare(b.reference));
   const events: Event[] = [];
   function add(occasion: ScheduledOccasion, order: CrmOrder, occurredAt: number, evidenceAt = order.at,
-               context: EventContext = {}, eventKey = "order:" + order.reference) {
-    const inWindow = purpose === "refill-review"
-      ? (occasion === "second-order" || occasion === "refill") && occurredAt >= now - 45 * DAY && occurredAt <= now + 7 * DAY
-      : occurredAt <= now && now - occurredAt < DUE_WINDOW;
+               context: EventContext = {}, eventKey = "order:" + order.reference, reviewThrough?: number) {
+    const inWindow = purpose === "schedule" ? occurredAt <= now && now - occurredAt < DUE_WINDOW
+      : reviewThrough !== undefined && (purpose === "refill-index" || occurredAt >= now - 45 * DAY && occurredAt <= now + 7 * DAY);
     if (Number.isSafeInteger(occurredAt) && evidenceAt > 0 && evidenceAt <= occurredAt && inWindow) {
-      events.push({ occasion, eventKey, occurredAt, evidenceAt, context });
+      const event = { occasion, eventKey, occurredAt, evidenceAt, context };
+      events.push(purpose === "refill-index" ? { ...event, reviewThrough } : event);
     }
   }
 
@@ -73,12 +74,14 @@ export function crmOrderEvents(profile: TriggerProfile, now: number, purpose: "s
     if (allOrdersKnown && history.length === 1 && now - latest.at <= 60 * DAY) {
       add("brew-guide", latest, delivered + DAY, delivered, context);
       if (bag.availableForReorder) {
-        add("second-order", latest, Math.max(latest.at + bagDays[bag.grams] * DAY, delivered + DAY), latest.at, context);
+        add("second-order", latest, Math.max(latest.at + bagDays[bag.grams] * DAY, delivered + DAY), latest.at,
+          context, undefined, latest.at + 60 * DAY);
       }
     } else if (paidCoffee.length >= 2 && bag.availableForReorder) {
       const interval = refillDays(latest, paidCoffee);
-      if (now - latest.at <= Math.max(60, interval + 28) * DAY) {
-        add("refill", latest, Math.max(latest.at + interval * DAY, delivered), latest.at, context);
+      const reviewThrough = latest.at + Math.max(60, interval + 28) * DAY;
+      if (now <= reviewThrough) {
+        add("refill", latest, Math.max(latest.at + interval * DAY, delivered), latest.at, context, undefined, reviewThrough);
       }
     }
   }
@@ -94,4 +97,10 @@ export function crmOrderEvents(profile: TriggerProfile, now: number, purpose: "s
     }
   }
   return events;
+}
+
+export function crmReorderReviewIndex(profile: TriggerProfile, now: number) {
+  const event = crmOrderEvents(profile, now, "refill-index")[0];
+  if (!event) return null;
+  return { occasion: event.occasion, eventKey: event.eventKey, dueAt: event.occurredAt, expiresAt: event.reviewThrough };
 }

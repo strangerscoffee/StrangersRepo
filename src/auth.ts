@@ -1,6 +1,6 @@
 // Staff accounts, signed session cookies, first-admin setup and recovery.
 import { audit } from "./audit";
-import { appLinks } from "./hosts";
+import { appLinks, staffSessionOrigin } from "./hosts";
 import { ApiError, Env, SQL_NOW_MS, invalid, json, readJson, safeEqual } from "./http";
 
 export type Role = "admin" | "manager" | "staff";
@@ -127,21 +127,37 @@ async function sessionKey(env: Env): Promise<CryptoKey> {
 
 /* Cookies are shared across COOKIE_DOMAIN (wrangler.jsonc: staffstrangerscoffee.com), so one sign-in covers the
  * diary and the rota (rota.staffstrangerscoffee.com). On any other host (local dev, previews) they stay host-only. */
-function cookieDomain(req: Request, env: Env): string {
+function sharedCookieDomain(req: Request, env: Env): string {
   const d = (env.COOKIE_DOMAIN || "").trim().toLowerCase().replace(/^\./, "");
   const h = new URL(req.url).hostname.toLowerCase();
   return d && (h === d || h.endsWith("." + d)) ? d : "";
 }
 
-/** Set-Cookie headers for one cookie. With a shared domain, the older host-only copy (from before cookies were
- * shared) is removed first, so it can't shadow the shared one; the order matters, as browsers apply them in turn. */
+function cookieDomain(req: Request, env: Env): string {
+  return staffSessionOrigin(new URL(req.url), env) ? "" : sharedCookieDomain(req, env);
+}
+
+function cookieProof(req: Request, env: Env, name: string, prefix: string) {
+  const origin = staffSessionOrigin(new URL(req.url), env);
+  return origin ? { name: "__Host-" + name, prefix: `staff-host:${origin}:${prefix}` } : { name, prefix };
+}
+
+function setCookie(name: string, value: string, domain: string, age: number): [string, string] {
+  return ["set-cookie", `${name}=${value}; Path=/${domain ? "; Domain=" + domain : ""}; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`];
+}
+
+/** Drop the old host-only copy before setting a shared cookie, in browser application order. */
 function cookieHeaders(req: Request, env: Env, name: string, value: string, maxAgeSec: number): [string, string][] {
-  const attrs = (domain: string, age: number) => `; Path=/${domain ? "; Domain=" + domain : ""}; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
-  const domain = cookieDomain(req, env);
-  const out: [string, string][] = [];
-  if (domain) out.push(["set-cookie", `${name}=${attrs("", 0)}`]);
-  out.push(["set-cookie", `${name}=${value}${attrs(domain, maxAgeSec)}`]);
-  return out;
+  const domain = sharedCookieDomain(req, env);
+  if (staffSessionOrigin(new URL(req.url), env)) {
+    const local = setCookie("__Host-" + name, value, "", maxAgeSec);
+    if (name !== COOKIE) return [local];
+    // Active browsers can retire legacy employee cookies at their next sign-in
+    // or sign-out. Existing origin-bound sessions on other hosts stay separate.
+    return [local, ...[COOKIE, DEVICE_COOKIE].flatMap(old => [setCookie(old, "", "", 0), setCookie(old, "", domain, 0)])];
+  }
+  const next = setCookie(name, value, domain, maxAgeSec);
+  return domain ? [setCookie(name, "", "", 0), next] : [next];
 }
 
 /** Every signed value a cookie of this name carries, newest first. A request can carry both a host-only copy from
@@ -188,16 +204,9 @@ export async function readToken(env: Env, prefix: string, token: unknown): Promi
 
 async function sessionCookie(req: Request, env: Env, user: { id: string; session_ver: number }): Promise<[string, string][]> {
   // s: this session's own id, so signing out can end just this one (revoked_sessions) and not the person's others.
-  const payload = b64url(enc.encode(JSON.stringify({ u: user.id, v: user.session_ver, s: newId(8), e: Date.now() + SESSION_MS })));
-  const sig = b64url(new Uint8Array(await crypto.subtle.sign("HMAC", await sessionKey(env), enc.encode(payload))));
-  return cookieHeaders(req, env, COOKIE, `${payload}.${sig}`, SESSION_MS / 1000);
-}
-
-/** Signing out ends the session on the diary and the rota alike: the shared cookie and any host-only one. */
-function clearSession(req: Request, env: Env): [string, string][] {
-  const domain = cookieDomain(req, env);
-  const out = cookieHeaders(req, env, COOKIE, "", 0);
-  return domain ? out : out.slice(-1);
+  const proof = cookieProof(req, env, COOKIE, "");
+  const token = await signToken(env, proof.prefix, { u: user.id, v: user.session_ver, s: newId(8), e: Date.now() + SESSION_MS });
+  return cookieHeaders(req, env, COOKIE, token, SESSION_MS / 1000);
 }
 
 /** A device someone has signed in on with a username and password. Quick switching (a 4-digit PIN) only
@@ -205,13 +214,14 @@ function clearSession(req: Request, env: Env): [string, string][] {
 async function deviceCookie(req: Request, env: Env, user: { id: string; session_ver: number }): Promise<[string, string][]> {
   // Tied to the person who signed in and their session version, so "sign out everywhere", a new password or
   // switching them off also stops the device being trusted.
-  const payload = b64url(enc.encode(JSON.stringify({ d: newId(8), u: user.id, v: user.session_ver, e: Date.now() + DEVICE_MS })));
-  const sig = b64url(new Uint8Array(await crypto.subtle.sign("HMAC", await sessionKey(env), enc.encode("device." + payload))));
-  return cookieHeaders(req, env, DEVICE_COOKIE, `${payload}.${sig}`, DEVICE_MS / 1000);
+  const proof = cookieProof(req, env, DEVICE_COOKIE, "device.");
+  const token = await signToken(env, proof.prefix, { d: newId(8), u: user.id, v: user.session_ver, e: Date.now() + DEVICE_MS });
+  return cookieHeaders(req, env, DEVICE_COOKIE, token, DEVICE_MS / 1000);
 }
 
 export async function trustedDevice(req: Request, env: Env, session?: StaffSession | null): Promise<boolean> {
-  const c = await verifiedCookie(req, env, DEVICE_COOKIE, "device.");
+  const proof = cookieProof(req, env, DEVICE_COOKIE, "device.");
+  const c = await verifiedCookie(req, env, proof.name, proof.prefix);
   if (!c || typeof c.data.u !== "string") return false;
   // The signed device may belong to a different person on a shared tablet.
   if (session && c.data.u === session.user.id) return c.data.v === session.sessionVersion;
@@ -271,12 +281,13 @@ export async function staffSessionForWrite(req: Request, env: Env, read?: Sessio
 async function currentSession(req: Request, env: Env, read?: SessionRead): Promise<StaffSession | null> {
   let key: CryptoKey | undefined;
   const extraColumns = read ? SESSION_READ_COLUMNS[read] + ", " : "";
-  for (const { payload, sig } of cookieValues(req, COOKIE)) {
+  const proof = cookieProof(req, env, COOKIE, "");
+  for (const { payload, sig } of cookieValues(req, proof.name)) {
     let signature;
     try { signature = unb64url(sig); } catch { continue; }
     if (signature.length !== 32) continue;
     key ??= await sessionKey(env);
-    if (!(await crypto.subtle.verify("HMAC", key, signature, enc.encode(payload)))) continue;
+    if (!(await crypto.subtle.verify("HMAC", key, signature, enc.encode(proof.prefix + payload)))) continue;
     let s;
     try {
       s = JSON.parse(new TextDecoder().decode(unb64url(payload)));
@@ -487,7 +498,7 @@ export async function handleAuth(req: Request, env: Env, route: string, session:
         env.DB.prepare("DELETE FROM revoked_sessions WHERE exp < ?").bind(Date.now()),
       ]);
     }
-    return json({ ok: true }, 200, clearSession(req, env));
+    return json({ ok: true }, 200, cookieHeaders(req, env, COOKIE, "", 0));
   }
 
   // First admin. Guarded by the setup code, which only the host has.

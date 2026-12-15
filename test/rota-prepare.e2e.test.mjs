@@ -302,22 +302,20 @@ test("cover choices agree with London rest and use the preview's contract when c
       preview = refreshed;
     }
     const weekBoard = url => url.pathname === "/api/rota/week" && url.searchParams.get("start") === week;
-    let initialBoard;
+    // Prepare the one altered response before navigation. A nested route.fetch()
+    // would hold the first render open while the fixture was serving the page.
+    const initialBoard = await fixture.call("GET", "rota/week?start=" + week);
+    initialBoard.people.find(person => person.id === nora.id).contractMax = 100;
+    let renderedBoard;
     const { page, context, errors } = await openWeek(1440, fixture.admin, {
       week,
       configure: async page => {
-        // Only the initial board needs an altered contract. Later refreshes use the live fixture.
-        await page.route(weekBoard, async route => {
-          const response = await route.fetch();
-          const board = await response.json();
-          board.people.find(person => person.id === nora.id).contractMax = 100;
-          await route.fulfill({ response, json: board });
-        }, { times: 1 });
-        initialBoard = page.waitForResponse(response => weekBoard(new URL(response.url())));
+        await page.route(weekBoard, route => route.fulfill({ json: initialBoard }), { times: 1 });
+        renderedBoard = page.waitForResponse(response => weekBoard(new URL(response.url())));
       },
     });
     try {
-      const board = await (await initialBoard).json();
+      const board = await (await renderedBoard).json();
       assert.equal(board.people.find(person => person.id === nora.id).contractMax, 100);
       const review = await openReview(page);
       const picker = time => review.locator(".prep-rows > li")

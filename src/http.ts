@@ -10,9 +10,14 @@ export interface Env {
   LIVE?: DurableObjectNamespace; // live updates (src/live.ts)
   QUICKBOOKS_RECEIPTS?: DurableObjectNamespace;
   CONSUMER_EDITOR?: DurableObjectNamespace; // Storefront content, revision history and photos only.
+  RETAIL_PUBLICATION?: R2Bucket; // Private storage for anonymous storefront editions.
+  RETAIL_CATALOGUE_SNAPSHOT?: string; // Opt-in catalogue generation under exclusive writer control.
   FILES: KVNamespace;
   ASSETS: Fetcher;
   SCHEMA_DEPLOY_ONLY?: string;
+  ROYAL_MAIL_TRACKING_READ?: Fetcher;
+  DISPATCH_EMAIL_DELIVERY?: Fetcher;
+  SLACK_ORDER_DELIVERY?: Fetcher;
   DISPATCH_EMAIL_QUEUE?: Queue<IntegrationSignal>;
   SLACK_ORDERS_QUEUE?: Queue<IntegrationSignal>;
   QUICKBOOKS_QUEUE?: Queue<IntegrationSignal>;
@@ -23,6 +28,7 @@ export interface Env {
   WHOLESALE_MINIMUM_ORDER_GRAMS?: string;
   COOKIE_DOMAIN?: string; // sign-in cookies are shared across this domain and its subdomains (wrangler.jsonc vars)
   STAFF_PASSKEYS_LOCAL?: string; // opt in to the isolated localhost relying party for development
+  STAFF_HOST_SESSIONS?: string; // opt-in origin-bound staff sessions on the configured employee hosts
   ADMIN_HOST?: string; // the admin section's own hostname, e.g. admin.staffstrangerscoffee.com (wrangler.jsonc vars)
   ROTA_HOST?: string; // the rota app's own hostname, e.g. rota.staffstrangerscoffee.com (wrangler.jsonc vars)
   PREVIEW_HOST?: string; // canonical customer ordering hostname, strangerscoffee.trade

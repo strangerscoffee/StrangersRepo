@@ -28,6 +28,11 @@ test('asset builds reuse independent files and retain earlier release graphs', a
     await writeFile(join(assets, 'diary', 'core.js'), 'export { item } from "./dependency.js";');
     await writeFile(join(assets, 'shared', 'core.js'), 'window.SC = {};');
     await writeFile(join(assets, 'shared', 'sibling.css'), 'div { background: url("./image.svg"); }');
+    const retail = join(assets, 'consumer-preview', 'assets');
+    await mkdir(retail, { recursive: true });
+    await writeFile(join(retail, 'app.js'), 'import "/shared/core.js";');
+    await writeFile(join(retail, 'font.woff2'), 'original font');
+    await writeFile(join(retail, 'style.css'), '@font-face { src: url(/consumer-preview/assets/font.woff2); }');
     const entry = join(assets, 'diary', 'start.js');
     await writeFile(entry, 'import "/shared/core.js";');
     for (const version of ['old', 'middle', 'middle', 'new']) {
@@ -42,7 +47,7 @@ test('asset builds reuse independent files and retain earlier release graphs', a
       });
       return JSON.parse(await readFile(join(assets, '_releases', 'manifest.json'), 'utf8'));
     };
-    const { retained, current, previous, byContent, version } = await build('HEAD^');
+    const { retained, current, previous, byContent, byGraph, applications, version } = await build('HEAD^');
     assert.equal(version, '2026.12.12.0004');
     assert.deepEqual(retained.slice(0, 2), [current, previous]);
     assert.equal(retained.length, 3);
@@ -56,6 +61,10 @@ test('asset builds reuse independent files and retain earlier release graphs', a
     assert.equal(unrelated.version, version);
     assert.equal(unrelated.previous, current);
     assert.deepEqual(unrelated.byContent, byContent);
+    assert.equal(unrelated.applications.retail, applications.retail);
+    assert.notEqual(unrelated.applications.staff, applications.staff);
+    assert.match(await readFile(join(assets, '_releases', byGraph['/consumer-preview/assets/app.js'], 'consumer-preview/assets/app.js'), 'utf8'),
+      new RegExp(`import "/_releases/${byContent['/shared/core.js']}/shared/core.js"`));
     assert.equal(await readFile(join(assets, '_releases', byContent['/theme.css'], 'theme.css'), 'utf8'), '/* new */');
     // Even a shared script imported by a module stays pinned to that module's release graph.
     for (const id of [current, unrelated.current]) {
@@ -69,6 +78,19 @@ test('asset builds reuse independent files and retain earlier release graphs', a
     assert.equal(changed.byContent['/shared/core.js'], byContent['/shared/core.js']);
     assert.equal(await readFile(join(assets, '_releases', changed.byContent['/theme.css'], 'theme.css'), 'utf8'), '/* new style */');
     assert.equal(await readFile(join(assets, '_releases', byContent['/theme.css'], 'theme.css'), 'utf8'), '/* new */');
+
+    await writeFile(join(assets, 'shared', 'core.js'), 'window.SC = { updated: true };');
+    await writeFile(join(retail, 'font.woff2'), 'updated font');
+    const dependencyUpdate = await build('HEAD');
+    assert.notEqual(dependencyUpdate.applications.retail, applications.retail);
+    assert.notEqual(dependencyUpdate.applications.staff, unrelated.applications.staff);
+    const fontPath = '/consumer-preview/assets/font.woff2';
+    for (const [manifest, expected] of [[unrelated, 'original font'], [dependencyUpdate, 'updated font']]) {
+      const graph = manifest.byGraph[fontPath];
+      assert.equal(await readFile(join(assets, '_releases', graph + fontPath), 'utf8'), expected);
+      assert.match(await readFile(join(assets, '_releases', graph, 'consumer-preview/assets/style.css'), 'utf8'),
+        new RegExp(`url\\(/_releases/${graph}${fontPath}\\)`));
+    }
     for (const source of ['f'.repeat(40), git('rev-parse', 'HEAD^').toString().trim()]) {
       const mismatched = await build('HEAD', source);
       assert.equal(mismatched.source, source);
@@ -129,19 +151,27 @@ test('versioned assets keep the previous release and keep the retail host bounda
     const retailCss = 'consumer-preview/assets/style.css';
     await writeFile(join(assets, retailCss), '\n/* versioned fixture */', { flag: 'a' });
     execFileSync(process.execPath, ['scripts/build-assets.mjs'], {
-      cwd: ROOT, env: { ...process.env, STRANGERS_ASSETS_DIRECTORY: assets, STRANGERS_PRIOR_ASSETS_REF: 'HEAD' },
+      cwd: ROOT, env: { ...process.env, STRANGERS_ASSETS_DIRECTORY: assets, STRANGERS_PRIOR_ASSETS_REF: 'HEAD',
+        STRANGERS_ADMIN_ASSET_MINIFICATION: '1' },
     });
-    const { current, previous, source, byContent, version } = JSON.parse(await readFile(join(assets, '_releases', 'manifest.json'), 'utf8'));
+    const { current, previous, source, byContent, byGraph, byAdmin, version } = JSON.parse(await readFile(join(assets, '_releases', 'manifest.json'), 'utf8'));
     assert.notEqual(current, previous);
     const oldCss = `/_releases/${previous}/${retailCss}`;
-    const newCss = `/_releases/${current}/${retailCss}`;
-    const sicknessCss = `/_releases/${byContent['/admin/sickness.css']}/admin/sickness.css`;
+    const newCss = `/_releases/${byGraph['/' + retailCss]}/${retailCss}`;
+    const font = '/consumer-preview/assets/nunito-sans.woff2';
+    const fontURL = `/_releases/${byGraph[font]}${font}`;
+    const sicknessCss = `/_releases/${byAdmin['/admin/sickness.css']}/admin/sickness.css`;
     const legacy = 'preview.staffstrangerscoffee.com';
     server = await startServer({ config: file, host: legacy, readyPath: '/', vars: { LEGACY_PREVIEW_HOST: legacy } });
     const home = await fetch(server.base + '/');
     const html = await home.text();
     assert.ok(html.includes(`name="sc-release" content="${source}"`));
     assert.ok(html.includes(newCss));
+    assert.ok(html.includes(`href="${fontURL}"`));
+    const fontResponse = await fetch(server.base + fontURL);
+    assert.equal(fontResponse.status, 200);
+    assert.match(fontResponse.headers.get('cache-control'), /immutable/);
+    await fontResponse.arrayBuffer();
     assert.doesNotMatch(html, /name="sc-version"/);
     const old = await fetch(server.base + oldCss);
     assert.equal(old.status, 200);
@@ -160,12 +190,19 @@ test('versioned assets keep the previous release and keep the retail host bounda
     browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
     const page = await browser.newPage({ viewport: { width: 393, height: 852 } });
     const errors = [];
+    const fontRequests = [];
     page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (path.endsWith('/nunito-sans.woff2')) fontRequests.push(path);
+    });
     await page.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
     await page.goto(server.base + '/');
     await page.getByRole('heading', { name: /Speciality coffee/ }).waitFor();
     await page.getByRole('button', { name: 'Menu' }).click();
     await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'Shop coffee', exact: true }).waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    assert.deepEqual(fontRequests, [fontURL]);
     assert.deepEqual(errors, []);
 
     staff = await startServer({ config: file, readyPath: '/robots.txt', vars: { SETUP_CODE, ADMIN_HOST: '', PREVIEW_HOST: '' } });
@@ -174,10 +211,14 @@ test('versioned assets keep the previous release and keep the retail host bounda
     assert.match(reporter.headers.get("cache-control"), /no-store/);
     assert.equal(await reporter.text(), await readFile(join(assets, "errors.js"), "utf8"));
     assert.equal((await fetch(staff.base + newCss)).status, 404);
+    assert.equal((await fetch(staff.base + fontURL)).status, 404);
     const theme = `/_releases/${byContent['/theme.css']}/theme.css`;
     const signin = await fetch(staff.base + '/signin');
     assert.match(signin.headers.get('cache-control'), /no-store/);
-    assert.ok((await signin.text()).includes(theme), 'the sign-in links to the stable stylesheet');
+    const signinHtml = await signin.text();
+    assert.ok(signinHtml.includes(theme), 'the sign-in links to the stable stylesheet');
+    assert.ok(signinHtml.includes(`/_releases/${byContent['/shared/core.js']}/shared/core.js`));
+    assert.ok(!signinHtml.includes(`/_releases/${byAdmin['/shared/core.js']}/shared/core.js`));
     const sheet = await fetch(staff.base + theme);
     assert.equal(sheet.status, 200);
     assert.match(sheet.headers.get('cache-control'), /^private, max-age=31536000, immutable$/);
@@ -212,7 +253,8 @@ test('versioned assets keep the previous release and keep the retail host bounda
     assert.equal(sicknessAssets.size, 0, 'Overview leaves the Sickness script and stylesheet deferred');
     await admin.getByRole('navigation', { name: 'Admin sections' }).getByRole('button', { name: 'Sickness', exact: true }).click();
     await admin.locator('#main').getByRole('searchbox', { name: 'Search sickness records' }).waitFor();
-    assert.deepEqual(sicknessAssets, new Set([`/_releases/${current}/admin/sickness.js`, sicknessCss]));
+    assert.equal(await admin.locator('script[data-sc-module="SC"]').getAttribute('src'), `/_releases/${byAdmin['/shared/core.js']}/shared/core.js`);
+    assert.deepEqual(sicknessAssets, new Set([`/_releases/${byAdmin['/admin/sickness.js']}/admin/sickness.js`, sicknessCss]));
     assert.deepEqual(adminErrors, []);
   } finally {
     await browser?.close();

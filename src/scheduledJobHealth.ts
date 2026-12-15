@@ -83,8 +83,9 @@ export async function scheduledJobChecks(env: Env, now: number) {
     UNION ALL SELECT '',applied_at,'skipped',applied_at,NULL,NULL FROM schema_migrations WHERE id=111`).all<Row>();
   const rows = new Map(results.map(row => [row.id, row]));
   const installedAt = rows.get("")?.slot;
+  const trackingEnabled = env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes" && (env.ROYAL_MAIL_TRACKING_READ || env.ROYAL_MAIL_BROWSER);
   const checks = Object.entries(jobs).flatMap(([key, [label, defaultStaleAfter]]) => {
-    if (key === "royal-mail-tracking" && (env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING !== "yes" || !env.ROYAL_MAIL_BROWSER)) return [];
+    if (key === "royal-mail-tracking" && !trackingEnabled) return [];
     const staleAfter = key === "royal-mail-tracking" && env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE === "busy" ? 20 * minute : defaultStaleAfter;
     const row = rows.get(key);
     const expected = installedAt !== undefined && now - installedAt > staleAfter;

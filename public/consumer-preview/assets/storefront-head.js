@@ -63,7 +63,7 @@
       transitionsEnabled = animateNavigation;
       transitionSheet.replaceSync(animateNavigation ? '@view-transition { navigation: auto; }' : '@view-transition { navigation: none; }');
     }
-    if (paused) activeTransition?.skipTransition();
+    if (paused && activeTransition) skipTransition(activeTransition);
 
     if (scheme) {
       scheme.setAttribute('aria-checked', String(dark));
@@ -336,11 +336,19 @@
     return { previous, next, from, to, history: activation.navigationType === 'traverse' };
   }
 
+  function skipTransition(transition) {
+    // Before the snapshot is ready, skipping rejects the native ready promise.
+    transition.ready.catch(error => {
+      if (!(error instanceof DOMException) || error.name !== 'AbortError') throw error;
+    });
+    transition.skipTransition();
+  }
+
   function prepareTransition(transition, activation) {
     const context = transitionContext(activation);
     if (root.dataset.motion === 'paused' || privatePage(location.pathname) || (context &&
         (privatePage(context.previous.pathname) || privatePage(context.next.pathname)))) {
-      transition.skipTransition();
+      skipTransition(transition);
       return false;
     }
     if (!context) return true;
@@ -411,7 +419,7 @@
     // A streamed document can reach its first reveal before the sticky chrome is present.
     // An ordinary reveal avoids fading a lone outgoing header and leaves the parser free to continue.
     if (!document.querySelector('.storefront-header:not([hidden]) .brand')) {
-      transition.skipTransition();
+      skipTransition(transition);
       return;
     }
     if (!prepareTransition(transition, window.navigation?.activation)) return;

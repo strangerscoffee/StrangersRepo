@@ -101,7 +101,7 @@
 .retail-product-figure > .norwich-pack .norwich-pouch { width: 48%; }
 .retail-product-figure > .norwich-pack[data-norwich-art=roasters-tasting-flight] .norwich-pouch { width: 31%; }
 .retail-product-figure:has([data-pack-weight]) > .norwich-pack .norwich-pouch {
-  transform: translateY(1%) scale(var(--pack-scale, 1));
+  transform: translateY(1%) scale(min(var(--pack-scale, 1), var(--pack-scale-limit, 1.14)));
   transform-origin: center 65%;
 }
 
@@ -600,7 +600,7 @@ html[data-motion=paused] .retail-taste-result { transition: none; }
   }
 
   .retail-product-gallery .retail-product-figure > :is(img, .norwich-pack) { aspect-ratio: 1.42; }
-  .retail-product-figure > .norwich-pack .norwich-pouch { width: 44%; }
+  .retail-product-figure > .norwich-pack .norwich-pouch { width: 44%; --pack-scale-limit: 1.07; }
   .retail-product-figure figcaption { padding: 7px 8px; font-size: .74rem; }
   html:not([data-consumer-canvas]) .retail-product-caption-title { display: none; }
   .retail-product-thumbs { margin: 0; gap: 6px; }

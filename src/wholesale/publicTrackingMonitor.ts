@@ -11,6 +11,7 @@ import { completeScannedRoyalMailOrder } from "./carrierDispatch";
 import { eligibleRoyalMailParcel, monitoredRoyalMailOrders, publicTrackingNumberSql } from "./deliveryAttention";
 import { trackingBrowserUsageTable, trackingUsageUtcDay } from "./trackingBrowserUsage";
 import { nextPublicTrackingSlot, publicTrackingSchedule } from "./publicTrackingSchedule";
+import { publicTrackingAvailable, readPrivateTracking } from "../workers/royalMailTrackingClient";
 
 export { publicTrackingSchedule } from "./publicTrackingSchedule";
 
@@ -135,7 +136,7 @@ function pauseDelayReason(reason: string): TrackingDelayReason {
 
 /** Move the current booking into the ordinary bounded queue without starting a browser or altering failure backoff. */
 export async function requestPublicTrackingCheck(env: Env, shipmentId: string): Promise<TrackingRequest> {
-  if (env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING !== "yes" || !env.ROYAL_MAIL_BROWSER) return "unavailable";
+  if (!publicTrackingAvailable(env)) return "unavailable";
   const policy = await readRoyalMailPolicy(env);
   const { booking } = await loadRoyalMailConnections(env, policy);
   if (!booking.key) return "unavailable";
@@ -220,9 +221,12 @@ export async function refreshRoyalMailPublicTracking(
   scheduledAt?: number, wait: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)),
 ): Promise<void> {
   const browser = env.ROYAL_MAIL_BROWSER;
-  if (env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING !== "yes" || !browser) return;
+  const service = env.ROYAL_MAIL_TRACKING_READ;
+  if (!publicTrackingAvailable(env)) return;
   const useFormScript = env.WHOLESALE_ROYAL_MAIL_PUBLIC_FORM_LOOKUP === "yes" &&
-    typeof browser.script === "function" && typeof browser.closeSession === "function";
+    (!!service || (typeof browser?.script === "function" && typeof browser.closeSession === "function"));
+  const read = service ? (number: string) => readPrivateTracking(service, number, useFormScript) :
+    (number: string) => observe(browser!, number, { useFormScript });
   const lookupSpacing = useFormScript ? SESSION_LOOKUP_SPACING : LOOKUP_SPACING;
 
   const policy = await readRoyalMailPolicy(env);
@@ -304,7 +308,7 @@ export async function refreshRoyalMailPublicTracking(
       let reading: PublicTrackingObservation;
       try {
         reading = await Promise.race([
-          observe(browser, parcel.tracking_number, { useFormScript }),
+          read(parcel.tracking_number),
           new Promise<PublicTrackingObservation>(resolve => {
             timer = setTimeout(() => {
               timedOut = true;

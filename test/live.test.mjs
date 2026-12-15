@@ -11,9 +11,9 @@ const wsUrl = () => srv.base.replace(/^http/, "ws") + "/api/live";
 const ORIGIN = "https://staffstrangerscoffee.com";
 
 /** Opens a live connection; resolves with it once open, or rejects with how it failed. */
-function connect({ cookie = ADMIN, origin = ORIGIN } = {}) {
+function connect({ cookie = ADMIN, origin = ORIGIN, workspace } = {}) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl(), { headers: { ...(cookie ? { cookie } : {}), ...(origin ? { origin } : {}) } });
+    const ws = new WebSocket(wsUrl() + (workspace ? "?workspace=" + workspace : ""), { headers: { ...(cookie ? { cookie } : {}), ...(origin ? { origin } : {}) } });
     const got = [];
     ws.addEventListener("message", (e) => got.push(String(e.data)));
     ws.addEventListener("open", () => resolve({ ws, got }));
@@ -88,4 +88,56 @@ test("staff wholesale writes immediately notify other open workspaces", async ()
     assert.equal(order.status, 201, await order.text());
     assert.ok(await until(() => counters(got).some(update => update.accounts > before.accounts)));
   } finally { ws.close(); }
+});
+
+
+test("trade writes skip Rota connections and polls, while staff grants still invalidate both", async () => {
+  const write = (path, body, method = "POST") => fetch(srv.base + path, {
+    method, headers: { "content-type": "application/json", cookie: ADMIN }, body: JSON.stringify(body),
+  });
+  const created = await write("/api/admin/users", {
+    name: "Workspace Staff", username: "workspace.staff", password: "test-staff-password", role: "staff",
+  });
+  assert.equal(created.status, 200, await created.clone().text());
+  const { user } = await created.json();
+  const login = await write("/api/auth/change", {
+    username: "workspace.staff", password: "test-staff-password", newPassword: "updated-staff-password",
+  });
+  const STAFF = cookieOf(login);
+  assert.ok(STAFF, await login.clone().text());
+  const changes = () => fetch(srv.base + "/api/changes", { headers: { cookie: STAFF } }).then(r => r.json());
+  const access = () => fetch(srv.base + "/api/auth/me", { headers: { cookie: STAFF } }).then(r => r.json());
+  const trade = await connect(), rota = await connect({ workspace: "rota", cookie: STAFF });
+  try {
+    assert.equal((await access()).capabilities.staffOrders, false);
+    const before = await changes();
+    const customer = await write("/api/admin/wholesale/customers", {
+      business: "Workspace test shop", contact: "Test buyer", email: "scope@example.test", status: "Active",
+    });
+    assert.equal(customer.status, 201, await customer.text());
+    assert.ok(await until(() => counters(trade.got).some(c => c.accounts > before.accounts)));
+    const afterTrade = await changes();
+    assert.equal(afterTrade.rota, before.rota);
+    assert.ok(afterTrade.accounts > before.accounts);
+    rota.ws.send("ping");
+    assert.ok(await until(() => rota.got.includes("pong")));
+    assert.ok(counters(rota.got).every(c => c.accounts <= before.accounts));
+
+    const path = "/api/admin/users/" + user.id + "/orders-access";
+    const granted = await write(path, { ifVersion: 0, enabled: true }, "PUT");
+    assert.equal(granted.status, 200, await granted.text());
+    assert.ok(await until(() => counters(rota.got).some(c => c.rota > before.rota)));
+    assert.equal((await access()).capabilities.staffOrders, true);
+    const grantedChanges = await changes();
+    assert.ok(grantedChanges.rota > before.rota);
+
+    rota.ws.close();
+    const revoked = await write(path, { ifVersion: 1, enabled: false }, "PUT");
+    assert.equal(revoked.status, 200, await revoked.text());
+    const reopened = await connect({ workspace: "rota", cookie: STAFF });
+    try {
+      assert.ok((await changes()).rota > grantedChanges.rota, "poll recovers a missed grant change");
+      assert.equal((await access()).capabilities.staffOrders, false);
+    } finally { reopened.ws.close(); }
+  } finally { trade.ws.close(); rota.ws.close(); }
 });

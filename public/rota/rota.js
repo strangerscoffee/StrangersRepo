@@ -1601,9 +1601,8 @@
     window.addEventListener("online", async () => {
       if (await SC.ensureSession() && !busy()) refreshPage();
     });
-    // Several devices at once: every 10 seconds while the page is in view, ask whether the rota (or anyone's
-    // account) has changed elsewhere, and if so redraw, unless someone is in the middle of something here.
-    SC.watchChanges(10000, (c) => `${c.rota}.${c.accounts}`, () => !busy(), () => { if (R.weekData) R.weekData._at = 0; refreshBadge(); refreshPage(); }, true);
+    // Rota revisions include staff account changes. Wait until the planner is idle to redraw.
+    SC.watchChanges(10000, (c) => c.rota, () => !busy(), () => { if (R.weekData) R.weekData._at = 0; refreshBadge(); refreshPage(); }, true);
     // Typing into a page's form marks it, so a refresh doesn't throw it away.
     $("#page").addEventListener("input", (e) => { if (e.target.matches("input,select,textarea")) e.target.setAttribute("data-dirty", ""); });
     render();

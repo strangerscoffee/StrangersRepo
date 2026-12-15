@@ -1,4 +1,5 @@
 import type { Env } from "../http";
+import { publicTrackingAvailable } from "../workers/royalMailTrackingClient";
 import { royalMailTrackingNumber } from "../royalMail";
 import type { loadRoyalMailConnections } from "../royalMailAppSettings";
 import { bookingConnection } from "../royalMailRecovery";
@@ -15,7 +16,7 @@ type ParcelEvidence = {
 };
 
 export function publicTrackingEnabled(env: Env) {
-  return env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes" && !!env.ROYAL_MAIL_BROWSER;
+  return publicTrackingAvailable(env);
 }
 
 // A terminal page observation alone is insufficient to record financial dispatch.

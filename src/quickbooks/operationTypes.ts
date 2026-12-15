@@ -17,8 +17,12 @@ export function isPrewriteNumberConflict(row: Pick<ExportOperation, 'state' | 'w
 }
 
 export function numberConflictMessage(message: string) {
-  return message.replace("Change that invoice's number in QuickBooks to your next usual number, then press Try again.",
-    'Compare the website invoice with the QuickBooks record. Try again once the number is available.');
+  // Historic holds still contain the old instruction to change the other customer's invoice.
+  return message.replace(/^QuickBooks: (?=Number taken: )/, '')
+    .replace("Change that invoice's number in QuickBooks to your next usual number, then press Try again.",
+      'Review the website invoice number. Leave the QuickBooks record unchanged.')
+    .replace(/Compare it with the website invoice for (.+) and try again once the number is available\.$/,
+      'Review the website invoice for $1. Leave the QuickBooks record unchanged.');
 }
 
 export function operationDTO(row:ExportOperation){const preview=JSON.parse(row.preview) as ExportPreview;const numberConflict=isPrewriteNumberConflict(row);return{id:row.id,version:row.version,environment:row.environment,realmId:row.realm_id,companyName:row.company_name,companyVat:row.company_vat,invoiceId:row.invoice_id,number:preview.candidate?.number,state:row.state,remoteId:numberConflict?'':row.remote_id,numberConflict,createdRemote:!!row.created_remote,attempts:row.attempts,retryAt:row.retry_at,lastError:numberConflict?numberConflictMessage(row.last_error):row.last_error,createdAt:row.created_at,updatedAt:row.updated_at};}

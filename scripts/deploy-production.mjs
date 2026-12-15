@@ -2,11 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import ts from 'typescript';
 import { migrateProductionDatabase } from './migrate-d1.mjs';
+import { configureIntegrationBindings } from './provider-worker-bindings.mjs';
 
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
 const managedSchema = process.env.STRANGERS_MANAGED_SCHEMA === '1';
-const queueEnabled = process.env.STRANGERS_ENABLE_QUEUES === '1';
 const path = './.wrangler.production-' + process.pid + '.json';
 const source = await readFile('wrangler.jsonc', 'utf8');
 const { config, error } = ts.parseConfigFileTextToJson('wrangler.jsonc', source);
@@ -27,18 +27,7 @@ if (process.env.STRANGERS_ENABLE_PUBLIC_TRACKING === '0') {
   config.vars.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE = 'busy';
 }
 
-if (queueEnabled) {
-  const producers = [
-    { binding: 'DISPATCH_EMAIL_QUEUE', queue: 'strangers-dispatch-email' },
-    { binding: 'SLACK_ORDERS_QUEUE', queue: 'strangers-slack-orders' },
-    { binding: 'QUICKBOOKS_QUEUE', queue: 'strangers-quickbooks' },
-  ];
-  const consumers = producers.map(({ queue }) => ({
-    queue, max_batch_size: queue === 'strangers-quickbooks' ? 1 : 5, max_batch_timeout: 1, max_concurrency: 1, max_retries: 3,
-    dead_letter_queue: 'strangers-integration-recovery',
-  }));
-  config.queues = { producers, consumers };
-}
+configureIntegrationBindings(config, process.env);
 
 try {
   execFileSync(process.execPath, ['scripts/build-assets.mjs'], { stdio: 'inherit' });

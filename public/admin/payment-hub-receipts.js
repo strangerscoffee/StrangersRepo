@@ -747,6 +747,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
         ${usedAggregate ? ui.note("Showing all receipts in review. This review queue is unavailable.") : ""}
         ${pageFilter === "ownership" && company?.realmId ? ui.note("These QuickBooks customers may trade under a different name or have no wholesale account.") : ""}
         <div class="iw-list" data-receipt-list>${page.receipts?.length ? page.receipts.map(receipt => row(receipt, page.company, false, String(receipt.paymentId) === selectedId)) : ui.note(empty)}</div>
+        ${!page.receipts?.length && !q && pageFilter === "review" && covered ? html`<div class="ph-queue-link"><a class="btn soft sm" href="#payment-hub">Check invoice holds in Today</a></div>` : ""}
         <p class="hint iw-note" data-receipt-page-status role="status" hidden></p>
         ${page.nextCursor ? html`<div class="w-more">${ui.action("Load more receipts", "payment-more")}</div>` : ""}
         <div class="ph-receipts-footer">${company ? ui.action("Receipt controls", "payment-controls") : ""}${company?.realmId ? html`<button class="btn soft sm" type="button" aria-label="Export receipts" data-act="wh-invoice-payment-export">Export CSV</button>` : ""}

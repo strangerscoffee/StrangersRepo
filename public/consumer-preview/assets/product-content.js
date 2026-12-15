@@ -1,26 +1,10 @@
 import { originalProduct } from './products.js';
+import { coffeeProvenance } from './coffee-provenance.js';
 
 // Producer notes and photographs from the existing Strangers Coffee catalogue.
 export const productContent = {
   "christmas-blend": {
-    "provenance": [
-      [
-        "Altitude",
-        "1900 - 2100 MASL"
-      ],
-      [
-        "Location",
-        "Nariño"
-      ],
-      [
-        "Process",
-        "Natural"
-      ],
-      [
-        "Variety",
-        "Caturra, Castillo, Colombia"
-      ]
-    ],
+    "provenance": coffeeProvenance["christmas-blend"],
     "story": [
       "This profile brings together lots from rural areas of Buesaco, a traditional coffee-growing municipality in Colombia. The contributing villages include Buesaquito, El Naranjal, Ortega, Veracruz and Santa María. They share similar geography, with altitudes of 1,700 to 2,100 metres, a dry climate and uneven terrain. Lots were selected for their quality. Some producers were harvesting coffee for the first time and exceeded expectations through small-scale pilot experiments, improving the quality of their yields.",
       "The farms benefit from favourable climatic conditions, natural water sources and native forest reserves, which support a diverse range of plants and wildlife. Alongside coffee, they grow crops for household consumption, including bananas, lemons, avocados, yucca, oranges, mandarins, guava and guayaba. Good sunlight supports plant growth and helps produce high-quality coffee beans.",
@@ -41,24 +25,7 @@ export const productContent = {
     ]
   },
   "cherry-bomb": {
-    "provenance": [
-      [
-        "Altitude",
-        "1900 - 2200 MASL"
-      ],
-      [
-        "Location",
-        "Megadu, Guji"
-      ],
-      [
-        "Process",
-        "Natural - Anaerobic 96hr"
-      ],
-      [
-        "Variety",
-        "74112,74110, Wild Guji Megadu"
-      ]
-    ],
+    "provenance": coffeeProvenance["cherry-bomb"],
     "story": [
       "Bette Bunna, meaning “House of Coffee,” is based in the highlands of Taferi Kela, Sidamo, where coffee production is closely connected to community life and local opportunity. What began as a family responsibility has developed into a wider effort to produce high-quality coffee while supporting long-term development for farming communities. The company works with a skilled team that manages each stage of production with careful attention to quality, traceability and consistency.",
       "At the Taferi Kela farm, freshly picked cherries are delivered to Bette Bunna’s wet mill, where they are processed alongside cherries supplied by surrounding community farmers. Further south-east, in Megadu, Guji, Bette Bunna works with local chiefs and farmers to manage and harvest coffee from shared land, with cherries processed at the Megadu wet mill. This structure is designed to keep knowledge, responsibility and value within the producing communities.",
@@ -82,24 +49,7 @@ export const productContent = {
     ]
   },
   "bom-jesus": {
-    "provenance": [
-      [
-        "Altitude",
-        "1000 MASL"
-      ],
-      [
-        "Location",
-        "Alta Mogiana Sao Paulo"
-      ],
-      [
-        "Process",
-        "Natural"
-      ],
-      [
-        "Variety",
-        "Mundo Nuvo"
-      ]
-    ],
+    "provenance": coffeeProvenance["bom-jesus"],
     "story": [
       "Fazenda Bom Jesus: Heritage, Sustainability, and Specialty Coffee",
       "Fazenda Bom Jesus, managed by Gabriel and Flavia Lancha Oliveira, carries a rich heritage in coffee cultivation. Both are grandchildren of coffee producers and have passed their passion to their sons, Lucas and Gabriel Jr., who now work full-time on the farm. Established in 1984, The Labareda Group diversified into various rural activities, but coffee remains their primary crop and passion. Located in Cristais Paulistas in the Alta Mogiana Region, Fazenda Bom Jesus is at the heart of Brazil's coffee culture.",
@@ -126,24 +76,7 @@ export const productContent = {
     "description": "Flavours of Chocolate, Hazelnut, and Praline: This classic Brazilian coffee offers the added benefit of being directly traded with the farmers. It's a sweet coffee with enough depth of flavour to shine through any brewing method."
   },
   "anserma": {
-    "provenance": [
-      [
-        "Altitude",
-        "1900 MASL"
-      ],
-      [
-        "Location",
-        "Caldas"
-      ],
-      [
-        "Process",
-        "Natural"
-      ],
-      [
-        "Variety",
-        "Castillo"
-      ]
-    ],
+    "provenance": coffeeProvenance["anserma"],
     "story": [
       "Anserma is located in the western area of the department of Caldas. It is an agricultural centre where the cultivation of coffee stands out. The cooperative started operating in 1967 and has an extensive knowledge and experience in the commercialisation of coffee, and the support of the National Federation of Coffee Growers of Colombia and the Departmental Committee of Coffee Growers of Caldas. It operates in the municipalities of: Anserma, Risaralda, San José, Belalcázar and Viterbo.",
       "Its main purpose is the commercialisation of coffee and other agricultural products seeking to promote and improve the economic, social, technical and cultural conditions of the associates, as long as as these are linked to the agricultural activity and especially to the production of coffee in all its areas.",
@@ -165,24 +98,7 @@ export const productContent = {
     ]
   },
   "ethiopia-idido-anaerobic-natural": {
-    "provenance": [
-      [
-        "Altitude",
-        "2050 MASL"
-      ],
-      [
-        "Location",
-        "Yirgacheffe"
-      ],
-      [
-        "Process",
-        "Anaerobic Natural"
-      ],
-      [
-        "Variety",
-        "Heirloom"
-      ]
-    ],
+    "provenance": coffeeProvenance["ethiopia-idido-anaerobic-natural"],
     "story": [
       "The \"Ama Project\", an initiative established in 2023. The primary goal of this project is to support women farmers and promote women’s empowerment within their communities. Rooted in a commitment to gender equality and sustainable agriculture, this group serves as a crucial hub for consolidating its members' produce in Idido, Yirgacheffe.",
       "The Ama Commitment: Supporting Women in Agriculture",
@@ -224,24 +140,7 @@ export const productContent = {
     ]
   },
   "honduras-rosalina-ramos-natural": {
-    "provenance": [
-      [
-        "Altitude",
-        "1300 - 1500 MASL"
-      ],
-      [
-        "Location",
-        "Santa Barbara"
-      ],
-      [
-        "Process",
-        "Natural"
-      ],
-      [
-        "Variety",
-        "IHCAFE 90"
-      ]
-    ],
+    "provenance": coffeeProvenance["honduras-rosalina-ramos-natural"],
     "story": [
       "Producer",
       "Rosalina grew up around agriculture, with her family farming maize, beans and dairy cattle in the lowlands. Coffee has always been her true passion.",
@@ -263,24 +162,7 @@ export const productContent = {
     ]
   },
   "rocko": {
-    "provenance": [
-      [
-        "Altitude",
-        "1950 - 2150 MASL"
-      ],
-      [
-        "Location",
-        "Gedeb woreda, south of Yirgacheffe"
-      ],
-      [
-        "Process",
-        "Natural"
-      ],
-      [
-        "Variety",
-        "Heirloom"
-      ]
-    ],
+    "provenance": coffeeProvenance["rocko"],
     "story": [
       "Rocko Mountain: Exceptional Natural Coffee from Banko Chelchele",
       "Tariku Mengesha, the sole owner of his farm in the Banko Chelchele kebele of Gedeb woreda, south of Yirgacheffe and near the Oromia region, produces exceptional natural coffee. Committed to sustainable farming, Tariku practices essential agronomy, keeps his fields weed-free, and grows pulse crops to maintain soil fertility. He prunes his coffee plants with guidance from Technoserve and district agricultural experts.",
@@ -304,24 +186,7 @@ export const productContent = {
     "description": "Flavours of Blueberry, Strawberry, and Chocolate: This Ethiopian coffee has consistently been one of the most popular offerings at Strangers Coffee year after year."
   },
   "colombia-campo-santo-washed": {
-    "provenance": [
-      [
-        "Altitude",
-        "2000 MASL"
-      ],
-      [
-        "Location",
-        "Tolima Planadas"
-      ],
-      [
-        "Process",
-        "Washed"
-      ],
-      [
-        "Variety",
-        "Caturra, Castillo & Typica"
-      ]
-    ],
+    "provenance": coffeeProvenance["colombia-campo-santo-washed"],
     "story": [
       "Campo Santo: Exceptional Coffee from the Heart of Colombia",
       "Nestled between the mountains of Planadas Tolima and El Nevado del Huila in Colombia, Campo Santo is a small farm managed by Aurora Salinas. After her husband Emilio disappeared during the internal conflict, Aurora took charge of the farm in 2008. With the help of her family and neighbours, she has been growing and producing exceptional coffee with great care and dedication. Most of her co-workers are women, proudly maintaining a consistent crop of sweet, fruity, and aromatic coffee year after year. Aurora, a vibrant coffee enthusiast, ensures that her family's dedication to coffee quality continues to improve.",
@@ -345,24 +210,7 @@ export const productContent = {
     "description": "Flavours of Chocolate, Orange, and Caramel: This Colombian coffee has been a staple in our lineup, and for good reason! It bridges the gap between our more unusual fruity coffees and our traditional chocolate and nutty varieties, making it a real crowd pleaser."
   },
   "decaf": {
-    "provenance": [
-      [
-        "Altitude",
-        "1950 MASL"
-      ],
-      [
-        "Location",
-        "Caladas"
-      ],
-      [
-        "Process",
-        "Sugar Cane Decaf"
-      ],
-      [
-        "Variety",
-        "Castillo"
-      ]
-    ],
+    "provenance": coffeeProvenance["decaf"],
     "story": [
       "San Lorenzo Indigenous Coffee: A Unique Offering from Caldas",
       "Part of the Cooperativa de Caficultores de Alto Occidente de Caldas, established in 1964, the San Lorenzo indigenous group hails from the Rio Sucio municipality in Caldas. This community of 11,500 people includes 1,150 coffee farmers spread across 21 communities. Historically, this region was controlled by FARC, ELN, paramilitary groups, and guerrillas. As tensions ease and access improves, the region's specialty coffee potential is now being realized.",
@@ -387,24 +235,7 @@ export const productContent = {
     "description": "Our most popular decaf coffee, all the flavour of regular coffee without the caffeine."
   },
   "half-caff-blend": {
-    "provenance": [
-      [
-        "Altitude",
-        "2000 MASL"
-      ],
-      [
-        "Location",
-        "Colombia"
-      ],
-      [
-        "Process",
-        "Washed (Sugar Cane decaf process)"
-      ],
-      [
-        "Variety",
-        "Caturra & Castillo"
-      ]
-    ],
+    "provenance": coffeeProvenance["half-caff-blend"],
     "story": [
       "Looking for a coffee with less caffeine without compromising on taste? Our Half Caff Coffee delivers the perfect balance, combining regular and decaffeinated speciality coffee to create a smooth, full-bodied cup with around half the caffeine of a standard coffee.",
       "Whether you’re cutting back on caffeine, looking for an afternoon coffee, or simply want a gentler daily brew, half caff coffee offers all the flavour and aroma you expect, with a more balanced caffeine kick. Carefully roasted to highlight the coffee’s natural sweetness and complexity, mixing 50% of our decaf with 50% of Campo Santo to create this blend.",
@@ -423,24 +254,7 @@ export const productContent = {
     "description": "Discover our Half Caff Coffee – expertly roasted speciality coffee with around 50% less caffeine, delivering full flavour without the full caffeine kick."
   },
   "house-blend": {
-    "provenance": [
-      [
-        "Altitude",
-        "1750 MASL"
-      ],
-      [
-        "Location",
-        "Antioquia"
-      ],
-      [
-        "Process",
-        "Washed"
-      ],
-      [
-        "Variety",
-        "Castillo, Caturra, Colombia"
-      ]
-    ],
+    "provenance": coffeeProvenance["house-blend"],
     "story": [
       "Wuchii is the name Siruma gives to its introduction to regional speciality coffees. It’s a gateway through which the company broadens its speciality offering, supporting more growers with regular workshops and farm visits to strengthen their skills and help them harvest better coffee. This lot comes from Antioquia, in the mountains of Colombia’s Western Andes. It’s one of the regions where Siruma is actively building speciality supply chains, alongside Cauca, Tolima, Caldas, Huila, Risaralda and Valle del Cauca.",
       "The region’s high elevations and cool mountain temperatures slow cherry maturation, enhancing natural sugars and developing a bright yet balanced acidity. Fertile volcanic soils and consistent rainfall support stable, high-quality yields. Small and medium-sized family farms lead cultivation, combining knowledge passed down through generations with support from Siruma’s sustainability and agronomy team. The team advises on crop management, post-harvest processing and sustainability standards.",
@@ -458,24 +272,7 @@ export const productContent = {
     ]
   },
   "fine-city-blend": {
-    "provenance": [
-      [
-        "Altitude",
-        "2000 MASL"
-      ],
-      [
-        "Location",
-        "Colombia & Ethiopia"
-      ],
-      [
-        "Process",
-        "Washed & Natural"
-      ],
-      [
-        "Variety",
-        "Caturra & Heirloom"
-      ]
-    ],
+    "provenance": coffeeProvenance["fine-city-blend"],
     "story": [
       "Our One Star Great Taste Award winning coffee blend with flavours of juicy red berries, chocolate and an orange citrus acidity. Combining a blend of South American and African coffees.",
       "Fine City Blend was the first blend we created in our range. We wanted to create an everyday coffee which can be enjoyed as both espresso and filter with just a touch more fruit coming through. Named after the Fine City of Norwich, this coffee has won multiple awards over the years and become a staple within our lineup."
@@ -493,24 +290,7 @@ export const productContent = {
     "description": "Fine City Blend is based was created as an appreciation of the Fine City of Norwich our coffee shop and roastery are based in. It was submitted to the great taste awards and pick up one of their highest prizes for coffee. Available as ground coffee or beans to buy online."
   },
   "roasters-blend": {
-    "provenance": [
-      [
-        "Altitude",
-        "2000 MASL"
-      ],
-      [
-        "Location",
-        "Tolima Colombia"
-      ],
-      [
-        "Process",
-        "Washed"
-      ],
-      [
-        "Variety",
-        "Caturra"
-      ]
-    ],
+    "provenance": coffeeProvenance["roasters-blend"],
     "story": [
       "An award winning coffee blend, designed with a more developed roast. Full bodied and rich with flavours of dark chocolate and caramel with a balanced rounded acidity.",
       "Tolima: A Premier Coffee-Producing Region",
@@ -529,24 +309,7 @@ export const productContent = {
     "description": "Roasters Blend was created for those wanting a strong cup of coffee with lovely rich but smooth flavours coming through. We were awarded a great taste award for this prize-winning blend. Online in our shop either ground for your favourite brewing method or as beans."
   },
   "twin-peaks-blend": {
-    "provenance": [
-      [
-        "Altitude",
-        "1950 - 2150 MASL"
-      ],
-      [
-        "Location",
-        "Haricha & Jimma"
-      ],
-      [
-        "Process",
-        "Natural & Washed"
-      ],
-      [
-        "Variety",
-        "Heirloom"
-      ]
-    ],
+    "provenance": coffeeProvenance["twin-peaks-blend"],
     "story": [
       "This was originally a secret blend created at the roastery, it was never officially released in the early days of Strangers Coffee. But it was a blend that we kept going back to due to the complexity of flavours each coffees bring to the mix. The blend is comprised of two Ethiopian coffees grown at high altitude and combines two different processes into one blend, one washed and one natural. If you’re a fan of our Ethiopian coffees, this is a must try!",
       "We wanted this blend of coffees to be fruity, floral and exciting with the natural coffee bringing the fruits and the washed coffee bringing the florals."

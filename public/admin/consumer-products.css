@@ -90,3 +90,13 @@
 .cp-storefront .link { display: inline-flex; min-height: 44px; align-items: center; }
 
 .cp-overrides { display: grid; gap: 4px; padding: 10px 12px; background: var(--sunk); border-inline-start: 3px solid var(--accent); border-radius: 6px 12px 12px 6px; line-height: 1.4; font-size: 14px; }
+
+.cp-publication summary { min-height: 44px; align-content: center; cursor: pointer; font-weight: 650; }
+.cp-publication:not([open]) { padding-block: 0; }
+.cp-publication-body, .cp-publication-row { display: grid; gap: 8px; min-width: 0; }
+.cp-publication-body { gap: 14px; justify-items: start; }
+.cp-publication-row { width: 100%; border-top: 1px solid var(--line); padding-block-start: 12px; }
+.cp-publication p { margin: 0; }
+.cp-publication p:empty { display: none; }
+.cp-publication-label, .cp-publication-actions { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.cp-publication .btn { min-height: 44px; white-space: normal; }

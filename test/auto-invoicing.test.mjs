@@ -337,13 +337,19 @@ test('Scheduled automatic invoicing rechecks a number taken by another customer 
  await waitForAuto(source,row=>row.state==='held','held on the taken number');
  const held=autoRow(source);assert.match(held.reason,new RegExp(`Number taken: QuickBooks already has an invoice ${next} \\(Strangers Roastery, £3,914\\.06, 24 Nov\\)`));
  assert.match(held.reason,/website invoice for Clash Cafe/);
+ const heldToday=(await ok('GET',root+'/invoicing/today?q='+encodeURIComponent(next))).body.held;
+ assert.equal(heldToday.matches,1);
+ assert.equal(heldToday.items[0].source,source);
+ assert.equal(heldToday.items[0].invoiceNumber,next);
+ assert.match(heldToday.items[0].reason,/^Number taken: .*Strangers Roastery/);
+ assert.doesNotMatch(heldToday.items[0].reason,/once the number is available/);
  const saved=exportFor(source);
  assert.equal(saved.state,'review');
  assert.equal(saved.remote_id,'','another customer’s invoice is never a linked export');
  assert.deepEqual(JSON.parse(saved.number_conflict),{kind:'Invoice',remoteId:typed.Id,customerRef:'99'});
  assert.equal(saved.write_started_at,0);
  const overview=(await ok('GET','/api/admin/overview')).body;
- const notice=overview.attention.find(a=>/Clash Cafe's invoice needs attention/.test(a.title));assert.ok(notice,JSON.stringify(overview.attention.map(a=>a.title)));assert.match(notice.detail,/Strangers Roastery/);assert.equal(notice.action.href,'#payment-hub');
+ const notice=overview.attention.find(a=>/Clash Cafe's invoice needs attention/.test(a.title));assert.ok(notice,JSON.stringify(overview.attention.map(a=>a.title)));assert.match(notice.detail,/Strangers Roastery/);assert.equal(notice.action.href,'#payment-hub?'+new URLSearchParams({tool:'automatic',focus:source}));
 
  async function dueRecheck() {
   await srv.sqlAsync(`UPDATE wholesale_auto_invoices SET retry_at=0 WHERE source='${source}'`);
@@ -367,6 +373,7 @@ test('Scheduled automatic invoicing rechecks a number taken by another customer 
  assert.notEqual(resumed.state,'held',resumed.reason);
  await waitForAuto(source,row=>row.state==='done','sent after renumbering');
  const exported=exportFor(source);
+ assert.equal((await ok('GET',root+'/invoicing/today?q='+encodeURIComponent(next))).body.held.matches,0);
  assert.equal(exported.id,saved.id);assert.equal(exported.request_id,saved.request_id);assert.equal(exported.payload,saved.payload);
  assert.equal(exported.state,'linked');assert.notEqual(exported.remote_id,typed.Id);assert.equal(exported.created_remote,1);
  assert.equal(invoiceOf(o.id).invoice_number,next);

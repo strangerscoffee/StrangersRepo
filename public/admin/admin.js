@@ -705,6 +705,7 @@
 
   let settingsTopic = "", settingsSite = "";
   let seq = 0, routeEntry = 0, consumerTool = "", toolSession, leavingTool, pageRequest, crmDispose, paymentHubSyncDispose;
+  let crmReturnRouteEntry;
   function closeConsumerTool() {
     toolSession?.destroy();
     toolSession = undefined;
@@ -957,6 +958,7 @@
       if (nextPage === "settings" && settingsTopic && (fromHistory ? history.state?.fromSettingsIndex : fromSettingsIndex)) entry.fromSettingsIndex = true;
       if (!fromHistory && location.hash !== hash && history.state?.adminEntry) history.pushState(entry, "", hash);
       else history.replaceState(entry, "", hash);
+      crmReturnRouteEntry = crm?.section === "customers" || crm?.section === "followups" ? entry.adminEntry : undefined;
     }
     renderNav();
     document.title = `${PAGE_LABELS.get(S.page)} · Strangers Coffee Admin`;
@@ -1795,7 +1797,7 @@
       </div>
       <div class="health-grid">
         ${ordered.map(([id, title, icon, links]) => {
-          const { state, detail, evidence, jobs } = checks[id];
+          const { state, detail, evidence, jobs, workers } = checks[id];
           const [status, tone] = systemHealthStates[state];
           return html`<section class="glass health-card" aria-labelledby="health-${id}">
             <header><span class="ic ${tone}" aria-hidden="true">${svg(icon)}</span><h2 id="health-${id}">${title}</h2><span class="pill ${tone}">${status}</span></header>
@@ -1811,6 +1813,12 @@
                 <dl><div><dt>Last success</dt><dd>${job.lastSuccess ? systemHealthTime(job.lastSuccess) : "None observed"}</dd></div>
                   <div><dt>Last failure</dt><dd>${job.lastFailure ? systemHealthTime(job.lastFailure) : "None observed"}</dd></div></dl>
               </li>`)}</ul>
+            </details>` : ""}
+            ${workers?.length ? html`<details class="health-job-runs">
+              <summary>Private provider workers ${svg("chev")}</summary>
+              <ul>${workers.map(worker => html`<li><header><strong>${worker.label}</strong>
+                <span class="health-job-status" data-state="${worker.ready ? "current" : "attention"}">${worker.ready ? "Ready" : "Unavailable"}</span></header>
+                <dl><div><dt>Worker version</dt><dd>${worker.version || "Unavailable"}</dd></div></dl></li>`)}</ul>
             </details>` : ""}
             <div class="health-actions">${links.map(({ label, href, action }) => href
               ? html`<a class="btn sm soft" href="${href}">${label}${svg("chev")}</a>`
@@ -2505,8 +2513,13 @@
   $("#meBtn").addEventListener("click", accountMenu);
   $("#whoBtn").addEventListener("click", accountMenu);
   let historyFrame = 0, checkingStartup = true;
-  const routeChanged = () => {
+  const routeChanged = event => {
     if (checkingStartup) { preloadRoute(startupRoute()); return; }
+    // A fragment navigation can deliver popstate and hashchange in separate frames.
+    // The companion event must leave the restored directory or follow-up queue intact.
+    const entry = history.state;
+    if (event.type === "hashchange" && crmReturnRouteEntry !== undefined &&
+        entry?.adminEntry === crmReturnRouteEntry && entry.adminRoute === location.hash) return;
     cancelAnimationFrame(historyFrame);
     historyFrame = requestAnimationFrame(() => restoreRoute().catch(error => toast(error.message)));
   };

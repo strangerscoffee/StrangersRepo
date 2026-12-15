@@ -7,11 +7,12 @@ import { deliverIntegrationBatch } from "./integrationConsumer";
 import type { IntegrationSignal } from "./integrationSignals";
 import { runHolidayReminders } from "./rota/leave/notify";
 import { repairStandingRuns } from "./wholesaleStanding";
-import { deliverSlackPosts, notifySlackCourierReply } from "./slackOrders";
+import { notifySlackCourierReply } from "./slackOrders";
 import { handleResendWebhook } from "./email/delivery";
 import { handleWhatsAppWebhook, WEBHOOK_PATH as WHATSAPP_WEBHOOK_PATH } from "./bikeCourier/replies";
 import { notifyCourierReply } from "./email/orders";
-import { deliverDispatchEmails } from "./email/outbox";
+import { runOrderNotifications } from "./workers/notificationClient";
+import { publicTrackingAvailable } from "./workers/royalMailTrackingClient";
 import { deliverStaffEmails } from "./email/staffOutbox";
 import { deliverDiaryReminders } from "./slackDiary";
 import { appForHost, appLinks, authorize, isAdminSharedFile, isPreviewFile, isPublicAsset, isPublicCode, isRotaManager, isRotaSharedFile, limitWrites, recordId, requireUser, unifiedSignin } from "./access";
@@ -47,9 +48,9 @@ import { recoverRoyalMailBookings } from "./royalMailRecovery";
 import { runAutoInvoicing } from "./autoInvoice";
 import { runInvoiceBatches } from "./invoicing/batches";
 import {trustedOrigin} from "./requestOrigins";
-import { isWholesaleCode, wholesalePath } from "./hosts";
+import { isWholesaleCode, staffSessionOrigin, wholesalePath } from "./hosts";
 import { catalogueRetrievedAt } from "./wholesale/catalogue.js";
-import { catalogue } from "./wholesaleCatalogue";
+import { canViewBundledPhoto, catalogue } from "./wholesaleCatalogue";
 import { catalogueFor } from "./wholesaleWhiteLabel";
 import { isRetailShopPath } from "./retailPreview";
 import { BRANDED_RETAIL_ORIGIN, handleBrandedRetail } from "./brandedRetail";
@@ -116,8 +117,8 @@ export default {
         }
       }
     }
-    // A write other devices should hear about: tell every open page (src/live.ts), after answering this one.
-    if (res.ok && url.pathname !== ADMIN_SEARCH_PATH && req.method !== "GET" && req.method !== "HEAD" && LIVE_WRITES.test(url.pathname)) ctx.waitUntil(notifyLive(env));
+    // Notify interested pages after answering this device.
+    if (res.ok && url.pathname !== ADMIN_SEARCH_PATH && url.pathname !== TRADE_SHADOW_PATH && req.method !== "GET" && req.method !== "HEAD" && LIVE_WRITES.test(url.pathname)) ctx.waitUntil(notifyLive(env, isTradeChange(url.pathname)));
     // An opened live connection (101) goes back as it is: its WebSocket can't be copied into a new response.
     if (res.status === 101) return res;
     const brandedBrewGuide = url.origin === BRANDED_RETAIL_ORIGIN && url.pathname === "/brewguides/";
@@ -134,7 +135,7 @@ export default {
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const job = scheduledJob(event.cron, event.scheduledTime);
     const tasks: JobTask[] = [];
-    if (env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes" && env.ROYAL_MAIL_BROWSER &&
+    if (publicTrackingAvailable(env) &&
         job === publicTrackingSchedule(env).cron) {
       tasks.push(["royal-mail-tracking", () => refreshRoyalMailPublicTracking(env, undefined, undefined, event.scheduledTime)]);
     }
@@ -171,11 +172,11 @@ export default {
           await runHistoryAutomation(env);
         }],
         ["standing-recovery", () => repairStandingRuns(env)],
-        ["wholesale-slack", () => deliverSlackPosts(env)],
+        ["wholesale-slack", () => runOrderNotifications(env, "slack")],
         ["royal-mail-dispatch", () => retryScannedRoyalMailOrders(env)],
         ["royal-mail-bookings", () => recoverRoyalMailBookings(env)],
         ["bike-courier", () => drainBikeCourier(env)],
-        ["dispatch-emails", () => deliverDispatchEmails(env)],
+        ["dispatch-emails", () => runOrderNotifications(env, "email")],
         ["automatic-invoices", () => runAutoInvoicing(env)],
         ["invoice-batches", () => runInvoiceBatches(env)],
         ["staff-emails", () => deliverStaffEmails(env)],
@@ -301,6 +302,8 @@ async function flagClock(env: Env, user: { name: string }, diffMs: number, ua: s
 
 /** The writes that move a change counter (diary saves, the rota, accounts and sites, stored files). */
 const ADMIN_SEARCH_PATH = "/api/admin/search";
+const TRADE_SHADOW_PATH = "/api/admin/reporting/trade-shadow";
+const isTradeChange = (path: string) => path === WHATSAPP_WEBHOOK_PATH || /^\/api\/(?:admin\/wholesale|wholesale|staff-orders)(?:\/|$)/.test(path);
 const LIVE_WRITES = /^\/api\/(db\/(set|update|delete)$|rota\/|admin\/(?!consumer(?:\/|$))|wholesale\/|staff-orders\/|assets)/;
 
 /** D1 can wrap the storage message in a generic D1_ERROR or a session verification error. */
@@ -343,7 +346,7 @@ async function bumpChanges(env: Env, ctx: ExecutionContext, page: string, ...key
         await new Promise((resolve) => setTimeout(resolve, 150));
         try {
           await bump();
-          await notifyLive(env);
+          await notifyLive(env, isTradeChange(page));
           return;
         } catch (retryError) {
           failure = retryError;
@@ -360,7 +363,7 @@ const redirect = (location: string) => new Response(null, { status: 302, headers
 // The rota app's page. Served at /rota/ on any host (local dev and tests) and at / on the rota's own host.
 const rotaPage = (req: Request, env: Env, url: URL) => env.ASSETS.fetch(pageRequest(req,new URL("/rota/", url))).then(noStore).then((r) => withFingerprints(r, env, url));
 // The admin section's page. Served at / on its own host (ADMIN_HOST), and at /admin on the diary's when there's none.
-const adminPage = (req: Request, env: Env, url: URL) => env.ASSETS.fetch(pageRequest(req,new URL("/admin/", url))).then(noStore).then((r) => withFingerprints(r, env, url, undefined, { includeVersion: true }));
+const adminPage = (req: Request, env: Env, url: URL) => env.ASSETS.fetch(pageRequest(req,new URL("/admin/", url))).then(noStore).then((r) => withFingerprints(r, env, url, undefined, { includeVersion: true, assetProfile: "admin" }));
 const wholesalePage = (req: Request, env: Env, url: URL) => env.ASSETS.fetch(pageRequest(req,new URL("/wholesale/", url))).then(noStore).then((r) => withFingerprints(r, env, url));
 const ADMIN_PAGES = new Set(["/admin", "/admin/", "/admin.html", "/admin/index.html"]);
 const WHOLESALE_PAGES = new Set(["/wholesale", "/wholesale/", "/wholesale/index.html"]);
@@ -405,7 +408,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   }
   const passkeyRoute = p === "/api/auth/passkeys" || p.startsWith("/api/auth/passkeys/");
   const passkeyLogin = p === "/api/auth/passkeys/login/options" || p === "/api/auth/passkeys/login/verify";
-  const staffPasskeys = (passkeyRoute || p === "/api/auth/me") && app === "diary" && passkeysAvailable(url, env);
+  const hostSession = staffSessionOrigin(url, env) !== undefined;
+  const staffPasskeys = (passkeyRoute || p === "/api/auth/me") && (app === "diary" || hostSession) && passkeysAvailable(url, env);
   if (passkeyRoute && !staffPasskeys) throw new ApiError(404, "not_found", "Not available on this address.");
   // Assets and auth routes have a single public entry point on the retail hostname.
   // Match encoded paths too so they cannot fall through to the general Assets binding.
@@ -471,9 +475,9 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   // browser receives sign-in HTML as JavaScript and cannot run its normal identity/redirect handling.
   // The source-price snapshot, catalogue API, customer images and every private page remain protected.
   if (wholesaleHost && isGet && (isWholesaleCode(p) || ["/theme.css", "/shared/core.js", "/shared/focus.js"].includes(p) || p === "/wholesale/images/logo.svg")) return staticFile(req, env, p);
-  // One Staff Login for every address: the rota's sign-in page is the diary's (src/hosts.ts).
+  // Shared staff sessions use the diary sign-in. Origin-bound sessions sign in on their own address.
   if (isGet && (p === "/signin" || p === "/signin.html")) {
-    const to = unifiedSignin(url, env.COOKIE_DOMAIN);
+    const to = hostSession ? null : unifiedSignin(url, env.COOKIE_DOMAIN);
     if (to) return redirect(to);
   }
   // Writes only from the site's own pages: a browser always sends Origin on a cross-site POST, so a page
@@ -576,8 +580,9 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
       `export const catalogueRetrievedAt = ${JSON.stringify(catalogueRetrievedAt)};\nexport const products = ${JSON.stringify(catalogueFor(await catalogue(env), user.role === "wholesale" ? user.customerId : null))};\n`,
       { headers: { "content-type": "application/javascript; charset=utf-8" } },
     ));
-    if (/^\/wholesale\/images\/[\w-]+\.(webp|jpg|png)$/.test(p)) {
-      if (user.role === "wholesale" && !catalogueFor(await catalogue(env), user.customerId).some(c => c.active && c.imageUrls.includes(p))) throw new ApiError(404, "not_found", "Coffee or photo not found.");
+    const bundledPhoto = /^\/wholesale\/images\/([\w-]+\.(?:webp|jpg|png))$/.exec(p);
+    if (bundledPhoto) {
+      if (user.role === "wholesale" && !await canViewBundledPhoto(env, bundledPhoto[1], user.customerId)) throw new ApiError(404, "not_found", "Coffee or photo not found.");
       return noStore(await env.ASSETS.fetch(req));
     }
     if (isPreviewFile(p)) return staticFile(req, env, p);
@@ -621,7 +626,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") throw new ApiError(426, "upgrade_required", "This address is for a live connection.");
     if (!trustedOrigin(req.headers.get("origin"),url,env)) throw new ApiError(403, "bad_origin", "That request came from another site.");
     if (!env.LIVE) throw new ApiError(404, "not_found", "Live updates aren't set up.");
-    return openLive(req, env);
+    if (app === "admin" && user.role !== "admin") throw new ApiError(403, "permission_denied", "Only admins can use the admin section.");
+    return openLive(req, env, app === "rota" || (app === "diary" && url.searchParams.get("workspace") === "rota"));
   }
 
   // GET /api/changes reads the counters in the same D1 statement that authenticated this request.
@@ -663,6 +669,12 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
 
   if (p.startsWith("/api/admin/")) {
     if (user.role !== "admin") throw new ApiError(403, "permission_denied", "Only admins can do this.");
+    if (p === TRADE_SHADOW_PATH) {
+      if (!isGet && req.method !== "POST") return new Response(null, { status: 405, headers: { allow: "GET, HEAD, POST" } });
+      if (!isGet) await limitWrites(req, env, ctx, user.id);
+      const { handleTradeShadow } = await import("./reporting/tradeShadow");
+      return handleTradeShadow(req, env);
+    }
     const r = p.slice("/api/admin/".length);
     if (r === "crm" || r.startsWith("crm/")) {
       if (env.ADMIN_HOST && app !== "admin") throw new ApiError(404, "not_found", "Open CRM on the Admin address.");
@@ -679,12 +691,13 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
       return response;
     }
     let res;
-    if (r === "wholesale" || r.startsWith("wholesale/")) {
+    const trade = r === "wholesale" || r.startsWith("wholesale/");
+    if (trade) {
       if (!isGet) await limitWrites(req, env, ctx, user.id);
       res = await handleWholesaleAdmin(req, env, r === "wholesale" ? "" : r.slice("wholesale/".length), user, links, ctx, caller);
     } else res = (await handleAdminView(req, env, r, user, links)) ?? (await handleAdmin(req, env, r, caller));
     // Accounts and sites show on the rota too (names, who's switched off, opening hours).
-    if (!isGet && res.ok) await bumpChanges(env, ctx, p, "accounts", "rota");
+    if (!isGet && res.ok) await bumpChanges(env, ctx, p, ...(trade ? ["accounts"] : ["accounts", "rota"]));
     return res;
   }
 

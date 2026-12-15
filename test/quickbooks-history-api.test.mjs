@@ -618,7 +618,7 @@ test('a changed directory retains 1,500 saved invoices and an interrupted public
     return enabled;
   }, async () => {
     await Promise.race([enabled,delay(3000).then(()=>{throw new Error('Enabling history waited for QuickBooks');})]);
-    const captured=f.server.sql('SELECT captured_at FROM qb_history_directory')[0].captured_at;
+    const captured=f.server.readSql('SELECT captured_at FROM qb_history_directory')[0].captured_at;
     f.provider.state.customers[0].MetaData={CreateTime:timestamp,LastUpdatedTime:new Date(captured+1).toISOString()};
   });
   const cron=async()=>{
@@ -658,15 +658,15 @@ test('a changed directory retains 1,500 saved invoices and an interrupted public
   await retryUntil(s=>s.draft && s.draft.id!==oldId);
   assert.equal(state.draft.checked,1500);
   assert.equal(state.draft.savedInStage,0);
-  assert.equal(f.server.sql('SELECT COUNT(*) AS n FROM qb_history_docs')[0].n,1500);
-  assert.equal(f.server.sql("SELECT COUNT(DISTINCT remote_id) AS n FROM qb_history_docs WHERE doc_number=''")[0].n,180);
-  assert.equal(f.server.sql('SELECT COUNT(*) AS n FROM qb_history_identities')[0].n,0);
+  assert.equal(f.server.readSql('SELECT COUNT(*) AS n FROM qb_history_docs')[0].n,1500);
+  assert.equal(f.server.readSql("SELECT COUNT(DISTINCT remote_id) AS n FROM qb_history_docs WHERE doc_number=''")[0].n,180);
+  assert.equal(f.server.readSql('SELECT COUNT(*) AS n FROM qb_history_identities')[0].n,0);
   assert.equal(state.active,null);
   // A local failure saving the next schedule must also roll back publication.
   f.server.sql("CREATE TRIGGER interrupt_history_commit BEFORE UPDATE OF last_success ON qb_history_automation WHEN NEW.last_success>0 BEGIN SELECT RAISE(ABORT,'test commit interruption'); END");
   await retryUntil(s=>s.draft?.state==='ready' && /could not finish/.test(s.automation.error));
   assert.equal(state.active,null);
-  assert.equal(f.server.sql("SELECT COUNT(*) AS n FROM qb_history_runs WHERE state='published'")[0].n,0);
+  assert.equal(f.server.readSql("SELECT COUNT(*) AS n FROM qb_history_runs WHERE state='published'")[0].n,0);
   f.server.sql('DROP TRIGGER interrupt_history_commit');
   await retryUntil(s=>s.active && !s.draft);
   assert.ok(state.automation.lastSuccess && state.automation.nextAt>state.automation.lastSuccess);

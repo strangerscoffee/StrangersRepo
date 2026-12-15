@@ -205,3 +205,55 @@ test("packaging colours: admins set one or two colours or go back to the automat
   assert.equal(added.status, 201, added.text); assert.deepEqual(added.body.product.colours, ["#810A40"]);
   assert.equal((await call("PUT", `/api/admin/wholesale/catalogue/${added.body.product.id}`, { ifVersion: added.body.product.version, prices: added.body.product.prices, active: false, colours: ["#000000"] }, BUYER)).status >= 400, true, "customers can't change colours");
 });
+
+
+test("catalogue photos: imported source assignments and duplicate product IDs keep catalogue precedence", async () => {
+  const products = (await call("GET", "/api/admin/wholesale")).body.products;
+  const brazil = products.find(row => row.id === "brazil");
+  const editBrazil = (product, active) => call("PUT", "/api/admin/wholesale/catalogue/brazil", {
+    ifVersion: product.version, prices: product.prices, active,
+  });
+  const hidden = await editBrazil(brazil, false);
+  assert.equal(hidden.status, 200, hidden.text);
+  const bundled = brazil.imageUrls[0];
+  const photo = path => fetch(srv.base + path, { headers: { cookie: BUYER } });
+  assert.equal((await photo(bundled)).status, 404);
+  try {
+    await srv.sqlAsync(`INSERT INTO wholesale_preview (kind, id, data, version, updated_at)
+      SELECT 'catalogue', 'legacy-photo-owner',
+        json_set(data, '$.active', json('true'), '$.product.id', 'legacy-photo-owner'), 1, updated_at
+      FROM wholesale_preview WHERE kind = 'catalogue' AND id = 'brazil'`);
+    const shared = await photo(bundled);
+    assert.equal(shared.status, 200);
+    assert.equal(shared.headers.get("cache-control"), "private, no-store");
+    await shared.body.cancel();
+    await srv.sqlAsync(`UPDATE wholesale_preview SET data = json_remove(data, '$.images') WHERE id = 'legacy-photo-owner'`);
+    const implicit = await photo(bundled);
+    assert.equal(implicit.status, 200, "legacy product.image supplies the photo when images are absent");
+    await implicit.body.cancel();
+    await srv.sqlAsync(`UPDATE wholesale_preview SET data = json_set(data, '$.images', json('[]')) WHERE id = 'legacy-photo-owner'`);
+    assert.equal((await photo(bundled)).status, 404);
+
+    const added = await call("POST", "/api/admin/wholesale/catalogue", {
+      title: "Imported photo fixture", prices: { quarter: 500, kilo: 1800 }, categories: ["blend"], active: true,
+    });
+    const uploaded = await upload(added.body.product);
+    assert.equal(uploaded.status, 201);
+    const product = uploaded.body.product;
+    const image = product.imageUrls[0].replace("/admin/", "/");
+    await srv.sqlAsync(`INSERT INTO wholesale_preview (kind, id, data, version, updated_at)
+      SELECT 'catalogue', 'legacy-photo-owner-alias', json_set(data, '$.images', json('[]')), 1, updated_at + 1
+      FROM wholesale_preview WHERE id = '${product.id}'`);
+    assert.equal((await photo(image)).status, 404, "the newer row with a legacy ID takes precedence");
+    await srv.sqlAsync(`UPDATE wholesale_preview SET updated_at = 0 WHERE id = 'legacy-photo-owner-alias'`);
+    assert.deepEqual(Buffer.from(await (await photo(image)).arrayBuffer()), PNG);
+    await srv.sqlAsync(`UPDATE wholesale_preview SET data = (SELECT data FROM wholesale_preview WHERE id = '${product.id}')
+      WHERE id = 'legacy-photo-owner-alias'`);
+    await srv.sqlAsync(`DELETE FROM wholesale_preview WHERE id = '${product.id}'`);
+    assert.deepEqual(Buffer.from(await (await photo(image)).arrayBuffer()), PNG, "an upload can belong to a row with a legacy ID");
+  } finally {
+    await srv.sqlAsync(`DELETE FROM wholesale_preview WHERE id IN ('legacy-photo-owner', 'legacy-photo-owner-alias')`);
+    const restored = await editBrazil(hidden.body.product, true);
+    assert.equal(restored.status, 200, restored.text);
+  }
+});

@@ -87,14 +87,20 @@
     }
   }
 
-  // Reuse the account-change stream to reflect a grant or revocation in already open staff apps.
+  // Reflect a grant or revocation in already open staff apps.
   function watch(current, { userId, role, links, ordersAccess }) {
     render(current, links, ordersAccess);
     if (!userId || role === "admin") return; // Admins always inherit order access while their session is valid.
     active = { current, userId, role, ordersAccess, revision: null, pending: false };
     if (listening) return;
     listening = true;
-    SC.live(change => {
+    if (current === "rota") {
+      // The Rota counter also moves on staff grant changes. Poll it if the socket misses a notification.
+      SC.watchChanges(10000, change => change.rota, () => Boolean(active), revision => {
+        active.revision = revision;
+        refreshAccess();
+      }, true, { redrawInitially: true });
+    } else SC.live(change => {
       if (!active) return;
       if (typeof change.accounts === "number") {
         // The socket sends revisions after writes, so the first frame can be an access change.
