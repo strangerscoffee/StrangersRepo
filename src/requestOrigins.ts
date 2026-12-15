@@ -1,6 +1,6 @@
 // Cross-app requests are limited to the configured staff apps, never arbitrary sibling hosts.
 import type {Env} from './http';
-import {staffSessionOrigin} from './hosts';
+import {staffSessionOrigin} from './hosts.ts';
 
 export function trustedOrigin(origin:string|null,url:URL,env:Pick<Env,'COOKIE_DOMAIN'|'ADMIN_HOST'|'ROTA_HOST'|'STAFF_HOST_SESSIONS'>):boolean {
   if(!origin)return false;
