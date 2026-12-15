@@ -241,6 +241,51 @@ test("migration 89 remembers deleted segment IDs on an existing CRM database", a
   assert.deepEqual((await DB.prepare("SELECT * FROM crm_deleted_segment_ids").all()).results, [{ id: "legacy-segment" }]);
 });
 
+test("migration 116 finishes on both requests when two Workers add the CRM reorder column together", { timeout: 90000 }, async t => {
+  const runtime = new Miniflare({ host: "127.0.0.1", port: 0, cf: false, telemetry: { enabled: false }, workers: [{ config: {
+    name: "crm-reorder", compatibilityDate: "2026-10-01",
+    manifest: { mainModule: "index.js", modules: { "index.js": { type: "esm", contents: "export default { fetch() { return new Response(); } };" } } },
+    env: { DB: { type: "d1", name: "crm-reorder" } },
+  } }] });
+  t.after(() => runtime.dispose());
+  const db = await runtime.getD1Database("DB");
+  const schema = await loadSchemaModule();
+  await db.batch([
+    db.prepare("CREATE TABLE schema_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)"),
+    db.prepare("INSERT INTO schema_migrations VALUES (116,'reserved for upgrade test',1)"),
+  ]);
+  await schema.applySchema({ DB: db });
+  await db.prepare("DELETE FROM schema_migrations WHERE id=116").run();
+  const column = () => db.prepare("SELECT type FROM pragma_table_info('crm_profiles') WHERE name='reorder_review'").first("type");
+  assert.equal(await column(), null);
+
+  // Each request owns its own binding. Hold their initial snapshots until both
+  // see the old schema, then let real D1 statements race to add the column.
+  const snapshots = Promise.withResolvers();
+  let reads = 0, attempts = 0;
+  const binding = () => ({
+    batch: statements => db.batch(statements),
+    prepare(sql) {
+      const statement = db.prepare(sql);
+      if (sql === "PRAGMA table_info(crm_profiles)") return { async all() {
+        const snapshot = await statement.all();
+        if (++reads === 2) snapshots.resolve();
+        await snapshots.promise;
+        return snapshot;
+      } };
+      if (sql.startsWith("ALTER TABLE crm_profiles ADD COLUMN reorder_review")) attempts++;
+      return statement;
+    },
+  });
+  const results = await Promise.allSettled([schema.ensureSchema({ DB: binding() }), schema.ensureSchema({ DB: binding() })]);
+  assert.equal(attempts, 2);
+  for (const result of results) if (result.status === "rejected") throw result.reason;
+  assert.equal(await column(), "TEXT");
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='index' AND name='crm_profiles_reorder_due'").first("n"), 1);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM schema_migrations WHERE id=116").first("n"), 1);
+  assert.equal(await schema.schemaCurrent({ DB: db }), true);
+});
+
 test("routine migrations keep saved definitions, recognize moved occurrences, and retain skipped occurrences", async t => {
   const runtime = new Miniflare({ host: "127.0.0.1", port: 0, cf: false, telemetry: { enabled: false }, workers: [{ config: {
     name: "routine-upgrade", compatibilityDate: "2026-10-01",

@@ -131,9 +131,19 @@ export async function syncCrm(env: Env, { force = false, maxPages = 1, scheduled
 }
 
 export async function migrateCrmReorderReview(env: Env) {
-  const columns = await env.DB.prepare("PRAGMA table_info(crm_profiles)").all<{ name: string }>();
-  if (!columns.results.some(column => column.name === "reorder_review")) {
-    await env.DB.prepare("ALTER TABLE crm_profiles ADD COLUMN reorder_review TEXT").run();
+  const reorderColumn = async () => {
+    const columns = await env.DB.prepare("PRAGMA table_info(crm_profiles)").all<{ name: string; type: string }>();
+    return columns.results.find(column => column.name === "reorder_review");
+  };
+  if (!await reorderColumn()) {
+    try {
+      await env.DB.prepare("ALTER TABLE crm_profiles ADD COLUMN reorder_review TEXT").run();
+    } catch (error) {
+      // Another Worker can add the column between the schema read and ALTER.
+      // Verify the winning change, then still build the index and backfill.
+      if (!/\bduplicate column name:\s*reorder_review(?=\s*:|\s*$)/i.test(String(error))
+          || (await reorderColumn())?.type?.toUpperCase() !== "TEXT") throw error;
+    }
   }
   await env.DB.prepare(`CREATE INDEX IF NOT EXISTS crm_profiles_reorder_due
     ON crm_profiles(source,generation,json_extract(reorder_review,'$.dueAt'))

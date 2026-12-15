@@ -46,6 +46,26 @@ before(async () => {
 });
 after(async () => runtime?.dispose());
 
+test("reorder migration propagates errors unless another Worker added the expected column", async () => {
+  const duplicate = "D1_ERROR: duplicate column name: reorder_review: SQLITE_ERROR";
+  const text = [{ name: "reorder_review", type: "TEXT" }];
+  for (const [message, columns] of [
+    ["D1_ERROR: database is locked", text],
+    ["D1_ERROR: duplicate column name: reorder_review_old: SQLITE_ERROR", text],
+    [duplicate, []],
+    [duplicate, [{ name: "reorder_review", type: "INTEGER" }]],
+  ]) {
+    const failure = new Error(message);
+    let reads = 0;
+    const DB = { prepare(sql) {
+      if (sql === "PRAGMA table_info(crm_profiles)") return { all: async () => ({ results: reads++ ? columns : [] }) };
+      assert.equal(sql, "ALTER TABLE crm_profiles ADD COLUMN reorder_review TEXT");
+      return { run: async () => { throw failure; } };
+    } };
+    await assert.rejects(migrateCrmReorderReview({ DB }), error => error === failure);
+  }
+});
+
 test("only a mature 60-day cohort with complete verifiable paid history contributes to the return rate", async () => {
   await account("consumer", "returned", [paid("R2", 5), paid("R1", 65)]);
   await account("consumer", "late", [paid("L1", 75), paid("L2", 5)]);
