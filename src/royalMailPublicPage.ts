@@ -34,6 +34,7 @@ const readyStatus = result + ":has(" + referenceField + ":not(:empty)) :is(" +
 const postcodeCheck = "#rml_track_and_trace .postcode-verification-form label";
 const gateFrame = "iframe[title*='challenge' i], iframe[title*='captcha' i], iframe[title*='consent' i]";
 const viewport = { width: 1280, height: 900 };
+const formScriptTimeout = 40000;
 const categories = new Map<string, PublicParcelStatus>([
   ["we're expecting it", "awaiting"],
   ["in transit", "in-transit"],
@@ -129,7 +130,8 @@ async function observeInteractive(browser: RoyalMailPageBrowser, trackingNumber:
     response = await browser.script!(royalMailPublicFormScript({
       url, tracker, trackingNumber, viewport,
       selectors: { reference, statusIcon: currentStatus, statusHeading: currentHeading, postcode: postcodeCheck, gate: gateFrame },
-    }), { library: "playwright", timeout: 40000, keepAlive: 10000, recording: false });
+      timeoutMs: formScriptTimeout - 2000,
+    }), { library: "playwright", timeout: formScriptTimeout, keepAlive: 10000, recording: false });
     const limited = serviceRestriction(response);
     if (limited || !response.ok) {
       await response.body?.cancel().catch(() => {});

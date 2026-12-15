@@ -3,6 +3,7 @@
   'use strict';
 
   const {el} = window.SC;
+  const refreshInterval = 60_000;
   const statusNames = {awaiting:'Awaiting Royal Mail', 'in-transit':'In transit', 'out-for-delivery':'Out for delivery', delivered:'Delivered', exception:'Delivery exception'};
   const checkProblems = {'reference-mismatch':'Tracking number did not match', 'different-page':'Tracking result unavailable', 'status-unreadable':'Tracking status unavailable', 'page-unavailable':'Tracking page unavailable'};
   const sourceNames = new Map([['browser','Cloudflare Browser Run'],['carrier','Royal Mail']]);
@@ -34,21 +35,25 @@
   }
 
   function mount(host,load) {
-    let controller, cursor = null, query = '', disposed = false, busy = false;
-    const historyRequests = new Set();
-    const seen = new Set();
+    let controller, background, timer, cursor = null, scope = null, query = '', disposed = false;
+    let pages = 0, retryMode = 'search', monitorKey, refreshOnFocus = false;
+    const rows = new Map();
     const input = el('input',{type:'search',id:'rm-tracking-query',maxlength:'70',placeholder:'Full number',autocomplete:'off',spellcheck:'false'});
+    const refresh = button('Reload',()=>read('reload'),{'aria-label':'Reload saved tracking results'});
     const search = el('form',{class:'rt-search',role:'search','aria-label':'Search tracked parcels'},
-      el('label',{for:input.id},'Order or tracking number'),el('div',{class:'rt-search-actions'},input,el('button',{class:'btn soft sm',type:'submit'},'Search')));
-    const refresh = button('Reload',()=>read(),{'aria-label':'Reload saved tracking results'});
+      el('label',{for:input.id},'Order or tracking number'),
+      el('div',{class:'rt-search-actions'},input,el('button',{class:'btn soft sm',type:'submit'},'Search'),refresh));
     const monitorNotice = el('div',{class:'rt-monitor',role:'status',hidden:true});
     const feedback = el('p',{class:'rt-feedback',role:'status'});
-    const retry = button('Try again',()=>read(Boolean(cursor)),{hidden:true});
+    const retry = button('Try again',()=>read(retryMode),{hidden:true});
     const list = el('ul',{class:'rt-parcels','aria-label':'Tracked parcels'});
-    const more = button('Load more parcels',()=>read(true),{hidden:true});
-    host.replaceChildren(el('div',{class:'rt-toolbar'},search,refresh),monitorNotice,el('div',{class:'rt-message'},feedback,retry),list,more);
+    const more = button('Load more parcels',()=>read('more'),{hidden:true});
+    host.replaceChildren(el('div',{class:'rt-toolbar'},search),monitorNotice,el('div',{class:'rt-message'},feedback,retry),list,more);
 
     function showMonitor(monitor) {
+      const key = JSON.stringify(monitor);
+      if (key === monitorKey) return;
+      monitorKey = key;
       if (!monitor || (monitor.enabled && !monitor.pauseUntil)) {
         monitorNotice.hidden = true;
         monitorNotice.replaceChildren();
@@ -73,48 +78,66 @@
       const note = el('p',{class:'hint'},'Past checks are available from when recording began.');
       const log = el('ol',{class:'rt-checks','aria-label':'Recorded checks'});
       const message = el('p',{class:'hint',role:'status'});
-      const moreHistory = button('More checks',()=>readHistory(),{hidden:true});
-      const retryHistory = button('Try again',()=>readHistory(),{hidden:true});
+      const moreHistory = button('More checks',()=>readHistory('more'),{hidden:true});
+      const retryHistory = button('Try again',()=>readHistory(retryMode),{hidden:true});
       const disclosure = el('details',{class:'rt-history'},summary,note,log,message,moreHistory,retryHistory);
-      let next = null, loaded = false, request;
-      async function readHistory() {
+      let next = null, loaded = false, request, retryMode, refreshedAt;
+      async function readHistory(mode) {
         if (request || !disclosure.open) return;
+        const more = mode === 'more';
+        const quiet = mode === 'refresh';
+        const checkAt = parcel.checkedAt;
         const current = request = new AbortController();
-        historyRequests.add(current);
-        message.textContent='Loading checks…'; retryHistory.hidden=true; moreHistory.hidden=true;
+        if (!quiet) message.textContent='Loading checks…';
+        retryHistory.hidden=true;
         const params = new URLSearchParams({shipmentId:parcel.shipmentId,bookingToken:parcel.bookingToken,limit:'15'});
-        if (next) params.set('cursor',next);
+        if (more && next) params.set('cursor',next);
         try {
           const result = await load(params,current.signal);
           if (current.signal.aborted || !disclosure.isConnected) return;
+          const latest = Number(log.firstElementChild?.dataset.checkedAt ?? 0);
+          // If the new page overlaps the existing log, keep older loaded checks and their cursor.
+          const overlap = loaded && latest && (result.checks.some(check => check.checkedAt <= latest) || !result.nextCursor);
+          if (!more && !overlap) log.replaceChildren();
+          const items = [];
           for (const check of result.checks) {
+            if (!more && overlap && check.checkedAt <= latest) continue;
             const outcome = el('span',{},checkResult(check,true));
             if (restricted(check) && !sourceNames.has(check.failureSource)) outcome.append(el('small',{class:'rt-check-detail'},sourceNotRecorded));
             if (check.customerName && check.customerName!==parcel.customerName) outcome.append(el('small',{class:'rt-check-detail'},check.customerName));
-            log.append(el('li',{},time(check.checkedAt),outcome));
+            items.push(el('li',{'data-checked-at':check.checkedAt},time(check.checkedAt),outcome));
           }
-          next = result.nextCursor; loaded = true; moreHistory.hidden=!next;
+          if (more) log.append(...items);
+          else log.prepend(...items);
+          if (more || !overlap) next = result.nextCursor;
+          if (!more) refreshedAt = checkAt;
+          loaded = true; moreHistory.hidden=!next;
           message.textContent=log.childElementCount ? '' : 'No checks recorded for this booking yet.';
         } catch (error) {
           if (current.signal.aborted || !disclosure.isConnected) return;
           if (error.status===409) {
-            log.replaceChildren(); next=null; loaded=false;
+            log.replaceChildren(); next=null; loaded=false; moreHistory.hidden=true;
             message.textContent='This booking changed. Refresh tracked parcels to see its current record.';
           } else {
+            retryMode = mode;
             message.textContent='Could not load check history.'; retryHistory.hidden=false;
           }
         } finally {
-          historyRequests.delete(current);
           if (request===current) request=null;
+          if (!current.signal.aborted && parcel.checkedAt !== checkAt) update(parcel);
         }
       }
-      disclosure.ontoggle=()=>{
-        if (disclosure.open && !loaded) void readHistory();
-      };
-      return disclosure;
+      function update(current) {
+        parcel = current;
+        if (!disclosure.open) return;
+        if (!loaded) void readHistory('first');
+        else if (refreshedAt !== parcel.checkedAt) void readHistory('refresh');
+      }
+      disclosure.ontoggle = () => update(parcel);
+      return {node:disclosure,update,destroy:()=>request?.abort()};
     }
 
-    function parcelRow(parcel,monitor) {
+    function parcelDetails(parcel,monitor) {
       const issue = parcel.lastResult && parcel.lastResult !== 'observed';
       const status = parcel.returnedAt ? 'Returned to sender' : statusNames[parcel.status];
       const title = status || (issue ? 'Tracking unconfirmed' : parcel.checkedAt ? 'No confirmed status' : 'Awaiting first check');
@@ -129,59 +152,226 @@
         const lastMatch = parcel.returnedAt===parcel.observedAt ? 'Returned to sender' : statusNames[parcel.status];
         if (lastMatch) meta.append(detail('Latest update',el('span',{},lastMatch,' · ',time(parcel.observedAt))));
       }
-      if (issue && monitor?.enabled && parcel.nextCheckAt) {
-        const label = parcel.nextCheckAt > Date.now() ? 'Eligible for retry from' : 'Eligible for retry since';
-        meta.append(detail(label,time(parcel.nextCheckAt)));
+      const eligibleAt = parcel.checkedAt ? parcel.nextCheckAt : parcel.firstCheckAt;
+      if ((issue || !parcel.checkedAt) && monitor?.enabled && eligibleAt) {
+        const eligible = parcel.checkedAt ? 'Eligible for retry' : 'Eligible for first check';
+        const label = eligible + (eligibleAt > Date.now() ? ' from' : ' since');
+        meta.append(detail(label,time(eligibleAt)));
       }
       if (!parcel.checkedAt && parcel.labelledAt) meta.append(detail('Label downloaded',time(parcel.labelledAt)));
-      return el('li',{'data-parcel-row':parcel.shipmentId,class:'group glass rt-parcel'},
-        el('div',{class:'rt-parcel-head'},el('strong',{},parcel.customerName || 'Wholesale customer'),
-          el('span',{class:'pill '+tone},title),el('span',{class:'rt-order-ref'},parcel.orderId)),meta,history(parcel));
+      return [el('div',{class:'rt-parcel-head'},el('strong',{},parcel.customerName || 'Wholesale customer'),
+        el('span',{class:'pill '+tone},title),el('span',{class:'rt-order-ref'},parcel.orderId)),meta];
     }
 
-    async function read(append=false) {
-      if (disposed || append && (busy || !cursor)) return;
+    function updateParcel(parcel,monitor) {
+      let row = rows.get(parcel.shipmentId);
+      if (row?.bookingToken !== parcel.bookingToken) {
+        const checks = history(parcel);
+        const details = el('div');
+        const link = window.SCWholesalePreparation?.royalMailTrackingUrl(parcel.trackingNumber);
+        const node = el('li',{'data-parcel-row':parcel.shipmentId,class:'group glass rt-parcel'},details,
+          link && el('a',{class:'btn soft sm rt-carrier-link',href:link,target:'_blank',rel:'noopener noreferrer'},'Track on Royal Mail'),checks.node);
+        if (row) {
+          const hadFocus = row.node.contains(document.activeElement);
+          row.checks.destroy();
+          row.node.replaceWith(node);
+          if (hadFocus) input.focus({preventScroll:true});
+        }
+        row = {node,details,checks,bookingToken:parcel.bookingToken};
+        rows.set(parcel.shipmentId,row);
+      }
+      const key = JSON.stringify([parcel, !!monitor?.enabled, (parcel.checkedAt ? parcel.nextCheckAt : parcel.firstCheckAt) > Date.now()]);
+      if (row.key !== key) {
+        row.key = key;
+        row.details.replaceChildren(...parcelDetails(parcel,monitor));
+      }
+      row.checks.update(parcel);
+      return row.node;
+    }
+
+    function removeParcel(id) {
+      const row = rows.get(id);
+      if (row.node.contains(document.activeElement)) input.focus({preventScroll:true});
+      row.checks.destroy();
+      row.node.remove();
+      rows.delete(id);
+    }
+
+    function showResults(connected) {
+      more.hidden=!cursor;
+      const message = rows.size ? rows.size+(rows.size===1?' parcel':' parcels')+(cursor?' shown':'') :
+        !connected ? 'Connect the Click & Drop account in Shipping settings to view its parcels.' :
+        query ? 'No parcels match that order or tracking number.' : 'No tracked parcels in the last 90 days.';
+      if (feedback.textContent !== message) feedback.textContent = message;
+    }
+
+    function showError(error,mode) {
+      feedback.setAttribute('role','alert');
+      const denied = error.status===403 || error.status===401;
+      if (denied) {
+        for (const id of rows.keys()) removeParcel(id);
+        pages=0; cursor=null; scope=null; showMonitor(null); more.hidden=true;
+      }
+      feedback.textContent=denied ? 'Admin access is required to view tracked parcels.' : error.status===400 && query ? 'Enter the complete wholesale order or tracking number.' : 'Could not load tracked parcels.';
+      retryMode=denied ? 'search' : mode;
+      retry.hidden=error.status===400 && !!query;
+    }
+
+    function listParams() {
+      const params = new URLSearchParams({limit:'30'});
+      if (query) params.set('q',query);
+      return params;
+    }
+
+    function scheduleRefresh() {
+      clearTimeout(timer);
+      if (canRefresh()) timer = setTimeout(refreshRows,refreshInterval);
+    }
+
+    function canRefresh() {
+      return !disposed && !controller && !background && !refreshOnFocus && rows.size && host.isConnected && document.visibilityState==='visible';
+    }
+
+    async function refreshRows() {
+      if (!canRefresh()) return;
+      clearTimeout(timer);
+      const request = background = new AbortController();
+      const deadline = setTimeout(() => request.abort(),12_000);
+      let parcelIds = [...rows.keys()];
+      if (parcelIds.length > 50) {
+        parcelIds = parcelIds.map(id => {
+          const {node,checks} = rows.get(id);
+          const rect = node.getBoundingClientRect();
+          const distance = Math.max(0,rect.top-window.innerHeight,-rect.bottom);
+          return {id,priority:distance && checks.node.open ? 1 : distance};
+        }).sort((a,b) => a.priority-b.priority).slice(0,50).map(({id}) => id);
+      }
+      const current = () => !request.signal.aborted && !disposed && host.isConnected && document.visibilityState==='visible';
+      try {
+        const params = listParams();
+        for (const id of parcelIds) params.append('refreshShipmentId',id);
+        const result = await load(params,request.signal);
+        if (!current()) return;
+        if (!result.connected || result.scope !== scope) {
+          void read('search');
+          return;
+        }
+        const updated = new Map(result.parcels.map(parcel => [parcel.shipmentId,parcel]));
+        showMonitor(result.monitor);
+        for (const id of parcelIds) {
+          const parcel = updated.get(id);
+          if (parcel) updateParcel(parcel,result.monitor);
+          else removeParcel(id);
+        }
+        if (retry.hidden) showResults(true);
+      } catch (error) {
+        if (current() && (error.status===403 || error.status===401)) showError(error,'search');
+      } finally {
+        clearTimeout(deadline);
+        if (background===request) {
+          background=null;
+          scheduleRefresh();
+        }
+      }
+    }
+
+    async function read(mode) {
+      if (disposed || mode==='more' && (controller || !cursor)) return;
+      clearTimeout(timer);
+      background?.abort(); background=null;
       controller?.abort();
-      if (!append) {
-        for (const active of historyRequests) active.abort();
-        cursor=null; seen.clear(); list.replaceChildren();
+      if (mode==='search') {
+        for (const id of rows.keys()) removeParcel(id);
+        pages=0; cursor=null; scope=null;
         showMonitor(null);
       }
       const request = controller = new AbortController();
-      busy=true; list.setAttribute('aria-busy','true'); retry.hidden=true; more.hidden=true;
+      list.setAttribute('aria-busy','true'); retry.hidden=true; more.hidden=!cursor;
+      more.setAttribute('aria-disabled','true');
       feedback.setAttribute('role','status');
-      feedback.textContent=append ? 'Loading more parcels…' : 'Loading tracked parcels…';
-      const params = new URLSearchParams({limit:'30'});
-      if (query) params.set('q',query);
-      if (append) params.set('cursor',cursor);
+      feedback.textContent=mode==='more' ? 'Loading more parcels…' : 'Loading tracked parcels…';
+      const wantedPages = mode==='reload' ? Math.max(1,pages) : 1;
+      let next = mode==='more' ? cursor : null, loaded = 0, result;
+      const parcels = new Map();
+      const current = () => !disposed && request===controller && host.isConnected;
       try {
-        const result = await load(params,request.signal);
-        if (disposed || request!==controller) return;
-        showMonitor(result.connected ? result.monitor : null);
-        for (const parcel of result.parcels) {
-          if (seen.has(parcel.shipmentId)) continue;
-          list.append(parcelRow(parcel,result.monitor)); seen.add(parcel.shipmentId);
+        do {
+          const params = listParams();
+          if (next) params.set('cursor',next);
+          result = await load(params,request.signal);
+          if (!current()) return;
+          for (const parcel of result.parcels) parcels.set(parcel.shipmentId,parcel);
+          next=result.nextCursor;
+          loaded++;
+        } while (loaded<wantedPages && next && scope===result.scope);
+        if (mode==='more' && scope!==result.scope) {
+          void read('search');
+          return;
         }
-        cursor=result.nextCursor; more.hidden=!cursor;
-        feedback.textContent = seen.size ? seen.size+(seen.size===1?' parcel':' parcels')+(cursor?' shown':'') :
-          !result.connected ? 'Connect the Click & Drop account in Shipping settings to view its parcels.' :
-          query ? 'No parcels match that order or tracking number.' : 'No tracked parcels in the last 90 days.';
+        if (mode!=='more') {
+          for (const id of rows.keys()) if (!parcels.has(id)) removeParcel(id);
+        }
+        showMonitor(result.connected ? result.monitor : null);
+        let previous = null;
+        for (const parcel of parcels.values()) {
+          const node = updateParcel(parcel,result.monitor);
+          if (mode==='more') {
+            if (!node.isConnected) list.append(node);
+          } else {
+            const position = previous ? previous.nextElementSibling : list.firstElementChild;
+            if (node !== position) {
+              const focused = node.contains(document.activeElement) ? document.activeElement : null;
+              list.insertBefore(node,position);
+              focused?.focus({preventScroll:true});
+            }
+            previous = node;
+          }
+        }
+        pages = mode==='more' ? pages+loaded : loaded;
+        cursor=next; scope=result.scope;
+        showResults(result.connected);
       } catch (error) {
-        if (disposed || request!==controller) return;
-        feedback.setAttribute('role','alert');
-        if (error.status===403) { list.replaceChildren(); seen.clear(); cursor=null; showMonitor(null); }
-        feedback.textContent=error.status===403 ? 'Admin access is required to view tracked parcels.' : error.status===400 && query ? 'Enter the complete wholesale order or tracking number.' : 'Could not load tracked parcels.';
-        retry.hidden=error.status===400 && !!query;
+        if (current()) {
+          if (error.status===400 && next) void read('search');
+          else showError(error,mode);
+        }
       } finally {
-        if (!disposed && request===controller) {busy=false; list.setAttribute('aria-busy','false');}
+        if (current()) {
+          controller=null;
+          list.setAttribute('aria-busy','false');
+          more.removeAttribute('aria-disabled');
+          scheduleRefresh();
+        }
       }
     }
-    search.onsubmit=event=>{event.preventDefault(); query=input.value.trim(); void read();};
-    input.onsearch=()=>{if(!input.value && query){query=''; void read();}};
-    void read();
+    function pauseRefresh() {
+      refreshOnFocus=true;
+      clearTimeout(timer);
+      background?.abort(); background=null;
+    }
+    function resumeRefresh() {
+      if (refreshOnFocus && document.visibilityState==='visible') {
+        refreshOnFocus=false;
+        void refreshRows();
+      }
+    }
+    function visibilityChanged() {
+      if (document.visibilityState==='visible') resumeRefresh();
+      else pauseRefresh();
+    }
+    search.onsubmit=event=>{event.preventDefault(); query=input.value.trim(); void read('search');};
+    input.onsearch=()=>{if(!input.value && query){query=''; void read('search');}};
+    document.addEventListener('visibilitychange',visibilityChanged);
+    window.addEventListener('blur',pauseRefresh);
+    window.addEventListener('focus',resumeRefresh);
+    void read('search');
     return {destroy(){
-      disposed=true; controller?.abort();
-      for (const request of historyRequests) request.abort();
+      disposed=true; controller?.abort(); background?.abort();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange',visibilityChanged);
+      window.removeEventListener('blur',pauseRefresh);
+      window.removeEventListener('focus',resumeRefresh);
+      for (const row of rows.values()) row.checks.destroy();
       host.replaceChildren();
     }};
   }

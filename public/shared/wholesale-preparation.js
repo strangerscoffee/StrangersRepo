@@ -242,12 +242,81 @@ function publicTrackingLines(scan, formatDate) {
     if (page.result !== 'observed') {
       const failures = { 'different-page': 'Royal Mail opened a different page', 'reference-mismatch': 'The parcel reference could not be matched',
         'status-unreadable': 'No verifiable parcel status was shown', 'page-unavailable': 'Tracking page unavailable' };
-      const reason = page.result === 'blocked' || page.result === 'rate-limited' ? 'Royal Mail paused automated access'
+      const restrictions = { browser: 'Cloudflare Browser Run restricted automated access', carrier: 'Royal Mail paused automated access' };
+      const reason = page.result === 'blocked' || page.result === 'rate-limited'
+        ? (Object.hasOwn(restrictions, page.source) ? restrictions[page.source] : 'Automated tracking access was restricted')
         : Object.hasOwn(failures, page.reason) ? failures[page.reason] : 'Tracking page unavailable';
       lines.push(prefix + reason + ' · Checked ' + formatDate(page.checkedAt));
     }
     return lines;
   });
+}
+function royalMailTrackingComplete(scan) {
+  return !!(scan?.total > 0 && scan.deliveryProgress?.delivered === scan.total);
+}
+function canWatchRoyalMailTracking(result) {
+  const shipment = result?.shipment, scan = result?.scanDispatch;
+  return !!(result?.trackingEnabled && !result.multiBox && shipment?.orderId && shipment.labelDownloadedAt &&
+    !shipment.orderChanged && !shipment.reviewRequired && !shipment.retiredTest &&
+    ['labelled','dispatched'].includes(shipment.state) && royalMailTrackingNumber(shipment.trackingNumber) &&
+    ['awaiting','unavailable','overdue','confirming','dispatched'].includes(scan?.state) &&
+    !royalMailTrackingComplete(scan));
+}
+function sameRoyalMailTracking(before, after) {
+  const old = before?.shipment, next = after?.shipment;
+  return !!(old?.orderId && next && !after.multiBox && !next.orderChanged && !next.reviewRequired && !next.retiredTest &&
+    ['labelled','dispatched'].includes(next.state) &&
+    ['orderId','trackingNumber','requestedAt','labelDownloadedAt'].every(key => old[key] === next[key]));
+}
+function royalMailTrackingUpdate(before, after) {
+  const scan = before.scanDispatch, next = after?.scanDispatch;
+  if (!next || !sameRoyalMailTracking(before, after) || after.orderVersion !== before.orderVersion &&
+      !(after.orderVersion === before.orderVersion + 1 && scan?.state !== 'dispatched' && next.state === 'dispatched')) return false;
+  if (scan?.state === 'dispatched' && next.state !== 'dispatched') return false;
+  const seen = scan?.parcels?.[0]?.publicTracking;
+  const updated = next.parcels?.[0]?.publicTracking;
+  if ((seen?.checkedAt || 0) > (updated?.checkedAt || 0) || (seen?.observedAt || 0) > (updated?.observedAt || 0)) return false;
+  return JSON.stringify(scan) !== JSON.stringify(next);
+}
+// Read saved evidence while the shipment is visible. The ordinary tracking queue runs independently.
+const royalMailTrackingFastWindow = 20 * 60_000;
+function watchRoyalMailTracking({ current, quickUntil, check, delay }) {
+  const lifetime = new AbortController();
+  let timer, pending;
+  function stop() {
+    lifetime.abort();
+    clearTimeout(timer);
+    pending?.abort();
+  }
+  function active() {
+    return !lifetime.signal.aborted && current();
+  }
+  function schedule(wait = Date.now() < quickUntil ? 45_000 : 180_000) {
+    clearTimeout(timer);
+    if (!active()) { stop(); return; }
+    if (!document.hidden && !pending) timer = setTimeout(read, wait);
+  }
+  async function read() {
+    if (!active()) { stop(); return; }
+    if (document.hidden) return;
+    const request = pending = new AbortController();
+    try {
+      await check(AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]));
+    } catch {
+      // Keep the last verified evidence on a failed or interrupted read.
+    } finally {
+      pending = null;
+      schedule();
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clearTimeout(timer);
+      pending?.abort();
+    } else schedule(0);
+  }, { signal: lifetime.signal });
+  schedule(delay);
+  return stop;
 }
 function isRoyalMailTrackingHost(hostname) {
   return typeof hostname === 'string' && /(?:^|\.)(?:royalmail\.(?:com|net)|parcelforce\.com)\.?$/i.test(hostname);
@@ -257,5 +326,5 @@ const deliveryMethods = Object.freeze([['all','All methods'],['post','Royal Mail
 function dispatchStep(row) {
   return row?.status === 'Ready' && row.dispatchStep?.version === row.version ? row.dispatchStep : null;
 }
-globalThis.SCWholesalePreparation=Object.freeze({workStages,deliveryMethods,dispatchStep,canFinishParcelPreparation,canReviewManualHandover,canManuallyDispatchBoxes,royalMailDeliveredLabel,royalMailReviewText,publicTrackingLines,royalMailScanStage,royalMailRecoverySchedule,royalMailTrackingNumber,royalMailBarcode,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,boxEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
+globalThis.SCWholesalePreparation=Object.freeze({workStages,deliveryMethods,dispatchStep,canFinishParcelPreparation,canReviewManualHandover,canManuallyDispatchBoxes,royalMailDeliveredLabel,royalMailReviewText,publicTrackingLines,royalMailTrackingComplete,canWatchRoyalMailTracking,sameRoyalMailTracking,royalMailTrackingUpdate,royalMailTrackingFastWindow,watchRoyalMailTracking,royalMailScanStage,royalMailRecoverySchedule,royalMailTrackingNumber,royalMailBarcode,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,boxEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
 })();

@@ -35,7 +35,9 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
         env = { ...env, ROYAL_MAIL_BROWSER: {} };
         if (endpoint.hostname === "track.fixture") {
           await refreshRoyalMailPublicTracking(env, undefined, async (_, number) => number === endpoint.pathname.slice(1)
-            ? {kind:"observed", status:"in-transit", royalMailHasParcel:true} : {kind:"observed", status:"awaiting"}, undefined, async () => {});
+            ? endpoint.searchParams.has("unavailable") ? {kind:"unavailable", reason:"reference-mismatch"}
+              : {kind:"observed", status:"in-transit", royalMailHasParcel:true}
+            : {kind:"observed", status:"awaiting"}, undefined, async () => {});
           return Response.json(true);
         }
         if (endpoint.hostname === "scans.fixture") {
@@ -216,6 +218,7 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     await seed(id);
     assert.deepEqual(await settings(), {
       enabled: false, version: 0, bookingConfigured: true, publicTrackingEnabled: true, serviceCode: "TPS48",
+      publicTrackingHealth: { state: "waiting", lastCheckedAt: null, lastMatchedAt: null, pauseUntil: null, pauseReason: null },
       credentialSetup: { storageReady: false, bookingSource: "worker", bookingReadable: true,
         serviceRegisterCode: null, shippingAccountName: null },
     });
@@ -365,13 +368,42 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     await releaseRefresh(id);
     const beforeDownload = await call(shipPath(id)+"/refresh-tracking", "POST", {});
     assert.equal(beforeDownload.status, 200);
-    assert.equal((await beforeDownload.json()).scanDispatch.confirmed, 0);
+    const ineligible = await beforeDownload.json();
+    assert.equal(ineligible.scanDispatch.confirmed, 0);
     assert.equal((await call(shipPath(id)+"/label")).status, 200);
     const requestCount = requests.length;
     const queued = await call(shipPath(id)+"/refresh-tracking", "POST", {});
     assert.equal(queued.status, 200);
-    assert.equal((await queued.json()).scanDispatch.confirmed, 0, "requesting a check cannot dispatch");
+    const queuedView = await queued.json();
+    assert.equal(queuedView.scanDispatch.confirmed, 0, "requesting a check cannot dispatch");
+    assert.equal(queuedView.trackingWarning, "Parcel tracking is scheduled for the next eligible check.");
     assert.equal(requests.length, requestCount, "tracking refresh requires no external API lookup");
+
+    const londonTime = at => new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/London", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+    }).format(Math.ceil(at / 60_000) * 60_000);
+    const pauseAt = Date.now() + 2 * 3600_000;
+    await db.prepare("UPDATE wholesale_royal_mail_public_monitor SET pause_until=?,pause_reason='carrier-blocked' WHERE id=1").bind(pauseAt).run();
+    const paused = await call(shipPath(id)+"/refresh-tracking", "POST", {});
+    assert.equal(paused.status, 200);
+    assert.equal((await paused.json()).trackingWarning, "Royal Mail has temporarily restricted tracking checks. Checks can resume from " + londonTime(pauseAt) + ".");
+    await db.prepare("UPDATE wholesale_royal_mail_public_monitor SET pause_until=0,pause_reason=NULL WHERE id=1").run();
+
+    const unsuccessful = await worker.dispatchFetch("https://track.fixture/" + unique + "?unavailable");
+    assert.equal(unsuccessful.status, 200, await unsuccessful.clone().text());
+    const checkFor = () => db.prepare("SELECT next_at FROM wholesale_royal_mail_public_tracking WHERE shipment_id=?").bind(id).first("next_at");
+    const retryAt = await checkFor();
+    assert.ok(retryAt > Date.now());
+    const delayed = await call(shipPath(id)+"/refresh-tracking", "POST", {});
+    assert.equal(delayed.status, 200);
+    assert.equal((await delayed.json()).trackingWarning, "The last tracking check could not read this parcel. It can retry from " + londonTime(retryAt) + ".");
+    assert.match(ineligible.trackingWarning, /no parcel eligible/i);
+    assert.equal(await checkFor(), retryAt);
+    assert.equal(requests.length, requestCount);
+    await db.batch([
+      db.prepare("UPDATE wholesale_royal_mail_public_monitor SET pause_until=0 WHERE id=1"),
+      db.prepare("UPDATE wholesale_royal_mail_public_tracking SET next_at=0 WHERE shipment_id=?").bind(id),
+    ]);
     const tick = await worker.dispatchFetch("https://track.fixture/" + unique);
     assert.equal(tick.status, 200, await tick.clone().text());
     const completed = await (await call(shipPath(id))).json();

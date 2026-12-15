@@ -21,6 +21,11 @@ const UK_POSTCODE = /^(?:GIR0AA|[A-Z]{1,2}\d[\dA-Z]?\d[A-Z]{2})$/;
 export const { royalMailTrackingNumber, royalMailBarcode } = globalThis.SCWholesalePreparation;
 const PROVIDER_DATE = /^(20\d{2}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i;
 
+export async function bookingConnection(key: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  return btoa(String.fromCharCode(...new Uint8Array(digest)));
+}
+
 type RoyalMailCode =
   | "royal_mail_configuration"
   | "royal_mail_invalid_shipment"

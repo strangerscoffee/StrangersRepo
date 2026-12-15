@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { test } from "node:test";
 import { build } from "esbuild";
@@ -8,11 +9,20 @@ import { ROOT, SETUP_CODE } from "./harness.mjs";
 
 const settingsPath = "/api/admin/wholesale/royal-mail";
 const checksPath = settingsPath + "/checks";
+const bookingKey = "fixture-read-only-key";
 
 // Exercise the deployed entry points with real D1, sessions and assets. Only the carrier is simulated.
 async function startRuntime(carrier) {
   const { outputFiles: [bundle] } = await build({
-    absWorkingDir: ROOT, entryPoints: ["src/index.ts"], bundle: true, write: false,
+    absWorkingDir: ROOT, stdin: { resolveDir: ROOT, contents: `
+      import site from "./src/index.ts";
+      export { LiveHub } from "./src/index.ts";
+      export default { ...site, fetch(req, env, ctx) {
+        return site.fetch(req, { ...env, ROYAL_MAIL_BROWSER: {
+          quickAction() { throw new Error("Settings must not make a browser request"); },
+        } }, ctx);
+      } };
+    ` }, bundle: true, write: false,
     format: "esm", platform: "browser", target: "es2022", external: ["cloudflare:*"],
   });
   const name = "royal-mail-checklist";
@@ -27,7 +37,8 @@ async function startRuntime(carrier) {
       env: {
         ASSETS: { type: "assets" }, DB: { type: "d1", name }, FILES: { type: "kv", id: name },
         LIVE: { type: "durable-object", worker: name, exportName: "LiveHub" }, SETUP_CODE: text(SETUP_CODE),
-        WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY: text("fixture-read-only-key"), WHOLESALE_ROYAL_MAIL_SERVICE_CODE: text("NDB"),
+        WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY: text(bookingKey), WHOLESALE_ROYAL_MAIL_SERVICE_CODE: text("NDB"),
+        WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: text("yes"),
       },
     },
     dev: { outboundService: { type: "fetcher", handler: request => {
@@ -63,36 +74,47 @@ test("an admin can check a parcel service on a phone and review the same evidenc
   assert.equal(setup.status, 200);
   const db = await runtime.getD1Database("DB");
   const now = Date.now();
+  const matchedAt = now - 3_600_000, triedAt = now - 600_000;
+  const connection = createHash("sha256").update(bookingKey).digest("base64");
   const utcDay = time => new Date(time).toISOString().slice(0, 10);
   await db.batch([
     db.prepare(`UPDATE wholesale_royal_mail_public_monitor SET lookup_count=7,matched_count=3,
       browser_ms_total=120123,metered_count=3 WHERE id=1`),
     db.prepare(`INSERT INTO wholesale_royal_mail_public_daily_usage(day,lookup_count,matched_count,browser_ms_total,metered_count)
       VALUES(?,5,2,120123,3),(?,2,1,0,0)`).bind(utcDay(now), utcDay(now - 86_400_000)),
+    db.prepare(`INSERT INTO wholesale_royal_mail_tracking_checks_history
+      (booking_connection,shipment_id,booking_operation,provider_id,number,checked_at,last_result)
+      VALUES (?, 'fixture-shipment', 'fixture-booking', 123, 'AB123456789GB', ?, 'observed'),
+        (?, 'fixture-shipment', 'fixture-booking', 123, 'AB123456789GB', ?, 'unavailable')`).bind(connection, matchedAt, connection, triedAt),
   ]);
   const cookie = setup.headers.getSetCookie().find(value => /^sfbb_session=[^;]+;/.test(value))?.split(";")[0];
   assert.ok(cookie);
   const [name, value] = cookie.split("=");
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   t.after(() => browser.close());
-  async function open(options, viaSettings) {
+  async function open(options, cooldown) {
     const context = await browser.newContext(options);
     await context.addCookies([{ name, value, url: base }]);
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     await page.goto(base + "/admin#wholesale/royal-mail");
-    if (viaSettings) {
-      await page.getByRole("button", { name: "Shipping settings", exact: true }).click();
-      await page.getByRole("heading", { name: "Strangers parcel tracking" }).waitFor();
-      assert.equal(await page.getByRole("button", { name: /set up tracking|edit tracking/i }).count(), 0);
-    }
+    await page.getByRole("button", { name: "Shipping settings", exact: true }).click();
+    const status = page.getByRole("region", { name: "Strangers parcel tracking" });
+    await status.getByText(cooldown ? "Paused" : "Check unsuccessful", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: /set up tracking|edit tracking/i }).count(), 0);
+    assert.deepEqual(await status.locator("time").evaluateAll(times => times.map(time => Date.parse(time.dateTime))),
+      cooldown ? [cooldown, triedAt, matchedAt] : [triedAt, matchedAt]);
+    if (cooldown) await status.getByText("The browser service reached a usage limit.").waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+    await status.scrollIntoViewIfNeeded();
+    await screen(page, cooldown ? "royal-mail-tracking-paused-desktop" : "royal-mail-tracking-unsuccessful-phone");
     await page.getByRole("button", { name: "Setup checks", exact: true }).click();
     const panel = page.locator("#wRoyalMailChecks");
     await panel.locator('[data-check-id="returnAddress"]').waitFor();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
     return { page, panel };
   }
-  const mobile = await open({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true }, false);
+  const mobile = await open({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
   assert.deepEqual(calls, [], "opening the checklist only reads stored results");
   const collection = mobile.panel.locator("details[data-rm-collection]");
   await collection.locator("summary").first().click();
@@ -172,7 +194,9 @@ test("an admin can check a parcel service on a phone and review the same evidenc
   });
   await form.waitFor({ state: "hidden" });
 
-  const desktop = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" }, true);
+  const cooldown = Date.now() + 1_800_000;
+  await db.prepare("UPDATE wholesale_royal_mail_public_monitor SET pause_until=?,pause_reason='browser-rate-limited' WHERE id=1").bind(cooldown).run();
+  const desktop = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" }, cooldown);
   assert.match(await desktop.panel.innerText(), /Dispatch Admin/);
   await screen(desktop.page, "royal-mail-setup-desktop");
   await desktop.panel.getByRole("heading", { name: "Team confirmations" }).evaluate(node => node.scrollIntoView({ block: "start" }));
@@ -195,6 +219,21 @@ test("an admin can check a parcel service on a phone and review the same evidenc
   await desktop.panel.getByText(account.detail, { exact: true }).waitFor();
   assert.equal(report.checks.find(item => item.id === "service").status, "unverified");
   assert.deepEqual(calls.slice(2).map(({ method, url }) => [method, url.pathname.split("/").at(-1)]), [["GET", "carriers"]]);
+
+  await desktop.page.route(`**${settingsPath}`, async route => {
+    const response = await route.fetch(), json = await response.json();
+    if (route.request().method() === "GET") delete json.publicTrackingHealth;
+    else json.publicTrackingHealth = { state: "paused", pauseUntil: "invalid time" };
+    await route.fulfill({ response, json });
+  });
+  await desktop.page.goto(base + "/admin#wholesale/royal-mail");
+  await desktop.page.getByRole("button", { name: "Shipping settings", exact: true }).click();
+  const tracking = desktop.page.getByRole("region", { name: "Strangers parcel tracking" });
+  await tracking.getByText("Status unavailable", { exact: true }).waitFor();
+  const bookings = desktop.page.getByRole("switch", { name: "New Royal Mail bookings" });
+  await bookings.click();
+  await desktop.page.getByText("New Royal Mail bookings are on.", { exact: true }).waitFor();
+  await tracking.getByText("Status unavailable", { exact: true }).waitFor();
 
   // A handover sheet left open across midnight cannot confirm the following day's collection.
   await mobile.panel.locator('[data-check-id="manifest"]').click();

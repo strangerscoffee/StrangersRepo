@@ -10,6 +10,9 @@ import { royalMailOrderChanged } from "../wholesaleRoyalMail";
 import { completeScannedRoyalMailOrder } from "./carrierDispatch";
 import { eligibleRoyalMailParcel, monitoredRoyalMailOrders, publicTrackingNumberSql } from "./deliveryAttention";
 import { trackingBrowserUsageTable, trackingUsageUtcDay } from "./trackingBrowserUsage";
+import { nextPublicTrackingSlot, publicTrackingSchedule } from "./publicTrackingSchedule";
+
+export { publicTrackingSchedule } from "./publicTrackingSchedule";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -22,12 +25,6 @@ const SESSION_LOOKUP_SPACING = 21_000;
 const FAILURE_WINDOW = HOUR;
 const OUTAGE_RETRY = 30 * MINUTE;
 const UNREADABLE_LIMIT = 3;
-const standard = { cron: "*/15 * * * *", interval: 15 * MINUTE, batchSize: 3, awaitingRetry: RETRY };
-const busy = { cron: "*/5 * * * *", interval: 5 * MINUTE, batchSize: 6, awaitingRetry: 30 * MINUTE };
-
-export function publicTrackingSchedule(env: Env) {
-  return env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE === "busy" ? busy : standard;
-}
 const checks = "wholesale_royal_mail_public_tracking";
 const monitor = "wholesale_royal_mail_public_monitor";
 const gate = `EXISTS (SELECT 1 FROM ${monitor} WHERE id=1 AND lease=?)`;
@@ -111,8 +108,33 @@ function parcelFailureDelay(count: number, provider: number) {
   return 15 * MINUTE * 2 ** Math.min(4, count - 1) + provider % 91 * 1000;
 }
 
+type TrackingDelayReason = "recent-check" | "failed-check" | "carrier-pause" | "browser-pause" | "tracking-pause" | "waiting";
+type TrackingDelay = { count: number; reason: TrackingDelayReason; retryAt: number };
+type TrackingRequest = "scheduled" | "unavailable" | "ineligible" | {
+  queued: number;
+  checking: number;
+  delay?: TrackingDelay;
+};
+type RequestParcel = Pick<Candidate, "shipment" | "operation" | "provider_id" | "tracking_number" |
+  "order_version" | "shipping_fingerprint" | "version" | "order_data">;
+
+interface RequestedCheck {
+  next_at: number | null;
+  last_result: string | null;
+  lease_until: number | null;
+  pause_until: number;
+  pause_reason: string | null;
+  label_downloaded_at: number;
+}
+
+function pauseDelayReason(reason: string): TrackingDelayReason {
+  if (reason.startsWith("browser-")) return "browser-pause";
+  if (reason === "carrier-blocked" || reason === "carrier-rate-limited") return "carrier-pause";
+  return "tracking-pause";
+}
+
 /** Move the current booking into the ordinary bounded queue without starting a browser or altering failure backoff. */
-export async function requestPublicTrackingCheck(env: Env, shipmentId: string): Promise<"scheduled" | "unavailable" | "ineligible"> {
+export async function requestPublicTrackingCheck(env: Env, shipmentId: string): Promise<TrackingRequest> {
   if (env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING !== "yes" || !env.ROYAL_MAIL_BROWSER) return "unavailable";
   const policy = await readRoyalMailPolicy(env);
   const { booking } = await loadRoyalMailConnections(env, policy);
@@ -121,27 +143,75 @@ export async function requestPublicTrackingCheck(env: Env, shipmentId: string): 
   const now = Date.now();
   const bounds = [account,now-90*DAY,now,policy.version] as const;
   const requested = "(s.order_id=? OR s.consignment_of=? OR o.id=?)";
+  const requestedBounds = [shipmentId,shipmentId,shipmentId,...bounds] as const;
   const { results } = await env.DB.prepare(`SELECT s.order_id shipment,s.operation,s.provider_id,s.tracking_number,
     s.order_version,s.shipping_fingerprint,o.version,o.data order_data FROM ${monitoredRoyalMailOrders}
     LEFT JOIN ${checks} c ON ${royalMailCustodyJoin("s","c")}
     WHERE ${requested} AND ${eligible} AND c.status IS NOT 'delivered' AND c.return_delivered_at IS NULL`)
-    .bind(shipmentId,shipmentId,shipmentId,...bounds).all<Candidate>();
-  const requests: D1PreparedStatement[] = [];
-  for (const parcel of results) {
-    if (await royalMailOrderChanged(parcel, { ...JSON.parse(parcel.order_data), version: parcel.version })) continue;
-    // A missing or failed check already has its own due time. Repeated clicks cannot
-    // bypass a recent success, an active claim, a carrier pause or the cron budget.
-    requests.push(env.DB.prepare(`UPDATE ${checks} SET next_at=min(next_at,max(?,checked_at+?))
-      WHERE shipment_id=? AND booking_operation=? AND number=? AND provider_id=? AND booking_connection=?
-        AND lease IS NULL AND last_result='observed' AND status IS NOT 'delivered' AND return_delivered_at IS NULL
-        AND EXISTS (SELECT 1 FROM ${monitoredRoyalMailOrders} WHERE ${eligible} AND ${identity})`)
-      .bind(now,30*MINUTE,parcel.shipment,parcel.operation,parcel.tracking_number,parcel.provider_id,account,
-        ...bounds,parcel.shipment,parcel.operation,parcel.provider_id,parcel.tracking_number,parcel.version,
-        parcel.shipping_fingerprint,parcel.order_version));
+    .bind(...requestedBounds).all<RequestParcel>();
+  const parcels = [];
+  for (const { order_data, ...parcel } of results) {
+    if (!await royalMailOrderChanged(parcel, { ...JSON.parse(order_data), version: parcel.version })) parcels.push(parcel);
   }
-  if (!requests.length) return "ineligible";
-  await env.DB.batch(requests);
-  return "scheduled";
+  if (!parcels.length) return "ineligible";
+
+  // Revalidate each snapshot inside the write and the queue read so feedback cannot
+  // count a parcel whose booking or shipping order changed during the click.
+  const current = `WITH parcels AS (
+    SELECT s.order_id,s.operation,s.provider_id,s.tracking_number,s.booking_connection,s.label_downloaded_at
+    FROM ${monitoredRoyalMailOrders} JOIN json_each(?) r
+      ON s.order_id=json_extract(r.value,'$.shipment') AND s.operation=json_extract(r.value,'$.operation')
+      AND s.provider_id=json_extract(r.value,'$.provider_id') AND s.tracking_number=json_extract(r.value,'$.tracking_number')
+      AND o.version=json_extract(r.value,'$.version') AND s.order_version=json_extract(r.value,'$.order_version')
+      AND s.shipping_fingerprint IS json_extract(r.value,'$.shipping_fingerprint')
+    WHERE ${requested} AND ${eligible}
+  )`;
+  const validated = [JSON.stringify(parcels),...requestedBounds] as const;
+  const [, { results: states }] = await env.DB.batch<RequestedCheck>([
+    env.DB.prepare(`${current}
+      UPDATE ${checks} AS c SET next_at=max(?,checked_at+?)
+      WHERE shipment_id IN (SELECT order_id FROM parcels) AND last_result='observed' AND next_at>max(?,checked_at+?)
+        AND (lease IS NULL OR lease_until<=?) AND status IS NOT 'delivered' AND return_delivered_at IS NULL
+        AND EXISTS (SELECT 1 FROM parcels s WHERE ${royalMailCustodyJoin("s","c")})`)
+      .bind(...validated,now,30*MINUTE,now,30*MINUTE,now),
+    env.DB.prepare(`${current}
+      SELECT s.label_downloaded_at,c.next_at,c.last_result,CASE WHEN c.lease IS NOT NULL THEN c.lease_until END lease_until,
+        coalesce(m.pause_until,0) pause_until,m.pause_reason
+      FROM parcels s LEFT JOIN ${checks} c ON ${royalMailCustodyJoin("s","c")}
+      LEFT JOIN ${monitor} m ON m.id=1
+      WHERE c.status IS NOT 'delivered' AND c.return_delivered_at IS NULL`)
+      .bind(...validated),
+  ]);
+
+  let queued = 0;
+  let checking = 0;
+  let delay: TrackingDelay | undefined;
+  const nextSlot = nextPublicTrackingSlot(env,now);
+  for (const state of states) {
+    if ((state.lease_until ?? 0) > now) {
+      checking++;
+      continue;
+    }
+    // The monitor also reserves the next normal slot, possibly with an old reason.
+    const pause = state.pause_until > nextSlot ? state.pause_reason?.trim() : null;
+    const parcelDue = state.next_at ?? now;
+    const retryAt = pause ? Math.max(state.pause_until, parcelDue) : parcelDue;
+    if (retryAt <= now) {
+      queued++;
+      continue;
+    }
+    if (retryAt > state.label_downloaded_at + 90*DAY) continue;
+    const reason = pause && state.pause_until >= parcelDue ? pauseDelayReason(pause) :
+      state.last_result === "observed" ? "recent-check" : state.last_result ? "failed-check" : "waiting";
+    delay = delay ? {
+      count: delay.count + 1,
+      reason: delay.reason === reason ? reason : "waiting",
+      retryAt: Math.min(delay.retryAt, retryAt),
+    } : { count: 1, reason, retryAt };
+  }
+  if (delay) return { queued, checking, delay };
+  if (checking) return { queued, checking };
+  return queued ? "scheduled" : "ineligible";
 }
 
 /** Only a reference-matched, explicitly qualifying public status can produce a custody receipt. */

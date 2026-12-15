@@ -3,6 +3,18 @@ import type { Env } from "../http";
 const history = "wholesale_royal_mail_tracking_checks_history";
 const recordCheck = "wholesale_royal_mail_record_tracking_check";
 const retentionMs = 90 * 24 * 60 * 60_000;
+const recentHealthMs = 7 * 24 * 60 * 60_000;
+
+export function readRecentTrackingChecks(env: Env, account: string, now: number) {
+  // Walk the existing time index backwards and stop at the first qualifying attempt.
+  const recent = `FROM ${history} INDEXED BY wholesale_royal_mail_tracking_history_age
+    WHERE checked_at BETWEEN ? AND ? AND booking_connection=?`;
+  const bounds = [now - recentHealthMs, now, account] as const;
+  return env.DB.prepare(`SELECT
+    (SELECT checked_at ${recent} ORDER BY checked_at DESC LIMIT 1) AS lastCheckedAt,
+    (SELECT checked_at ${recent} AND last_result='observed' ORDER BY checked_at DESC LIMIT 1) AS lastMatchedAt`)
+    .bind(...bounds, ...bounds).first<{ lastCheckedAt: number | null; lastMatchedAt: number | null }>();
+}
 
 export function pruneTrackingCheckHistory(env: Env, now = Date.now()) {
   return env.DB.prepare(`DELETE FROM ${history} WHERE checked_at<?`).bind(now - retentionMs).run();

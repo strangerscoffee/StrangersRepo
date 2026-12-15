@@ -1,7 +1,9 @@
 import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson } from "./http";
 import { keyBytes, seal, unseal } from "./quickbooks/crypto";
-import { validRoyalMailCredential, validRoyalMailService } from "./royalMail";
+import { bookingConnection, validRoyalMailCredential, validRoyalMailService } from "./royalMail";
+import { readPublicTrackingPause } from "./wholesale/publicTrackingSchedule";
+import { readRecentTrackingChecks } from "./wholesale/trackingCheckHistory";
 import { object, text, version } from "./wholesaleStore";
 
 interface RoyalMailPolicy {
@@ -94,10 +96,35 @@ function savedCredential(value: unknown, previous: string | null | undefined, la
   return candidate;
 }
 
-function settingsView(env: Env, policy: RoyalMailPolicy, connections: Awaited<ReturnType<typeof loadRoyalMailConnections>>) {
+async function trackingSettings(env: Env, connections: Awaited<ReturnType<typeof loadRoyalMailConnections>>) {
+  const key = connections.booking.key;
+  const scheduled = env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes";
+  const noCheckData = { lastCheckedAt: null, lastMatchedAt: null, pauseUntil: null, pauseReason: null };
+  if (!scheduled || !env.ROYAL_MAIL_BROWSER || !key) {
+    const state = !scheduled ? "off" : !env.ROYAL_MAIL_BROWSER ? "browser-unavailable"
+      : connections.credentialSetup.bookingReadable ? "missing-key" : "unreadable-key";
+    return { publicTrackingEnabled: false, publicTrackingHealth: { state, ...noCheckData } };
+  }
+  try {
+    const now = Date.now(), account = await bookingConnection(key);
+    const [checks, pause] = await Promise.all([readRecentTrackingChecks(env, account, now), readPublicTrackingPause(env, now)]);
+    const { lastCheckedAt, lastMatchedAt } = checks ?? noCheckData;
+    const state = pause ? "paused" : lastCheckedAt === null ? "waiting" : lastCheckedAt === lastMatchedAt ? "matched" : "check-failed";
+    const pauseReason = pause && (/^(browser|carrier|unknown)-(blocked|rate-limited|page-unavailable|different-page|status-unreadable|reference-mismatch)$/.test(pause.reason)
+      ? pause.reason : "tracking-unavailable");
+    return { publicTrackingEnabled: true, publicTrackingHealth: {
+      state, lastCheckedAt, lastMatchedAt, pauseUntil: pause?.until ?? null, pauseReason,
+    } };
+  } catch {
+    // Tracking diagnostics are independent of booking settings and their writes.
+    return { publicTrackingEnabled: true, publicTrackingHealth: { state: "unavailable", ...noCheckData } };
+  }
+}
+
+async function settingsView(env: Env, policy: RoyalMailPolicy, connections: Awaited<ReturnType<typeof loadRoyalMailConnections>>) {
   return json({
     enabled: policy.enabled === 1, version: policy.version, bookingConfigured: connections.bookingConfigured,
-    publicTrackingEnabled: env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes" && !!env.ROYAL_MAIL_BROWSER,
+    ...await trackingSettings(env, connections),
     serviceCode: connections.booking.serviceCode,
     credentialSetup: connections.credentialSetup,
   });

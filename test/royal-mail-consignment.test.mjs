@@ -171,6 +171,39 @@ test("Parcelforce books a box plan as one consignment and dispatches once every 
   assert.equal(after.canChangePlan, false);
   assert.equal((await call(path, "PUT", { ifVersion: 1, planVersion: plan.planVersion, weights: [19000, 19600], contents: [[18, 0], [0, 18]] })).status, 409);
 
+  await t.test("background tracking reads leave consignment mirrors untouched", async () => {
+    const firstBox = id + "-B1", secondBox = id + "-B2";
+    await db.prepare("DELETE FROM wholesale_royal_mail_shipments WHERE order_id=?").bind(secondBox).run();
+    await db.batch([
+      db.prepare("CREATE TABLE mirror_writes (id TEXT NOT NULL)"),
+      db.prepare(`CREATE TRIGGER watch_mirror_inserts AFTER INSERT ON wholesale_royal_mail_shipments
+        WHEN NEW.consignment_of IS NOT NULL BEGIN INSERT INTO mirror_writes VALUES (NEW.order_id); END`),
+      db.prepare(`CREATE TRIGGER watch_mirror_updates AFTER UPDATE ON wholesale_royal_mail_shipments
+        WHEN NEW.consignment_of IS NOT NULL BEGIN INSERT INTO mirror_writes VALUES (NEW.order_id); END`),
+    ]);
+    const writes = async () => (await db.prepare("SELECT id FROM mirror_writes ORDER BY id").all()).results.map(row => row.id);
+    const clear = () => db.prepare("DELETE FROM mirror_writes").run();
+    const outboundBefore = [carrierReads, downloadedLabels, posted.length];
+    const poll = await call(base + "?trackingOnly=1");
+    assert.equal(poll.status, 200, await poll.clone().text());
+    assert.equal((await poll.json()).scanDispatch.total, 2);
+    assert.deepEqual(await writes(), []);
+    assert.deepEqual([carrierReads, downloadedLabels, posted.length], outboundBefore);
+
+    assert.equal((await call(base)).status, 200);
+    assert.deepEqual(await writes(), [firstBox, secondBox], "opening shipping repairs the missing mirror");
+    await clear();
+    assert.equal((await call(path + "/1?trackingOnly=1")).status, 200);
+    assert.deepEqual(await writes(), [firstBox, secondBox], "piece routes keep their regular behavior");
+    await clear();
+    assert.equal((await call(base + "/refresh-tracking?trackingOnly=1", "POST", {})).status, 200);
+    assert.deepEqual(await writes(), [firstBox, secondBox], "the flag does not affect refresh requests");
+    await db.batch([
+      db.prepare("DROP TRIGGER watch_mirror_inserts"), db.prepare("DROP TRIGGER watch_mirror_updates"),
+      db.prepare("DROP TABLE mirror_writes"),
+    ]);
+  });
+
   // Box rows copy the booking: their own label, refresh and booking routes are closed.
   const boxLabel = await call(path + "/1/label");
   assert.equal(boxLabel.status, 409);

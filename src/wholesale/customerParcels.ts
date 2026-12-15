@@ -8,6 +8,7 @@ import { ambiguousRoyalMailBooking, royalMailCustodyJoin, royalMailCustodyTime, 
 import { currentRoyalMailConsignment } from "../royalMailShipmentOrder";
 import { shippingFingerprint } from "../wholesaleRoyalMail";
 import { publicTrackingEnabled } from "./royalMailDispatchView";
+import { savedRoyalMailTrackingLinkMatchesSql } from "./royalMailTrackingLink";
 
 type OrderRef = { id: string; version: number; status: string };
 type Order = OrderRef & Parameters<typeof shippingFingerprint>[0] & {
@@ -85,7 +86,7 @@ async function readDispatchedParcels(env: Env, requested: OrderRef[], owner?: { 
       AND json_extract(o.data,'$.deletedAt') IS NULL AND coalesce(json_extract(o.data,'$.skipped'),0)=0
       AND lower(trim(json_extract(o.data,'$.delivery'))) IN ('delivery','courier')
       AND ((plan.order_id IS NOT NULL AND json_array_length(plan.weights) BETWEEN 2 AND 50 AND coalesce(json_extract(o.data,'$.trackingUrl'),'')='')
-        OR (plan.order_id IS NULL AND json_extract(o.data,'$.trackingUrl')='https://www.royalmail.com/track-your-item#/tracking-results/'||s.tracking_number))
+        OR (plan.order_id IS NULL AND ${savedRoyalMailTrackingLinkMatchesSql("json_extract(o.data,'$.trackingUrl')", "s.tracking_number")}))
     ORDER BY o.id, box.key`).bind(account, policy.version, JSON.stringify(versions), ...(owner ? [owner.id] : [])).all<Row>();
 
   const fingerprints = new Map<string, string>();

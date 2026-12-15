@@ -150,6 +150,37 @@ export async function royalMailOrderChanged(row: Pick<Shipment, "shipping_finger
   return row.shipping_fingerprint ? await shippingFingerprint(order) !== row.shipping_fingerprint : row.order_version !== order.version;
 }
 
+const trackingCheckTime = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Europe/London", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+});
+
+function trackingRequestMessage(result: Awaited<ReturnType<typeof requestPublicTrackingCheck>>) {
+  if (typeof result === "string") return {
+    scheduled: "Parcel tracking is scheduled for the next eligible check.",
+    unavailable: "Automatic parcel tracking is unavailable.",
+    ineligible: "This booking has no parcel eligible for a tracking check.",
+  }[result];
+  const messages = [];
+  if (result.queued) messages.push(result.queued === 1 ? "1 parcel is queued for a check." : `${result.queued} parcels are queued for checks.`);
+  if (result.checking) messages.push(result.checking === 1 ? "A tracking check is already in progress." : `${result.checking} tracking checks are already in progress.`);
+  if (result.delay) {
+    const { count, reason, retryAt } = result.delay;
+    const time = trackingCheckTime.format(Math.ceil(retryAt / 60_000) * 60_000);
+    const reasonMessage = {
+      "recent-check": count === 1 ? "This parcel was checked recently." : "These parcels were checked recently.",
+      "failed-check": count === 1 ? "The last tracking check could not read this parcel." : "The last tracking checks could not read these parcels.",
+      "carrier-pause": "Royal Mail has temporarily restricted tracking checks.",
+      "browser-pause": "The tracking browser is temporarily unavailable.",
+      "tracking-pause": "Automatic tracking is paused after lookup problems.",
+      waiting: count === 1 ? "A parcel check is waiting." : "Some parcel checks are waiting.",
+    }[reason];
+    const timing = reason.endsWith("-pause") ? "Checks can resume from" :
+      reason === "failed-check" && count === 1 ? "It can retry from" : "The next check can run from";
+    messages.push(`${reasonMessage} ${timing} ${time}.`);
+  }
+  return messages.join(" ");
+}
+
 const { royalMailTrackingUrl: trackingLink, numberFromRoyalMailLink, isRoyalMailTrackingHost } = globalThis.SCWholesalePreparation;
 
 function referenceLookupFailure(row: Shipment | null) {
@@ -395,6 +426,7 @@ async function recordCarrier(env: Env, id: string, operation: string,
 
 export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: string, action: string | undefined, actor: User, entry: "admin" | "staff" = "admin"): Promise<Response> {
   const staff = entry === "staff";
+  const trackingOnly = req.method === "GET" && !action && new URL(req.url).searchParams.get("trackingOnly") === "1";
   const checkStaffAccess = async () => {
     if (staff) await requireStaffOrders(env, actor);
   };
@@ -542,7 +574,7 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
     return json(result);
   }
   const getView = async (status = 200, trackingWarning?: string) => {
-    if (plan) await syncConsignment(env, orderId);
+    if (plan && !trackingOnly) await syncConsignment(env, orderId);
     const [latest, shipment, latestPolicy, latestPlan] = await Promise.all([
       get<Order>(env, "order", orderId), getShipment(env, id), readRoyalMailPolicy(env), readRoyalMailBoxPlan(env,orderId),
     ]);
@@ -654,12 +686,7 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
     if (planChanged) throw boxPlanConflict();
     if (staff && order.status === "Ready") await checkStaffLabel(order);
     const result = await requestPublicTrackingCheck(env, id);
-    const message = {
-      scheduled: "Parcel tracking is scheduled for the next eligible check.",
-      unavailable: "Automatic parcel tracking is unavailable.",
-      ineligible: "This booking has no parcel due for a tracking check.",
-    };
-    return getView(200, message[result]);
+    return getView(200, trackingRequestMessage(result));
   }
   if (!settings.key) throw new ApiError(503, "royal_mail_not_configured", "Configure a valid Royal Mail Click & Drop key.");
 

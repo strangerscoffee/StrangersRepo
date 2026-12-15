@@ -8,9 +8,10 @@ window.SCStaffShipping = function ({
  date, weight, lock, message
 }) {
  const {el}=SC, packing=SCWholesalePacking;
- const {tooHeavyForOneParcel,royalMailTrackingNumber,royalMailTrackingUrl:royalMailLink}=SCWholesalePreparation;
+ const {tooHeavyForOneParcel,royalMailTrackingNumber,royalMailTrackingUrl:royalMailLink,
+  royalMailTrackingComplete,canWatchRoyalMailTracking,sameRoyalMailTracking,royalMailTrackingUpdate,royalMailTrackingFastWindow,watchRoyalMailTracking}=SCWholesalePreparation;
  const royalMailMaxWeight=30000;
- let recoveryTimer;
+ let recoveryTimer, stopTracking;
  function labelDestination(shipment){
   const destination=shipment?.destination;
   return destination?.address&&destination?.postcode?[destination.address,destination.postcode].join('\n'):'';
@@ -59,6 +60,7 @@ window.SCStaffShipping = function ({
  }
  function openShippingBoxes(review){
   if(review.busy||!shippingIsOpen(review))return;
+  stopWatching();
   const host=el('section',{class:'box-desk','aria-label':'Box plan'});
   $('otherCourier').hidden=true;$('localDelivery').hidden=true;$('shippingPrimary').replaceChildren();review.body.replaceChildren(host);review.boxesHost=host;review.confirming=false;review.preflight=null;
   const path=shippingPath(review.row);
@@ -110,7 +112,7 @@ window.SCStaffShipping = function ({
   const id=orderReference?'royalMailOrderReference':'royalMailReference';
   const field=orderReference?el('code',{id},value):el('input',{type:'text',id,readonly:true,spellcheck:'false',value});
   const feedback=el('small',{role:'status',class:'royal-mail-copy-status'});
-  const copy=el('button',{type:'button',class:'btn sm soft','aria-label':'Copy '+label.toLowerCase(),onclick:async()=>{
+  const copy=el('button',{type:'button',class:'btn sm soft','aria-label':'Copy '+label.toLowerCase(),'data-royal-mail-action':orderReference?'copy-order':'copy-tracking',onclick:async()=>{
    try{
     await navigator.clipboard.writeText(value);
     if(shippingIsOpen(review)&&feedback.isConnected)feedback.textContent=label+' copied.';
@@ -225,59 +227,126 @@ window.SCStaffShipping = function ({
    guidance?el('p',{class:'hint',role:'status'},guidance):null,
    review.error?el('p',{class:'edit-error',role:'alert'},review.error):null,
    review.feedback?el('p',{class:labelReady&&review.feedback==='Royal Mail label ready.'?'sr-only':'hint',role:'status'},review.feedback):null,
+   review.trackingFeedback?el('p',{class:'hint',role:'status'},review.trackingFeedback):null,
    canBook?shippingBookingForm(review):null,
    !stale && !review.confirming && !review.busy && !needsCheck && (result?.multiBox || !request && review.row.packs>1 && shippingCanCreate(result)) ?
     el('button',{type:'button',class:'btn soft','data-royal-mail-action':'boxes',onclick:()=>openShippingBoxes(review)},result.multiBox?'Manage boxes':'Pack in multiple boxes'):null,
    stale||retry||needsCheck||recheck||canRefresh||labelReady&&result?.enabled||tracking?el('div',{class:'royal-mail-actions'},
     stale?el('button',{type:'button',class:'btn soft','data-royal-mail-action':'reload',disabled:!!review.busy,onclick:()=>reloadShippingOrder(review)},'Reload order'):null,
     !stale&&(retry||needsCheck||recheck)?el('button',{type:'button',class:'btn soft','data-royal-mail-action':'retry',disabled:!!review.busy||!!request?.pending,onclick:()=>readShipping(review,needsCheck&&!!shipment)},needsCheck?'Check label request':recheck?'Recheck eligibility':'Try again'):null,
-    !stale&&!needsCheck&&canRefresh&&result.trackingEnabled&&shipment?.labelDownloadedAt&&number&&['labelled','dispatched'].includes(shipment.state)?el('button',{type:'button',class:'btn soft',disabled:!!review.busy,onclick:()=>readShipping(review,'tracking')},'Refresh tracking'):null,
+    !stale&&!needsCheck&&canRefresh&&result.trackingEnabled&&shipment?.labelDownloadedAt&&number&&['labelled','dispatched'].includes(shipment.state)&&
+     !royalMailTrackingComplete(result.scanDispatch)?el('button',{type:'button',class:'btn soft','data-royal-mail-action':'tracking',disabled:!!review.busy,onclick:()=>readShipping(review,'tracking')},'Refresh tracking'):null,
     !stale&&!needsCheck&&canRefresh?el('button',{type:'button',class:'btn soft','data-royal-mail-action':'refresh',disabled:!!review.busy,onclick:()=>readShipping(review,true)},review.busy==='refresh'?'Checking…':refreshLabel):null,
     !stale&&!needsCheck&&result?.enabled&&labelReady&&!onHold?el('button',{type:'button',class:shipment?.labelDownloadedAt?'btn soft':'btn','data-royal-mail-action':'label',disabled:!!review.busy,onclick:()=>downloadShippingLabel(review)},review.busy==='label'?'Opening label…':shipment?.labelDownloadedAt?'Reprint label PDF':'Download label PDF'):null,
-    !stale&&tracking?el('a',{class:'btn soft',href:tracking,target:'_blank',rel:'noopener noreferrer'},'Track with Royal Mail'):null):null,
+    !stale&&tracking?el('a',{class:'btn soft','data-royal-mail-action':'track-link',href:tracking,target:'_blank',rel:'noopener noreferrer'},'Track with Royal Mail'):null):null,
    replaceSection(review,!stale&&!needsCheck&&!result?.multiBox&&result?.canReplaceLabel===true)));
   pinShippingAction(review);
   if(!review.busy&&review.focusedAction&&(document.activeElement===document.body||document.activeElement===review.dialog)){
    const action=review.focusedAction==='label'&&canLeavePreparedParcel(review.row,result)?$('doneShipping'):
-    review.dialog.querySelector('[data-royal-mail-action="'+review.focusedAction+'"]')||review.dialog.querySelector('[data-royal-mail-action="label"]')||review.dialog.querySelector('[data-royal-mail-action]');
+    review.dialog.querySelector('[data-royal-mail-action="'+review.focusedAction+'"]')||
+    (review.focusedAction==='tracking'?review.dialog.querySelector('[data-royal-mail-action="track-link"]'):null)||
+    review.dialog.querySelector('[data-royal-mail-action="label"]')||review.dialog.querySelector('[data-royal-mail-action]');
    action?.focus({preventScroll:true});
   }
  }
- function watchBookingRecovery(review){
+ function stopWatching(){
   clearTimeout(recoveryTimer);
+  stopTracking?.();
+  stopTracking=null;
+ }
+ function watchShipping(review,queued=false){
+  stopWatching();
   const attempt=labelRequests.get(review.row.id);
   const recovering=attempt&&!attempt.pending||review.result?.shipment?.recovery?.status==='checking';
-  const waiting=review.row.status==='Ready'&&['awaiting','partial','confirming','overdue'].includes(review.result?.scanDispatch?.state);
+  const result=review.result,state=result?.scanDispatch?.state;
+  const watchingTracking=canWatchRoyalMailTracking(result);
+  const waiting=review.row.status==='Ready'&&!watchingTracking&&(['awaiting','partial','confirming','overdue'].includes(state)||
+   state==='unavailable'&&result.multiBox&&result.trackingEnabled&&result.readyForHandover);
   if(recovering||waiting){
-   recoveryTimer=setTimeout(()=>{if(shippingIsOpen(review))void readShipping(review,false,true);},attempt?5000:recovering?20000:45000);
+   recoveryTimer=setTimeout(()=>{
+    if(!shippingIsOpen(review))return;
+    if(document.hidden||review.busy)watchShipping(review);
+    else void readShipping(review,false,true,!recovering);
+   },attempt?5000:recovering?20000:45000);
   }
- }
- async function readShipping(review,refresh=false,background=false){
-  if(!shippingIsOpen(review)||review.busy)return;
-  const request=labelRequests.get(review.row.id);
-  review.busy=refresh?'refresh':'load';
-  if(!background){review.error='';review.feedback='';renderShipping(review);}
-  try{
-   const result=verifyShippingResult(await staffJson(refresh?'POST':'GET',shippingPath(review.row)+(refresh==='tracking'?'/refresh-tracking':refresh?'/refresh':''),refresh?{}:undefined,{signal:AbortSignal.timeout(refresh ? 35000 : 15000)}));
+  const current=()=>{
+   if(!shippingIsOpen(review)||review.boxesHost?.isConnected||review.result?.orderVersion!==review.row.version||
+      !canWatchRoyalMailTracking(review.result))return false;
+   const latest=findOrder(review.row.id);
+   return latest?.version===review.row.version||latest?.version===review.row.version+1&&latest.status==='Dispatched';
+  };
+  if(!current())return;
+  if(queued||!review.trackingUntil)review.trackingUntil=Date.now()+royalMailTrackingFastWindow;
+  stopTracking=watchRoyalMailTracking({current,quickUntil:review.trackingUntil,delay:queued?15000:undefined,check:async signal=>{
+   const before=review.result,row=review.row;
+   const canApply=()=>!signal.aborted&&current()&&!review.busy&&!review.replace?.open&&review.result===before&&review.row===row;
+   if(!canApply())return;
+   const result=verifyShippingResult(await staffJson('GET',shippingPath(row)+'?trackingOnly=1',undefined,{signal}));
+   if(!canApply()||findOrder(row.id)?.version>result.orderVersion||!royalMailTrackingUpdate(before,result))return;
+   const updated=result.orderVersion===row.version?null:await readDispatchedOrder(row,result,signal);
+   if(!canApply()||!updated&&result.orderVersion!==row.version)return;
+   if(updated)review.row=updated;
+   review.result=result;review.trackingFeedback='';
+   rememberShipping(review.row,result);
+   if(updated)applyShippingOrder(updated);
    if(!shippingIsOpen(review))return;
-   if(refresh==='tracking')review.feedback=result.trackingWarning || '';
+   const scrollHost=review.body.closest('.dialog-body'), scrollTop=scrollHost.scrollTop;
+   const field=$('royalMailReference');
+   const selected=!!field&&document.activeElement===field;
+   const selection=selected?[field.selectionStart,field.selectionEnd,field.selectionDirection]:null;
+   renderShipping(review);
+   scrollHost.scrollTop=scrollTop;
+   if(selected){
+    const reference=$('royalMailReference');
+    reference?.focus({preventScroll:true});
+    reference?.setSelectionRange(...selection);
+   }
+  }});
+ }
+ async function readDispatchedOrder(row,result,signal){
+  const {order:updated}=await staffJson('GET','orders/'+encodeURIComponent(row.id),undefined,{signal});
+  if(updated?.id===row.id&&updated.version===result.orderVersion&&updated.status==='Dispatched'&&Array.isArray(updated.lines)&&
+     !(findOrder(updated.id)?.version>updated.version))return updated;
+ }
+ async function readShipping(review,refresh=false,background=false,trackingOnly=false){
+  if(!shippingIsOpen(review)||review.busy)return;
+  stopWatching();
+  const request=labelRequests.get(review.row.id);
+  const before=review.result;
+  review.busy=refresh?'refresh':'load';
+  if(!background){review.error='';review.feedback='';review.trackingFeedback='';renderShipping(review);}
+  try{
+   const suffix=refresh==='tracking'?'/refresh-tracking':refresh?'/refresh':trackingOnly?'?trackingOnly=1':'';
+   const result=verifyShippingResult(await staffJson(refresh?'POST':'GET',shippingPath(review.row)+suffix,refresh?{}:undefined,{signal:AbortSignal.timeout(refresh ? 35000 : 15000)}));
+   if(!shippingIsOpen(review))return;
+   if(refresh==='tracking'){
+    if(!royalMailTrackingUpdate(before,result)){
+     if(sameRoyalMailTracking(before,result)&&result.orderVersion===before.orderVersion)review.trackingFeedback=result.trackingWarning||'';
+     return;
+    }
+   }else review.trackingFeedback='';
    if(request&&!request.pending&&labelRequests.get(review.row.id)===request){
     labelRequests.delete(review.row.id);
     review.error='';
     if(!result.shipment)review.feedback='No label request was found. Review the parcel before trying again.';
    }
    if(result.scanDispatch?.state==='dispatched'&&result.orderVersion!==review.row.version){
-    const {order:updated}=await staffJson('GET','orders/'+encodeURIComponent(review.row.id));
+    const updated=await readDispatchedOrder(review.row,result);
     if(!shippingIsOpen(review))return;
-    if(updated?.id===review.row.id&&updated.version===result.orderVersion&&updated.status==='Dispatched'&&Array.isArray(updated.lines)&&
-       !(findOrder(updated.id)?.version>updated.version)){
+    if(updated){
      review.row=updated;
      applyShippingOrder(updated);
-    }
+    }else if(refresh==='tracking')return;
    }
    review.result=result;rememberShipping(review.row,result);
-  }catch(error){if(shippingIsOpen(review)&&!error.quiet&&!background)review.error=error.message||'Royal Mail couldn’t be reached. Try again.';}
-  finally{if(shippingIsOpen(review)){review.busy=null;renderShipping(review);watchBookingRecovery(review);}}
+  }catch(error){
+   if(shippingIsOpen(review)&&!error.quiet&&!background){
+    const message=error.message||'Royal Mail couldn’t be reached. Try again.';
+    if(refresh==='tracking')review.trackingFeedback=message;
+    else review.error=message;
+   }
+  }
+  finally{if(shippingIsOpen(review)){review.busy=null;renderShipping(review);watchShipping(review,refresh==='tracking');}}
  }
  async function reloadShippingOrder(review){
   if(!shippingIsOpen(review)||review.busy)return;
@@ -330,7 +399,7 @@ window.SCStaffShipping = function ({
    }
   }finally{
    request.pending=false;
-   if(shippingIsOpen(review)){review.busy=null;renderShipping(review);watchBookingRecovery(review);}
+   if(shippingIsOpen(review)){review.busy=null;renderShipping(review);watchShipping(review);}
    else {
     const reopened=currentReview();
     if(reopened?.row.id===row.id&&shippingIsOpen(reopened)&&!reopened.busy)void readShipping(reopened);
@@ -364,10 +433,10 @@ window.SCStaffShipping = function ({
     if(shippingIsOpen(review)){review.result=latest;rememberShipping(review.row,latest);}
    }catch(error){if(shippingIsOpen(review)&&!error.quiet)review.feedback+=' Reopen delivery to refresh its tracking status.';}
   }catch(error){if(shippingIsOpen(review))review.error=error.message||'The Royal Mail label couldn’t be opened.';}
-  finally{if(shippingIsOpen(review)){review.busy=null;renderShipping(review);watchBookingRecovery(review);}}
+  finally{if(shippingIsOpen(review)){review.busy=null;renderShipping(review);watchShipping(review);}}
  }
  return {
   open(review){renderShipping(review);void readShipping(review);},
-  stopWatching(){clearTimeout(recoveryTimer);}
+  stopWatching
  };
 };

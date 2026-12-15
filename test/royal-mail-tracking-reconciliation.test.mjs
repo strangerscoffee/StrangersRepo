@@ -183,6 +183,7 @@ test("the admin parcel list pages the active account's live physical labels and 
   assert.equal(c.nextCursor,null);
   assert.equal(b.parcels[0].checkedAt,null); assert.equal(b.parcels[0].lastResult,null); assert.equal(b.parcels[0].status,null);
   assert.equal(b.parcels[0].nextCheckAt,null, "the previous booking cannot supply the current box's next check");
+  assert.equal(b.parcels[0].firstCheckAt,labelAt,"first eligibility comes from the current box's label");
   assert.equal(b.parcels[0].boxNumber,1); assert.equal(b.parcels[0].boxCount,2);
   const pkg = c.parcels[0];
   assert.equal(pkg.customerName,"North Square Coffee"); assert.equal(pkg.trackingNumber,ref(2)); assert.equal(pkg.orderId,orderId(2));
@@ -230,7 +231,9 @@ test("the parcel list shows real tracking pauses and each current box's earliest
   assert.equal(late.failureSource,"browser");
   assert.equal(late.failureReason,"browser");
   assert.equal(reserved.parcels.find(p=>p.shipmentId===orderId(85)).nextCheckAt,null,"a finished return is terminal");
-  assert.equal(reserved.parcels.find(p=>p.shipmentId===orderId(100)).nextCheckAt,null,"a new label has no saved check schedule");
+  const newParcel = reserved.parcels.find(p=>p.shipmentId===orderId(100));
+  assert.equal(newParcel.nextCheckAt,null,"a new label has no saved check schedule");
+  assert.equal(newParcel.firstCheckAt,labelAt);
 
   const interval = 15 * 60_000, nextSlot = Math.floor(now / interval) * interval + interval;
   await sql("UPDATE wholesale_royal_mail_public_monitor SET pause_until=?,pause_reason='carrier-rate-limited' WHERE id=1",nextSlot).run();
@@ -245,16 +248,21 @@ test("the parcel list shows real tracking pauses and each current box's earliest
   assert.deepEqual(first.monitor,{enabled:true,pauseUntil,pauseReason:"carrier-rate-limited"});
   assert.deepEqual(second.monitor,first.monitor);
   assert.equal(delivered.nextCheckAt,null);
+  assert.equal(delivered.firstCheckAt,null);
   assert.equal(retry.nextCheckAt,pauseUntil);
+  assert.equal(retry.firstCheckAt,null);
   assert.equal(retry.failureSource,"parcel");
   assert.equal(retry.failureReason,"status-unreadable");
+  const [waiting] = (await read({q:orderId(100)})).parcels;
+  assert.equal(waiting.nextCheckAt,null);
+  assert.equal(waiting.firstCheckAt,Math.ceil(pauseUntil/interval)*interval);
 
   const leaseUntil = now+3*hourly;
   await sql("UPDATE wholesale_royal_mail_public_tracking SET lease='fixture',lease_until=? WHERE shipment_id=?",leaseUntil,combined+"-B1").run();
   assert.equal((await read({q:ref(91)})).parcels[0].nextCheckAt,leaseUntil);
   const off = await read({},env);
   assert.deepEqual(off.monitor,{enabled:false,pauseUntil:null,pauseReason:null});
-  assert.ok(off.parcels.every(row=>row.nextCheckAt===null));
+  assert.ok(off.parcels.every(row=>row.nextCheckAt===null && row.firstCheckAt===null));
 
   await sql("UPDATE wholesale_royal_mail_public_monitor SET pause_until=? WHERE id=1",now-1).run();
   assert.deepEqual((await read()).monitor,newMonitor,"an expired restriction is not shown");

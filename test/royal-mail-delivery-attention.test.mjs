@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {build} from 'esbuild';
 import {Miniflare} from 'miniflare';
+import '../public/shared/wholesale-preparation.js';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const id=n=>'WS-'+String(n).padStart(32,'0');
 const num=n=>'AB'+String(n).padStart(9,'0')+'GB';
@@ -13,21 +14,37 @@ test('delivery issues follow verified booking, cutoff and tracking evidence per 
   const bundle=await build({stdin:{resolveDir:root,contents:`
     import {applySchema} from './src/schema';
     import {handleWholesaleAdmin} from './src/wholesale';
+    import {handleStaffOrders} from './src/staffOrders';
     import {shippingFingerprint} from './src/wholesaleRoyalMail';
     import {wholesaleDeliveryProgress} from './src/wholesale/customerParcels';
+    import {refreshRoyalMailPublicTracking} from './src/wholesale/publicTrackingMonitor';
     import {errorResponse} from './src/http';
     export default {async fetch(req,env){try{
       const u=new URL(req.url);
+      const user={id:'local',name:'Fixture',role:req.headers.get('role')};
       env = {...env, WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: 'yes', ROYAL_MAIL_BROWSER: {quickAction(){throw Error('Unexpected lookup')}}};
       if (u.pathname==='/schema') await applySchema(env);
       else if (u.pathname==='/fixture-fingerprint') return Response.json(await shippingFingerprint(await req.json()));
-      else if (u.pathname==='/historical-delivery') {
+      else if (u.pathname==='/fixture-track') {
+        const references=[];
+        await refreshRoyalMailPublicTracking(env,+u.searchParams.get('at'),async (_browser,reference)=>{
+          references.push(reference);
+          return {kind:'observed', status: reference === 'AB000000042GB' ? 'exception' : 'delivered', laterCustody:true};
+        },undefined,async()=>{});
+        return Response.json(references);
+      }
+      else if (['/delivery','/historical-delivery'].includes(u.pathname)) {
         const id=u.searchParams.get('id');
-        const progress=await wholesaleDeliveryProgress({...env,WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING:'no'},
+        const progress=await wholesaleDeliveryProgress(u.pathname==='/delivery' ? env : {...env,WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING:'no'},
           [{id,version:1,status:'Dispatched'}]);
         return Response.json(progress.get(id) ?? null);
       }
-      else return await handleWholesaleAdmin(req,env,u.pathname==='/settings'?'royal-mail':'royal-mail/'+u.pathname.slice(1),{id:'local',name:'Fixture',role:req.headers.get('role')},{});
+      else if (u.pathname.startsWith('/orders/')) {
+        const route=u.pathname.slice(1);
+        if (user.role==='staff') return await handleStaffOrders(req,env,route,user);
+        return await handleWholesaleAdmin(req,env,route,user,{});
+      }
+      else return await handleWholesaleAdmin(req,env,u.pathname==='/settings'?'royal-mail':'royal-mail/'+u.pathname.slice(1),user,{});
       return new Response('ok');
     }catch(e){if(e.status)return errorResponse(e);throw e;}}};
   `},format:'esm',platform:'browser',target:'es2022',bundle:true,write:false,external:['cloudflare:*']});
@@ -44,8 +61,8 @@ test('delivery issues follow verified booking, cutoff and tracking evidence per 
   t.after(()=>runtime.dispose());
   const call=(path,method='GET',body,role='admin')=>runtime.dispatchFetch('https://fixture.test'+path,{method,
     headers:{role,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
-  async function data(path) {
-    const res=await call(path);assert.equal(res.status,200,await res.clone().text());return res.json();
+  async function data(path,method='GET',role='admin') {
+    const res=await call(path,method,null,role);assert.equal(res.status,200,await res.clone().text());return res.json();
   }
   assert.equal((await call('/schema')).status,200);
   assert.equal((await call('/attention','GET',null,'staff')).status,403);
@@ -59,12 +76,7 @@ test('delivery issues follow verified booking, cutoff and tracking evidence per 
   const now=Date.now(), ago=now-2*864e5;
   const connection=createHash('sha256').update('fixture-key').digest('base64');
   const fingerprints = new Map();
-  for(const [n,state,status,extra={},box=''] of [
-    [1,'review','Ready'],[2,'labelled','Ready'],[3,'labelled','Dispatched'],[4,'dispatched','Dispatched',{},'-B2'],
-    [5,'labelled','Dispatched',{dispatchedAt:now-60_000}],[6,'review','Ready',{preview:true}],
-    [7,'labelled','Ready',{dispatchDate:'2099-01-01'}],[8,'labelled','Dispatched'],[9,'labelled','Dispatched'],[10,'labelled','Dispatched',{trackingUrl:'https://other-courier.example/parcel'}],[11,'failed','Ready'],
-    [12,'review','Ready'],
-  ]){
+  async function seed(n,state,status,extra={},box='') {
     const order={business:'Café '+n,customerId:'customer',status,dispatchedAt:status==='Dispatched'?ago:null,delivery:'Delivery',
       trackingUrl:box ? '' : 'https://www.royalmail.com/track-your-item#/tracking-results/'+num(n),preview:false,customerNote:'Private recipient',...extra};
     const fingerprint=await (await call('/fixture-fingerprint','POST',order)).json();
@@ -73,6 +85,14 @@ test('delivery issues follow verified booking, cutoff and tracking evidence per 
     await db.prepare(`INSERT INTO wholesale_royal_mail_shipments(order_id,state,operation,order_version,provider_id,weight_grams,
       updated_at,requested_at,booking_connection,tracking_number,label_downloaded_at,shipping_fingerprint) VALUES(?,?,?,1,?,1400,?,?,?,?,?,?)`)
       .bind(id(n)+box,state,'claimed'+n,state==='review'?null:n,ago,ago,connection,n===9?'123456789':num(n),state==='review'?null:ago,fingerprint).run();
+  }
+  for(const [n,state,status,extra={},box=''] of [
+    [1,'review','Ready'],[2,'labelled','Ready'],[3,'labelled','Dispatched'],[4,'dispatched','Dispatched',{},'-B2'],
+    [5,'labelled','Dispatched',{dispatchedAt:now-60_000}],[6,'review','Ready',{preview:true}],
+    [7,'labelled','Ready',{dispatchDate:'2099-01-01'}],[8,'labelled','Dispatched'],[9,'labelled','Dispatched'],[10,'labelled','Dispatched',{trackingUrl:'https://other-courier.example/parcel'}],[11,'failed','Ready'],
+    [12,'review','Ready'],
+  ]){
+    await seed(n,state,status,extra,box);
   }
   await db.prepare('INSERT INTO wholesale_royal_mail_box_plans(order_id,revision,weights,shipping_fingerprint) VALUES(?,?,?,?)').bind(id(4),'plan','[1400,1400]',fingerprints.get(4)).run();
   await db.prepare("UPDATE wholesale_royal_mail_shipments SET provider_id=NULL,tracking_number=NULL,label_downloaded_at=NULL,problem=? WHERE order_id=?")
@@ -127,6 +147,73 @@ test('delivery issues follow verified booking, cutoff and tracking evidence per 
   assert.equal(issuePage.nextCursor,'booking:'+pendingConsignment);
   const nextIssue = await data('/attention?kind=booking&limit=1&cursor='+encodeURIComponent(issuePage.nextCursor));
   assert.deepEqual(nextIssue.orders.map(row=>row.id),[id(31)]);
+
+  await t.test('only exact historical official links resume monitoring after dispatch', async () => {
+    await db.batch([
+      db.prepare('UPDATE wholesale_royal_mail_shipments SET label_downloaded_at=1 WHERE label_downloaded_at IS NOT NULL'),
+      db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('customer','customer',?,1,?)")
+        .bind(JSON.stringify({status:'Active',noInvoice:true}),now),
+      db.prepare("INSERT INTO users(id,name,name_key,role,pin_hash,pin_salt,created_at,updated_at) VALUES('local','Fixture','fixture','staff','test','test',?,?)").bind(now,now),
+      db.prepare("INSERT INTO staff_order_access(user_id,enabled,updated_at,updated_by) VALUES('local',1,?,'fixture')").bind(now),
+    ]);
+    const URLs = new Map([
+      [40, 'http://royalmail.com/track-your-item/#/tracking-results/'+num(40).toLowerCase()],
+      [41, 'http://www.parcelforce.com/portal/pw/track?trackNumber='+num(41)+'&track=1'],
+      [42, 'https://www.royalmail.com/portal/rm/track?trackNumber='+num(42)],
+      [43, 'https://www.parcelforce.com/track-trace?trackNumber='+num(444)],
+      [44, 'https://other-courier.example/track-trace?trackNumber='+num(44)],
+      [45, 'https://www.royalmail.com.example/track-your-item#/tracking-results/'+num(45)],
+      [46, 'https://www.parcelforce.com/track-trace?trackNumber='+num(46)+'&track=1&trackNumber='+num(42)],
+      [47, 'https://www.parcelforce.com:8443/track-trace?trackNumber='+num(47)],
+      [48, 'https://www.parcelforce.com/track-trace?trackNumber='+num(48)],
+    ]);
+    for (const [n,trackingUrl] of URLs) await seed(n,'labelled',n===48?'Ready':'Dispatched',{trackingUrl});
+
+    assert.deepEqual((await data('/fixture-track?at='+now)).sort(),[40,41,42].map(num));
+    assert.deepEqual((await data('/attention?kind=exception')).orders.map(row=>row.id),[id(42)]);
+    assert.match((await data('/orders/'+id(42)+'/shipping/refresh-tracking','POST','staff')).trackingWarning,/checked recently/i);
+    const nextCheck=await db.prepare('SELECT next_at FROM wholesale_royal_mail_public_tracking WHERE shipment_id=?').bind(id(42)).first('next_at');
+    assert.equal(nextCheck,now+30*60_000);
+    assert.match((await data('/orders/'+id(43)+'/shipping/refresh-tracking','POST')).trackingWarning,/no parcel eligible/i);
+    for (const n of [40,41]) {
+      assert.deepEqual(await data('/delivery?id='+id(n)),{delivered:1,total:1});
+      for (const role of ['admin','staff']) {
+        const view=await data('/orders/'+id(n)+'/shipping','GET',role);
+        assert.deepEqual(view.scanDispatch.deliveryProgress,{delivered:1,total:1});
+        assert.equal(view.scanDispatch.parcels[0].publicTracking.status,'delivered');
+      }
+      const stored=await db.prepare("SELECT json_extract(data,'$.trackingUrl') url FROM wholesale_preview WHERE id=?").bind(id(n)).first('url');
+      assert.equal(stored,URLs.get(n));
+    }
+    await db.batch([43,44,45,46,47,48].map(n=>observation(n,'delivered')));
+    for (const n of [43,44,45,46,47,48]) {
+      assert.equal(await data('/delivery?id='+id(n)),null);
+      const view=await data('/orders/'+id(n)+'/shipping');
+      assert.equal(view.scanDispatch.parcels[0].publicTracking,undefined);
+    }
+    assert.equal(await db.prepare('SELECT COUNT(*) count FROM wholesale_royal_mail_custody WHERE shipment_id>=?').bind(id(40)).first('count'),0);
+  });
+
+  await t.test('parcel details attribute a restricted check only when its source is known', async () => {
+    await seed(49,'labelled','Dispatched');
+    await observation(49,'in-transit').run();
+    for (const [result,source,restriction] of [
+      ['rate-limited','browser','Cloudflare Browser Run restricted automated access'],
+      ['blocked','carrier','Royal Mail paused automated access'],
+      ['blocked',null,'Automated tracking access was restricted'],
+      ['observed','browser',null],
+    ]) {
+      await db.prepare('UPDATE wholesale_royal_mail_public_tracking SET last_result=?,failure_source=? WHERE shipment_id=?')
+        .bind(result,source,id(49)).run();
+      for (const role of ['admin','staff']) {
+        const {scanDispatch}=await data('/orders/'+id(49)+'/shipping','GET',role);
+        assert.equal(scanDispatch.parcels[0].publicTracking.source,restriction && source || undefined);
+        assert.deepEqual(globalThis.SCWholesalePreparation.publicTrackingLines(scanDispatch,String),[
+          'In transit · Seen '+observed,...(restriction ? [restriction+' · Checked '+now] : []),
+        ]);
+      }
+    }
+  });
 
   assert.deepEqual(calls,[],'reads and setup changes never contact the retired credentialed API');
 
