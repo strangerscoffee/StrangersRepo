@@ -173,3 +173,30 @@ test("sickness on the shift isn't a clash before publishing; sickness with the s
   week = (await call("GET", `/api/rota/week?start=${day2}`)).body;
   assert.ok(week.problems.some((x) => x.kind === "time_off" && x.shiftIds.includes(t.id)));
 });
+
+// Telling admins (the owner's request, 15 Dec 2026): an Overview notice for each new form until dismissed, and a count
+// of forms not yet seen beside Sickness in the menu, cleared by opening the Sickness page.
+test("new forms show on the Overview until dismissed and count beside Sickness until opened", async () => {
+  await call("GET", "/api/rota/sickness"); // the admin has seen everything so far
+  assert.equal((await call("GET", "/api/admin/sickness/new")).body.count, 0);
+  const sent = await call("POST", "/api/rota/sickness", form({ from: london(3), to: london(4) }), BETH);
+  assert.equal(sent.status, 200, sent.text);
+  assert.equal((await call("GET", "/api/admin/sickness/new")).body.count, 1);
+  const notice = (await call("GET", "/api/admin/overview")).body.attention.find((a) => a.dismiss === `sickness:${sent.body.id}`);
+  assert.ok(notice, "the Overview has a notice for the new form");
+  assert.match(notice.title, /^Beth off sick .+ to /);
+  assert.equal(notice.action.go, "sickness");
+  assert.doesNotMatch(JSON.stringify(notice), /Cold or flu|Temperature/, "no answers in the notice");
+  // Only admins.
+  assert.equal((await call("GET", "/api/admin/sickness/new", undefined, MGR)).status, 403);
+  assert.equal((await call("GET", "/api/admin/sickness/new", undefined, BETH)).status, 403);
+  // Opening Sickness clears the count; the notice stays until dismissed.
+  await call("GET", "/api/rota/sickness");
+  assert.equal((await call("GET", "/api/admin/sickness/new")).body.count, 0);
+  assert.ok((await call("GET", "/api/admin/overview")).body.attention.some((a) => a.dismiss === `sickness:${sent.body.id}`));
+  assert.equal((await call("POST", "/api/admin/overview/dismiss", { key: `sickness:${sent.body.id}` })).status, 200);
+  assert.ok(!(await call("GET", "/api/admin/overview")).body.attention.some((a) => a.dismiss === `sickness:${sent.body.id}`));
+  // A form an admin records themselves isn't "new" to them.
+  await call("POST", "/api/rota/sickness", form({ userId: ids.Alex, from: london(5), to: london(5) }));
+  assert.equal((await call("GET", "/api/admin/sickness/new")).body.count, 0);
+});

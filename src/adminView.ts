@@ -2,6 +2,7 @@
 // people with their account, rota and training details, sites, activity, security and exports. Admins only
 // (checked in index.ts before anything here runs). Reads the diary's documents and the rota's tables directly.
 import { quarterAwaiting } from "./rota/leave/accrual";
+import { newSicknessCount, sicknessNotices } from "./rota/sickness";
 import { holidayStatus } from "./rota/leave/notify";
 import { audit } from "./audit";
 import { browserMessagingNoise, deviceOf, errorCode, type ErrorReport, FILE_RECHECK_NOTE, FILE_SERVED, redactErrorText, safeErrorReport, whereOf } from "./errors";
@@ -96,6 +97,7 @@ async function overviewNotices(env: Env, now: number, today: string) {
   const activity = Promise.all([
     recentOverviewAudit(env, "profile_changed", "profile:", now - 7 * 864e5),
     recentOverviewAudit(env, "clock_off", "clock:", now - 864e5),
+    sicknessNotices(env, now),
     env.DB.prepare(`SELECT COUNT(*) OVER() AS n, business, reason FROM wholesale_auto_invoices WHERE state = 'held' ORDER BY updated_at DESC LIMIT 1`)
       .first<{ n: number; business: string; reason: string }>().catch(() => null),
     env.DB.prepare("SELECT COUNT(*) AS n FROM email_delivery_messages WHERE stream='rota' AND accepted_at>?").bind(now - 864e5).first<{ n: number }>().catch(() => null),
@@ -104,7 +106,7 @@ async function overviewNotices(env: Env, now: number, today: string) {
     .bind(JSON.stringify(keys)).all<{ key: string; at: number }>().catch(() => null);
   const dismissed = new Map((dismissals?.results || []).map((r) => [r.key, r.at]));
   const since = (key: string) => Math.max(now - 864e5, dismissed.get(key) ?? 0);
-  const [[profiles, clocks, heldInvoices, sentToday], [errs, mailFails, slackFails, serverErrors]] = await Promise.all([
+  const [[profiles, clocks, sickness, heldInvoices, sentToday], [errs, mailFails, slackFails, serverErrors]] = await Promise.all([
     activity,
     Promise.all([
       env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(count), 0) AS times FROM errors WHERE last_at > ? AND detail <> ?").bind(since("errors"), FILE_SERVED).first<{ n: number; times: number }>().catch(() => null),
@@ -117,7 +119,7 @@ async function overviewNotices(env: Env, now: number, today: string) {
       env.DB.prepare("SELECT COUNT(*) AS n FROM errors WHERE source='server' AND last_at>?").bind(Math.max(now - 3600000, dismissed.get("errors") || 0)).first<{ n: number }>(),
     ]),
   ]);
-  return { dismissed, errs, profiles, clocks, mailFails, heldInvoices, slackFails, sentToday, serverErrors };
+  return { dismissed, errs, profiles, clocks, sickness, mailFails, heldInvoices, slackFails, sentToday, serverErrors };
 }
 
 export async function overview(env: Env, links: { rota: string; diary: string }, user: User) {
@@ -138,7 +140,7 @@ export async function overview(env: Env, links: { rota: string; diary: string },
     quarterAwaiting(env).catch(() => null), holidayStatus(env, today).catch(() => []),
     import("./crmAccountAttention").then(m => m.accountAttention(env, today, user.name)).catch(() => null), dailyHealth(env, now),
   ]);
-  const { dismissed, errs, profiles, clocks, mailFails, heldInvoices, slackFails, sentToday, serverErrors } = notices;
+  const { dismissed, errs, profiles, clocks, sickness, mailFails, heldInvoices, slackFails, sentToday, serverErrors } = notices;
   const active = users.filter((u) => u.active);
   const diaryToday = SITES.map((s) => ({ id: s.id, name: s.name, ...dayProgress(docs.get(`${s.prefix}settings/main`) ?? null, docs.get(`${s.prefix}days/${today}`) ?? null, today) }));
 
@@ -193,6 +195,8 @@ export async function overview(env: Env, links: { rota: string; diary: string },
   }
   // Staff who changed their own profile details (src/profile.ts): who and which fields, never the values.
   for (const c of profiles?.results || []) attention.push({ dismiss: `profile:${c.id}`, tone: "info", icon: "user", title: c.text.replace(/\.$/, ""), detail: "Their new details are on their profile in People.", action: { label: "See people", go: "people" } });
+  // New sickness forms (src/rota/sickness.ts): who and when, until an admin dismisses it.
+  for (const c of sickness) attention.push({ dismiss: `sickness:${c.id}`, tone: "info", icon: "heart", title: c.title, detail: c.detail, action: { label: "Open Sickness", go: "sickness" } });
   // Devices whose clock needs correcting (src/index.ts flagClock).
   for (const c of clocks?.results || []) attention.push({ dismiss: `clock:${c.id}`, tone: "warn", icon: "clock", title: c.text.split(". ")[0], detail: "The site uses the right UK time anyway. On the device: Settings → General → Date & Time → Set Automatically.", action: { label: "See activity", go: "activity" } });
   if (mailFails && mailFails.n) {
@@ -542,7 +546,7 @@ async function exportShifts(env: Env, url: URL) {
 
 /** The notices on the Overview that can be dismissed: things that happened, not things still to do. Errors and
  *  failed emails come back when there's a new one; a device's clock or a site closed today don't come back. */
-const DISMISSIBLE = /^(errors|email_failed|slack_failed|clock:\d{1,12}|profile:\d{1,12}|closed:[a-z]{1,20}:\d{4}-\d{2}-\d{2})$/;
+const DISMISSIBLE = /^(errors|email_failed|slack_failed|clock:\d{1,12}|profile:\d{1,12}|sickness:[\w-]{1,64}|closed:[a-z]{1,20}:\d{4}-\d{2}-\d{2})$/;
 async function dismiss(env: Env, user: User, body: any) {
   const key = body?.key;
   if (typeof key !== "string" || !DISMISSIBLE.test(key)) throw invalid("That notice can't be dismissed.");
@@ -566,6 +570,7 @@ export async function handleAdminView(req: Request, env: Env, route: string, use
     return json(await systemHealth(env));
   }
   if (route === "overview" && m === "GET") return json(await overview(env, links, user));
+  if (route === "sickness/new" && m === "GET") return json({ count: await newSicknessCount(env, user.id, Date.now()) });
   if (route === "overview/dismiss" && m === "POST") return json(await dismiss(env, user, await readJson<any>(req, 1024)));
   if (route === "settings/team" && m === "GET") {
     if (env.ADMIN_HOST && new URL(req.url).hostname !== env.ADMIN_HOST) throw new ApiError(404, "not_found", "Open Settings on the Admin site.");

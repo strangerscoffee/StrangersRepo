@@ -63,7 +63,9 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
     ];
     // Leave deadlines and accrual reviews belong with the routine requests. Scheduled rota publication is in Next up.
     const peopleNotices = d.attention.filter(notice => notice.action.href === l.rota + "#leave-admin");
-    const backgroundNotices = d.attention.filter(notice => !notice.dismiss?.startsWith("closed:") &&
+    // New sickness forms sit with the people reviews, each with its own dismiss (src/rota/sickness.ts).
+    const sicknessNotices = d.attention.filter(notice => notice.dismiss?.startsWith("sickness:"));
+    const backgroundNotices = d.attention.filter(notice => !notice.dismiss?.startsWith("closed:") && !notice.dismiss?.startsWith("sickness:") &&
       (notice.dismiss || notice.icon === "user" || notice.icon === "lock" || notice.action.go === "sites"));
     const due = [
       x.orders.late > 0 && {
@@ -167,6 +169,7 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
             ${row({ title: "Wholesale applications", icon: "people", value: amount("approvals", x.pendingAccounts), action: { act: "wh-pending" } })}
             ${x.orders.standingRequests ? row({ title: "Standing order requests", icon: "coffee", value: x.orders.standingRequests, action: wholesale("standing-requests") }) : ""}
             ${peopleNotices.map(notice => row({ ...notice, status: "Review" }))}
+            ${sicknessNotices.map(notice => row({ ...notice, status: "New" }))}
           </section>
         </div>
         <div class="ov-side ov-context">

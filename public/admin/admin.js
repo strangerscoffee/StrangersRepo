@@ -67,7 +67,7 @@
   const DAYS = [["mon", "Mo", "Monday"], ["tue", "Tu", "Tuesday"], ["wed", "We", "Wednesday"], ["thu", "Th", "Thursday"], ["fri", "Fr", "Friday"], ["sat", "Sa", "Saturday"], ["sun", "Su", "Sunday"]];
   const TOPIC_NAMES = { hygiene: "Hygiene", cross: "Cross-contamination", cleaning: "Cleaning", chilling: "Chilling", cooking: "Cooking", allergens: "Allergens", diary: "Opening & closing", l2: "Level 2" };
   const ROLE = { admin: "Admin", manager: "Manager", staff: "Staff" };
-  const S = { me: null, links: { diary: "/", rota: "/rota/", admin: "/" }, staffOrdersUrl: "/orders", page: "overview", open: null, filter: "all", q: "", feed: "all", fq: "", activityFrom: "", activityTo: "", locked: 0 };
+  const S = { me: null, links: { diary: "/", rota: "/rota/", admin: "/" }, staffOrdersUrl: "/orders", page: "overview", open: null, filter: "all", q: "", feed: "all", fq: "", activityFrom: "", activityTo: "", locked: 0, sickNew: 0 };
 
   const ini = (n) => String(n || "").split(/\s+/).filter(Boolean).map((p) => p[0]).join("").slice(0, 2).toUpperCase();
   const LON = { timeZone: "Europe/London" };
@@ -653,9 +653,11 @@
     workspaceDate.textContent = isoShort(today);
     $("#workspaceContext").hidden = false;
     const badge = (limit = Infinity) => S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > limit ? limit + "+" : S.locked}</span>` : "";
+    // New sickness forms this admin hasn't seen (the owner's request, 15 Dec 2026; cleared by opening Sickness).
+    const sickBadge = () => S.sickNew && S.page !== "sickness" ? html`<span class="badge" aria-label="${plural(S.sickNew, "new sickness form")}">${S.sickNew > 99 ? "99+" : S.sickNew}</span>` : "";
     const sideButton = ([id, title, icon]) => {
       if (id === "crm" && S.page === "crm") return html`<div class="nav-customers"><button class="nav" type="button" data-go="crm" aria-current="location" aria-expanded="${String(customersExpanded)}" aria-controls="crmSidebarHost">${svg(icon)}${title}</button><div id="crmSidebarHost" ${customersExpanded ? "" : raw("hidden")}></div></div>`;
-      if (id !== "wholesale") return html`<button class="nav" type="button" data-go="${id}" aria-current="${S.page === id ? "page" : "false"}">${svg(icon)}${title}${id === "settings" ? badge() : ""}</button>`;
+      if (id !== "wholesale") return html`<button class="nav" type="button" data-go="${id}" aria-current="${S.page === id ? "page" : "false"}">${svg(icon)}${title}${id === "settings" ? badge() : id === "sickness" ? sickBadge() : ""}</button>`;
       const current = S.page === "wholesale";
       if (initializedSections.has("wholesale") && !wholesale) return html`<button class="nav" type="button" data-go="wholesale" aria-current="${current ? "page" : "false"}">${svg(icon)}${title}</button>`;
       return html`<div class="nav-wholesale">
@@ -674,12 +676,23 @@
     const tab = TABS.some(([id]) => id === S.page) ? S.page : "more";
     updateNav($("#tabBar"), html`${TABS.map(([id, title, icon]) => html`
       <button type="button" data-go="${id}" aria-current="${tab === id ? (S.page === id ? "page" : "location") : "false"}">
-        ${svg(icon)}<span class="tab-label">${id === "wholesale" ? html`Whole<wbr>sale` : title}</span>${id === "more" ? badge(99) : ""}
+        ${svg(icon)}<span class="tab-label">${id === "wholesale" ? html`Whole<wbr>sale` : title}</span>${id === "more" ? (S.locked ? badge(99) : sickBadge()) : ""}
       </button>`)}`);
     wholesale?.syncNavigation(desktopNav.matches, S.page === "wholesale", S.page === "settings" && settingsTopic === "carrier-checks");
     if (S.page === "settings") settingsUI?.updateSecurity();
   }
+  async function refreshSick() {
+    const owner = S.me;
+    try {
+      const count = S.page === "sickness" ? 0 : (await api("GET", "/api/admin/sickness/new")).count;
+      if (!owner || S.me !== owner || count === S.sickNew || S.page === "sickness") return;
+      S.sickNew = count;
+      if (S.page === "more") await reload();
+      else renderNav();
+    } catch (e) { /* keep the last count */ }
+  }
   async function refreshBadge() {
+    refreshSick();
     const owner = S.me;
     try {
       const count = (await api("GET", "/api/admin/security")).locked.length;
@@ -932,6 +945,7 @@
       if (nextPage === "crm") customersExpanded = true;
     }
     S.page = nextPage;
+    if (nextPage === "sickness") S.sickNew = 0;
     if (nextPage === "payment-hub" && !keepScroll) paymentHubRoute = options.paymentHubRoute || hubRoute();
     const consumerOrder = options.consumerOrder || (keepScroll ? consumer?.currentOrderReference?.() : null);
     const hash = routeHash(wholesaleRoute, crm, consumerSection, consumerOrder);
@@ -1461,7 +1475,7 @@
     const owner = S.me;
     const d = await read(pageReadPaths.overview);
     if (S.me !== owner) return;
-    cache.overview = d; S.locked = d.stats.people.locked; renderNav();
+    cache.overview = d; S.locked = d.stats.people.locked; renderNav(); refreshSick();
     return overviewUI.view(d);
   };
 
@@ -1838,7 +1852,7 @@
       <h2 class="label" id="moreGroup${index}">${title}</h2>
       <div class="more-grid">
         ${items.filter(([id]) => !TABS.some(([tab]) => tab === id)).map(([id, name, icon]) => html`
-          <button class="glass more-link" type="button" data-go="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span>${id === "settings" && S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > 99 ? "99+" : S.locked}</span>` : ""}</button>`)}
+          <button class="glass more-link" type="button" data-go="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span>${id === "settings" && S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > 99 ? "99+" : S.locked}</span>` : ""}${id === "sickness" && S.sickNew ? html`<span class="badge" aria-label="${plural(S.sickNew, "new sickness form")}">${S.sickNew > 99 ? "99+" : S.sickNew}</span>` : ""}</button>`)}
         ${title === "Work" ? [["royal-mail", "Royal Mail", "bag"], ["insights", "Insights", "pulse"]].map(([id, name, icon]) => html`
           <button class="glass more-link" type="button" data-act="wh-tab" data-id="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span></button>`) : ""}
       </div>
@@ -2552,7 +2566,7 @@
   const typing = () => document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
   function watchAdminChanges() {
     SC.watchChanges(15000, (c) => `${c.accounts}.${c.rota}.${S.page === "overview" || S.page === "activity" ? c.docs : ""}`,
-      () => !!S.me && !["consumer", "crm", "settings", "system-health"].includes(S.page) && $("#scrim").hidden && !$("#iwRecovery, dialog[open]") && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => reload());
+      () => !!S.me && !["consumer", "crm", "settings", "system-health"].includes(S.page) && $("#scrim").hidden && !$("#iwRecovery, dialog[open]") && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => { refreshSick(); return reload(); });
   }
   // Deadlines and the UK date can change without a write. Never refresh over an open editor.
   setInterval(() => {
