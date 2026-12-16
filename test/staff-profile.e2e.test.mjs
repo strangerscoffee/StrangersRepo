@@ -162,3 +162,33 @@ for (const [label, viewport, scheme] of [["phone", { width: 393, height: 852 }, 
     await back.ctx.close();
   });
 }
+
+test("an in-flight rota refresh keeps a newly focused profile Save button and a later idle refresh still applies", { timeout: 30000 }, async () => {
+  const { ctx, page } = await pageFor({ width: 393, height: 852 }, ALEX, "light");
+  const pending = Promise.withResolvers(), resume = Promise.withResolvers();
+  try {
+    await page.goto(srv.base + "/rota/#profile");
+    const save = page.getByRole("button", { name: "Save my details" });
+    const original = await save.elementHandle();
+    await page.route("**/api/rota/me/profile*", async route => {
+      const response = await route.fetch();
+      pending.resolve();
+      await resume.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await pending.promise;
+    await save.focus();
+    resume.resolve();
+    await page.locator('#page[aria-busy="false"]').waitFor();
+    assert.ok(await original.evaluate(button => button.isConnected && document.activeElement === button),
+      "a background read cannot replace Save while a colleague is using it");
+    await save.blur();
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.waitForFunction(button => !button.isConnected, original);
+    await save.waitFor();
+  } finally {
+    resume.resolve();
+    await ctx.close();
+  }
+});

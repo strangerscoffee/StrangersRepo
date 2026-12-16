@@ -285,6 +285,10 @@
     return true;
   }
 
+  // A profile save also broadcasts a rota change. Keep the live form mounted
+  // while it is in use, including when focus moves from a field to Save.
+  let profileSaveSeq = 0;
+  const profileInUse = () => !!$("#page .profile-form:focus-within, #page .profile-form [data-dirty]");
   let renderSeq = 0, renderKey = "", refreshOnClose = false, renderedDayOwner;
   async function render({ animate = false, preserveOverlay = false, loadedWeek } = {}) {
     const owner = R.auth;
@@ -310,6 +314,10 @@
     const controls = $("#pageAction");
     if (changed || !controls.dataset.actionsKey) controls.replaceChildren();
     $("#backBtn").hidden = true;
+    // A background read may finish after an edit or a newer save, even if
+    // the user has left the form by then. Discard only that stale refresh.
+    const atRead = profileSaveSeq;
+    const keepProfile = () => page === "profile" && !changed && (profileSaveSeq !== atRead || profileInUse());
     const preserveDayAmendments = page === "day" && !changed && renderedDayOwner === owner;
     renderKey = key;
     if (changed) {
@@ -321,7 +329,7 @@
       let afterMount;
       const out = await PAGE_RENDER[page](args, () => seq === renderSeq, page === "week" ? loadedWeek : undefined,
         handler => { afterMount = handler; });
-      if (seq !== renderSeq || R.auth !== owner) return;
+      if (seq !== renderSeq || R.auth !== owner || keepProfile()) return;
       const content = [out].flat().filter(Boolean);
       if (!preserveDayAmendments || !replaceDayKeepingAmendments(box, content)) box.replaceChildren(...content);
       renderedDayOwner = page === "day" ? owner : undefined;
@@ -335,7 +343,7 @@
         if (trigger && !trigger.disabled && !R.offline) trigger.click();
       }
     } catch (e) {
-      if (seq !== renderSeq || R.auth !== owner) return;
+      if (seq !== renderSeq || R.auth !== owner || keepProfile()) return;
       if (controls.dataset.actionsKey) controls.replaceChildren();
       if (preserveDayAmendments && [...box.querySelectorAll("[data-day-amendments] [data-amend-shift]")].some(pendingDayAmendment)) {
         toast(e.message || "Couldn't refresh this day.");
@@ -348,7 +356,7 @@
   let shiftPointer = null;
   // A sheet can still be loading from its button. The sickness form and its
   // confirmation stay in place until the person chooses to leave them.
-  const busy = () => R.tab === "sick" || !!$('#page[aria-busy="true"], #main button[data-busy], #main button:active') ||
+  const busy = () => R.tab === "sick" || (R.tab === "profile" && profileInUse()) || !!$('#page[aria-busy="true"], #main button[data-busy], #main button:active') ||
     shiftPointer !== null || R.savingShiftMove || !!$("#page .shift-dragging") || !$("#sheet").hidden || ($("#peopleSheet") && !$("#peopleSheet").hidden) || ($("#acctMenu") && !$("#acctMenu").hidden) ||
     (document.activeElement && document.activeElement.closest?.("#page") && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) || !!$("#page [data-dirty]");
   // An admin can pick up a card while a live read is in flight. Keep this board
@@ -1015,6 +1023,7 @@
       const details = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field.value]));
       save.setAttribute("aria-disabled", "true");
       save.setAttribute("data-dirty", "");
+      profileSaveSeq++;
       try {
         const r = await api("PUT", "/api/rota/me/profile", { ...details, ifVersion: version });
         version = r.profile.version;
