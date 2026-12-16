@@ -226,3 +226,43 @@ test("print new orders, pick orders to print, and see the bags to process", asyn
     await ctx.close();
   }
 });
+
+// Left to bag (the owner's request, 16 Dec 2026): big orders are often part bagged, so Bags to process leaves out
+// coffees ticked in the packing view (and Ready orders) unless All bags is chosen; printing follows the choice.
+for (const [screen, viewport] of [["phone", { width: 390, height: 852 }], ["tablet", { width: 820, height: 1180 }]]) for (const colorScheme of ["light", "dark"]) {
+  test(`bags to process leaves out what's already bagged on ${screen} ${colorScheme}`, async () => {
+    let big = (await call("GET", "/api/admin/wholesale/orders/print?status=New,Preparing")).body.orders.find((row) => row.lines.length === 2);
+    if (big.status === "New") {
+      const moved = await call("PATCH", `/api/admin/wholesale/orders/${big.id}`, { ifVersion: big.version, status: "Preparing", note: big.note || "", customerId: big.customerId });
+      assert.equal(moved.status, 200, moved.text); big = moved.body.order || moved.body;
+      const ticked = await call("PATCH", `/api/admin/wholesale/orders/${big.id}/packing`, { ifVersion: big.version, packedLines: [0] });
+      assert.equal(ticked.status, 200, ticked.text);
+    }
+    const ctx = await b.newContext({ viewport, colorScheme, isMobile: viewport.width < 600, hasTouch: true, reducedMotion: "reduce" });
+    const [name, value] = ADMIN.split("="); await ctx.addCookies([{ name, value, url: srv.base }]);
+    const p = await ctx.newPage(), errors = []; p.on("pageerror", e => errors.push(e.message));
+    await p.addInitScript(() => { window.print = () => { window.__printed = document.getElementById("wPrintArea")?.innerText || ""; }; });
+    try {
+      await p.goto(srv.base + "/admin#wholesale"); await p.locator('[data-act="wh-order"]').first().waitFor();
+      await p.locator('[data-act="wh-totals"]').click(); await p.locator(".wp-mode").waitFor();
+      await p.locator('[data-sheet="scope"][data-id="open"]').click();
+      await p.waitForFunction(() => /already bagged/.test(document.querySelector(".wp-body")?.innerText || ""));
+      const tiles = async () => (await p.locator(".wp-body .wp-tiles").innerText()).replace(/\s+/g, " ");
+      assert.equal(await p.locator('[data-bag-mode="left"]').getAttribute("aria-pressed"), "true", "Left to bag is the default");
+      assert.match(await tiles(), /250 g bags 20 1 kg bags 0 All bags 20 5 kg of coffee/, "the ticked 1 kg line is left out");
+      assert.match(await p.locator(".wp-body").innerText(), /6 of 26 bags already bagged, not counted/);
+      assert.doesNotMatch(await p.locator(".wp-body").innerText(), /\bnull\b|undefined/);
+      assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+      if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/bags-left-${screen}-${colorScheme}.png` });
+      await p.locator('[data-sheet="print-totals"]').click(); await p.waitForFunction(() => window.__printed);
+      assert.match(await p.evaluate(() => window.__printed), /left to bag/);
+      await p.evaluate(() => { window.__printed = ""; });
+      await p.locator('[data-bag-mode="all"]').click();
+      assert.match(await tiles(), /250 g bags 20 1 kg bags 6 All bags 26 11 kg of coffee/, "All bags counts everything");
+      await p.locator('[data-sheet="print-totals"]').click(); await p.waitForFunction(() => window.__printed);
+      assert.match(await p.evaluate(() => window.__printed), /all bags/);
+      await p.locator('[data-bag-mode="left"]').click();
+      assert.deepEqual(errors, []);
+    } finally { await ctx.close(); }
+  });
+}
