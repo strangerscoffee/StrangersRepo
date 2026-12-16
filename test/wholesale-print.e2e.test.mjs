@@ -212,6 +212,11 @@ test("print new orders, pick orders to print, and see the bags to process", asyn
     assert.match(printed, /10 Bike Lane/);
     assert.match(printed, /Roastery collection/);
     assert.doesNotMatch(printed, /£/, "packing sheets carry no prices");
+    // Who it's from, on every packing sheet (the owner's request, 16 Dec 2026), with the logo loaded before printing.
+    assert.equal((printed.match(/Strangers Coffee Company Ltd/g) || []).length, 2, `${name}: our name on each packing sheet`);
+    assert.match(printed, /10 Dove Street, Norwich, NR2 1DE/); assert.match(printed, /sales@strangerscoffee\.com/);
+    assert.equal(await p.evaluate(() => [...document.querySelectorAll("#wPrintArea .wp-logo")].every((img) => img.complete && img.naturalWidth > 0)), true, "logo loaded before printing");
+    if (process.env.WHOLESALE_SCREENSHOT_DIR && name === "phone") { await p.emulateMedia({ media: "print" }); await p.pdf({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/packing-sheet.pdf`, format: "A4" }); await p.emulateMedia({ media: "screen" }); }
 
     await p.evaluate(() => { window.__printed = ""; });
     await p.locator(".w-print-menu summary").click();

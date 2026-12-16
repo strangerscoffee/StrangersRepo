@@ -65,6 +65,9 @@
   #wPrintArea{display:block;color:#111;background:#fff;font:11pt/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;--fg:#111;--muted:#555;--line:#c9c9c9;--sunk:#f3f3f3;--tint:#eef3fb}
   .wp-page{break-after:page;page-break-after:always}
   .wp-page:last-child{break-after:auto;page-break-after:auto}
+  .wp-from{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:14px}
+  .wp-logo{display:block;width:auto;height:52pt}
+  .wp-from-text{display:grid;gap:1px;text-align:right;font-size:9.5pt;color:#333}.wp-from-text b{font-size:11pt;color:#111}
   .wp-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;padding-bottom:10px;margin-bottom:14px;border-bottom:2px solid #111}
   .wp-head h2{margin:2px 0;font-size:20pt;line-height:1.15}
   .wp-kicker{margin:0;font-size:9pt;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#555}

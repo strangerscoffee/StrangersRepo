@@ -109,6 +109,13 @@
     el("div", { class: "wp-when" }, el("span", {}, whenLabel), el("b", {}, london(at))));
   const summaryPage = (orders, label, printedAt) => el("article", { class: "wp-page wp-summary" }, head("Strangers Coffee · Wholesale", "Bags to process", leftOnly ? `${label} · left to bag` : `${label} · all bags`, "Printed", printedAt), summaryBody(orders, label, { printed: true }));
 
+  // Who it's from, at the top of every packing sheet (the owner's request, 16 Dec 2026): the sheet goes in the box, and
+  // a customer's accounts team may not know our coffees, so they can match it to our invoice.
+  const FROM = { name: "Strangers Coffee Company Ltd", lines: ["10 Dove Street, Norwich, NR2 1DE", "sales@strangerscoffee.com"] };
+  const fromBand = () => el("div", { class: "wp-from" },
+    el("img", { class: "wp-logo", src: "/logo.svg", alt: "Strangers Coffee Company", width: "120", height: "72" }),
+    el("div", { class: "wp-from-text" }, el("b", {}, FROM.name), ...FROM.lines.map((line) => el("span", {}, line))));
+
   /** One packing sheet per order. Works with Admin's order view and the staff orders page's. */
   function sheet(order) {
     const t = totals([order]);
@@ -117,6 +124,7 @@
     const notes = place.deliveryNotes || order.deliveryNotes || "";
     const contact = [place.contact, place.phone].filter(Boolean).join(" · ");
     return el("article", { class: "wp-page wp-order" },
+      fromBand(),
       head(`Wholesale order · ${order.status}`, order.business || order.customerSnapshot?.business || "Wholesale order", order.id, "Placed", order.createdAt),
       el("div", { class: "wp-details" },
         el("div", {}, el("h3", {}, order.delivery === "Local bike delivery" ? order.delivery : isDelivery(order) ? "Delivery to" : "Collection"), el("p", { class: "wp-address" }, isDelivery(order) ? address || "No address saved" : "Roastery collection", notes ? [el("br"), el("small", {}, notes)] : null)),
@@ -131,10 +139,13 @@
   }
 
   /** Puts the pages in #wPrintArea (outside everything else) and opens the browser's print dialog. */
-  function print(pages) {
+  async function print(pages) {
     document.getElementById("wPrintArea")?.remove();
     const area = el("section", { id: "wPrintArea", class: "wp-print", "aria-hidden": "true" }, ...pages);
     document.body.append(area);
+    // Wait (briefly) for the logo, so it's on the printed sheets: printing straight away can miss an image still loading.
+    const images = [...area.querySelectorAll("img")].filter((img) => !img.complete);
+    if (images.length) await Promise.race([Promise.all(images.map((img) => new Promise((done) => { img.onload = img.onerror = done; }))), new Promise((done) => setTimeout(done, 2000))]);
     const done = () => { area.remove(); removeEventListener("afterprint", done); };
     addEventListener("afterprint", done);
     window.print();
