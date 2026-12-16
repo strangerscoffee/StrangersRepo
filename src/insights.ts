@@ -45,7 +45,20 @@ interface StoredOrder {
   lines: { productId: string; title: string; pack: Pack; quantity: number; grams: number; price: number }[];
 }
 export async function siteOrders(env: Env, today: string) {
-  const rows = await env.DB.prepare(`SELECT o.id,o.data,json_extract(c.data,'$.business') AS accountName FROM wholesale_preview o
+  // Keep contacts, addresses, free-form notes and tracking history inside D1.
+  // These are the only order fields needed by the analytics and roast planners.
+  const rows = await env.DB.prepare(`SELECT o.id,json_object(
+      'business',json_extract(o.data,'$.business'),'reference',json_extract(o.data,'$.reference'),
+      'customerId',json_extract(o.data,'$.customerId'),
+      'customerSnapshot',json_object('id',json_extract(o.data,'$.customerSnapshot.id'),'name',json_extract(o.data,'$.customerSnapshot.name')),
+      'status',json_extract(o.data,'$.status'),'date',json_extract(o.data,'$.date'),
+      'dispatchDate',json_extract(o.data,'$.dispatchDate'),'dispatchedAt',json_extract(o.data,'$.dispatchedAt'),
+      'previousRunId',json_extract(o.data,'$.previousRunId'),'createdAt',json_extract(o.data,'$.createdAt'),
+      'packedLines',json_extract(o.data,'$.packedLines'),'locationId',json_extract(o.data,'$.locationId'),
+      'locationSnapshot',json_object('name',json_extract(o.data,'$.locationSnapshot.name')),
+      'standing',json_extract(o.data,'$.standing'),'standingIssue',json_extract(o.data,'$.standingIssue'),
+      'skipped',json_extract(o.data,'$.skipped'),'lines',json_extract(o.data,'$.lines')
+    ) AS data,json_extract(c.data,'$.business') AS accountName FROM wholesale_preview o
     LEFT JOIN wholesale_preview c ON c.kind='customer' AND c.id=COALESCE(json_extract(o.data,'$.customerId'),json_extract(o.data,'$.customerSnapshot.id'))
     WHERE o.kind='order' AND json_extract(o.data,'$.preview')=0 AND json_extract(o.data,'$.deletedAt') IS NULL`)
     .all<{ id: string; data: string; accountName: string | null }>();
@@ -80,16 +93,30 @@ export async function siteOrders(env: Env, today: string) {
 }
 
 const coffeeKey = (m: Mapping) => m.coffee || "other:" + m.title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+type ProductRow = { product: string; data: string; reviewed: number };
+type HistoryRow = { date: string; customer: string; product: string; doc: string; kind: string; qty: number; pence: number };
+const products = (env: Env) => env.DB.prepare("SELECT product, data, reviewed FROM sales_history_products");
+const decodeProducts = (rows: ProductRow[]) => new Map(rows.map(r =>
+  [r.product, { ...(JSON.parse(r.data) as Mapping), reviewed: !!r.reviewed }]));
 async function mappings(env: Env) {
-  const rows = await env.DB.prepare("SELECT product, data, reviewed FROM sales_history_products").all<{ product: string; data: string; reviewed: number }>();
-  return new Map(rows.results.map((r) => [r.product, { ...(JSON.parse(r.data) as Mapping), reviewed: !!r.reviewed }]));
+  return decodeProducts((await products(env).all<ProductRow>()).results);
 }
-async function historyLines(env: Env, until: string | null) {
-  const map = await mappings(env);
-  const rows = await env.DB.prepare(`SELECT date, customer, product, doc, kind, SUM(qty) AS qty, SUM(pence) AS pence FROM sales_history${until ? " WHERE date < ?" : ""} GROUP BY date, customer, product, doc, kind`)
-    .bind(...(until ? [until] : [])).all<{ date: string; customer: string; product: string; doc: string; kind: string; qty: number; pence: number }>();
+
+async function historyLines(env: Env, until: string | null, includeSpan = false) {
+  // Capture the mappings, order lines and optional coverage counts together.
+  // A simultaneous import must not mix a new mapping with an old set of sales.
+  const [saved, rows, coverage] = await env.DB.batch([
+    products(env),
+    env.DB.prepare(`SELECT date, customer, product, doc, kind, SUM(qty) AS qty, SUM(pence) AS pence
+      FROM sales_history${until ? " WHERE date < ?" : ""} GROUP BY date, customer, product, doc, kind`)
+      .bind(...(until ? [until] : [])),
+    ...(includeSpan ? [env.DB.prepare("SELECT COUNT(*) AS n, MIN(date) AS first, MAX(date) AS last FROM sales_history")] : []),
+  ]);
+  const map = decodeProducts(saved.results as ProductRow[]);
+  const span = coverage?.results[0] as { n: number; first: string | null; last: string | null } | undefined;
+  const unreviewed = (saved.results as ProductRow[]).filter(row => row.reviewed === 0).length;
   const lines: SaleLine[] = [];
-  for (const r of rows.results) {
+  for (const r of rows.results as HistoryRow[]) {
     const m = map.get(r.product);
     if (!m || m.pack === "ignore" || !(m.grams > 0)) continue;
     lines.push({
@@ -98,15 +125,13 @@ async function historyLines(env: Env, until: string | null) {
       adjustment: HISTORY_KINDS.get(r.kind.toLowerCase()) === "adjustment",
     });
   }
-  return lines;
+  return { lines, span, unreviewed };
 }
 
 async function calculateInsights(env: Env, today: string, only: string | null) {
   const [s, site] = await Promise.all([settings(env), siteOrders(env, today)]);
   const until = s.historyUntil && site.first && s.historyUntil > site.first ? site.first : s.historyUntil || site.first;
-  const history = await historyLines(env, until);
-  const span = await env.DB.prepare("SELECT COUNT(*) AS n, MIN(date) AS first, MAX(date) AS last FROM sales_history").first<{ n: number; first: string | null; last: string | null }>();
-  const unreviewed = await env.DB.prepare("SELECT COUNT(*) AS n FROM sales_history_products WHERE reviewed = 0").first<{ n: number }>();
+  const { lines: history, span, unreviewed } = await historyLines(env, until, true);
   const all = [...history, ...site.lines];
   // One customer: their own sales, forecast and share of the roast plan; the customer list stays whole for choosing.
   const customers = only ? buildCustomerSummaries({ today, lines: all, open: site.open }) : undefined;
@@ -124,7 +149,7 @@ async function calculateInsights(env: Env, today: string, only: string | null) {
   const proposal = forecastProposal(dispatch);
   const fingerprint = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(proposal)));
   const dispatchForecastKey = Array.from(new Uint8Array(fingerprint), byte => byte.toString(16).padStart(2, "0")).join("");
-  return { ...result, dispatch, dispatchForecastKey, customer, palette, settings: s, sources: { siteOrders: site.count, firstSiteOrder: site.first, historyRows: span?.n || 0, historyFirst: span?.first || null, historyLast: span?.last || null, historyUntil: until, historyUsed: history.length, unreviewedProducts: unreviewed?.n || 0 } };
+  return { ...result, dispatch, dispatchForecastKey, customer, palette, settings: s, sources: { siteOrders: site.count, firstSiteOrder: site.first, historyRows: span?.n || 0, historyFirst: span?.first || null, historyLast: span?.last || null, historyUntil: until, historyUsed: history.length, unreviewedProducts: unreviewed } };
 }
 
 function forecastProposal(dispatch: ReturnType<typeof dispatchEvidence>) {
@@ -187,7 +212,7 @@ export async function handleInsights(req: Request, env: Env, route: string, acto
   if (req.method === "GET" && (route === "insights/sales-explained" || route === "insights/followups")) {
     const today = ukDay(Date.now());
     const site = await siteOrders(env, today);
-    return json(await tradeInsights(env, today, site, route.endsWith("followups") ? "followups" : "sales", await historyLines(env, site.first)));
+    return json(await tradeInsights(env, today, site, route.endsWith("followups") ? "followups" : "sales", (await historyLines(env, site.first)).lines));
   }
   if (route === "insights" && req.method === "GET") {
     const only = new URL(req.url).searchParams.get("customer");

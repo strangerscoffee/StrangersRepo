@@ -227,16 +227,16 @@ export async function sickAbsences(env: Env, today: string) {
 // admin_dismissed, for every admin), and a count beside Sickness in the menu of forms each admin hasn't seen since
 // they last opened the page (`sickness-seen:<admin id>`), leaving out ones they recorded themselves. Admins only;
 // no answers are shown, just who and when. No email yet (the owner may add one later).
-type NoticeRow = { id: string; name: string; kind: string; from_day: string; to_day: string; left_at: string | null; user_id: string; created_by: string };
+export type NoticeRow = { id: string; name: string; kind: string; from_day: string; to_day: string; left_at: string | null; user_id: string; created_by: string };
 const when = (r: NoticeRow) => r.kind === "early"
   ? `went home sick ${shortDay(r.from_day)}${r.left_at ? ` at ${r.left_at}` : ""}`
   : `off sick ${shortDay(r.from_day)}${r.to_day !== r.from_day ? ` to ${shortDay(r.to_day)}` : ""}`;
-export async function sicknessNotices(env: Env, now: number) {
-  const rows = await env.DB.prepare(`SELECT s.id, u.name, s.kind, s.from_day, s.to_day, s.left_at, s.user_id, s.created_by
+export const sicknessNoticesSql = `SELECT s.id, u.name, s.kind, s.from_day, s.to_day, s.left_at, s.user_id, s.created_by
     FROM rota_sickness s JOIN users u ON u.id = s.user_id
     WHERE s.status = 'active' AND s.created_at > ? AND NOT EXISTS (SELECT 1 FROM admin_dismissed d WHERE d.key = 'sickness:' || s.id)
-    ORDER BY s.created_at DESC LIMIT 5`).bind(now - 7 * 864e5).all<NoticeRow>().catch(() => null);
-  return (rows?.results || []).map((r) => ({
+    ORDER BY s.created_at DESC LIMIT 5`;
+export function sicknessNotices(rows: NoticeRow[]) {
+  return rows.map((r) => ({
     id: r.id,
     title: `${r.name} ${when(r)}`,
     detail: r.created_by === r.user_id ? "They sent the sickness form. Their answers and Bradford Factor are in Sickness." : "Recorded by an admin. The answers and Bradford Factor are in Sickness.",

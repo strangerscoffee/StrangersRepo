@@ -37,6 +37,19 @@ const ORDER_CANDIDATES = `SELECT o.id, json_extract(o.data,'$.customerId') AS cu
   AND NOT EXISTS(SELECT 1 FROM wholesale_preview c WHERE c.kind='customer' AND c.id=json_extract(o.data,'$.customerId') AND (json_extract(c.data,'$.hidePrices')=1 OR json_extract(c.data,'$.noInvoice')=1))
   AND NOT EXISTS(SELECT 1 FROM wholesale_invoice_accounts a WHERE a.customer_id=json_extract(o.data,'$.customerId') AND a.cadence='monthly')
   AND NOT EXISTS(SELECT 1 FROM wholesale_billed_orders i WHERE i.order_id=o.id) AND NOT EXISTS(SELECT 1 FROM wholesale_auto_invoices a WHERE a.source='order:'||o.id)`;
+// Use exactly the same eligibility predicate as the recovery scan. This
+// statement follows the command receipt inside the dispatch transaction.
+// The consumer still rechecks policy and coverage before issuing an invoice.
+export function dispatchInvoiceIntent(env: Env, id: string, attempt: string, at: number) {
+  const candidates = ORDER_CANDIDATES.replace("?1", "CAST(json_extract(policy.data,'$.since') AS INTEGER)")
+    .replace("FROM wholesale_preview o", "FROM wholesale_preview o JOIN wholesale_auto_invoicing policy ON policy.id=1");
+  return env.DB.prepare(`INSERT OR IGNORE INTO wholesale_auto_invoices(source,customer_id,business,created_at,updated_at)
+    SELECT 'order:'||id,COALESCE(customer_id,''),COALESCE(business,''),?,? FROM (
+      ${candidates} AND o.id=? AND json_extract(policy.data,'$.issue')=1
+      AND EXISTS (SELECT 1 FROM order_commands WHERE attempt=?)
+    )`).bind(at, at, id, attempt);
+}
+
 const TAB_CANDIDATES = `SELECT t.id, t.customer_id, COALESCE(json_extract(t.data,'$.business'),'') AS business FROM wholesale_tabs t WHERE t.cleared_at >= ?1
   AND NOT EXISTS(SELECT 1 FROM wholesale_preview c WHERE c.kind='customer' AND c.id=t.customer_id AND (json_extract(c.data,'$.hidePrices')=1 OR json_extract(c.data,'$.noInvoice')=1))
   AND NOT EXISTS(SELECT 1 FROM wholesale_invoices i WHERE i.order_id='TAB-'||t.id) AND NOT EXISTS(SELECT 1 FROM wholesale_auto_invoices a WHERE a.source='tab:'||t.id)`;
@@ -59,6 +72,10 @@ async function start(env: Env, source: string, ctx?: ExecutionContext) {
   if (!settings.issue) return;
   const [kind, id] = source.split(/:(.*)/s) as ["order" | "tab", string];
   if (!(await enqueue(env, kind, settings.since, id)).length) return;
+  await wakeAutoInvoice(env, source, ctx);
+}
+
+export async function wakeAutoInvoice(env: Env, source: string, ctx?: ExecutionContext) {
   const work = wakeIntegration(env.QUICKBOOKS_QUEUE, { key: "auto:" + source }, () => processAutoInvoice(env, source)).catch((error) => console.error("Automatic invoicing failed", error));
   if (ctx) ctx.waitUntil(work); else await work;
 }

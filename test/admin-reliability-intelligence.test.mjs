@@ -99,7 +99,8 @@ test("the actual twelve-week query uses a date range index instead of visiting o
   }};
   await customerIntelligence({DB},new URLSearchParams());
   const details = (await plan.all()).results.map(row=>row.detail);
-  assert.ok(details.some(detail=>/SEARCH o USING INDEX wholesale_dispatched_trends.*>.*</.test(detail)),details.join("\n"));
+  assert.ok(details.some(detail=>/SEARCH o USING (?:COVERING )?INDEX crm_order_facts_trends.*>.*</.test(detail)),details.join("\n"));
+  assert.ok(!details.some(detail=>/SCAN wholesale_preview|SCAN crm_order_facts/.test(detail)),details.join("\n"));
 });
 
 test("wholesale trends never mix an inactive source or unpublished generation into the directory", async () => {

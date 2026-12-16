@@ -220,14 +220,18 @@
   }
 
   // Each page sets its own heading; one that finishes loading after someone has moved on leaves it alone.
-  function setHead(page, title, sub, { back, actions } = {}) {
+  function setHead(page, title, sub, { back, actions, actionsKey } = {}) {
     if (page !== R.tab) return;
     $("#pageTitle").textContent = title;
     $("#pageSub").textContent = sub || "";
     const b = $("#backBtn");
     b.hidden = !back;
     if (back) { b.replaceChildren(svgi(ICON.chevL), back[0]); b.onclick = () => go(back[1]); }
-    $("#pageAction").replaceChildren(...(actions || []));
+    const controls = $("#pageAction");
+    if (!actionsKey || controls.dataset.actionsKey !== actionsKey || !controls.firstChild) {
+      controls.replaceChildren(...(actions || []));
+      controls.dataset.actionsKey = actionsKey || "";
+    }
     document.title = "Strangers Coffee - Rota"; // the same tab name on every page
   }
 
@@ -286,9 +290,12 @@
     if (!preserveOverlay) closeSheets();
     document.body.dataset.page = page;
     const seq = ++renderSeq;
-    // The last page's buttons in the heading would act on what it showed: clear them while this one loads.
-    $("#pageAction").replaceChildren(); $("#backBtn").hidden = true;
     const box = $("#page"), key = page + JSON.stringify(args) + (page === "day" ? "" : R.week), changed = key !== renderKey;
+    // Only page-independent actions with an explicit key can keep focus through a refresh.
+    // Always remove the previous route's controls before loading another page.
+    const controls = $("#pageAction");
+    if (changed || !controls.dataset.actionsKey) controls.replaceChildren();
+    $("#backBtn").hidden = true;
     const preserveDayAmendments = page === "day" && !changed && renderedDayOwner === owner;
     renderKey = key;
     if (changed) {
@@ -306,6 +313,7 @@
       restore();
     } catch (e) {
       if (seq !== renderSeq || R.auth !== owner) return;
+      if (controls.dataset.actionsKey) controls.replaceChildren();
       if (preserveDayAmendments && [...box.querySelectorAll("[data-day-amendments] [data-amend-shift]")].some(pendingDayAmendment)) {
         toast(e.message || "Couldn't refresh this day.");
         return;
@@ -315,7 +323,10 @@
     } finally { if (seq === renderSeq) box.setAttribute("aria-busy", "false"); }
   }
   let shiftPointer = null;
-  const busy = () => shiftPointer !== null || R.savingShiftMove || !!$("#page .shift-dragging") || !$("#sheet").hidden || ($("#peopleSheet") && !$("#peopleSheet").hidden) || ($("#acctMenu") && !$("#acctMenu").hidden) ||
+  // A sheet can still be loading from its button. The sickness form and its
+  // confirmation stay in place until the person chooses to leave them.
+  const busy = () => R.tab === "sick" || !!$('#page[aria-busy="true"], #main button[data-busy], #main button:active') ||
+    shiftPointer !== null || R.savingShiftMove || !!$("#page .shift-dragging") || !$("#sheet").hidden || ($("#peopleSheet") && !$("#peopleSheet").hidden) || ($("#acctMenu") && !$("#acctMenu").hidden) ||
     (document.activeElement && document.activeElement.closest?.("#page") && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) || !!$("#page [data-dirty]");
   // An admin can pick up a card while a live read is in flight. Keep this board
   // until the gesture and its review finish, then reread the latest week.
@@ -1602,7 +1613,7 @@
       if (await SC.ensureSession() && !busy()) refreshPage();
     });
     // Rota revisions include staff account changes. Wait until the planner is idle to redraw.
-    SC.watchChanges(10000, (c) => c.rota, () => !busy(), () => { if (R.weekData) R.weekData._at = 0; refreshBadge(); refreshPage(); }, true);
+    SC.watchChanges(10000, (c) => c.rota, () => !busy(), () => { if (R.weekData) R.weekData._at = 0; refreshBadge(); return refreshPage(); }, true);
     // Typing into a page's form marks it, so a refresh doesn't throw it away.
     $("#page").addEventListener("input", (e) => { if (e.target.matches("input,select,textarea")) e.target.setAttribute("data-dirty", ""); });
     render();

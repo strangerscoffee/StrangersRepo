@@ -10,14 +10,15 @@ import { validGrindId } from "../public/wholesale/grinds.js";
 import { LOCAL_BIKE_DELIVERY, customerDeliveryMethod, isPostalDelivery, isWholesaleDelivery, shippingFor } from "../public/wholesale/shipping.js";
 import { MAX_QUANTITY, MINIMUM_ORDER_GRAMS } from "../public/wholesale/limits.js";
 import { catalogueRetrievedAt } from "./wholesale/catalogue.js";
-import { staffSessionForWrite, type StaffSession, type User } from "./auth";
+import { staffLogoutScope, staffSessionForWrite, type StaffSession, type User } from "./auth";
 import { object, text, version, decode, get, save, recordAdminEmails, type Row, type Versioned } from "./wholesaleStore";
 import { catalogue, handleCatalogueAdmin, serveCatalogueImage, packsOf, catalogueRevisions, CATALOGUE_REVISIONS_MATCH_SQL } from "./wholesaleCatalogue";
 import { adminOrderReferences, adminStandingIssues, adminStandingRequests, adminWholesalePage, adminWholesaleStats, pendingWholesaleAccounts } from "./wholesaleAdminLists";
 import { packingTotals } from "./wholesalePacking";
 import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson, SQL_NOW_MS } from "./http";
-import { handleAutoInvoiceAdmin, startAutoInvoice } from "./autoInvoice";
+import { orderOperation, matchesOrderCommand, recordOrderCommand, orderAudit, type OrderOperation } from "./orderCommand";
+import { dispatchInvoiceIntent, wakeAutoInvoice, handleAutoInvoiceAdmin, startAutoInvoice } from "./autoInvoice";
 import { manageWholesaleAccount, publicCustomer, wholesaleAccounts, wholesaleCustomer, paymentTermsFor, PAYMENT_TERMS, WHOLESALE_SESSION_SQL, wholesaleSessionHash, type Customer, type OrderingUser } from "./wholesaleAccounts";
 import { buyerLocationDrafts, customerLocations, editedCustomerLocations, locationDefaults, validLocationId, type CustomerLocation } from "./wholesaleCustomers";
 import { notifyCustomerChange, standingChangeToCustomer, standingRequestToCustomer, prepareCheckoutEmails, prepareDispatchEmail, prepareReadyEmail, handleOrderEmailsAdmin } from "./email/orders";
@@ -367,10 +368,15 @@ function accountsEmailFrom(value: unknown, current: string | undefined): string 
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw invalid("Check the accounts email.");
   return email;
 }
-export async function handleWholesale(req: Request, env: Env, route: string, user: OrderingUser, links: Links, ctx?: ExecutionContext): Promise<Response> {
+export async function handleWholesale(req: Request, env: Env, route: string, user: OrderingUser, links: Links, ctx?: ExecutionContext, session?: StaffSession): Promise<Response> {
   const expected=req.headers.get('x-expected-ordering-id'),role=req.headers.get('x-expected-ordering-role');
   if((expected&&expected!==user.id)||(role&&role!==user.role))throw new ApiError(409,'session_changed','The signed-in account changed. Reload to continue.');
-  if(route==='session'&&req.method==='GET'&&req.headers.get('x-sc-session-check')==='1')return json({user:{id:user.id,role:user.role},...(user.role!=='wholesale'&&env.COOKIE_DOMAIN?{cookieDomain:env.COOKIE_DOMAIN}:{})});
+  if (route === "session" && req.method === "GET" && req.headers.get("x-sc-session-check") === "1") {
+    const logout = user.role === "wholesale" ? {} : env.STAFF_HOST_SESSIONS === "2"
+      ? await staffLogoutScope(req, env, session?.user.id === user.id ? session : null)
+      : env.COOKIE_DOMAIN ? { cookieDomain: env.COOKIE_DOMAIN } : {};
+    return json({ user: { id: user.id, role: user.role }, ...logout });
+  }
   const invoiceResponse = await handleInvoiceCustomer(req, env, route, user);
   if (invoiceResponse) return invoiceResponse;
   const needsProfile = route === "catalogue" || route === "session" || route === "account";
@@ -575,21 +581,26 @@ export async function switchOrderCourier(env: Env, id: string, body: Record<stri
   return { order: { ...data, id, version: expected + 1, updatedAt: at } as Order & Versioned, cancellation };
 }
 
-function orderUpdate(env: Env, id: string, data: string, expected: number, at: number, shipping?: ShippingGuard, permission?: StaffWritePermission) {
+function orderUpdate(env: Env, id: string, data: string, expected: number, at: number, shipping?: ShippingGuard, permission?: StaffWritePermission, op?: OrderOperation) {
   return env.DB.prepare(`UPDATE wholesale_preview SET data=?,version=version+1,updated_at=?
-    WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.deletedAt') IS NULL${shipping?.sql ?? ""}${permission?.sql ?? ""}`)
-    .bind(data, at, id, expected, ...(shipping?.args ?? []), ...(permission?.args ?? []));
+    WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.deletedAt') IS NULL${shipping?.sql ?? ""}${permission?.sql ?? ""}
+      ${op ? " AND NOT EXISTS (SELECT 1 FROM order_commands WHERE actor_id=? AND operation=?)" : ""}`)
+    .bind(data, at, id, expected, ...(shipping?.args ?? []), ...(permission?.args ?? []), ...(op ? [op.actorId, op.key] : []));
 }
 
 export async function updateOrderStatus(env: Env, id: string, body: Record<string, any>, actor: string, options: {
   allowRelink?: boolean; customerOnly?: boolean; allowSchedule?: boolean; staffHandover?: boolean; carrierScan?: boolean; allowManualHandover?: boolean;
-  collection?: CollectionDispatch; notify?: { ctx?: ExecutionContext; ordersUrl: string }; permission?: StaffWritePermission;
+  operation?: OrderOperation; collection?: CollectionDispatch; notify?: { ctx?: ExecutionContext; ordersUrl: string }; permission?: StaffWritePermission;
 } = {}): Promise<Order & Versioned> {
   const { allowRelink, customerOnly, allowSchedule, staffHandover, carrierScan, allowManualHandover, collection, notify, permission } = options;
   const order = await get<Order>(env, "order", id);
   if (!order || order.deletedAt != null || (customerOnly && order.preview !== false)) throw new ApiError(404, "not_found", "Order not found.");
   if (!STATUSES.includes(body.status)) throw invalid("Choose a listed order status.");
-  const expected = version(body.ifVersion);
+  const expected = version(body.ifVersion), op = options.operation;
+  if (op && order.version !== expected && await matchesOrderCommand(env, op, id, order.version)) {
+    await permission!.check(env);
+    return order;
+  }
   if (order.version !== expected) throw new ApiError(409, "conflict", "This order changed on another device. Reload it before saving.");
   if (body.requirePacked === true && (order.preview !== false || body.status !== "Ready" || order.status !== "Preparing" ||
       !order.lines.length || !order.lines.every((_, index) => order.packedLines?.includes(index)))) {
@@ -683,30 +694,38 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
   ) : null;
   const bikeEvent = await bikeCourierEvent(env, id, expected + 1, order.status, data);
   const at = Date.now(), record = JSON.stringify(data);
-  const write = orderUpdate(env, id, record, expected, at, guard, permission);
-  const statements = [write];
-  // Email and bicycle pickup are mutually exclusive. The applicable event follows the update
-  // immediately, so changes() ties it to the successful order write in the same transaction.
+  const write = orderUpdate(env, id, record, expected, at, guard, permission, op);
+  const attempt = crypto.randomUUID();
+  const statements = [write, recordOrderCommand(env, attempt, op, id, expected + 1, at)];
+  // The receipt propagates the guarded update's changes() to the outbox.
   if (outgoing) statements.push(dispatchEvent(env, id, expected + 1, outgoing, emailKind!, true));
   else if (bikeEvent) statements.push(bikeEvent);
+  statements.push(orderAudit(env, attempt, actor, order.preview === false ? "wholesale_order_status" : "wholesale_preview_status",
+    `${actor} marked ${order.preview === false ? "wholesale" : "staff preview"} order ${id} as ${body.status}${manualHandover ? " without a Royal Mail scan" : ""}.${collection?.request ? ` Handover reported by ${collection.request.by}.` : ""}`,
+    !!outgoing, requestDecision ? ` ${requestDecision === "approved" ? "Approved" : "Declined"} the customer's standing order request.` : ""));
+  const invoicePosition = body.status === "Dispatched" && order.status !== "Dispatched" && order.preview === false
+    ? statements.push(dispatchInvoiceIntent(env, id, attempt, at)) - 1 : -1;
   // Pin legacy labels only for the committed order and the reviewed shipping details.
   if (handover?.legacyFingerprint && guard) statements.push(env.DB.prepare(`UPDATE wholesale_royal_mail_shipments
     SET shipping_fingerprint=? WHERE order_id=? AND shipping_fingerprint IS NULL AND EXISTS (
       SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=? AND updated_at=? AND data=?${guard.sql})`)
     .bind(handover.legacyFingerprint, id, id, expected + 1, at, record, ...guard.args));
-  const writes = statements.length > 1 ? await env.DB.batch(statements) : [await write.run()];
+  const writes = await env.DB.batch(statements);
   if (!writes[0].meta.changes) {
     await permission?.check(env);
+    if (op) {
+      const current = await get<Order>(env, "order", id);
+      if (current && current.deletedAt == null && (!customerOnly || current.preview === false) &&
+          await matchesOrderCommand(env, op, id, current.version)) return current;
+    }
     if (guard && (await get<Order>(env, "order", id))?.version === expected) {
       if (handover?.staffRoyalMail) await requireStaffLabelEligibility(env, order);
       throw new ApiError(409, "royal_mail_handover_review", "Royal Mail shipping changed while confirming dispatch. Review the shipment and try again.");
     }
     throw new ApiError(409, "conflict", "This order changed on another device. Reload it before saving.");
   }
-  const emailQueued = !!outgoing && !!writes[1].meta.changes;
+  const emailQueued = !!outgoing && !!writes[2].meta.changes;
   const updated = { ...data, id, version: expected + 1, updatedAt: at };
-  await audit(env, order.preview === false ? "wholesale_order_status" : "wholesale_preview_status", actor,
-    `${actor} marked ${order.preview === false ? "wholesale" : "staff preview"} order ${id} as ${body.status}${manualHandover ? " without a Royal Mail scan" : ""}.${collection?.request ? ` Handover reported by ${collection.request.by}.` : ""}${emailQueued ? " Customer email queued." : ""}${requestDecision ? ` ${requestDecision === "approved" ? "Approved" : "Declined"} the customer's standing order request.` : ""}`);
   if ((body.status === "Dispatched" || emailQueued && emailKind === "ready") && notify) {
     const key = (body.status === "Dispatched" ? "dispatch:" : "ready:") + id;
     const delivery = wakeOrderNotifications(env, "email", key).catch(() => {});
@@ -715,9 +734,9 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
   if (bikeEvent && notify?.ctx) notify.ctx.waitUntil(drainBikeCourier(env, id));
   // Automatic invoicing (src/autoInvoice.ts) invoices a customer order when it goes out; the five-minute job catches any
   // dispatched without a page to wait on.
-  if (body.status === "Dispatched" && order.status !== "Dispatched" && order.preview === false && notify) await startAutoInvoice(env, "order:" + id, notify.ctx);
+  if (invoicePosition !== -1 && writes[invoicePosition].meta.changes && notify) await wakeAutoInvoice(env, "order:" + id, notify.ctx);
   // A standing run that went out (or was skipped) makes the next one, which also records it on this order.
-  await rollStanding(env, updated, actor, notify?.ctx);
+  await rollStanding(env, updated, actor, notify?.ctx, attempt);
   const final = updated.standing && ["Dispatched", "Cancelled"].includes(updated.status) ? (await get<Order>(env, "order", id))! : updated as Order & Versioned;
   // The customer hears whether their standing order request was set up, with the next dispatch day.
   if (requestDecision && notify) {
@@ -997,7 +1016,7 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
   }
   if (orderMatch && req.method === "PATCH") {
     const permission = await staffWritePermission(req, env, user, "admin", session);
-    const updated = await updateOrderStatus(env, orderMatch[1], body, user.name, { allowRelink: true, allowSchedule: true, allowManualHandover: true,
+    const updated = await updateOrderStatus(env, orderMatch[1], body, user.name, { operation: await orderOperation(req, user.id, body), allowRelink: true, allowSchedule: true, allowManualHandover: true,
       notify: { ctx, ordersUrl: customerOrdersUrl(env, links, req) }, permission });
     await permission.check(env);
     return json({ order: visibleOrder(updated, true) });

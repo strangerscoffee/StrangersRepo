@@ -102,7 +102,9 @@
       const url = `${query}&format=csv&signoff=${latest.id}`;
       submit = el("a", { class: "btn", href: url, download: filename, "data-payroll-focus": actionFocus, onclick: async event => {
         event.preventDefault();
-        if (!isCurrent()) return;
+        // A live sign-off update can arrive while this same review is downloading.
+        if (!isCurrent() || submit.hasAttribute("aria-busy")) return;
+        submit.setAttribute("aria-busy", "true");
         try {
           const response = await fetch(url);
           if (!isCurrent()) return;
@@ -121,7 +123,7 @@
           setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
         } catch (error) {
           if (isCurrent()) { toast(error.message); await refresh(); }
-        }
+        } finally { submit.removeAttribute("aria-busy"); }
       } }, "Download payroll CSV");
     } else {
       const check = signoff.warnings ? el("input", { type: "checkbox", onchange: () => { submit.disabled = !check.checked; } }) : null;
@@ -130,6 +132,7 @@
         : "I reviewed the warnings and approve these figures." }));
       submit = el("button", { type: "button", class: "btn", disabled: !!check, "data-payroll-focus": actionFocus, onclick: async () => {
         if (!isCurrent()) return;
+        submit.setAttribute("aria-busy", "true");
         submit.disabled = true;
         if (check) check.disabled = true;
         try {
@@ -141,7 +144,7 @@
           if (error.status === 409) { await refresh(); return; }
           submit.disabled = false;
           if (check) check.disabled = false;
-        }
+        } finally { submit.removeAttribute("aria-busy"); }
       } }, "Sign off payroll");
     }
     return el("section", { class: "panel payroll-signoff", "aria-label": "Payroll sign-off" },

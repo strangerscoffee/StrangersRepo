@@ -187,23 +187,38 @@ export function requireOwnStaffRecord(u: User, op: "set" | "update" | "delete", 
 
 const WINDOW_MS = 15 * 60 * 1000;
 
-/** Counts a write against the caller's IP; throws rate_limited once over the limit for this 15-minute window. */
+// 150 people × 4 saves/min × 15min = 9,000 at shift change. Allow twice
+// that at the default budget, with the original per-person cap across all IPs.
+// A signed-in device cannot drain anonymous allowances or vice versa.
+const SIGNED_NETWORK_MULTIPLIER = 30;
+
+/** Reserve all applicable budgets atomically, with one call to the primary. */
 export async function limitWrites(req: Request, env: Env, ctx: ExecutionContext, userId?: string): Promise<void> {
-  // Several devices in one shop share its Wi-Fi, so one address: the limit is per person, with a much higher
-  // ceiling for the address as a whole (a backstop against one connection flooding the site).
-  const limit = Number(env.WRITE_LIMIT_PER_15_MIN) || 600;
+  const configured = Number(env.WRITE_LIMIT_PER_15_MIN);
+  const limit = Number.isSafeInteger(configured) && configured > 0 ? configured : 600;
   const ip = req.headers.get("cf-connecting-ip") || "local";
   const window = Math.floor(Date.now() / WINDOW_MS) * WINDOW_MS;
-  const take = (key: string) => env.DB.prepare(
-    "INSERT INTO rate_limits (ip, window, n) VALUES (?, ?, 1) ON CONFLICT (ip, window) DO UPDATE SET n = n + 1 RETURNING n",
-  ).bind(key, window).first<{ n: number }>();
-  const [mine, all] = await Promise.all([userId ? take("user:" + userId) : Promise.resolve(null), take(ip)]);
+  // Materialise the small reservation before changing counters. A person over
+  // their own limit cannot keep charging everyone else on the same Wi-Fi.
+  const taken = userId
+    ? await env.DB.prepare(
+        `WITH budget(k, cap) AS (VALUES (?, ?), (?, ?)),
+              allowed AS MATERIALIZED (
+                SELECT k FROM budget WHERE NOT EXISTS (
+                  SELECT 1 FROM budget b JOIN rate_limits r ON r.ip=b.k AND r.window=? WHERE r.n >= b.cap
+                )
+              )
+         INSERT INTO rate_limits (ip, window, n)
+         SELECT k, ?, 1 FROM allowed WHERE true
+         ON CONFLICT(ip, window) DO UPDATE SET n = n + 1 RETURNING n`,
+      ).bind("user:" + userId, limit, "staff-net:" + ip, limit * SIGNED_NETWORK_MULTIPLIER, window, window).first()
+    : await env.DB.prepare(
+        `INSERT INTO rate_limits (ip, window, n) VALUES (?, ?, 1)
+         ON CONFLICT(ip, window) DO UPDATE SET n = n + 1 WHERE n < ? RETURNING n`,
+      ).bind(ip, window, limit).first();
+  if (!taken) throw new ApiError(429, "rate_limited", "Too many changes in a short time. Wait a few minutes and try again.");
   if (Math.random() < 0.02) {
-    // Some limits count by the hour (wholesale registration, invites and password resets, which also look at the
-    // hour before), so keep two hours of counts: clearing anything over 15 minutes old reset them mid-hour.
+    // Wholesale registration, invites and password resets look back one full hour.
     ctx.waitUntil(env.DB.prepare("DELETE FROM rate_limits WHERE window < ?").bind(window - 2 * 3600000).run());
-  }
-  if ((mine && mine.n > limit) || (all && all.n > (userId ? limit * 5 : limit))) {
-    throw new ApiError(429, "rate_limited", "Too many changes in a short time. Wait a few minutes and try again.");
   }
 }

@@ -20,6 +20,16 @@
     static now() { return RealDate.now() + offset; }
   }
   window.Date = ServerDate;
+  // The same order edit retried by this tab gets the same operation key.
+  // Keep no payload or persistent client identifier. The old ifVersion check
+  // still protects browsers without Web Crypto and all other mutation paths.
+  let commandSalt;
+  async function orderKey(path, body, generation) {
+    commandSalt ||= crypto.getRandomValues(new Uint8Array(16)).join(".");
+    const bytes = new TextEncoder().encode(JSON.stringify([commandSalt, generation, path, body]));
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+  }
   const realFetch = window.fetch.bind(window);
   const requestSignal = (input, init) => init?.signal === undefined ? input?.signal : init.signal;
   window.fetch = async (input, init) => {
@@ -33,6 +43,12 @@
       init = Object.assign({}, init);
       const headers = new Headers(init.headers || (typeof input !== "string" && input.headers) || {});
       for (const [key, value] of Object.entries(sessionHeaders())) if (!headers.has(key)) headers.set(key, value);
+      if (init.method === "PATCH" && /^\/api\/(?:admin\/wholesale|staff-orders)\/orders\/WS-[A-F0-9]{32}$/.test(path) &&
+          typeof init.body === "string" && !headers.has("idempotency-key") && window.crypto?.subtle) {
+        const before = sessionGeneration;
+        headers.set("idempotency-key", await orderKey(path, init.body, before));
+        if (before !== sessionGeneration || !sessionIdentity) throw sessionError();
+      }
       init.headers = headers;
     }
     const generation = sessionGeneration;
@@ -282,6 +298,8 @@
   let sessionCheck = null, sessionCheckedAt = 0, sessionEnabled = false, sessionSignedOut = goSignIn, logoutTask = null, cookieDomain = "";
   const sessionClearers = new Set(), sessionWaiters = new Set();
   let startupTask = null, wakeStartup = null, retryTimer = null, retryAttempt = 0, resumeTimer = null;
+  let proofTimer = null, proofStartedAt = -Infinity, firstHeartbeat = true;
+  const PROOF_MS = 15000;
   let sessionRetryAt = 0;
   let quietResume = false, sessionAway = false, indicatorTimer = null;
   let sessionScope = "staff";
@@ -301,7 +319,8 @@
   }
   const sessionRetryRemaining = () => Math.max(0, Math.ceil(sessionRetryAt - performance.now()));
   function sessionRetryTimeout(attempt) {
-    return Math.min(2_147_483_647, Math.max(sessionRetryRemaining(), Math.min(1000 * 2 ** attempt, 15000)));
+    const backoff = Math.min(1000 * 2 ** attempt, 15000);
+    return Math.min(2_147_483_647, Math.max(sessionRetryRemaining(), backoff + Math.random() * backoff / 4));
   }
   async function readSession(input, init, send = authRequest) {
     // Bootstrap, identity proofs and the staff navigation read share the same server limit.
@@ -315,7 +334,7 @@
     return response;
   }
   function guardResponse(response, generation) {
-    for (const method of ["json", "text", "blob", "arrayBuffer", "formData"]) {
+    for (const method of ["json", "text", "blob", "arrayBuffer", "bytes", "formData"]) {
       if (typeof response[method] !== "function") continue;
       const read = response[method].bind(response);
       Object.defineProperty(response, method, { value: async (...args) => {
@@ -331,16 +350,36 @@
   function rememberCookieDomain(domain) {
     if (typeof domain === "string" && (domain === "" || location.hostname === domain || location.hostname.endsWith("." + domain))) cookieDomain = domain;
   }
+  // Brokered staff credentials are host-only. Only a one-bit, per-session
+  // cancellation flag is shared, so sibling sites never receive the owner ID.
+  let logoutScope = null;
+  function rememberLogoutScope(scope) {
+    logoutScope = null;
+    if (location.protocol !== "https:" || !scope || typeof scope.domain !== "string" ||
+        !/^[a-z0-9.-]+$/.test(scope.domain) || !/^[a-f0-9]{64}$/.test(scope.tag) ||
+        (location.hostname !== scope.domain && !location.hostname.endsWith("." + scope.domain))) return;
+    cookieDomain = "";
+    logoutScope = { domain: scope.domain, tag: scope.tag, name: "sfbb_end_" + scope.tag };
+  }
+  function sharedLogoutPending() {
+    return logoutScope && document.cookie.split(";").some(part => part.trim() === logoutScope.name + "=1");
+  }
   function logoutIntent() {
     // A customer's host-only identity is separate from any pending staff-domain sign-out.
     if (sessionScope === "wholesale" && sessionIdentity?.role === "wholesale") return "";
+    if (sharedLogoutPending()) return sessionIdentity?.id || "1";
     const cookie = document.cookie.match(/(?:^|;\s*)sfbb_logout_pending=([^;]*)/);
     if (cookie) { try { return decodeURIComponent(cookie[1]) || "1"; } catch (_) { return "1"; } }
     try { return localStorage.getItem(LOGOUT_KEY) || ""; } catch (_) { return ""; }
   }
-  function setLogoutIntent(value) {
+  function setLogoutIntent(value, confirmed = true) {
     try { if (value) localStorage.setItem(LOGOUT_KEY, value); else localStorage.removeItem(LOGOUT_KEY); } catch (_) {}
     const attrs = "; Path=/; SameSite=Lax" + (location.protocol === "https:" ? "; Secure" : "");
+    if (logoutScope && (value || confirmed)) {
+      document.cookie = logoutScope.name + (value ? "=1" : "=") + attrs +
+        "; Domain=" + logoutScope.domain + "; Max-Age=" + (value ? "2592000" : "0");
+    }
+    if (logoutScope) return;
     if (cookieDomain) document.cookie = LOGOUT_COOKIE + "=; Max-Age=0" + attrs;
     document.cookie = LOGOUT_COOKIE + "=" + encodeURIComponent(value) + attrs + (cookieDomain ? "; Domain=" + cookieDomain : "") + "; Max-Age=" + (value ? "2592000" : "0");
   }
@@ -360,8 +399,10 @@
   }
   function sessionShield(message = "Checking your sign-in…", error = false, quiet = false) {
     if (!sessionEnabled) return;
+    clearTimeout(proofTimer);
     sessionLocked = true; sessionGeneration++;
     document.documentElement.setAttribute("data-sc-session-locked", "");
+    dispatchEvent(new Event("sc:session-locked"));
     let box = document.getElementById("sc-session-shield");
     if (!box && document.body) {
       box = el("dialog", { id: "sc-session-shield", role: "status", "aria-live": "polite" }, loadingView(message), el("button", { type: "button", onclick: retrySession, hidden: true }, "Try again"));
@@ -393,6 +434,19 @@
     sessionLocked = false; document.documentElement.removeAttribute("data-sc-session-locked");
     const box = document.getElementById("sc-session-shield"); if (box) { if (box.open) box.close(); box.hidden = true; }
     settleSessionWaiters(true);
+  }
+  // A successful tab-local proof moves the next heartbeat. A page timer started before sign-in
+  // would otherwise make another /me call even moments after a forced check or a wake-up.
+  function scheduleProof() {
+    clearTimeout(proofTimer);
+    if (!sessionIdentity || sessionAway || sessionInvalid || sessionLocked) return;
+    const spread = firstHeartbeat ? Math.random() * 2000 : 0;
+    firstHeartbeat = false;
+    proofTimer = setTimeout(() => {
+      if (document.hidden || sessionAway || sessionInvalid) return;
+      if (logoutIntent()) finishLogout();
+      else ensureSession({ force: true });
+    }, PROOF_MS - spread);
   }
   function invalidateSession(signedOut = false, navigate = true) {
     if (sessionInvalid) return false;
@@ -458,14 +512,18 @@
   function sessionHeaders() { return sessionIdentity ? (sessionScope === "wholesale" ? { "x-expected-ordering-id": sessionIdentity.id, "x-expected-ordering-role": sessionIdentity.role } : { "x-expected-user-id": sessionIdentity.id, "x-expected-user-role": sessionIdentity.role }) : {}; }
   async function ensureSession({ force = false, afterPending = false } = {}) {
     if (!sessionEnabled || !sessionIdentity) return !sessionInvalid && !logoutIntent();
-    if (sessionInvalid || logoutIntent()) return false;
+    if (sessionInvalid) return false;
+    if (sharedLogoutPending()) { finishLogout(); return false; }
+    if (logoutIntent()) return false;
     if (sessionCheck) {
       if (!afterPending) return sessionCheck;
       // A view consuming an early private reply needs a proof begun at this boundary.
       return await sessionCheck && ensureSession({ force: true });
     }
     if (sessionAway) return waitForVerification();
-    if (!force && !sessionLocked && RealDate.now() - sessionCheckedAt < 15000) return true;
+    // Use both clocks. A device can sleep with performance.now() suspended or have its wall clock reset.
+    const age = RealDate.now() - sessionCheckedAt;
+    if (!force && !sessionLocked && age >= 0 && age < PROOF_MS && performance.now() - proofStartedAt < PROOF_MS) return true;
     if (sessionRetryRemaining()) { showSessionRecovery(); scheduleSessionRetry(); return false; }
     clearTimeout(retryTimer); retryTimer = null;
     if (sessionLocked && document.getElementById("sc-session-shield")?.dataset.phase === "error") sessionShield();
@@ -475,9 +533,12 @@
           if (sessionInvalid || logoutIntent()) return false;
           if (sessionAway) return waitForVerification();
           const generation = sessionGeneration;
+          const checkOrders = sessionScope === "staff" && /^\/orders(?:\/|$)/.test(location.pathname);
           let response, me;
           try {
-            response = await readSession(sessionUrl(), { cache: "no-store", headers: { "x-sc-session-check": "1" } });
+            const headers = { "x-sc-session-check": "1" };
+            if (checkOrders) headers["x-sc-order-access"] = "1";
+            response = await readSession(sessionUrl(), { cache: "no-store", headers });
             if (response.ok) me = sessionData(await response.json());
           } catch (error) {
             if (generation !== sessionGeneration) continue;
@@ -490,7 +551,14 @@
           rememberCookieDomain(me.cookieDomain);
           if (!me.user) { invalidateSession(true); return false; }
           if (me.user.id !== sessionIdentity.id || me.user.role !== sessionIdentity.role) { invalidateSession(); return false; }
-          sessionCheckedAt = RealDate.now(); unlockSession(); return !sessionInvalid && !logoutIntent();
+          rememberLogoutScope(me.logoutScope);
+          if (sharedLogoutPending()) { finishLogout(); return false; }
+          // A stale response, a different person, or an older server without this signal
+          // must never extend the Orders grant. Consume denials before uncovering the tab.
+          const access = checkOrders && response.headers.get("x-sc-order-access");
+          if (access === "1" || access === "0") dispatchEvent(new CustomEvent("sc:order-access", { detail: access === "1" }));
+          sessionCheckedAt = RealDate.now(); proofStartedAt = performance.now();
+          unlockSession(); scheduleProof(); return !sessionInvalid && !logoutIntent();
         }
       } catch (_) { if (!sessionInvalid) { showSessionRecovery(); scheduleSessionRetry(); } return false; }
       finally { sessionCheck = null; }
@@ -532,10 +600,12 @@
     logoutTask = (async () => {
       try {
         const owner = logoutIntent();
-        const response = await authRequest("/api/auth/logout", { method: "POST", headers: owner && owner !== "1" ? { "x-expected-user-id": owner } : {} });
+        const headers = owner && owner !== "1" ? { "x-expected-user-id": owner } : {};
+        if (logoutScope) headers["x-expected-logout-tag"] = logoutScope.tag;
+        const response = await authRequest("/api/auth/logout", { method: "POST", headers });
         const changed = response.status === 409 && (await response.clone().json().catch(() => null))?.code === "session_changed";
         if (!response.ok && !changed) throw new Error();
-        setLogoutIntent("");
+        setLogoutIntent("", !changed);
         const leaving = invalidateSession(true, false); // Clear locally before broadcasting; never start another local /me check.
         notifyAuthChange();
         if (leaving) location.replace("/signin");
@@ -555,7 +625,9 @@
   }
   function pauseSession() {
     if (!sessionEnabled || sessionInvalid) return;
-    sessionAway = quietResume;
+    // A pending reply or heartbeat must never uncover a suspended page, even in workspaces
+    // that show the progress indicator immediately (Diary, Rota, Orders and Wholesale).
+    sessionAway = true;
     if (!sessionIdentity) return;
     clearTimeout(indicatorTimer); indicatorTimer = null;
     clearTimeout(resumeTimer);
@@ -586,7 +658,14 @@
     if (document.hidden || (quietResume && !document.hasFocus())) pauseSession();
     else activateSession();
   }
+  // Other origins do not share localStorage events. Supported browsers
+  // shield immediately. Focus, access checks and proofs cover other clients.
+  window.cookieStore?.addEventListener?.("change", () => {
+    if (sessionIdentity && !sessionInvalid && !logoutTask && sharedLogoutPending()) finishLogout();
+  });
   addEventListener("pagehide", pauseSession);
+  document.addEventListener("freeze", pauseSession);
+  document.addEventListener("resume", checkVisibleSession);
   addEventListener("blur", event => { if (event.target === window) pauseSession(); });
   addEventListener("focus", event => { if (event.target === window) activateSession(); });
   addEventListener("pageshow", event => { if (event.persisted) checkVisibleSession(); });
@@ -604,7 +683,6 @@
     resumeSession();
   });
   addEventListener("storage", event => { if (event.key === SESSION_EVENT || event.key === LOGOUT_KEY) resumeSession(); });
-  setInterval(() => { if (sessionIdentity && !document.hidden && !sessionAway && !sessionInvalid) { if (logoutIntent()) finishLogout(); else ensureSession({ force: true }); } }, 15000);
 
   // Retry-After is either a number of seconds or an HTTP date. Prefer the server's Date
   // header for absolute deadlines, including on a device whose clock hasn't been corrected yet.
@@ -668,16 +746,22 @@
     return changesRequest;
   }
   const tell = (m) => { for (const f of liveFns) try { f(m); } catch (e) { console.error(e); } };
+  function reconnectLive() {
+    if (sessionInvalid || document.hidden || !liveFns.size) return;
+    // Stagger a room of devices reconnecting after a network failure or a Worker restart.
+    const ceiling = Math.min(30000, 1000 * 2 ** retries++);
+    retryT = setTimeout(liveConnect, ceiling * (0.5 + Math.random() / 2));
+  }
   function liveConnect() {
     if (!liveFns.size || sessionInvalid || ws || document.hidden || !("WebSocket" in window)) return;
     clearTimeout(retryT);
     const workspace = /^\/rota(?:\/|$)/.test(location.pathname) ? "?workspace=rota" : "";
-    try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/live" + workspace); } catch (e) { ws = null; return; }
+    try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/live" + workspace); } catch (e) { ws = null; reconnectLive(); return; }
     const me = ws;
-    me.onopen = () => { if (ws !== me) return; wsOpen = true; retries = 0; lastPong = Date.now(); tell({ open: true }); };
+    me.onopen = () => { if (ws !== me) return; wsOpen = true; lastPong = performance.now(); tell({ open: true }); };
     me.onmessage = (e) => {
       if (ws !== me) return;
-      if (e.data === "pong") { lastPong = Date.now(); return; }
+      if (e.data === "pong") { retries = 0; lastPong = performance.now(); return; }
       let c = null;
       try { c = JSON.parse(e.data); } catch (_) {}
       if (c && typeof c.docs === "number") tell(c);
@@ -687,14 +771,14 @@
       const was = wsOpen;
       ws = null; wsOpen = false;
       if (was) tell({ open: false });
-      if (!document.hidden && liveFns.size) retryT = setTimeout(liveConnect, Math.min(30000, 1000 * 2 ** retries++));
+      reconnectLive();
     };
     me.onerror = () => {};
   }
   // A keep-alive every 25 s (answered by the server without waking it); no answer for a while means the line is dead.
   function pingLive() {
     if (!ws || !wsOpen) return;
-    if (Date.now() - lastPong > 70000) { ws.close(); return; }
+    if (performance.now() - lastPong > 70000) { ws.close(); return; }
     try { ws.send("ping"); } catch (e) {}
   }
   function stopLive() {
@@ -707,6 +791,14 @@
   }
   document.addEventListener("visibilitychange", () => { if (!document.hidden) liveConnect(); });
   addEventListener("online", () => { retries = 0; liveConnect(); });
+  // An open socket can prevent a browser from storing the page in its back/forward cache.
+  // Retain only the local subscriptions and have the reconnect perform the usual catch-up.
+  addEventListener("pagehide", stopLive);
+  addEventListener("pageshow", event => {
+    if (!event.persisted || !liveFns.size || sessionInvalid) return;
+    if (!heartbeat) heartbeat = setInterval(pingLive, 25000);
+    liveConnect();
+  });
   addEventListener("sc:session-invalid", () => { liveFns.clear(); stopLive(); });
   /** Listens for live changes; returns whether the line is open right now. */
   function live(fn) {
@@ -724,11 +816,25 @@
   function watchChanges(ms, keyOf, canRedraw, redraw, now, { redrawInitially = false } = {}) {
     const lifetime = new AbortController();
     let known = null, pending = false, last = -Infinity, checking = false, pushed = null;
-    const seen = (c) => {
+    let redrawTimer = null, drawing = false;
+    // Keep one outstanding redraw and the latest notification. A burst of updates must not
+    // repeatedly tear down a render. Recheck editor/permission state at the point of use.
+    const scheduleRedraw = () => {
+      if (!pending || drawing || redrawTimer !== null || document.hidden || lifetime.signal.aborted) return;
+      redrawTimer = setTimeout(async () => {
+        redrawTimer = null;
+        if (lifetime.signal.aborted || document.hidden || sessionLocked || !canRedraw()) return;
+        pending = false; drawing = true;
+        try { await redraw(known); }
+        catch (error) { console.error(error); }
+        finally { drawing = false; scheduleRedraw(); }
+      }, 50 + Math.random() * 100);
+    };
+    const seen = (c, changed = false) => {
       const key = keyOf(c);
-      if (known === null ? redrawInitially : key !== known) pending = true;
+      if (known === null ? redrawInitially || changed : key !== known) pending = true;
       known = key;
-      if (pending && canRedraw()) { pending = false; redraw(key); }
+      scheduleRedraw();
     };
     const check = async () => {
       if (document.hidden || checking || lifetime.signal.aborted) return;
@@ -745,11 +851,16 @@
     };
     const line = live((m) => {
       if (m.open === true) check(); // anything missed while it was down
-      else if (typeof m.docs === "number" && !document.hidden) { pushed = m; seen(m); }
+      else if (typeof m.docs === "number" && !document.hidden) { pushed = m; seen(m, true); }
     });
-    const timer = setInterval(() => { if (!line.open() || performance.now() - last >= LIVE_CHECK_MS) check(); }, ms);
+    const timer = setInterval(() => {
+      scheduleRedraw();
+      if (!line.open() || performance.now() - last >= LIVE_CHECK_MS) check();
+    }, ms);
+    document.addEventListener("focusout", scheduleRedraw, { signal: lifetime.signal });
+    document.addEventListener("close", scheduleRedraw, { capture: true, signal: lifetime.signal });
     document.addEventListener("visibilitychange", check, { signal: lifetime.signal });
-    function dispose() { lifetime.abort(); clearInterval(timer); line.dispose(); }
+    function dispose() { lifetime.abort(); clearTimeout(redrawTimer); clearInterval(timer); line.dispose(); }
     addEventListener("sc:session-invalid", dispose, { signal: lifetime.signal });
     if (now) check();
     return dispose;

@@ -40,11 +40,13 @@ function occurrenceDetails(links: LinkRow[], day: string, today: string): Routin
   };
 }
 
-export async function routineOccurrencesInWeek(env: Env, week: string) {
-  const rows = await env.DB.prepare(`${selectLinks} WHERE s.day BETWEEN ? AND ? ${linkOrder}`)
-    .bind(week, addDays(week, 6)).all<LinkRow>();
+export function routineOccurrencesRead(env: Env, week: string) {
+  return env.DB.prepare(`${selectLinks} WHERE s.day BETWEEN ? AND ? ${linkOrder}`).bind(week, addDays(week, 6));
+}
+
+export function routineLinksOf(rows: unknown[]) {
   const links = new Map<string, LinkRow[]>();
-  for (const row of rows.results) {
+  for (const row of rows as LinkRow[]) {
     const existing = links.get(row.shift_id);
     if (existing) existing.push(row);
     else links.set(row.shift_id, [row]);

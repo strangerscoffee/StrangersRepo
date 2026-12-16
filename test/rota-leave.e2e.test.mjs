@@ -689,7 +689,20 @@ for (const [device, viewport] of [['phone', { width: 393, height: 852 }], ['desk
             assert.equal(await note.inputValue(), 'The next leave draft');
             assert.equal(await note.evaluate(element => element === document.activeElement), true);
 
-            await cancel.click();
+            // Closing the newer draft refreshes the dashboard. The keyboard must stay on its
+            // opener even while the updated balance is still on its way.
+            const resume = Promise.withResolvers();
+            await page.route('**/api/rota/leave/dashboard', async route => {
+                await resume.promise;
+                await route.continue();
+            }, { times: 1 });
+            try {
+                const refreshing = page.waitForRequest('**/api/rota/leave/dashboard');
+                await cancel.click();
+                await refreshing;
+                assert.equal(await request.and(page.locator(':focus')).count(), 1, 'Request leave keeps focus during the refresh');
+            } finally { resume.resolve(); }
+            await page.locator('#page[aria-busy="false"]').waitFor();
             await page.locator(`[data-absence="${saved}"]`).getByText(cancellation ? 'Cancelled' : 'Pending', { exact: true }).waitFor();
             const available = page.locator('.leave-stats .stat').filter({ hasText: 'Available to book' });
             assert.equal(await available.locator('b').textContent(), cancellation ? '25' : '24');

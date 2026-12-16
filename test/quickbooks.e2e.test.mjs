@@ -342,12 +342,20 @@ test("Today posting recovery checks a real provider on phone and desktop and con
         await page.getByText("Find work", { exact: true }).click();
         await search.focus();
         await search.and(page.locator(":focus")).waitFor();
+        // Keep the edit local so a debounced search cannot mask the pending Today refresh.
+        await search.evaluate((input, number) => {
+          input.setRangeText(number, 0, input.value.length);
+          input.setSelectionRange(1, 3);
+        }, invoice.number);
       }
       allowRefresh.resolve();
       await page.waitForFunction(button => !button.isConnected, original);
       await original.dispose();
       // The refresh replaces the button, so check its identity and focus in a single lookup.
       await (moveFocus ? search : viewResult).and(page.locator(":focus")).waitFor();
+      if (moveFocus) {
+        assert.deepEqual(await search.evaluate(input => [input.value, input.selectionStart, input.selectionEnd]), [invoice.number, 1, 3]);
+      }
     } finally {
       allowRefresh.resolve();
       try { await finishRefresh; }

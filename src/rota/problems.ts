@@ -5,7 +5,7 @@ import { BREAK_AFTER_MINS, BREAK_MINS, Ctx, DAY_KEYS, Hours, Person, Problem, Sh
 import { addDays, contractText, dateOf, dayName, dow, fmtH, mins, shortDay, siteName } from "./util";
 
 /** A site's opening hours on a day: that weekday's own hours if it has them, otherwise the usual ones. */
-export function hoursOn(site: SiteInfo, day: string): Hours {
+export function hoursOn(site: Pick<SiteInfo, "dayHours" | "opensAt" | "closesAt">, day: string): Hours {
   return site.dayHours[DAY_KEYS[dow(day)]] || { opensAt: site.opensAt, closesAt: site.closesAt };
 }
 
@@ -23,14 +23,14 @@ export function openState(ctx: Pick<Ctx, "sites" | "closures">, site: string, da
 /* ---------- checks ("problems") ---------- */
 
 /** Short names in messages: first names, unless two people share one. */
-export function namer(people: Map<string, Person>) {
+export function namer(people: Map<string, Person>, duplicateName = false) {
   const firsts = new Map<string, number>();
   for (const p of people.values()) { const f = p.name.split(" ")[0]; firsts.set(f, (firsts.get(f) || 0) + 1); }
   return (id: string | null | undefined) => {
     const p = id ? people.get(id) : null;
     if (!p) return "Someone";
     const f = p.name.split(" ")[0];
-    return (firsts.get(f) || 0) > 1 ? p.name : f;
+    return duplicateName || (firsts.get(f) || 0) > 1 ? p.name : f;
   };
 }
 type PlannedInterval = Pick<Shift, "day" | "start" | "end">;
@@ -76,16 +76,23 @@ export function canOfferOpenShift(ctx: Ctx, person: Person, shift: Shift, now = 
 }
 
 /** The week's problems, in order of severity. `shifts` may include the days either side of the week. */
-export function computeProblems(ctx: Ctx): Problem[] {
+export function computeProblems(ctx: Ctx, options: { personal?: boolean; duplicateName?: boolean } = {}): Problem[] {
   const out: Problem[] = [];
-  const nm = namer(ctx.people);
+  const nm = namer(ctx.people, options.duplicateName);
   const inWeek = ctx.shifts.filter((s) => s.day >= ctx.days[0] && s.day <= ctx.days[6]);
-  const day = (d: string) => dayName(d);
+  const weekdays = new Map(ctx.days.map(d => [d, dayName(d)]));
+  const day = (d: string) => weekdays.get(d) ?? dayName(d);
+  const offByUser = new Map<string, TimeOff[]>();
+  for (const entry of ctx.timeOff) {
+    if (!offByUser.has(entry.userId)) offByUser.set(entry.userId, []);
+    offByUser.get(entry.userId)!.push(entry);
+  }
 
   for (const s of inWeek) {
-    if (!openState(ctx, s.site, s.day).open) {
+    const state = openState(ctx, s.site, s.day);
+    if (!state.open) {
       out.push({ kind: "closed", severity: "error", day: s.day, site: s.site, shiftIds: [s.id],
-        message: `${openState(ctx, s.site, s.day).reason}, but has a shift ${s.start}–${s.end}` });
+        message: `${state.reason}, but has a shift ${s.start}–${s.end}` });
     }
     if (!s.userId) {
       out.push({ kind: "open_shift", severity: "error", day: s.day, site: s.site, shiftIds: [s.id],
@@ -97,7 +104,8 @@ export function computeProblems(ctx: Ctx): Problem[] {
         message: `A shift at ${siteName(s.site)} on ${day(s.day)}, ${s.start}–${s.end}, is with an account that's switched off` });
       continue;
     }
-    const off = onTimeOff(s.adjusted ? ctx.timeOff.filter(t => t.kind !== "sick") : ctx.timeOff, s.userId, s.day, s.start, s.end);
+    const leave = offByUser.get(s.userId) ?? [];
+    const off = onTimeOff(s.adjusted ? leave.filter(t => t.kind !== "sick") : leave, s.userId, s.day, s.start, s.end);
     // Sickness whose hours are already on the shift (the self-certified form amends them, or an admin did) isn't a
     // clash: the shift shows they were off sick or went home sick. Sickness with the shift still as planned is.
     if (off) {
@@ -121,8 +129,11 @@ export function computeProblems(ctx: Ctx): Problem[] {
   // Clashes: one person on two overlapping shifts on the same day.
   const byUser = new Map<string, Shift[]>();
   for (const s of ctx.shifts) if (s.userId) { if (!byUser.has(s.userId)) byUser.set(s.userId, []); byUser.get(s.userId)!.push(s); }
+  const weekShifts = new Map<string, Shift[]>();
+  const previousDay = ctx.days.map(date => [date, addDays(date, -1)] as const);
   for (const [uid, list] of byUser) {
     const mine = list.filter((s) => s.day >= ctx.days[0] && s.day <= ctx.days[6]);
+    weekShifts.set(uid, mine);
     for (let i = 0; i < mine.length; i++) for (let j = i + 1; j < mine.length; j++) {
       const a = mine[i], b = mine[j];
       if (!overlaps(a, b)) continue;
@@ -143,8 +154,8 @@ export function computeProblems(ctx: Ctx): Problem[] {
       if (effStart(shift) < effStart(day.first)) day.first = shift;
       if (effEnd(shift) > effEnd(day.last)) day.last = shift;
     }
-    for (const date of ctx.days) { // counted in the week the second shift is in
-      const a = boundaries.get(addDays(date, -1))?.last, b = boundaries.get(date)?.first;
+    for (const [date, previous] of previousDay) { // counted in the week the second shift is in
+      const a = boundaries.get(previous)?.last, b = boundaries.get(date)?.first;
       if (!a || !b) continue;
       const gap = dailyRest(effEnd(a), date, effStart(b));
       if (gap < REST_MINS) {
@@ -169,7 +180,7 @@ export function computeProblems(ctx: Ctx): Problem[] {
   // Short of contracted hours: anyone with a minimum, including people with no shifts this week.
   for (const p of ctx.people.values()) {
     if (p.contractMin == null || p.contractMin <= 0) continue;
-    const mine = inWeek.filter((s) => s.userId === p.id);
+    const mine = weekShifts.get(p.id) ?? [];
     const hours = sumWorkedMinutes(mine) / 60;
     const short = p.contractMin - hours;
     if (short > 0.001) {
@@ -178,23 +189,37 @@ export function computeProblems(ctx: Ctx): Problem[] {
     }
   }
 
+  // A personal schedule omits colleagues. Running coverage on it would
+  // produce fictional gaps, which the privacy filter would then discard.
+  if (!options.personal) for (const gap of coverProblems(ctx)) out.push(gap);
+  const rank = { error: 0, warn: 1, info: 2 };
+  return out.sort((a, b) => rank[a.severity] - rank[b.severity] || (a.day || "").localeCompare(b.day || ""));
+}
+
+export function coverProblems(ctx: Ctx): Problem[] {
+  const out: Problem[] = [];
+  const bySiteDay = new Map<string, Shift[]>();
+  for (const shift of ctx.shifts) {
+    const key = shift.site + "|" + shift.day;
+    if (!bySiteDay.has(key)) bySiteDay.set(key, []);
+    bySiteDay.get(key)!.push(shift);
+  }
   // Cover, per open site and day. (No check for who opens or closes: everyone is trained on the opening and
   // closing checks, and whoever is on does them. A shift's job, opens or closes, is optional.)
   for (const site of ctx.sites.values()) {
     for (const d of ctx.days) {
       if (!openState(ctx, site.id, d).open) continue;
-      const here = inWeek.filter((s) => s.site === site.id && s.day === d);
+      const here = bySiteDay.get(site.id + "|" + d) ?? [];
       const { opensAt, closesAt } = hoursOn(site, d);
       const bands = coverBands(here, opensAt, closesAt, { timeOff: ctx.timeOff });
       for (const gap of shortCoverBands(bands, site.minPeople)) {
         out.push({ kind: "short_cover", severity: "warn", day: d, site: site.id, shiftIds: [],
           ...gap, minPeople: site.minPeople,
-          message: `${site.name} has fewer than ${site.minPeople} ${site.minPeople === 1 ? "person" : "people"} on ${day(d)} ${gap.from}–${gap.until}` });
+          message: `${site.name} has fewer than ${site.minPeople} ${site.minPeople === 1 ? "person" : "people"} on ${dayName(d)} ${gap.from}–${gap.until}` });
       }
     }
   }
-  const rank = { error: 0, warn: 1, info: 2 };
-  return out.sort((a, b) => rank[a.severity] - rank[b.severity] || (a.day || "").localeCompare(b.day || ""));
+  return out;
 }
 
 /** What giving `shift` to `uid` would cause: their own problems that involve this shift, plus contract hours. */

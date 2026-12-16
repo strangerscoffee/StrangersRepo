@@ -426,3 +426,40 @@ for (const approved of [true, false]) {
   } finally { release.resolve(); await ctx.close(); }
  });
 }
+
+test('a cold Payment Hub opens all four views before Order tools and keeps one privacy listener on return', { timeout: 60000 }, async () => {
+ const ctx = await context({ width: 1440, height: 900 }), page = await ctx.newPage();
+ const assets = [], errors = [];
+ page.on('request', request => assets.push(logicalPath(new URL(request.url()).pathname)));
+ page.on('pageerror', error => errors.push(error.message));
+ const view = name => page.locator('#main[aria-busy="false"] [data-ph-view="' + name + '"]').waitFor();
+ try {
+  await page.goto(srv.base + '/admin#payment-hub/payments');
+  await view('payments');
+  assert.equal(assets.filter(path => path === '/api/admin/wholesale/quickbooks/receipts').length, 1, 'the scoped read reuses the initial result');
+  const privacy = page.locator('.ph-mast [data-act="wh-privacy"]');
+  await privacy.click();
+  assert.equal(await privacy.getAttribute('aria-pressed'), 'true');
+  for (const name of ['invoices', 'reconciliation', 'today']) {
+   await selectInvoiceView(page, name);
+   await view(name);
+  }
+  assert.ok(assets.includes('/admin/payment-hub.js'));
+  const orders = ['/admin/wholesale.js', '/admin/wholesale-print.js', '/admin/wholesale-print.css',
+   '/shared/wholesale-preparation.js', '/shared/wholesale-preparation.css',
+   '/shared/wholesale-packing.js', '/shared/wholesale-packing.css'];
+  assert.deepEqual(assets.filter(path => orders.includes(path)), [], 'finance visits neither preload nor run order tools');
+  assert.equal(assets.some(path => path === '/api/admin/wholesale/orders'), false);
+  await page.locator('#sideNav [data-go="wholesale"]').click();
+  await page.getByRole('heading', { name: 'Orders & dispatch', exact: true }).waitFor();
+  for (const path of orders) assert.ok(assets.includes(path), path + ' loads for orders');
+  await page.goBack();
+  await view('today');
+  assert.equal(await privacy.getAttribute('aria-pressed'), 'true');
+  await page.keyboard.press('h');
+  assert.equal(await privacy.getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(errors, []);
+ } finally {
+  await ctx.close();
+ }
+});

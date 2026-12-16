@@ -404,7 +404,10 @@ const HAND_SHOWN=3,HAND_ITEMS=40;
 const byName=by=>{const n=nameOf(by);return n==="you"?"You":n};
 let handMore=false,handMoreKey="",handEdit=null;
 const handDrafts=new Map(), handSaves=new Map();
+// A clear freezes the saved items. Keep it unavailable until every tick on that note
+// has been saved or accepted by the offline queue, including repeated taps on one item.
 const handPending=new Map();
+const handNoteKey=note=>JSON.stringify([S.site,S.me,note]);
 const handItemKey=(note,item)=>JSON.stringify([S.site,S.me,note,item]);
 function handCarried(n,date){
   return dayOf(n.at)<date || (S.rota?.site===S.site&&S.rota.day===date&&S.rota.carriedHandovers?.includes(n.id));
@@ -417,9 +420,10 @@ function handoverOn(date){
     });
 }
 function checkItems(n,date=S.date){
+  const ticks=date===today()?handPending.get(handNoteKey(n.id)):null;
   return Object.entries(n.items&&typeof n.items==="object"?n.items:{}).filter(([,it])=>it&&typeof it.t==="string")
     .map(([id,it])=>{
-      const pending=date===today()?handPending.get(handItemKey(n.id,id)):null;
+      const pending=ticks?.items.get(id);
       const done=pending?pending.done:it.done||null;
       return {id,t:it.t,n:+it.n||0,done:done?.at&&dayOf(done.at)>date?null:done};
     })
@@ -515,6 +519,9 @@ function renderHandover(R,ids){
     }
     if(!rows.length)list.append(el("li",{class:"hand-empty s",text:isToday?"Nothing to pass on.":"No notes were open on this day."}));
   }
+  // A focused item editor can keep the existing rows in place while a tick settles.
+  for(const clear of list.querySelectorAll(".hand-check .hand-foot button"))
+    clear.disabled=handPending.has(handNoteKey(clear.closest("[data-note]").dataset.note));
   placeHandover(isToday&&notes.length>0);
   const nextEditor=edit&&editor&&!typing&&list.querySelector(editorSelector);
   const box=nextEditor&&nextEditor.querySelector(".hand-newitem input");
@@ -589,15 +596,17 @@ async function addHandover(){
   finally{handSaves.delete(key);if(handVisible(key))renderHandoverForm()}
 }
 async function tickItem(n,it,on){
-  const site=S.site,key=handKey(),route=diaryRouteGeneration,k=handItemKey(n.id,it.id),done=on?stamp():null;
+  const site=S.site,key=handKey(),route=diaryRouteGeneration,k=handNoteKey(n.id),done=on?stamp():null;
+  const ticks=handPending.get(k)||{count:0,items:new Map()};
   const pending={done};
   const current=()=>handVisible(key)&&diaryRouteGeneration===route;
-  handPending.set(k,pending);renderDay();
+  ticks.count++;ticks.items.set(it.id,pending);handPending.set(k,ticks);renderDay();
   try{
     await save(()=>D("handover",n.id,site).update({items:{[it.id]:{done}}}),e=>{if(current())fail(e)});
   }finally{
-    if(handPending.get(k)===pending)handPending.delete(k);
-    if(current())renderDay();
+    if(ticks.items.get(it.id)===pending)ticks.items.delete(it.id);
+    if(--ticks.count===0)handPending.delete(k);
+    if(handVisible(key)&&$("#handList").querySelector(`[data-note="${CSS.escape(n.id)}"]`))renderDay();
   }
 }
 async function editItem(n,it,value){
@@ -614,6 +623,7 @@ async function addItem(n,value,items){
   return !!await save(()=>D("handover",n.id).update({items:{[handId()]:{t,n:Math.max(-1,...items.map(i=>i.n))+1,done:null}}}));
 }
 async function clearHandover(n){
+  if(handPending.has(handNoteKey(n.id)))return;
   const what=n.kind==="checklist"?"Checklist":"Note";
   await undoableHandoverUpdate(n,{cleared:stamp()},{cleared:null},what+" cleared");
 }

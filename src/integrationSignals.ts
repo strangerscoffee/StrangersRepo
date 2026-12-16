@@ -12,6 +12,7 @@ export interface IntegrationSignal {
   exportId?: number;
   eventKeys?: string[];
   history?: HistoryStageSignal;
+  scheduled?: { id: import("./scheduledJobHealth").ScheduledJobId; cron: string; slot: number };
 }
 
 export async function wakeIntegration(

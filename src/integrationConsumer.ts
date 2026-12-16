@@ -11,6 +11,9 @@ export async function deliverIntegrationBatch(batch: MessageBatch<IntegrationSig
   for (const message of batch.messages) {
     const signal = message.body;
     try {
+      // An empty integration wake can request a sweep. A scheduler message
+      // accidentally routed here must never turn into such a request.
+      if (Object.hasOwn(signal, "scheduled")) throw new Error("Misrouted scheduled wake");
       switch (batch.queue) {
         case notificationQueues.email:
           await runOrderNotifications(env, "email", signal.key);
@@ -36,7 +39,7 @@ export async function deliverIntegrationBatch(batch: MessageBatch<IntegrationSig
       message.ack();
     } catch {
       console.error("Integration queue processing failed", batch.queue);
-      message.retry({ delaySeconds: 30 });
+      message.retry({ delaySeconds: 30 * 2 ** Math.min(3, Math.max(0, (message.attempts || 1) - 1)) });
     }
   }
 }

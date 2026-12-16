@@ -40,6 +40,7 @@ test("granted staff move orders along, keep notes, print and look up customers",
     const ctx = await b.newContext({ viewport, isMobile, hasTouch: isMobile });
     const [n, v] = STAFF.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
     await ctx.addInitScript(() => { window.print = () => { window.__printed = document.getElementById("wPrintArea")?.innerText || ""; }; });
+    if(name==="iPad")await controlOrderRefresh(ctx);
     const p = await ctx.newPage(); const errors = []; p.on("pageerror", (e) => errors.push(String(e)));
     await p.goto(srv.base + "/orders"); await p.locator("[data-order-id]").first().waitFor();
     const nav = p.locator("#viewTabs");
@@ -63,7 +64,20 @@ test("granted staff move orders along, keep notes, print and look up customers",
 
     // Status and internal note from the order.
     await p.locator(`[data-order-id="${id}"]`).click(); await p.locator("#editNote").waitFor();
-    await p.locator("#editNote").fill(`Shelf 3 (${name})`); await p.locator("#editStatus").selectOption("Ready"); await p.locator("#saveOrder").click();
+    if(name==="iPad"){
+      // A queue check that started before focus must not detach the note
+      // while the software keyboard is opening, before the first input.
+      const check=Promise.withResolvers();
+      await p.route("**/api/staff-orders/orders?**", route=>check.resolve(route), {times:1});
+      await p.evaluate(()=>window.refreshOrders());
+      const blocked=await check.promise;
+      await p.locator("#editNote").focus();
+      await blocked.continue();
+      await p.locator('#orderList[aria-busy="false"]').waitFor({state:"attached"});
+      assert.equal(await p.locator("#editNote:focus").count(),1);
+      await p.keyboard.insertText(`Shelf 3 (${name})`);
+    }else await p.locator("#editNote").fill(`Shelf 3 (${name})`);
+    await p.locator("#editStatus").selectOption("Ready"); await p.locator("#saveOrder").click();
     await p.waitForFunction(() => document.querySelector("#orderDetail .pill")?.textContent === "Ready");
     const saved = (await call("GET", "/api/admin/wholesale")).body.orders.find((o) => o.id === id);
     assert.deepEqual([saved.status, saved.note], ["Ready", `Shelf 3 (${name})`]);
@@ -219,8 +233,10 @@ test("wide Staff and Admin desks share packing and only dispatch after confirmat
     lines:[{productId:"brazil",pack:"kilo",grind:"beans",quantity:6,price:1800},{productId:"campo",pack:"quarter",grind:"filter",quantity:4,price:500}],
     customerNote:"Leave at the side door."
   },BUYER)).body;
+  let adminLive;
   async function browserPage(cookie,path,scheme,width=1920){
     const context=await b.newContext({viewport:{width,height:1080},colorScheme:scheme});
+    if(cookie===ADMIN)await context.routeWebSocket("**/api/live",socket=>{adminLive=socket;});
     const [name,value]=cookie.split("=");await context.addCookies([{name,value,url:srv.base}]);
     const page=await context.newPage(),errors=[];page.on("pageerror",error=>errors.push(error.message));
     await page.goto(srv.base+path);return {context,page,errors};
@@ -300,8 +316,17 @@ test("wide Staff and Admin desks share packing and only dispatch after confirmat
     await desk.getByRole("checkbox").nth(1).check();
     await page.waitForFunction(()=>document.querySelector("#wPackChecklist [data-pack-next]:enabled"));
     if(process.env.SHOT_DIR)await page.screenshot({path:`${process.env.SHOT_DIR}/admin-packing-desktop.png`,animations:"disabled"});
+    // Hold the first shipping module while the status change is broadcast. The
+    // 50–150 ms live refresh must not supersede this user-initiated transition.
+    const shipping = Promise.withResolvers();
+    await page.route("**/admin/wholesale-shipping.js*", route => shipping.resolve(route), {times:1});
     await desk.getByRole("button",{name:"Mark ready"}).click();
-    await page.locator("#wRoyalMailForm").waitFor();
+    const moduleRequest=await shipping.promise;
+    assert.ok(adminLive);
+    adminLive.send(JSON.stringify({accounts:999999,docs:1,rota:1}));
+    await page.waitForTimeout(250);
+    await moduleRequest.continue();
+    await page.locator("#wRoyalMailForm").waitFor({timeout:10000});
     assert.equal((await read()).status,"Ready");
     assert.equal(await page.locator(`[data-act="wh-order"][data-id="${order.id}"]`).count(),0,"the ready order leaves the To pack queue but stays in the inspector");
     assert.equal(await page.locator("#wRoyalMailForm").getByRole("button",{name:"Confirm dispatch",exact:true}).count(),0);
@@ -355,6 +380,17 @@ test("staff follow a delivery from receipt through checked packing into its Roya
   assert.deepEqual([saved.status,saved.packedLines],["Ready",[0]]);
 });
 
+async function controlOrderRefresh(context) {
+  await context.addInitScript(() => {
+    const repeat = window.setInterval.bind(window);
+    window.setInterval = (callback, delay, ...args) => {
+      if (delay !== 15000) return repeat(callback, delay, ...args);
+      window.refreshOrders = callback;
+      return repeat(callback, 60000, ...args);
+    };
+  });
+}
+
 // Ticks show at once even on a slow connection (the owner's report, 26 Nov 2026), "Mark all coffees as bagged" ticks
 // every line, and Back moves an order to the stage before.
 test("packing ticks show at once, all can be ticked together, and an order can go back a stage",{timeout:120000},async()=>{
@@ -367,10 +403,17 @@ test("packing ticks show at once, all can be ticked together, and an order can g
   for(const [width,height,scheme] of [[390,844,"light"],[820,1180,"dark"]]){
     const context=await b.newContext({viewport:{width,height},colorScheme:scheme,isMobile:width<500,hasTouch:true});
     const [name,value]=STAFF.split("=");await context.addCookies([{name,value,url:srv.base}]);
+    await controlOrderRefresh(context);
     const page=await context.newPage(),errors=[];page.on("pageerror",error=>errors.push(error.message));
-    // A slow signal: every packing save takes 1.5 seconds to come back.
+    // Hold the first request until both ticks are visible. This exercises
+    // a slow connection independently of browser scheduling or machine speed.
+    const firstSave = Promise.withResolvers();
     let saves=0;
-    await page.route("**/packing",async route=>{saves++;await new Promise(r=>setTimeout(r,1500));await route.continue();});
+    await page.route("**/packing",async route=>{
+      if(++saves===1)await firstSave.promise;
+      else await new Promise(r=>setTimeout(r,1500));
+      await route.continue();
+    });
     try{
       await page.goto(srv.base+"/orders");
       await page.locator(`[data-order-id="${order.id}"]`).click();
@@ -379,11 +422,13 @@ test("packing ticks show at once, all can be ticked together, and an order can g
       const host=page.locator(wide?"#packingDesk":"#mobilePacking");
       await host.getByRole("heading",{name:"Pack by coffee"}).waitFor();
       const boxes=host.locator("[data-pack-line]");
-      const started=Date.now();
-      await boxes.nth(0).check();await boxes.nth(1).check();
-      assert.ok(Date.now()-started<1200,"both ticks land before the first save has come back");
-      assert.deepEqual([await boxes.nth(0).isChecked(),await boxes.nth(1).isChecked()],[true,true]);
+      const requested=page.waitForRequest("**/packing");
+      await Promise.all([requested,boxes.nth(0).check()]);
+      await boxes.nth(1).check();
+      assert.deepEqual([await boxes.nth(0).isChecked(),await boxes.nth(1).isChecked()],[true,true],
+        "both ticks land before the first save has come back");
       await host.locator(".wp-saving").waitFor();
+      firstSave.resolve();
       await host.locator(".wp-saving").waitFor({state:"detached",timeout:10000});
       assert.deepEqual((await read()).packedLines,[0,1]);
       assert.ok(saves<=2,`quick ticks are merged into the next save (${saves})`);
@@ -405,9 +450,22 @@ test("packing ticks show at once, all can be ticked together, and an order can g
       await page.keyboard.press("Escape");
       await confirm.waitFor({state:"hidden"});
       assert.deepEqual([(await read()).status,(await read()).packedLines],["Preparing",[0,1,2]]);
+      // A check already in flight must not replace the order under the confirmation.
+      const delayed = Promise.withResolvers();
+      await page.route("**/api/staff-orders/orders?**", route => delayed.resolve(route), { times: 1 });
+      await page.evaluate(() => window.refreshOrders());
+      const refresh = await delayed.promise;
       await host.getByRole("button",{name:"Back to Received"}).click();
+      await confirm.waitFor();
+      await refresh.continue();
+      await page.locator('#orderList[aria-busy="false"]').waitFor({state:"attached"});
+      let moves = 0;
+      page.on("request", request => {
+        if (request.method() === "PATCH" && new URL(request.url()).pathname === "/api/staff-orders/orders/" + order.id) moves++;
+      });
       await confirm.getByRole("button", {name:"Move to Received"}).click();
       await host.getByRole("button",{name:"Start preparing",exact:true}).waitFor({timeout:10000});
+      assert.equal(moves, 1, "the accepted move is submitted exactly once after the check");
       const reset = await read();
       assert.deepEqual([reset.status,reset.packedLines ?? []],["New",[]],"returning to Received clears the saved packing ticks");
       assert.equal(await host.getByRole("progressbar",{name:"Bags packed"}).getAttribute("value"),"0");
@@ -415,7 +473,7 @@ test("packing ticks show at once, all can be ticked together, and an order can g
       assert.deepEqual(errors,[]);
       const again=await read();
       await call("PATCH","/api/admin/wholesale/orders/"+order.id,{ifVersion:again.version,customerId:again.customerId,status:"Preparing"});
-    }finally{await context.close();}
+    }finally{firstSave.resolve();await context.close();}
   }
 });
 
@@ -460,7 +518,9 @@ for (const width of [390, 1440]) {
       const first = boxes.nth(0);
       const second = boxes.nth(1);
       const saving = host.getByRole("status").filter({ hasText: "Saving packing changes" });
-      const focused = control => control.evaluate(node => node === document.activeElement);
+      // A live redraw may replace a control between resolving its handle and
+      // evaluating it. Query the current control and its focus in one read.
+      const focused = async control => (await control.and(page.locator(":focus")).count()) === 1;
       await first.press("Space");
       await saving.waitFor();
       assert.ok(await first.isChecked(), `${width}px shows the tick before the save`);
@@ -503,7 +563,7 @@ for (const width of [390, 1440]) {
       assert.ok(await focused(reload), `${width}px focuses recovery when Mark all is refused`);
       await page.route(url => url.pathname === "/api/staff-orders/orders" && url.searchParams.get("view") === "queue",
         route => route.fulfill({ status: 503 }));
-      await reload.press("Enter");
+      await page.keyboard.press("Enter");
       await page.getByText("Orders could not be verified. Reconnect, then try again.").waitFor();
       assert.equal(await boxes.count(), 0, "an unverified queue leaves no stale checklist controls");
       assert.equal(await page.locator("#orderDialog[open]").count(), 0);
@@ -522,14 +582,7 @@ test("Staff Wholesale dialogs keep their controls and keyboard focus on a small 
   const context = await b.newContext({ viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
   const [name, value] = STAFF.split("=");
   await context.addCookies([{ name, value, url: srv.base }]);
-  await context.addInitScript(() => {
-    const repeat = window.setInterval.bind(window);
-    window.setInterval = (callback, delay, ...args) => {
-      if (delay !== 15000) return repeat(callback, delay, ...args);
-      window.refreshOrders = callback;
-      return repeat(callback, 60000, ...args);
-    };
-  });
+  await controlOrderRefresh(context);
   let finishRefresh;
   try {
     const page = await context.newPage();
@@ -567,8 +620,16 @@ test("Staff Wholesale dialogs keep their controls and keyboard focus on a small 
 
     await row.press("Enter");
     await details.waitFor();
+    // An unchanged page keeps the same nodes. Edit the selected order from
+    // another request to exercise focus restoration after a real replacement.
+    async function refreshAfterEdit(id, note) {
+      const path = "/api/staff-orders/orders/" + encodeURIComponent(id);
+      const { order } = (await call("GET", path, undefined, STAFF)).body;
+      await call("PATCH", path, { ifVersion: order.version, status: order.status, note }, STAFF);
+      await page.evaluate(() => { window.refreshOrders(); });
+    }
     const original = await row.elementHandle();
-    await page.evaluate(() => { window.refreshOrders(); });
+    await refreshAfterEdit(await row.getAttribute("data-order-id"), "Updated at the phone");
     await page.waitForFunction(element => !element.isConnected, original);
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => document.activeElement.matches("#orderList [data-order-id]"), null, { timeout: 3000 });
@@ -606,7 +667,7 @@ test("Staff Wholesale dialogs keep their controls and keyboard focus on a small 
     await deskOpener.press("Enter");
     await details.waitFor();
     const deskOriginal = await deskOpener.elementHandle();
-    await page.evaluate(() => { window.refreshOrders(); });
+    await refreshAfterEdit(await deskOpener.getAttribute("data-desk-order-detail"), "Updated at the desktop");
     await page.waitForFunction(element => !element.isConnected, deskOriginal);
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => document.activeElement.matches("[data-desk-order-detail]"), null, { timeout: 3000 });

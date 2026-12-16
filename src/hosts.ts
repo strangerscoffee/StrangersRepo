@@ -103,7 +103,7 @@ export function unifiedSignin(url: URL, cookieDomain: string | undefined): strin
 export function staffSessionOrigin(url: URL, env: {
   STAFF_HOST_SESSIONS?: string; COOKIE_DOMAIN?: string; ADMIN_HOST?: string; ROTA_HOST?: string;
 }): string | undefined {
-  if (env.STAFF_HOST_SESSIONS !== "1" || url.protocol !== "https:" || url.port || url.username || url.password) return;
+  if ((env.STAFF_HOST_SESSIONS !== "1" && env.STAFF_HOST_SESSIONS !== "2") || url.protocol !== "https:" || url.port || url.username || url.password) return;
   const root = (env.COOKIE_DOMAIN || "").trim().toLowerCase().replace(/^\./, "");
   const host = url.hostname;
   if (!root || (host !== root && !host.endsWith("." + root))) return;

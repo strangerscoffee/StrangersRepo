@@ -1,5 +1,5 @@
 import { validateDocument } from "../public/consumer-preview/assets/editor-model.js";
-import { readConsumerCatalogue, type RetailProduct } from "./consumerCatalogue";
+import { displayProducts, readConsumerCatalogue, type RetailProduct } from "./consumerCatalogue";
 import { readPublishedConsumerEditor } from "./consumerEditorClient";
 import { ApiError, type Env, invalid, json, readJson } from "./http";
 
@@ -66,10 +66,76 @@ async function begin(env: Env, kind: Kind) {
   };
 }
 
-async function readEdition<T>(env: Env, kind: Kind) {
+// Only validated anonymous display data can cross requests. R2 remains
+// authoritative on every read. This saves repeated body transfer and parsing
+// without a period during which a withdrawn product could stay visible.
+type PublicData = { design: Design; catalogue: RetailProduct[] };
+type CachedEdition = { key: string; etag: string; version: string; edition: Edition<PublicData[Kind]> };
+const verified = new WeakMap<R2Bucket, Partial<Record<Kind, CachedEdition>>>();
+
+const hasBody = (object: R2Object): object is R2ObjectBody => "body" in object;
+function freezeDisplayData(data: unknown) {
+  if (!data || typeof data !== "object" || Object.isFrozen(data)) return;
+  for (const child of Object.values(data)) freezeDisplayData(child);
+  Object.freeze(data);
+}
+
+async function activeEdition<K extends Kind>(bucket: R2Bucket, kind: K, key: string, signal: AbortSignal): Promise<Edition<PublicData[K]> | null> {
+  const cache = verified.get(bucket) ?? {};
+  const previous = cache[kind];
+  const current = previous?.key === key
+    ? await bucket.get(key, {onlyIf: {etagDoesNotMatch: previous.etag}})
+    : await bucket.get(key);
+  if (!current) return null;
+  if (!hasBody(current)) {
+    return previous?.key === key && current.etag === previous.etag && current.version === previous.version
+      ? previous.edition as Edition<PublicData[K]> : null;
+  }
+  // The editor accepts 512 KiB and the live bridge accepts 2 MiB. Leave
+  // headroom for the edition envelope and normalized asset paths.
+  if (signal.aborted || current.size > 3 * 1024 * 1024) {
+    await current.body.cancel();
+    return null;
+  }
+  const value = await current.json<Publication<PublicData[Kind]>>();
+  if (value?.schema !== 1 || value.state !== "active" || typeof value.id !== "string" || !value.id ||
+      !Number.isSafeInteger(value.publishedAt) || value.publishedAt <= 0 || value.publishedAt > Date.now()) return null;
+  if (kind === "catalogue") {
+    if (!Array.isArray(value.data) || value.data.some(item => item?.available !== false)) return null;
+    const products = displayProducts(value.data);
+    if (!products || products.length !== value.data.length) return null;
+    value.data = products;
+  } else {
+    const data = value.data;
+    if (!data || Array.isArray(data) || !Number.isSafeInteger(data.revision) || data.revision <= 0) return null;
+    value.data = publicDesign(data);
+  }
+  // At most one small entry per kind per binding. New generations never
+  // inherit the previous generation's validator. Never retain a live stream.
+  if (!signal.aborted && current.size <= 768 * 1024) {
+    freezeDisplayData(value);
+    cache[kind] = {key, etag: current.etag, version: current.version, edition: value};
+    verified.set(bucket, cache);
+  }
+  return value as Edition<PublicData[K]>;
+}
+
+// AbortSignal on fetch alone cannot bound an earlier signing-key read or
+// an R2 binding. A timed-out read has no authority to serve a retained copy.
+async function withinDisplayBudget<T>(ms: number, read: (signal: AbortSignal) => Promise<T>): Promise<T | null> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const expired = new Promise<null>(resolve => {
+    timer = setTimeout(() => { resolve(null); controller.abort(); }, ms);
+  });
+  try { return await Promise.race([expired, read(controller.signal)]); }
+  catch { return null; }
+  finally { clearTimeout(timer); }
+}
+
+async function readEdition<K extends Kind>(env: Env, kind: K) {
   if (!available(env, kind)) return null;
-  const publication = await current<T>(env.RETAIL_PUBLICATION!, path(env, kind)).catch(() => null);
-  return publication?.value.state === "active" ? publication.value : null;
+  return withinDisplayBudget(1000, signal => activeEdition(env.RETAIL_PUBLICATION!, kind, path(env, kind) + "current.json", signal));
 }
 
 export function anonymousRetailRequest(req: Request) {
@@ -81,7 +147,7 @@ export function canUseCatalogueEdition(env: Env, req: Request) {
 }
 
 export async function readRetailDesignEdition(env: Env) {
-  const edition = await readEdition<Design>(env, "design");
+  const edition = await readEdition(env, "design");
   return edition?.data;
 }
 
@@ -91,10 +157,12 @@ export type DisplayCatalogue = {
 };
 
 export async function readRetailDisplayCatalogue(env: Env, display: boolean): Promise<DisplayCatalogue | null> {
-  const products = await readConsumerCatalogue(env, display ? AbortSignal.timeout(1600) : undefined);
+  const products = display
+    ? await withinDisplayBudget(1600, signal => readConsumerCatalogue(env, signal))
+    : await readConsumerCatalogue(env);
   if (products) return {products};
   if (!display) return null;
-  const edition = await readEdition<RetailProduct[]>(env, "catalogue");
+  const edition = await readEdition(env, "catalogue");
   if (!edition || !Array.isArray(edition.data)) return null;
   const expiresAt = edition.publishedAt + catalogueMaxAgeMs;
   const now = Date.now();
@@ -113,6 +181,10 @@ async function approvedDesign(env: Env): Promise<Design> {
   if (!release || !Number.isSafeInteger(release.revision) || release.revision <= 0) {
     throw new ApiError(409, "no_editor_release", "Publish the design in the storefront editor first.");
   }
+  return publicDesign(release);
+}
+
+function publicDesign(release: Design): Design {
   const document = validateDocument(release.document);
   delete document.pages.account;
   delete document.pages.checkout;

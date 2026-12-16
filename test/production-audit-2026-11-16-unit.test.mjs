@@ -62,11 +62,19 @@ test('backup reads one transaction: concurrent leave and invoice commits cannot 
 
 test('simultaneous backups retain separate content and older backup URLs still download', async t => {
  t.mock.method(Date,'now',()=>Date.parse('2026-10-27T03:17:00.123Z'));
+ let summaryAttempts=0;
  const files=new Map(),env={
-  DB:{prepare:sql=>sql,batch:async reads=>reads.map(()=>({success:true,results:[]}))},
+  DB:{prepare(sql){
+    if(sql.includes('INSERT INTO admin_overview_views')){
+      summaryAttempts++;
+      throw new Error('Overview unavailable');
+    }
+    return sql;
+  },batch:async reads=>reads.map(()=>({success:true,results:[]}))},
   FILES:{put:async(key,bytes)=>files.set(key,bytes),list:async()=>({keys:[],list_complete:true}),get:async key=>files.has(key)?new Blob([files.get(key)]).stream():null},
  };
  const [nightly,manual]=await Promise.all([makeBackup(env,'daily'),makeBackup(env,'Test administrator')]);
+ assert.equal(summaryAttempts,2,'failed summary preparation must not fail either backup');
  assert.notEqual(nightly.id,manual.id);
  const read=async id=>(await handleBackups(new Request('https://synthetic.invalid/backup'),env,id,'Test administrator')).json();
  assert.equal((await read(nightly.id)).by,'daily');

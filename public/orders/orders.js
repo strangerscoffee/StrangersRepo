@@ -62,6 +62,28 @@
  let rows=[],cursor=null,total=0,status='open',selected=null,sequence=0,timer=null,searchTimer=null,customerTimer=null,started=false;
  let view='orders',baseView='orders',pendingViewRoute=false,staffAccount=null,workspaceAccess=false,customers=[],customersMore=false,customerRequest=0,picking=false,busy=new Set(),editing=false;
  let ordersKey='',renderedOrdersKey='',detailAction=0,dispatchGeneration=0,queueReads=0,queueStage='all';
+ // Exact first pages live only within one verified activation of this tab.
+ // The server validates the full URL, identity, grant and data revision before
+ // reuse. These snapshots never authorise a write or unhide a locked screen.
+ const queuePages=new Map();
+ let shownPage=null,queueGeneration=0,queueController=null;
+ function forgetPages(){
+  queuePages.clear();shownPage=null;queueGeneration++;
+ }
+ const pageToken=(value,size)=>size>0&&size<=100&&value?.length===68+22*size&&/^v1\.[a-f0-9]{64}\.[a-zA-Z0-9_-]+$/.test(value);
+ async function expandPage(reply,cached,revision,token){
+  const {orderDelta:delta,...metadata}=reply;
+  if(!cached?.token||delta?.v!==1||delta.from!==cached.revision||!revision||!Array.isArray(delta.rows)||
+   !pageToken(token,delta.rows.length)||'orders' in metadata||'unchanged' in metadata)return null;
+  const orders=delta.rows.map(row=>Number.isInteger(row)?cached.data.orders[row]:row);
+  if(!orders.every(row=>typeof row?.id==='string'&&Number.isSafeInteger(row.version)))return null;
+  // Verify the assembled page before replacing even one row. Any corrupted
+  // or incompatible base is retried once as an ordinary, unconditional GET.
+  const bytes=new TextEncoder().encode(JSON.stringify([revision,orders,reply.count,reply.nextCursor,reply.detail]));
+  const hash=await crypto.subtle.digest('SHA-256',bytes);
+  const check=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+  return check===delta.check?{...metadata,orders}:null;
+ }
  let dispatchQueue=null,queueAction=0;
  let dispatchMode='single',collectionHandover=null,settleCollection=null,collectionReads=0;
  let packing,ticks;
@@ -115,6 +137,7 @@
   controls[event.shiftKey?controls.length-1:0].focus();
  });
  function lock(clear=false){
+  forgetPages();queueController?.abort();clearTimeout(queueHintTimer);queueHintTimer=null;
   detailAction++;unmountDispatch(!clear);shippingPanel?.stopWatching();
   accountOpening++;window.SCOrdersAccount?.clear();
   document.documentElement.setAttribute('data-orders-locked','');closeDialogs();
@@ -741,6 +764,7 @@
  }
  let shippingPanel;
  function applyShippingOrder(updated){
+  forgetPages();
   const index=rows.findIndex(item=>item.id===updated.id);
   if(index>=0)rows[index]=updated;
   heldOrder=updated;
@@ -1097,6 +1121,7 @@
  }
  // A completed change still belongs in its own cached order when staff have moved elsewhere.
  function rememberOrderResult(row,order,owner){
+  forgetPages();
   if(!started||orderingIdentity!==owner||document.documentElement.matches('[data-orders-locked],[data-sc-session-locked]'))return null;
   if(order?.id!==row.id||!Number.isSafeInteger(order.version)||order.version<row.version)throw new Error('The order update could not be verified. Reopen the order to check.');
   const index=rows.findIndex(item=>item.id===row.id),known=findOrder(row.id);
@@ -1446,6 +1471,7 @@
   const response=await fetch('/api/staff-orders/'+path,{method,signal,cache:'no-store',headers:{'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
   const data=method==='HEAD'?{}:await response.json().catch(()=>({}));
   if(signal?.aborted)throw new DOMException('Request aborted.','AbortError');
+  if(response.ok&&method!=='GET'&&method!=='HEAD')forgetPages();
   if(response.status===403&&data.code!=='account_on_hold'){lock(true);message('You no longer have access to wholesale orders.',{denied:true});throw Object.assign(new Error('No access.'),{quiet:true});}
   if(!response.ok)throw Object.assign(new Error(data.message||'That could not be done. Check your connection and try again.'),{code:data.code,status:response.status});
   return data;
@@ -1883,10 +1909,11 @@
   saveNavigation();
   openFromLink();
  }
- async function load({more=false,reverify=false,resumed=false,reopenOrder=null}={}){
+ async function load({more=false,reverify=false,resumed=false,reopenOrder=null,background=false,direct=false}={}){
   if(!started)return;
   const orderDialog=$('orderDialog');
   const current=++sequence,wasOpen=orderDialog.open||!!reopenOrder,wasSelected=reopenOrder||selected;
+  queueController?.abort();
   if(reverify)lock();
   if(document.documentElement.hasAttribute('data-orders-locked')){
    $('accessStatus').hidden=false;
@@ -1909,23 +1936,44 @@
   if(!more&&changed)$('orderList').replaceChildren(SC.skeleton({label:'Loading orders…',rows:2}));
   $('orderList').setAttribute('aria-busy','true');
   $('refresh').disabled=true;$('refresh').setAttribute('aria-busy','true');$('loadMore').disabled=true;
+  const controller=queueController=new AbortController(),generation=queueGeneration;
+  const timeout=setTimeout(()=>controller.abort(),30000);
   try{
    if(!(await SC.ensureSession({force:reverify}))||current!==sequence)return false;
    if(wideDesk.matches)warmPacking();
    const query=new URLSearchParams({view:'queue',status,dispatch,sort,fulfilment:'1'});
    if(method!=='all')query.set('method',method);
-   // Include one immediately usable order on a newly opened queue. Polls and extra pages keep the thin rows.
-   if(!more){
-    const detail=wasOpen&&wasSelected?wasSelected:wideDesk.matches?activeOrder||'first':changed||!rows.length?'first':null;
-    if(detail)query.set('detail',detail);
-   }
+   // Recheck the same page and selected detail together, including on mobile.
+   if(!more)query.set('detail',wasOpen&&wasSelected?wasSelected:wideDesk.matches&&activeOrder?activeOrder:'first');
    if($('search').value.trim())query.set('q',$('search').value.trim());if(more&&!changed&&cursor)query.set('cursor',cursor);
-   const response=await fetch('/api/staff-orders/orders?'+query,{cache:'no-store'});
+   const url='/api/staff-orders/orders?'+query,cached=!more&&!direct&&queuePages.get(url);
+   const headers={};
+   if(!more&&!direct){
+    headers['x-sc-order-revision']=cached?.revision||'initial';
+    if(crypto.subtle&&(!cached||cached.token))headers['x-sc-order-page']=cached?.token||'initial';
+   }
+   const response=await fetch(url,{cache:'no-store',signal:controller.signal,headers});
    if(current!==sequence)return;
    if(response.status===403){lock(true);message('You do not have access to wholesale orders. Ask an admin to enable it.',{denied:true});return;}
    if(!response.ok)throw new Error('Orders could not be loaded.');
-   const data=await response.json();if(current!==sequence)return;
-   if(!Array.isArray(data.orders))throw new Error('Orders could not be verified.');
+   const reply=await response.json();if(current!==sequence)return;
+   const revision=response.headers.get('x-sc-order-revision');
+   const token=reply?.unchanged===true?cached?.token:response.headers.get('x-sc-order-page');
+   let data=reply;
+   if(reply?.unchanged===true)data=cached?.revision===revision?cached.data:null;
+   if(reply?.orderDelta!==undefined)data=await expandPage(reply,cached,revision,token).catch(()=>null);
+   // A local save or the start of editing wins over a delayed background read.
+   if(current!==sequence||background&&!canRefresh())return;
+   if(generation!==queueGeneration)return background?false:load({more,resumed,reopenOrder});
+   if(!Array.isArray(data?.orders)||cached&&cached!==queuePages.get(url)){
+    if(!more&&!direct)return load({resumed,reopenOrder,background,direct:true});
+    throw new Error('The order revision could not be verified.');
+   }
+   if(reply.unchanged===true&&shownPage===cached&&cached.wide===wideDesk.matches&&!changed&&!heldOrder){
+    cached.checked=performance.now();
+    if(deskTotals?.error)void loadDeskTotals();
+    return true; // Keep focus, scroll, loaded detail and the derived bag totals.
+   }
    const page=data.orders.map(row=>{
     const detail=data.detail?.id===row.id?data.detail:findOrder(row.id);
     return detail?.version===row.version&&Array.isArray(detail.lines)?{...detail,...row,deliveryProgress:row.deliveryProgress,dispatchStep:row.dispatchStep}:row;
@@ -1933,8 +1981,19 @@
    if(heldOrder&&!data.orders.some(row=>row.id===heldOrder.id)&&!more){
     const id=heldOrder.id;
     const result=await staffJson('GET','orders/'+encodeURIComponent(id)).catch(error=>{if(error.status===404)return {};throw error;});
-    if(current!==sequence)return;
+    if(current!==sequence||background&&!canRefresh())return;
+    if(generation!==queueGeneration)return background?false:load({more,resumed,reopenOrder});
     if(heldOrder?.id===id)heldOrder=result.order?.id===id&&(OPEN_STATUSES.includes(result.order.status)||wasOpen&&wasSelected===id)?result.order:null;
+   }
+   shownPage=null;
+   if(!more){
+    queuePages.delete(url);
+    if(revision){
+     const timed=status==='attention'||data.orders.some(row=>row.status==='Ready'||row.status==='Dispatched');
+     shownPage={revision,data,token:pageToken(token,data.orders.length)?token:null,checked:performance.now(),wide:wideDesk.matches,timed};
+     queuePages.set(url,shownPage);
+     if(queuePages.size>4)queuePages.delete(queuePages.keys().next().value);
+    }
    }
    rows=more&&!changed?[...new Map([...rows,...page].map(row=>[row.id,row])).values()]:page;cursor=data.nextCursor;total=data.count;
    revealWorkspace();draw();
@@ -1944,13 +2003,16 @@
    loadDeskTotals();
    if(wasOpen&&wasSelected&&(reverify||resumed||orderDialog.open&&selected===wasSelected)){
     const row=findOrder(wasSelected);
-    if(row){await withOrder(row.id,detail=>{selected=detail.id;renderDetail(detail);if(!orderDialog.open)openDialog(orderDialog);});}
+    if(row){await withOrder(row.id,detail=>{
+     if(background&&!canRefresh())return;
+     selected=detail.id;renderDetail(detail);if(!orderDialog.open)openDialog(orderDialog);
+    });}
     else{orderDialog.close();selected=null;}
    }
    if(pendingViewRoute)followViewRoute();
    return true;
   }catch(error){if(current===sequence){lock(true);message('Orders could not be verified. Reconnect, then try again.',{retry:true});}}
-  finally{if(current===sequence){$('orderList').setAttribute('aria-busy','false');$('refresh').disabled=false;$('refresh').setAttribute('aria-busy','false');$('loadMore').disabled=false;}}
+  finally{clearTimeout(timeout);if(queueController===controller)queueController=null;if(current===sequence){$('orderList').setAttribute('aria-busy','false');$('refresh').disabled=false;$('refresh').setAttribute('aria-busy','false');$('loadMore').disabled=false;}}
  }
  $('refresh').onclick=()=>load({reverify:true});$('loadMore').onclick=()=>load({more:true});
  $('orderToolsToggle').onclick=()=>setOrderTools($('orderTools').hidden);
@@ -2071,6 +2133,50 @@
  // Printing moves focus to the print dialog: that isn't leaving the page, so it doesn't lock it.
  let printing=false;addEventListener('beforeprint',()=>{printing=true});addEventListener('afterprint',()=>{setTimeout(()=>{printing=false},500)});
  let workspaceAway=false,resumeTimer=null,resumeRead=null,resumeOrder=null;
+ let queueHintTimer=null,orderLine=null,tradeCounter=null,connectedOnce=false,grantProof=-Infinity;
+ addEventListener('sc:session-locked',()=>{grantProof=-Infinity;queuePages.clear();shownPage=null;});
+ addEventListener('sc:order-access',event=>{
+  grantProof=event.detail===true?performance.now():-Infinity;
+  if(event.detail===false&&started&&workspaceAccess){
+   lock(true);
+   message('You do not have access to wholesale orders. Ask an admin to enable it.',{denied:true});
+  }
+ });
+ function dueForCheck(){
+  const now=performance.now();
+  return !orderLine?.open()||now-grantProof>20000||!shownPage||shownPage.timed||heldOrder||
+   $('orderDialog').open||now-shownPage.checked>=40000;
+ }
+ function canRefresh(){
+  return started&&!workspaceAway&&!resumeTimer&&!resumeRead&&!document.hidden&&!editing&&!busy.size&&!batch?.running&&
+   // A background redraw between focus and the first input loses the keystroke.
+   !$('orderEdit').querySelector('textarea:focus,input:focus,select:focus')&&
+   // The packing helper removes its dialog when the close event resolves the decision.
+   !$('dispatchDialog').open&&!$('shippingDialog').open&&!document.querySelector('dialog.wp-confirm')&&
+   !document.documentElement.matches('[data-orders-locked],[data-sc-session-locked]');
+ }
+ // A socket frame only asks for an authorised check. Coalesce simultaneous
+ // edits, including changes that raced an in-flight read. A connected static
+ // page with independent grant proofs needs only a 45 s safety check. Timed
+ // postage, disconnected tabs and older services retain the 15 s guard.
+ function scheduleQueueCheck(){
+  if(queueHintTimer!==null||!started||document.hidden||view!=='orders')return;
+  queueHintTimer=setTimeout(()=>{
+   queueHintTimer=null;
+   if(view!=='orders'||!started||document.hidden)return;
+   if(queueController){scheduleQueueCheck();return;}
+   if(canRefresh())void load({background:true});
+  },180+Math.random()*350);
+ }
+ function queueHint(message){
+  if(message.open===true){
+   if(connectedOnce)scheduleQueueCheck();
+   connectedOnce=true;
+  }else if(typeof message.accounts==='number'&&tradeCounter!==message.accounts){
+   tradeCounter=message.accounts;
+   scheduleQueueCheck();
+  }
+ }
  function concealWorkspace(){
   clearTimeout(resumeTimer);resumeTimer=null;
   clearTimeout(searchTimer);clearTimeout(customerTimer);
@@ -2100,15 +2206,19 @@
   if(location.hash==='#orders/handover')void ensureAssets('handover').catch(()=>{});
   const me=await SC.startSession({clear:()=>{
    sequence++;started=false;orderingIdentity=null;staffAccount=null;workspaceAccess=false;clearInterval(timer);clearTimeout(resumeTimer);
-   SCStaffNavigation.clear();lock(true);
+   orderLine?.dispose();SCStaffNavigation.clear();lock(true);
   }});
   if(!me)return;
   orderingIdentity=me.user.id;staffAccount=me;
   workspaceAccess=me.capabilities?.staffOrders===true;
   SCStaffNavigation.render('orders',staffAccount.links,workspaceAccess);
-  restoreNavigation();started=true;lock();const granted=await load();
+  restoreNavigation();started=true;lock();orderLine=SC.live(queueHint);const granted=await load();
   if(!started)return;
   if(granted){try{if(savedAttempts().length)newOrder(null);else await openFromLink();}catch{newOrder(null);}}
-  timer=setInterval(()=>{if(started&&!workspaceAway&&!resumeTimer&&!resumeRead&&!document.hidden&&!editing&&!busy.size&&!$('dispatchDialog').open&&!$('shippingDialog').open)load()},15000);
+  timer=setInterval(()=>{
+   if(!canRefresh())return;
+   if(view==='orders'){if(dueForCheck())scheduleQueueCheck();}
+   else void load();
+  },15000);
  })();
 })();

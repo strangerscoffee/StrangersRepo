@@ -50,6 +50,37 @@
   document.querySelectorAll("[data-icon]").forEach((e) => { e.innerHTML = svg(e.dataset.icon)[RAW]; });
 
   /* ---------- data ---------- */
+  // One in-memory representation, usable only after the server has verified this Admin and
+  // the entire result again. A tab suspension also invalidates reads still awaiting their body.
+  let overviewSnapshot, overviewGeneration = 0;
+  addEventListener("sc:session-locked", () => { overviewSnapshot = undefined; overviewGeneration++; });
+  async function readOverview(signal) {
+    const path = pageReadPaths.overview;
+    const generation = overviewGeneration;
+    const prior = overviewSnapshot;
+    const headers = prior ? { "If-None-Match": prior.tag } : {};
+    let response;
+    try { response = await fetch(path, { cache: "no-store", headers, signal }); }
+    catch { throw new Error("Couldn't reach the site. Check your connection."); }
+    signal.throwIfAborted();
+    if (response.status === 401) { goSignIn(location.pathname + location.hash); throw new Error("Signed out."); }
+    const tag = response.headers.get("ETag");
+    if (response.status === 304) {
+      const at = Number(response.headers.get("X-Strangers-As-Of"));
+      if (prior && prior === overviewSnapshot && tag === prior.tag && Number.isSafeInteger(at) && at > 0) {
+        return { ...prior.data, daily: { ...prior.data.daily, asOf: at } };
+      }
+      // Re-prove content on a changed lifecycle or an incomplete response. Never interpret
+      // missing evidence as an empty queue.
+      return api("GET", path, undefined, signal);
+    }
+    if (!response.ok) throw new Error((await response.json().catch(() => null))?.message || "Couldn't load the overview.");
+    const data = await response.json();
+    signal.throwIfAborted();
+    if (generation !== overviewGeneration) return api("GET", path, undefined, signal);
+    overviewSnapshot = tag && data?.daily ? { tag, data } : undefined;
+    return data;
+  }
   async function api(method, path, body, signal) {
     let r;
     try {
@@ -802,7 +833,7 @@
     if (!history.state?.adminEntry) return;
     routeSnapshots.set(history.state.adminEntry, {
       hash: location.hash,
-      wholesale: wholesale?.workspaceState(), paymentHub: S.page === "payment-hub" ? wholesale?.paymentHubState() : undefined,
+      wholesale: wholesale?.workspaceState(), paymentHub: S.page === "payment-hub" ? paymentHub?.paymentHubState() : undefined,
       open: S.open, filter: S.filter, q: S.q, peoplePanes: peoplePaneOffsets(),
       feed: S.feed, fq: S.fq, from: S.activityFrom, to: S.activityTo, scroll: window.scrollY, consumerSection: consumer?.currentSection(),
     });
@@ -973,7 +1004,9 @@
       if (!reads.has(path)) {
         const pending = (async () => {
           if (!current()) throw new Error("This page changed before it was loaded.");
-          const result = await api("GET", path, undefined, controller.signal);
+          const result = path === pageReadPaths.overview
+            ? await readOverview(controller.signal)
+            : await api("GET", path, undefined, controller.signal);
           if (!current()) throw new Error("This page changed before it was loaded.");
           return result;
         })();
@@ -1018,6 +1051,15 @@
           for (const path of initialWholesaleReads[section]) warm(path);
         }
       }
+      // Cold bookmarks can fetch the exact first page while its code downloads.
+      // A filter, company or detail link must use the module's scoped URL instead.
+      if (initial && nextPage === "payment-hub" && !paymentHubRoute.query) {
+        if (paymentHubRoute.view === "payments") warm(wholesaleRoot + "/quickbooks/receipts");
+        if (paymentHubRoute.view === "invoices") {
+          warm(wholesaleRoot + "/invoice-settings");
+          warm(wholesaleRoot + "/invoices");
+        }
+      }
       if (initial && nextPage === "payment-hub" && paymentHubRoute.view === "today") {
         const params = new URLSearchParams(paymentHubRoute.query);
         const q = (params.get("q") || "").slice(0,120).trim();
@@ -1047,7 +1089,7 @@
         document.title = [settingsUI.title(valid), "Settings", "Strangers Coffee Admin"].filter(Boolean).join(" · ");
       }
       const view = nextTool && consumer ? consumer.toolView(nextTool)
-        : nextPage === "payment-hub" ? await wholesale.paymentHub(read, paymentHubRoute, {
+        : nextPage === "payment-hub" ? await paymentHub.paymentHub(read, paymentHubRoute, {
           refresh: keepScroll, saved: options.paymentHubState, payroll: payrollView,
         })
         : await VIEWS[nextPage](read);
@@ -1060,14 +1102,21 @@
       const peoplePanes = keepScroll ? peoplePaneOffsets() : options.peoplePanes;
       const settingsFocus = startingFocus && document.activeElement !== startingFocus && document.activeElement !== document.body
         ? document.activeElement : null;
-      const orderSearch = keepScroll && nextPage === "wholesale" && document.activeElement?.id === "wq" ? document.activeElement : null;
-      const orderSelection = orderSearch ? [orderSearch.selectionStart, orderSearch.selectionEnd, orderSearch.selectionDirection] : null;
+      // An operator can start typing after a live refresh began. Capture the field just before replacement.
+      const searchId = nextPage === "wholesale" ? "wq" : nextPage === "payment-hub" ? "wiSearch" : "";
+      const activeSearch = keepScroll && searchId && document.activeElement?.id === searchId ? document.activeElement : null;
+      const selection = activeSearch && [activeSearch.selectionStart, activeSearch.selectionEnd, activeSearch.selectionDirection];
       put(main, view);
-      if (nextPage === "payment-hub") paymentHubSyncDispose = wholesale.mountPaymentHubReceiptSync(main);
-      if (orderSelection) {
-        const search = main.querySelector("#wq");
-        search?.focus({preventScroll:true});
-        search?.setSelectionRange(...orderSelection);
+      if (nextPage === "payment-hub") paymentHubSyncDispose = paymentHub.mountPaymentHubReceiptSync(main);
+      if (activeSearch) {
+        const search = main.querySelector("#" + searchId);
+        if (search) {
+          const filters = search.closest(".ph-work-filters");
+          if (filters) filters.open = true;
+          search.value = activeSearch.value;
+          search.focus({preventScroll:true});
+          search.setSelectionRange(...selection);
+        }
       }
       for (const id of openDetails) {
         const details = main.querySelector(`details[data-preserve-open="${CSS.escape(id)}"]`);
@@ -1141,7 +1190,7 @@
       }
       if (nextPage === "payment-hub" && !keepScroll) {
         main.setAttribute("aria-busy", "false");
-        await wholesale.afterPaymentHubRoute(paymentHubRoute);
+        await paymentHub.afterPaymentHubRoute(paymentHubRoute);
       }
       if (options.quickbooksReview && nextPage === "settings" && settingsTopic === "quickbooks") {
         // The QuickBooks factory reads the callback environment before the query is cleared.
@@ -1207,11 +1256,11 @@
   const unavailable = (page) => {
     throw Object.assign(new Error(PAGE_LABELS.get(page) + " couldn’t start. Reload Admin to try again."), { reloadAdmin: true });
   };
-  let wholesale, sickness, consumer, overviewUI, settingsUI;
+  let wholesale, trade, paymentHub, pendingAccounts, sickness, consumer, overviewUI, settingsUI;
   let cache = {};
   const initializedSections = new Set();
   const sectionGroups = {
-    reliability: "reliability", overview: "overview", wholesale: "wholesale", "payment-hub": "wholesale", consumer: "consumer", sickness: "sickness", crm: "crm", settings: "settings",
+    reliability: "reliability", overview: "overview", wholesale: "wholesale", "payment-hub": "payment-hub", consumer: "consumer", sickness: "sickness", crm: "crm", settings: "settings",
     people: "team", sites: "team", activity: "team", security: "team", data: "team",
   };
   const pageReadPaths = {
@@ -1230,15 +1279,34 @@
   const shippingViews = new Map([["queue", "wh-queue"], ["collection", "wh-collection"], ["attention", "wh-attention"], ["checks", "wh-checks"], ["labels", "wh-labels"], ["tracking", "wh-tracking"]]);
   const wholesaleFeature = (section, view) => section === "royal-mail" ? shippingViews.get(view || "queue") : wholesaleSections.get(section);
   async function loadSection(page, current) {
-    if (page === "payment-hub") return loadSection("wholesale", current);
     const group = sectionGroups[page];
     if (group) await window.SCAdminAssets.load(group);
     if (!current()) return false;
-    if (initializedSections.has(page)) return true;
+    if (initializedSections.has(page)) {
+      if (page === "payment-hub" && !paymentHub) unavailable(page);
+      return true;
+    }
+    if (page === "payment-hub" || page === "wholesale") {
+      trade ??= install(window.AdminTradeTools, {
+        install, api, html, raw, svg, put, openSheet, closeSheet, reload, toast, closePaymentHubReceipt,
+        isActive: () => Boolean(S.me) && (S.page === "wholesale" || S.page === "payment-hub" || S.page === "settings" && wholesaleSettingTopics.has(settingsTopic)),
+      });
+      if (!trade) unavailable(page);
+    }
     initializedSections.add(page);
     if (page === "settings") {
       settingsUI = install(window.AdminSettings, {html, svg, getAccount:() => S.me, getLinks:() => S.links, getLocked:() => S.locked, summaryText, nativeDetail:settingsDetail, groups:settingsDirectory});
       if (!settingsUI) unavailable("settings");
+    } else if (page === "payment-hub") {
+      paymentHub = install(window.AdminPaymentHub, {
+        trade, navigationPath: wholesaleNavigation, isActive: () => Boolean(S.me) && S.page === "payment-hub",
+        onPendingAccounts: count => {
+          if (!S.me || S.page !== "payment-hub") return;
+          if (wholesale) wholesale.pendingAccounts(count);
+          else pendingAccounts = count;
+        },
+      });
+      if (!paymentHub) unavailable(page);
     } else if (page === "wholesale") {
       Object.assign(P, window.SCWholesalePreparation?.iconPaths);
       wholesale = install(window.WholesaleAdmin, {
@@ -1249,9 +1317,12 @@
         onSectionChange: id => act("wh-tab", id),
         onShippingViewChange: id => act("wh-royal-mail-view", id),
         onPaymentHub: (target, dispatchFocus) => goPaymentHub(parseRoute(target).paymentHubRoute, dispatchFocus),
-        closePaymentHubReceipt,
+        trade,
       });
-      renderNav();
+      if (wholesale && pendingAccounts !== undefined) {
+        wholesale.pendingAccounts(pendingAccounts);
+        pendingAccounts = undefined;
+      } else renderNav();
     } else if (page === "sickness") {
       sickness = install(window.AdminSickness, { api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, links: () => S.links || {} });
     } else if (page === "consumer") {
@@ -2247,7 +2318,10 @@
       return;
     }
     if (name.startsWith("wh-")) {
-      try { await wholesale?.act(name, id, el); } catch (error) { toast(error.message); }
+      try {
+        const controller = S.page === "payment-hub" ? trade : wholesale;
+        await controller?.act(name, id, el);
+      } catch (error) { toast(error.message); }
       return;
     }
     const p = S.page === "settings" && ["access","notifications"].includes(settingsTopic) ? settingsUI.person(id) : person(id);
@@ -2453,12 +2527,12 @@
     if (S.page !== "payment-hub") return;
     if (event.target.matches("#iwCloseReview, [data-ph-close-export-filter]")) {
       event.preventDefault();
-      void wholesale?.submitInvoiceClose(event.target);
+      void trade?.submitInvoiceClose(event.target);
       return;
     }
     if (event.target.id !== "wBillingPolicy") return;
     event.preventDefault();
-    void wholesale.saveBillingPolicy(event.target);
+    void paymentHub.saveBillingPolicy(event.target);
   });
   document.addEventListener("click", (e) => {
     const hubLink = e.target.closest('a[href^="#payment-hub"], a[href^="#wholesale/invoices"], a[href^="#wholesale/tabs"], a[href^="#wholesale/orders?order="]');
@@ -2533,8 +2607,8 @@
   document.addEventListener("input", (e) => {
     if (e.target.id === "consumerSearch") { consumer?.search(e.target.value); return; }
     if (e.target.id === "sickSearch") { sickness?.search(e.target.value); return; }
-    if (e.target.id === "wiSearch") { wholesale?.searchInvoices?.(e.target.value); return; }
-    if (e.target.id === "iwAccountSearch") { wholesale?.searchBillingAccounts?.(e.target.value); return; }
+    if (e.target.id === "wiSearch") { trade?.searchInvoices?.(e.target.value); return; }
+    if (e.target.id === "iwAccountSearch") { trade?.searchBillingAccounts?.(e.target.value); return; }
     if (e.target.id === "wq") { wholesale?.search(e.target.value); return; }
     if (e.target.id !== "q" && e.target.id !== "fq") return;
     const id = e.target.id, page = S.page;
@@ -2560,7 +2634,7 @@
   document.addEventListener("change", event => {
     if (event.target.id === "consumerOrderFilter") { consumer?.filterOrders(event.target.value); return; }
     if (["iwAccount", "iwClosePeriod", "iwBatchPeriod"].includes(event.target.id)) {
-      wholesale?.invoicingChange?.(event.target).catch(error => toast(error.message));
+      trade?.invoicingChange?.(event.target).catch(error => toast(error.message));
       return;
     }
     if (event.target.id === "wOrderStatus") act("wh-status-select", event.target.value, event.target);
@@ -2611,7 +2685,15 @@
   const typing = () => document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
   function watchAdminChanges() {
     SC.watchChanges(15000, (c) => `${c.accounts}.${c.rota}.${S.page === "overview" || S.page === "activity" ? c.docs : ""}`,
-      () => !!S.me && !["consumer", "crm", "settings", "system-health", "reliability"].includes(S.page) && $("#scrim").hidden && !$("#iwRecovery, dialog[open]") && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => { refreshSick(); return reload(); });
+      () => !!S.me && !["consumer", "crm", "settings", "system-health", "reliability"].includes(S.page) &&
+        (S.page !== "wholesale" || wholesale?.canAutoRefresh?.() !== false) &&
+        $("#scrim").hidden && !$("#iwRecovery, dialog[open]") &&
+        // Sign-off refreshes the review and focuses its download. Defer the live echo until focus leaves.
+        !$('#paymentHubPayroll [aria-busy="true"], #paymentHubPayroll .payroll-signoff:focus-within') &&
+        !typing() && $("#main").getAttribute("aria-busy") !== "true", () => {
+        if (S.page !== "overview") refreshSick(); // Overview already refreshes this badge.
+        return reload();
+      });
   }
   // Deadlines and the UK date can change without a write. Never refresh over an open editor.
   setInterval(() => {
@@ -2626,7 +2708,7 @@
     try {
       const verifiedSession = SC.startSession({ clear: () => {
         checkingStartup = false;
-        seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; customerSidebar = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; paymentHubRoute = undefined; sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); window.AdminCrm?.clearDirectoryReturn(); searchBack.clear(); settingsSite = S.peopleRouteId = ""; clearTimeout(routeTimer);
+        seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; customerSidebar = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; paymentHubRoute = undefined; sickness?.clear(); wholesale?.clear(); trade?.clear(); paymentHub?.clear(); pendingAccounts = undefined; consumer?.clear(); routeSnapshots.clear(); window.AdminCrm?.clearDirectoryReturn(); searchBack.clear(); settingsSite = S.peopleRouteId = ""; clearTimeout(routeTimer);
         paymentHubSyncDispose?.();
         paymentHubSyncDispose = undefined;
         cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;

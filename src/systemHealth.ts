@@ -54,12 +54,18 @@ async function orders(env: Env, now: number): Promise<Check> {
   };
 }
 
-export async function quickbooks(env: Env, now: number): Promise<Check> {
-  const row = await env.DB.prepare(`SELECT s.active_environment AS environment, c.status, c.updated_at AS connectedAt,
+export type QuickbooksRow = { environment: "sandbox" | "production"; status: string | null; connectedAt: number; checkpoint: string | null; retrying: number };
+export const quickbooksSql = `SELECT s.active_environment AS environment, c.status, c.updated_at AS connectedAt,
     q.checkpoint, q.last_error<>'' AS retrying
     FROM quickbooks_settings s LEFT JOIN quickbooks_connections c ON c.environment=s.active_environment
     LEFT JOIN quickbooks_reconciliation q ON q.environment=c.environment AND q.realm_id=c.realm_id
-    WHERE s.id=1`).first<{ environment: "sandbox" | "production"; status: string | null; connectedAt: number; checkpoint: string | null; retrying: number }>();
+    WHERE s.id=1`;
+
+export async function quickbooks(env: Env, now: number): Promise<Check> {
+  return quickbooksCheck(await env.DB.prepare(quickbooksSql).first<QuickbooksRow>(), now);
+}
+
+export function quickbooksCheck(row: QuickbooksRow | null, now: number): Check {
   if (!row) throw new Error("QuickBooks settings unavailable");
   const mode = row.environment === "production" ? "Live" : "Sandbox";
   if (row.status !== "connected") return { state: "unknown", detail: `${mode} QuickBooks has no confirmed connection.` };
@@ -71,15 +77,20 @@ export async function quickbooks(env: Env, now: number): Promise<Check> {
   return { state: row.environment === "production" ? "current" : "limited", detail: `${mode} invoice sync was confirmed within the last 30 minutes.`, evidence };
 }
 
-export async function receipts(env: Env, now: number): Promise<Check> {
-  type Coverage = Pick<PaymentSync, "phase" | "covered_through" | "scan_started_at">;
-  const row = await env.DB.prepare(`SELECT s.active_environment AS environment, c.status, r.phase, r.covered_through, r.scan_started_at,
+export type ReceiptsRow = Pick<PaymentSync, "phase" | "covered_through" | "scan_started_at"> & { environment: "sandbox" | "production"; status: string | null; retrying: number; pending: number };
+export const receiptsSql = `SELECT s.active_environment AS environment, c.status, r.phase, r.covered_through, r.scan_started_at,
     r.last_error<>'' AS retrying, EXISTS (SELECT 1 FROM quickbooks_events e WHERE e.environment=c.environment
       AND e.realm_id=c.realm_id AND e.entity='Payment' AND e.state IN ('queued','processing','review','paused')) AS pending
     FROM quickbooks_settings s LEFT JOIN quickbooks_connections c ON c.environment=s.active_environment
     LEFT JOIN qb_payment_sync r ON r.environment=c.environment AND r.realm_id=c.realm_id
       AND r.connection_generation=c.generation AND r.connection_version=c.version
-    WHERE s.id=1`).first<Coverage & { environment: "sandbox" | "production"; status: string | null; retrying: number; pending: number }>();
+    WHERE s.id=1`;
+
+export async function receipts(env: Env, now: number): Promise<Check> {
+  return receiptsCheck(await env.DB.prepare(receiptsSql).first<ReceiptsRow>(), now);
+}
+
+export function receiptsCheck(row: ReceiptsRow | null, now: number): Check {
   if (!row) throw new Error("QuickBooks settings unavailable");
   const mode = row.environment === "production" ? "Live" : "Sandbox";
   if (row.status !== "connected") return { state: "unknown", detail: `${mode} QuickBooks has no confirmed connection.` };

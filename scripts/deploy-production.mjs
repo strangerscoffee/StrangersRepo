@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import ts from 'typescript';
 import { migrateProductionDatabase } from './migrate-d1.mjs';
+import { configureWorkspaceBindings } from './workspace-bindings.mjs';
 import { configureIntegrationBindings } from './provider-worker-bindings.mjs';
 
 const args = process.argv.slice(2);
@@ -27,6 +28,7 @@ if (process.env.STRANGERS_ENABLE_PUBLIC_TRACKING === '0') {
   config.vars.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE = 'busy';
 }
 
+configureWorkspaceBindings(config, process.env);
 configureIntegrationBindings(config, process.env);
 
 try {

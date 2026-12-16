@@ -32,6 +32,8 @@ interface RequestOptions {
 
 // Save only completed key imports. Cloudflare I/O belongs to the current request.
 const keyCache = new WeakMap<Env["DB"], KeyMaterial>();
+const boundKeys = new WeakMap<Env, { fingerprint: string; material: KeyMaterial }>();
+const invalidKey = () => new Error("Invalid retail service key material.");
 
 function base64Url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -44,13 +46,32 @@ function decodeSecret(value: string): Uint8Array<ArrayBuffer> {
 }
 
 async function loadKey(env: Env): Promise<KeyMaterial> {
+  // A private Worker secret lets this service start during a D1 outage or a
+  // staff schema upgrade. Never silently change signing identity on an error.
+  const bound = env.RETAIL_SERVICE_SIGNING_KEY;
+  if (bound !== undefined) {
+    if (typeof bound !== "string" || bound.length > 2048) throw invalidKey();
+    const fingerprint = base64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(bound))));
+    const previous = boundKeys.get(env);
+    if (previous?.fingerprint === fingerprint) return previous.material;
+    const material = await importMaterial(bound).catch(() => { throw invalidKey(); });
+    boundKeys.set(env, { fingerprint, material });
+    return material;
+  }
   const cached = keyCache.get(env.DB);
   if (cached) return cached;
 
-  await ensureSchema(env);
   const find = () => env.DB.prepare("SELECT v FROM secrets WHERE k = ?").bind(KEY_NAME).first<{ v: string }>();
-  let row = await find();
+  // An existing service key is independent of every workforce migration.
+  // Only a local first install may create a key on a request. A production
+  // restore without the original key must never become a new authority.
+  let row = await find().catch(error => {
+    if (/no such table:\s*(?:main\.)?secrets\b/i.test(String(error))) return null;
+    throw error;
+  });
+  if (!row && env.SCHEMA_DEPLOY_ONLY === "1") throw new Error("The retail service key is unavailable.");
   if (!row) {
+    await ensureSchema(env);
     const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
     if (!("privateKey" in pair) || !pair.privateKey) throw new Error("Could not create the retail service key.");
     const privateKey = await crypto.subtle.exportKey("jwk", pair.privateKey);
@@ -61,24 +82,28 @@ async function loadKey(env: Env): Promise<KeyMaterial> {
   }
   if (!row) throw new Error("The retail service key is unavailable.");
 
-  let stored: { privateKey: JsonWebKey; clientSalt: string };
-  try {
-    stored = JSON.parse(row.v);
-  } catch {
-    throw new Error("Invalid retail service key material.");
-  }
-  const { privateKey, clientSalt } = stored;
-  const { kty, crv, x, y, d } = privateKey;
-  if (kty !== "EC" || crv !== "P-256" || !x || !y || !d || ![x, y, d].every(value => ENCODED_SECRET.test(value))) {
-    throw new Error("Invalid retail service key material.");
-  }
-  const [signingKey, clientKey] = await Promise.all([
-    crypto.subtle.importKey("jwk", privateKey, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]),
-    crypto.subtle.importKey("raw", decodeSecret(clientSalt), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]),
-  ]);
-  const material = { publicKey: { kty, crv, x, y }, signingKey, clientKey };
+  const material = await importMaterial(row.v).catch(() => { throw invalidKey(); });
   keyCache.set(env.DB, material);
   return material;
+}
+
+async function importMaterial(value: string): Promise<KeyMaterial> {
+  const { privateKey, clientSalt } = JSON.parse(value) as { privateKey: JsonWebKey; clientSalt: string };
+  const { kty, crv, x, y, d } = privateKey;
+  if (kty !== "EC" || crv !== "P-256" || !x || !y || !d || ![x, y, d].every(v => ENCODED_SECRET.test(v))) throw invalidKey();
+  const publicKey = { kty, crv, x, y };
+  const algorithm = { name: "ECDSA", namedCurve: "P-256" };
+  const [signingKey, clientKey, verifyingKey] = await Promise.all([
+    crypto.subtle.importKey("jwk", privateKey, algorithm, false, ["sign"]),
+    crypto.subtle.importKey("raw", decodeSecret(clientSalt), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]),
+    crypto.subtle.importKey("jwk", publicKey, algorithm, false, ["verify"]),
+  ]);
+  // Check a rotation before advertising its public identity or signing traffic.
+  const signature = { name: "ECDSA", hash: "SHA-256" };
+  const proof = encoder.encode(SERVICE_VERSION);
+  const sample = await crypto.subtle.sign(signature, signingKey, proof);
+  if (!await crypto.subtle.verify(signature, verifyingKey, sample, proof)) throw invalidKey();
+  return { publicKey, signingKey, clientKey };
 }
 
 export async function retailServicePublicKey(env: Env): Promise<Response> {
@@ -102,7 +127,9 @@ export async function retailServiceRequest(env: Env, path: string, { method, bod
     throw new Error("Invalid retail service request.");
   }
   const ip = client && /^[0-9a-f:.]{3,45}$/i.test(client) ? client.toLowerCase() : "unavailable";
+  signal?.throwIfAborted();
   const { signingKey, clientKey } = await loadKey(env);
+  signal?.throwIfAborted();
   const [digest, clientDigest] = await Promise.all([
     crypto.subtle.digest("SHA-256", content),
     crypto.subtle.sign("HMAC", clientKey, encoder.encode(ip)),

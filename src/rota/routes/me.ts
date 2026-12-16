@@ -1,9 +1,9 @@
 // Rota routes for the person signed in: their shifts, who's on today, their details, and their availability.
 import { profileRow, profileView, saveOwnProfile, tellAdmins } from "../../profile";
-import { policy } from "../leave/model";
+import { DEFAULT_POLICY, type Policy } from "../leave/model";
 import { saveRotaPerson } from "../people";
 import { invalid, json } from "../../http";
-import { approvers, loadClosures, loadPeople, loadShifts, loadSites, loadTimeOff, weekRow } from "../load";
+import { loadClosures, loadSites, loadTimeOff } from "../load";
 import { openState } from "../problems";
 import { visibleRequests } from "../requests";
 import { visibleShift } from "../privacy";
@@ -57,16 +57,16 @@ export async function meRoutes(r: RotaRequest): Promise<Response | null> {
        WHERE w.week BETWEEN ?1 AND ?2 AND w.published_at IS NOT NULL
        ORDER BY w.week, s.day, s.start, s.site`,
     ).bind(...dates, ...(admin ? [] : [user.id]));
-    const [records, contract] = await Promise.all([
-      shiftsQuery.all<{ week: string; colleague_name: string | null } & (ShiftRow | { id: null })>(),
-      env.DB.prepare(`SELECT p.contract_min, p.contract_max FROM rota_people p
-        JOIN users u ON u.id = p.user_id WHERE p.user_id = ? AND u.active = 1`)
-        .bind(user.id).first<{ contract_min: number | null; contract_max: number | null }>(),
+    type Colleague = { week: string; colleague_name: string | null } & (ShiftRow | { id: null });
+    const [records, details] = await env.DB.batch([
+      shiftsQuery, env.DB.prepare(`SELECT p.contract_min, p.contract_max FROM rota_people p
+        JOIN users u ON u.id = p.user_id WHERE p.user_id = ? AND u.active = 1`).bind(user.id),
     ]);
+    const contract = details.results[0] as { contract_min: number | null; contract_max: number | null } | undefined;
 
     const weeks = new Set<string>(), mine: Shift[] = [];
     const colleagues = new Map<string, { shift: Shift; name: string | null }[]>();
-    for (const row of records.results) {
+    for (const row of records.results as Colleague[]) {
       weeks.add(row.week);
       if (row.id === null) continue;
       const shift = toShift(row);
@@ -101,38 +101,63 @@ export async function meRoutes(r: RotaRequest): Promise<Response | null> {
     const site = q("site") || "";
     if (!SITE_IDS.has(site)) throw invalid("Choose a site from the list.");
     const day = q("day") && isDay(q("day")) ? q("day")! : londonToday();
-    const row = await weekRow(env, mondayOf(day));
-    if (!row?.published_at) return json({ site, day, published: false, shifts: [], rotaUrl: links.rota });
-    const [shifts, people] = await Promise.all([loadShifts(env, day, day), loadPeople(env)]);
-    const handover = q("handover") === "1" && day === londonToday() ? await carriedHandovers(env, site, day, shifts) : null;
+    // The diary needs only this site. For a live handover we also need
+    // colleagues' attendance to compute the cutoff, never their private notes.
+    const handover = q("handover") === "1" && day === londonToday();
+    const week = mondayOf(day);
+    const [state, rows] = await env.DB.batch([
+      env.DB.prepare("SELECT published_at FROM rota_weeks WHERE week=?").bind(week),
+      env.DB.prepare(`SELECT s.id,s.site,s.day,s.start,s.end,s.break_mins,s.job,s.user_id,
+          s.actual_start,s.actual_end,s.actual_break,${admin ? "u.name" : "CASE WHEN s.user_id=? THEN u.name END"} AS name
+        FROM rota_shifts s LEFT JOIN users u ON u.id=s.user_id AND u.active=1
+        WHERE s.day=? AND s.site=? ${admin || handover ? "" : "AND (s.user_id=? OR s.user_id IS NULL)"}
+        AND EXISTS(SELECT 1 FROM rota_weeks WHERE week=? AND published_at IS NOT NULL)
+        ORDER BY s.start,s.id`).bind(...(admin ? [] : [user.id]), day, site, ...(admin || handover ? [] : [user.id]), week),
+    ]);
+    if (!(state.results[0] as { published_at: number } | undefined)?.published_at)
+      return json({ site, day, published: false, shifts: [], rotaUrl: links.rota });
+    const current = (rows.results as (ShiftRow & { name: string | null })[]).map(row => ({ name: row.name, shift: toShift(row) }));
     return json({
-      site, day, published: true, rotaUrl: links.rota, ...(handover ? { carriedHandovers: handover } : {}),
-      shifts: shifts.filter((s) => s.site === site).map((s) => visibleShift(s, user)).filter((s): s is NonNullable<typeof s> => s !== null).map((s) => ({
-        name: s.userId ? people.get(s.userId)?.name || "Someone" : null, me: s.userId === user.id, open: !s.userId,
-        start: s.start, end: s.end, job: s.job, actualStart: s.actualStart, actualEnd: s.actualEnd,
-      })),
+      site, day, published: true, rotaUrl: links.rota,
+      ...(handover ? { carriedHandovers: await carriedHandovers(env, site, day, current.map(s => s.shift)) } : {}),
+      shifts: current.flatMap(({ shift, name }) => {
+        const s = visibleShift(shift, user);
+        return s ? [{
+          name: s.userId ? name || "Someone" : null, me: s.userId === user.id, open: !s.userId,
+          start: s.start, end: s.end, job: s.job, actualStart: s.actualStart, actualEnd: s.actualEnd,
+        }] : [];
+      }),
     });
   }
 
   if (route === "me" && m === "GET") {
-    const [p, offs, reqs, appr, mail, leavePolicy] = await Promise.all([
-      env.DB.prepare("SELECT * FROM rota_people WHERE user_id = ?").bind(user.id).first<{ contract_min: number | null; contract_max: number | null; sites: string; pattern: string; primary_site: string | null }>(),
-      env.DB.prepare("SELECT id, user_id, from_day, to_day, reason, status, decided_at, kind, version, from_time, to_time FROM rota_time_off WHERE user_id = ? AND to_day >= ? ORDER BY from_day")
-        .bind(user.id, addDays(londonToday(), -30)).all<any>(),
+    // A single snapshot for the signed-in person's controls and inbox.
+    // Keep the approvers' order identical to the dedicated lookup.
+    const today = londonToday();
+    const [profile, offs, reqs] = await env.DB.batch([
+      env.DB.prepare(`SELECT p.contract_min, p.contract_max, p.sites, p.pattern, p.primary_site, u.email, u.email_prefs,
+          leave.data AS leave_policy,
+          (SELECT json_group_array(name) FROM (SELECT name FROM users WHERE active=1 AND role='admin' ORDER BY name_key)) AS approvers
+        FROM users u LEFT JOIN rota_people p ON p.user_id=u.id LEFT JOIN rota_leave_settings leave ON leave.id=1
+        WHERE u.id=? AND u.role=? AND u.active=1`).bind(user.id, user.role),
+      env.DB.prepare("SELECT id, from_day, to_day, reason, status, decided_at, kind, version, from_time, to_time FROM rota_time_off WHERE user_id = ? AND to_day >= ? ORDER BY from_day")
+        .bind(user.id, addDays(today, -30)),
       env.DB.prepare("SELECT * FROM rota_requests WHERE (from_user = ? OR to_user = ? OR taker = ?) AND created_at > ? ORDER BY created_at DESC LIMIT 100")
-        .bind(user.id, user.id, user.id, nowMs() - 60 * 864e5).all<ReqRow>(),
-      approvers(env),
-      env.DB.prepare("SELECT email, email_prefs FROM users WHERE id = ?").bind(user.id).first<{ email: string | null; email_prefs: string }>(),
-      policy(env),
+        .bind(user.id, user.id, user.id, nowMs() - 60 * 864e5),
     ]);
+    const p = profile.results[0] as {
+      contract_min: number | null; contract_max: number | null; sites: string | null; pattern: string | null; primary_site: string | null;
+      email: string | null; email_prefs: string; leave_policy: string | null; approvers: string;
+    } | undefined;
+    if (!p) throw denied("Your account changed. Refresh the rota.");
     return json({
-      holidayManagement: leavePolicy.settings.enabled,
-      user: { id: user.id, name: user.name, role: user.role, manager: mgr, admin, siteManager }, links, today: londonToday(), approvers: appr,
-      contractMin: p?.contract_min ?? null, contractMax: p?.contract_max ?? null, contractHours: p?.contract_max ?? null, sites: parseJson(p?.sites, []), primarySite: p?.primary_site || null, pattern: parseJson(p?.pattern, {}),
-      timeOff: offs.results.map((t) => ({ id: t.id, from: t.from_day, to: t.to_day, reason: t.reason, status: t.status, decidedAt: t.decided_at, kind:t.kind, version:t.version,fromTime:t.from_time,toTime:t.to_time })),
-      requests: await visibleRequests(env, reqs.results, user),
+      holidayManagement: { ...DEFAULT_POLICY, ...parseJson<Policy>(p.leave_policy, DEFAULT_POLICY) }.enabled,
+      user: { id: user.id, name: user.name, role: user.role, manager: mgr, admin, siteManager }, links, today, approvers: JSON.parse(p.approvers),
+      contractMin: p.contract_min ?? null, contractMax: p.contract_max ?? null, contractHours: p.contract_max ?? null, sites: parseJson(p.sites, []), primarySite: p.primary_site || null, pattern: parseJson(p.pattern, {}),
+      timeOff: offs.results.map((t: any) => ({ id: t.id, from: t.from_day, to: t.to_day, reason: t.reason, status: t.status, decidedAt: t.decided_at, kind:t.kind, version:t.version,fromTime:t.from_time,toTime:t.to_time })),
+      requests: await visibleRequests(env, reqs.results as ReqRow[], user),
       // Rota emails: their address (set by an admin) and which emails they get, which they choose themselves.
-      email: { address: mail?.email || null, prefs: prefsOf(mail?.email_prefs), ready: emailReady(env), ...(siteManager ? { weeklySites: weeklySitesOf(mail?.email_prefs) } : {}) },
+      email: { address: p.email || null, prefs: prefsOf(p.email_prefs), ready: emailReady(env), ...(siteManager ? { weeklySites: weeklySitesOf(p.email_prefs) } : {}) },
     });
   }
 

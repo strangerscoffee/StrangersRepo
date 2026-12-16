@@ -48,8 +48,8 @@ test('an in-flight My Shifts reply cannot render after another employee signs in
   page.on('request', request => allReads.push(new URL(request.url()).pathname));
   let starting = true, profileGate = { result: initialProfile, release: releaseInitialProfile };
   await page.exposeFunction('recordPrivateShift', () => leaks.push(true));
-  let holdingOld = true, holdingProof = false;
-  await page.exposeFunction('holdIdentityTestResponse', async (path, data) => {
+  let holdingOld = true;
+  await page.exposeFunction('holdIdentityTestResponse', async (path, data, focusProof) => {
     if (path === '/api/auth/me' && starting) {
       starting = false;
       initialProof.resolve();
@@ -63,8 +63,7 @@ test('an in-flight My Shifts reply cannot render after another employee signs in
       holdingOld = false;
       oldResult.resolve(data);
       await releaseOld.promise;
-    } else if (path === '/api/auth/me' && holdingProof) {
-      holdingProof = false;
+    } else if (path === '/api/auth/me' && focusProof) {
       proof.resolve(data.user.id);
       await releaseProof.promise;
     }
@@ -73,10 +72,14 @@ test('an in-flight My Shifts reply cannot render after another employee signs in
   await page.addInitScript(() => {
     const fetchFromWorker = window.fetch.bind(window);
     window.fetch = async (...args) => {
+      // A navigation refresh can return the previous account's full /me after login.
+      // Identify the compact proof when it starts, before awaiting any reply.
+      const focusProof = window.holdFocusProof && new Headers(args[1]?.headers ?? args[0]?.headers).get('x-sc-session-check') === '1';
+      if (focusProof) window.holdFocusProof = false;
       const response = await fetchFromWorker(...args);
       const path = new URL(response.url).pathname;
       if (response.ok && ['/api/rota/mine', '/api/rota/me', '/api/auth/me'].includes(path)) {
-        await window.holdIdentityTestResponse(path, await response.clone().json());
+        await window.holdIdentityTestResponse(path, await response.clone().json(), focusProof);
         if (path === '/api/rota/mine') window.mineResponseReleased = true;
       }
       return response;
@@ -102,8 +105,10 @@ test('an in-flight My Shifts reply cannot render after another employee signs in
     // The second login updates the shared cookie as a sign-in in another tab would.
     const login = await context.request.post(server.base + '/api/auth/login', { data: { username: second.username, password: second.password } });
     assert.ok(login.ok());
-    holdingProof = true;
-    await page.evaluate(() => dispatchEvent(new Event('focus')));
+    await page.evaluate(() => {
+      window.holdFocusProof = true;
+      dispatchEvent(new Event('focus'));
+    });
     assert.equal(await proof.promise, second.id);
     await page.locator('html[data-sc-session-locked]').waitFor();
     releaseOld.resolve();
