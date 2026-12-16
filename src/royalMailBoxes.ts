@@ -130,5 +130,7 @@ export async function changeRoyalMailBoxPlan(env: Env, order: PackingOrder & {id
   ];
   if (!weights.length) statements.push(env.DB.prepare("DELETE FROM wholesale_royal_mail_box_plans WHERE order_id=? AND revision=?").bind(order.id,revision));
   const [claimed] = await env.DB.batch(statements);
-  if (claimed.meta.changes !== 1) throw boxPlanConflict();
+  // The single-row UPSERT is guarded by order_id. D1 can also count
+  // trigger writes to the workspace revisions in meta.changes.
+  if (!claimed.meta.changes) throw boxPlanConflict();
 }
