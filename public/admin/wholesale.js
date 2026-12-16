@@ -2321,7 +2321,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       <footer id="wCustomerFooter" class="w-customer-footer"><p class="err" id="wErr" role="alert"></p><div class="row w-actions"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Save customer</button></div></footer></form>`, async (action, element) => {
       if (action === "billing-policy") {
         const draft = capture();
-        const changed = Object.entries(draft).some(([key,value]) => key !== "scrollTop" && JSON.stringify(value) !== JSON.stringify(
+        const changed = !!draft.qbPick || Object.entries(draft).some(([key,value]) => !["scrollTop", "qbPick", "qbSearched"].includes(key) && JSON.stringify(value) !== JSON.stringify(
           key === "locations" ? customerLocations(row) : key === "defaultLocationId" ? row.defaultLocationId || "primary"
             : typeof value === "boolean" ? !!row[key] : row[key] ?? ""));
         if (!changed || await confirmAction({ title:"Leave unsaved customer changes?", text:"Save customer details before opening the billing policy.", confirm:"Leave customer", danger:true, opener:element })) {
