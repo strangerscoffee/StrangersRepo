@@ -12,9 +12,17 @@
 
   const isDelivery = order => order.delivery === "Local bike delivery" || /^(?:delivery|courier)$/i.test(order.delivery || "");
 
-  function totals(orders) {
+  // A line counts as bagged once it's ticked in the packing view, and every line of a Ready or Dispatched order is.
+  const finishedOrder = order => order.status === "Ready" || order.status === "Dispatched";
+  const bagged = (order, index) => finishedOrder(order) || (Array.isArray(order.packedLines) && order.packedLines.includes(index));
+  /** Bags by size, by coffee and by coffee/size/grind. With leftOnly, only lines not yet bagged (the owner's request,
+   * 16 Dec 2026: big orders are often part bagged), and `baggedBags` says how many were left out. */
+  function totals(orders, { leftOnly = false } = {}) {
     const coffees = new Map(), packs = new Map(), sum = { quarter: 0, kilo: 0, half: 0, bags: 0, grams: 0 };
-    for (const order of orders) for (const line of order.lines || []) {
+    let baggedBags = 0, allBags = 0;
+    for (const order of orders) for (const [index, line] of (order.lines || []).entries()) {
+      allBags += line.quantity;
+      if (bagged(order, index)) { baggedBags += line.quantity; if (leftOnly) continue; }
       const key = line.productId || line.title, pack = packOrder.includes(line.pack) ? line.pack : "half";
       const coffee = coffees.get(key) || { line, title: line.title, quarter: 0, kilo: 0, half: 0, bags: 0, grams: 0 };
       coffee[pack] += line.quantity; coffee.bags += line.quantity; coffee.grams += line.grams * line.quantity; coffees.set(key, coffee);
@@ -24,7 +32,7 @@
       entry.bags += line.quantity; packs.set(packKey, entry);
     }
     const order = (a, b) => a.title.localeCompare(b.title, "en-GB") || packOrder.indexOf(a.pack) - packOrder.indexOf(b.pack) || String(a.grind).localeCompare(String(b.grind), "en-GB");
-    return { coffees: [...coffees.values()].sort(order), packs: [...packs.values()].sort(order), sum, half: sum.half > 0 };
+    return { coffees: [...coffees.values()].sort(order), packs: [...packs.values()].sort(order), sum, half: sum.half > 0, baggedBags, allBags };
   }
 
   const swatch = (line) => el("span", { class: "w-coffee-swatch", style: coffeeStyle(line), "aria-hidden": "true" });
@@ -67,16 +75,39 @@
       el("tbody", {}, ...[...needed].sort((a, b) => b[1] - a[1]).map(([name, grams]) => el("tr", {}, el("th", { scope: "row" }, name), el("td", {}, kg(Math.round(grams))))))) : null;
     return [byCoffee, toPack, madeFrom];
   }
-  /** The bags to process for these orders, for a screen or a printed page. */
-  function summaryBody(orders, label) {
+  // Left to bag (the default) or all bags: one choice for the screen and what's printed, remembered on the device.
+  const MODE_KEY = "sc.wholesale.bagTotals";
+  let leftOnly = true;
+  try { leftOnly = localStorage.getItem(MODE_KEY) !== "all"; } catch { /* storage off: left to bag */ }
+  function setLeftOnly(value) { leftOnly = !!value; try { localStorage.setItem(MODE_KEY, leftOnly ? "left" : "all"); } catch { /* fine */ } }
+  function summaryContent(orders, label, left) {
+    const t = totals(orders, { leftOnly: left });
+    const count = `${orders.length} ${orders.length === 1 ? "order" : "orders"}: ${label.toLowerCase()}`;
+    const progress = t.baggedBags ? (left ? ` · ${t.baggedBags} of ${bags(t.allBags)} already bagged, not counted` : ` · ${t.baggedBags} of ${bags(t.allBags)} already bagged`) : "";
+    if (left && !t.sum.bags) return [el("p", { class: "wp-empty" }, "Everything in these orders is bagged."), el("p", { class: "wp-meta" }, count + progress)];
+    return [tiles(t.sum), el("p", { class: "wp-meta" }, count + progress), ...tables(t)];
+  }
+  /** The bags to process for these orders, for a screen (with the Left to bag / All bags switch) or a printed page. */
+  function summaryBody(orders, label, { printed = false } = {}) {
     if (!orders.length) return el("div", { class: "wp-summary-body" }, el("p", { class: "wp-empty" }, `No ${label.toLowerCase()} to process.`));
-    const t = totals(orders);
-    return el("div", { class: "wp-summary-body" }, tiles(t.sum), el("p", { class: "wp-meta" }, `${orders.length} ${orders.length === 1 ? "order" : "orders"}: ${label.toLowerCase()}`), ...tables(t));
+    if (printed) return el("div", { class: "wp-summary-body" }, ...summaryContent(orders, label, leftOnly));
+    const content = el("div", { class: "wp-summary-content" });
+    const choices = [[true, "Left to bag"], [false, "All bags"]].map(([value, text]) => el("button", { type: "button", "aria-pressed": String(leftOnly === value), "data-bag-mode": value ? "left" : "all", onclick: () => draw(value) }, text));
+    function draw(value) {
+      setLeftOnly(value);
+      choices.forEach((button) => button.setAttribute("aria-pressed", String((button.dataset.bagMode === "left") === leftOnly)));
+      content.replaceChildren(...summaryContent(orders, label, leftOnly).filter(Boolean));
+    }
+    draw(leftOnly);
+    return el("div", { class: "wp-summary-body" },
+      el("div", { class: "wp-mode" }, el("div", { class: "seg", role: "group", "aria-label": "Which bags to count" }, ...choices),
+        el("small", {}, "Left to bag leaves out coffees ticked in the packing view and orders that are Ready.")),
+      content);
   }
   const head = (kicker, title, id, whenLabel, at) => el("header", { class: "wp-head" },
     el("div", {}, el("p", { class: "wp-kicker" }, kicker), el("h2", {}, title), el("p", { class: "wp-id" }, id)),
     el("div", { class: "wp-when" }, el("span", {}, whenLabel), el("b", {}, london(at))));
-  const summaryPage = (orders, label, printedAt) => el("article", { class: "wp-page wp-summary" }, head("Strangers Coffee · Wholesale", "Bags to process", label, "Printed", printedAt), summaryBody(orders, label));
+  const summaryPage = (orders, label, printedAt) => el("article", { class: "wp-page wp-summary" }, head("Strangers Coffee · Wholesale", "Bags to process", leftOnly ? `${label} · left to bag` : `${label} · all bags`, "Printed", printedAt), summaryBody(orders, label, { printed: true }));
 
   /** One packing sheet per order. Works with Admin's order view and the staff orders page's. */
   function sheet(order) {
