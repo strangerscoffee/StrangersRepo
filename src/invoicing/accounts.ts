@@ -2,7 +2,7 @@ import { audit } from "../audit";
 import { readToken, signToken, type User } from "../auth";
 import { crmFeatureSQL } from "../crmFeatures";
 import { ApiError, type Env, invalid, json, readJson } from "../http";
-import { billingAddressFor } from "../quickbooks/billingReviews";
+import { chosenBilling } from "./billingAddress";
 import { digest } from "../quickbooks/crypto";
 import { incomingAccountReceipt } from "../quickbooks/incomingInvoiceReceipt";
 import { LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, PAYMENT_DUE_SQL, UNCONFIRMED_BALANCE_SQL } from "../quickbooks/observations";
@@ -45,13 +45,13 @@ async function customerAccount(env: Env, id: string) {
 export async function accountDetails(env: Env, id: string) {
   const customer = await customerAccount(env, id);
   const [address, cadence] = await Promise.all([
-    billingAddressFor(env, id),
+    chosenBilling(env, id, customer),
     env.DB.prepare("SELECT cadence,version FROM wholesale_invoice_accounts WHERE customer_id=?").bind(id).first<Schedule>(),
   ]);
   return { id, business: customer.business, contact: customer.contact, recipient: accountsEmail(customer),
     recipientKind: customer.accountsEmail ? "Accounts email" : "Order email", terms: paymentTermsFor(customer),
     address: address?.address || tidyPostalAddress(customer.address || ""), postcode: address?.postcode || customer.postcode || "",
-    confirmed: !!address, schedule: cadence || { cadence: "dispatch", version: 0 } satisfies Schedule };
+    confirmed: !!address, addressSource: address?.source ?? "main", schedule: cadence || { cadence: "dispatch", version: 0 } satisfies Schedule };
 }
 
 const billable = "c.kind='customer' AND COALESCE(json_extract(c.data,'$.hidePrices'),0)=0 AND COALESCE(json_extract(c.data,'$.noInvoice'),0)=0";

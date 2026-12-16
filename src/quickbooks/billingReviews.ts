@@ -28,9 +28,9 @@ interface Review {
 }
 
 export async function billingAddressFor(env: Env, customerId: string) {
-  return env.DB.prepare(`SELECT id, address, postcode FROM wholesale_invoice_billing_reviews
+  return env.DB.prepare(`SELECT id, address, postcode, created_at FROM wholesale_invoice_billing_reviews
     WHERE customer_id=? AND environment='production' ORDER BY id DESC LIMIT 1`)
-    .bind(customerId).first<BillingAddress & { id: number }>();
+    .bind(customerId).first<BillingAddress & { id: number; created_at: number }>();
 }
 
 export async function billingHistory(env: Env, invoiceId: number) {
