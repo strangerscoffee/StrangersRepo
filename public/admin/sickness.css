@@ -19,6 +19,11 @@
 .sk-band-row .sk-band{justify-content:space-between}
 .sk-filter{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .sk-person .tx{min-width:0}
+.sk-empty{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--workspace-gap)}
+.sk-empty .btn{grid-column:2;justify-self:start}
+.sk-page .sk-people{border-radius:0}
+.sk-page .sk-people .item,.sk-page .sk-review .item{border-radius:0}
+.sk-sheet .sk-sheet-head h2{overflow-wrap:anywhere}
 .sk-action{color:var(--fg);font-size:13px}
 .sk-h{margin:8px 0 0;font-size:18px}
 .sk-sheet-head{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:10px}
@@ -27,7 +32,7 @@
 .sk-sheet :is(.w-actions>.btn,[data-sheet="sk-form"]){min-inline-size:44px;min-block-size:44px;border-radius:var(--workspace-radius-control)}
 .sk-sheet :is([data-sheet="sk-back"],[data-sheet="sk-record-back"])>.i{transform:rotate(180deg)}
 .sk-sheet h3{margin:16px 0 8px}
-.sk-score{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:14px 16px;border-radius:18px}
+.sk-score{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:14px 16px;border-radius:var(--workspace-radius-menu,16px)}
 .sk-score .sk-sum{font-size:15px}.sk-score>b{font-size:32px;line-height:1;font-variant-numeric:tabular-nums}
 .sk-score .sk-band{background:transparent;padding:0;font-size:15px}
 .sk-next{margin:10px 0 0;line-height:1.5}

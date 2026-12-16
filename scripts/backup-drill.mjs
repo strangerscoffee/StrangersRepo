@@ -93,6 +93,115 @@ function checkFields(value, depth = 0) {
   }
 }
 
+// The event ledger and its projections are exported in one read transaction.
+// Reconcile green stock in lot-version order. Wall clocks may agree or drift.
+function verifyRoasting({ lots, batches, events, stockState }, stockCounts) {
+  const londonDay = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit',
+  });
+  const byId = rows => {
+    const index = new Map(rows.map(row => [row.id, row]));
+    requireValid(index.size === rows.length && rows.every(row => text(row.id)));
+    return index;
+  };
+  const lotsById = byId(lots), batchesById = byId(batches);
+  const changes = new Map(), releases = new Map(), requests = new Set(), attempts = new Set();
+  const codes = new Set(), stock = new Map();
+  for (const row of stockState) {
+    fields(row, ['coffee','revision','dirty']);
+    requireValid(text(row.coffee) && !stock.has(row.coffee) && count(row.revision) && row.revision > 0 &&
+      [0,1].includes(row.dirty));
+    stock.set(row.coffee, row);
+  }
+  const counted = new Set();
+  for (const row of stockCounts) {
+    requireValid(stock.has(row.coffee) && !counted.has(row.coffee) && count(row.grams));
+    counted.add(row.coffee);
+  }
+  for (const row of stockState) requireValid(row.dirty || counted.has(row.coffee));
+  for (const row of lots) {
+    fields(row, ['id','coffee','title','code','supplier','grams','version']);
+    requireValid(text(row.coffee) && text(row.title) && text(row.code) && text(row.supplier) && count(row.grams));
+    // Match the SQL NOCASE constraint, which folds only ASCII letters.
+    const code = JSON.stringify([row.coffee, row.code.replace(/[A-Z]/g, c => c.toLowerCase())]);
+    requireValid(!codes.has(code));
+    codes.add(code);
+    changes.set(row.id, []);
+  }
+  const batchCodes = new Set();
+  for (const row of batches) {
+    fields(row, 'id code lot_id day at operator note green roasted released_at released_by released_day'.split(' '));
+    requireValid(lotsById.has(row.lot_id) && text(row.code) && !batchCodes.has(row.code) &&
+      text(row.operator) && typeof row.note === 'string' && count(row.at) && row.day === londonDay.format(row.at) &&
+      count(row.green) && count(row.roasted) && row.roasted > 0 && row.roasted <= row.green);
+    batchCodes.add(row.code);
+  }
+  let batchCount = 0;
+  for (const row of events) {
+    fields(row, 'request_id attempt action actor_id actor payload at'.split(' '));
+    const id = row.request_id, p = JSON.parse(row.payload);
+    requireValid(object(p) && text(id) && !requests.has(id) && text(row.attempt) && !attempts.has(row.attempt) &&
+      text(row.actor_id) && text(row.actor) && count(row.at) && row.at > 0);
+    requests.add(id);
+    attempts.add(row.attempt);
+    switch (row.action) {
+      case 'lot': {
+        const lot = lotsById.get(id);
+        requireValid(lot && p.coffee === lot.coffee && p.code === lot.code && p.supplier === lot.supplier &&
+          count(p.grams) && p.grams > 0);
+        changes.get(id).push({ version: 0, grams: p.grams });
+        break;
+      }
+      case 'recount':
+        requireValid(lotsById.has(p.lotId) && count(p.ifVersion) && p.ifVersion > 0 && count(p.grams));
+        changes.get(p.lotId).push({ version: p.ifVersion, grams: p.grams });
+        break;
+      case 'batch': {
+        batchCount++;
+        const b = batchesById.get(id);
+        requireValid(b && b.operator === row.actor && b.at === row.at && b.lot_id === p.lotId && b.note === p.note &&
+          b.green === p.greenGrams && b.roasted === p.roastedGrams && count(p.ifVersion) && p.ifVersion > 0 &&
+          ['held','released'].includes(p.status));
+        changes.get(p.lotId).push({ version: p.ifVersion, used: b.green });
+        if (p.status === 'held') break;
+        requireValid(!releases.has(id));
+        releases.set(id, row);
+        break;
+      }
+      case 'release':
+        requireValid(batchesById.has(p.batchId) && !releases.has(p.batchId));
+        releases.set(p.batchId, row);
+        break;
+      case 'stock':
+        requireValid(stock.has(p.coffee) && count(p.ifVersion) && p.ifVersion < stock.get(p.coffee).revision && count(p.grams));
+        break;
+      case 'settings':
+        requireValid(count(p.ifVersion) && count(p.chargeGrams) && count(p.yieldGrams) &&
+          p.yieldGrams > 0 && p.yieldGrams <= p.chargeGrams);
+        break;
+      default: throw new Error('Unknown roasting action');
+    }
+  }
+  for (const lot of lots) {
+    const entries = changes.get(lot.id).sort((a, b) => a.version - b.version);
+    requireValid(entries.length > 0 && entries.length === lot.version);
+    let grams = 0;
+    for (const [version, entry] of entries.entries()) {
+      grams = entry.grams ?? grams - entry.used;
+      requireValid(entry.version === version && count(grams));
+    }
+    requireValid(grams === lot.grams);
+  }
+  requireValid(batchCount === batches.length);
+  for (const batch of batches) {
+    const release = releases.get(batch.id);
+    requireValid(!release || stock.has(lotsById.get(batch.lot_id).coffee));
+    requireValid(batch.released_day === (release ? londonDay.format(release.at) : null) &&
+      batch.released_at === (release?.at ?? null) &&
+      batch.released_by === (release?.actor ?? null));
+  }
+}
+
 function validate(backup) {
   checkFields(backup);
   const tables = new Map();
@@ -105,13 +214,20 @@ function validate(backup) {
       tables.set(name + table, rows);
     }
   }
+  // Earlier version-one exports predate migration 123. If present, the
+  // roasting section must be complete and pass the same integrity checks.
+  const hasRoasting = Object.hasOwn(backup, 'roasting');
   group('', backup, 'docs users wholesalePreview wholesaleAccounts staffOrderAccess wholesaleOrderEmails royalMailShipments royalMailBoxPlans royalMailCustody wholesaleAnnouncement wholesaleTabs wholesaleEmailOutbox slackOrderDelivery',
-    ['kind','version','at','by','documentSequence','staffAuthenticationRestorePolicy','rota','quickbooks','wholesaleInvoices','royalMailSettings','emailDelivery','notificationRestorePolicy','salesHistory']);
+    ['kind','version','at','by','documentSequence','staffAuthenticationRestorePolicy','rota','quickbooks','wholesaleInvoices','royalMailSettings','emailDelivery','notificationRestorePolicy','salesHistory', ...(hasRoasting ? ['roasting'] : [])]);
   requireValid(backup.kind === 'strangers-kitchen-diary-backup' && backup.version === 1 &&
     count(backup.at) && backup.at > 0 && backup.at <= Date.now() + 300_000 && text(backup.by) && count(backup.documentSequence) &&
     text(backup.staffAuthenticationRestorePolicy) && text(backup.notificationRestorePolicy));
   group('rota.', backup.rota, 'rota_shifts rota_shift_creations rota_weeks rota_sites rota_people rota_time_off rota_requests rota_routines rota_routine_occurrences rota_prepare_receipts rota_payroll_signoffs rota_staffing_inputs rota_leave_state rota_leave_settings rota_leave_allowances rota_leave_days rota_leave_blocks rota_leave_events rota_sickness rota_leave_notices rota_contract_history rota_bradford_review');
   group('sales.', backup.salesHistory, 'settings stockCounts forecastDecisions forecastObservations imports products rows');
+  if (hasRoasting) {
+    group('roasting.', backup.roasting, 'lots batches events stockState');
+    verifyRoasting(backup.roasting, backup.salesHistory.stockCounts);
+  }
   group('email.', backup.emailDelivery, 'messages events suppressions staffJobs', ['weeklyRun']);
   const qb = backup.quickbooks, ledger = backup.wholesaleInvoices;
   group('qb.', qb, 'installation mappings companies exports historyLinks historyAliases observations paymentLinks paymentVoids internalShopCustomers paymentReservations paymentReservationAudit paymentApplications paymentSplits paymentEvidenceHolds paymentCapabilityAudit paymentLiveApprovalAudit verifications events reconciliation productItems',

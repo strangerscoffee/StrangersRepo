@@ -1,7 +1,7 @@
 // Strangers Coffee Kitchen Diary staff site.
 // Serves the diary page (public/index.html) and the API it uses through claude-shim.js, and, on its own
 // hostname (ROTA_HOST), the staff rota (public/rota/, src/rota.ts). One Worker, one database, one set of accounts.
-import { measureWorkspace } from "./platform/workspaceMetrics";
+import { workspaceMeasurement } from "./platform/workspaceMetrics";
 import { drainBikeCourier } from "./wholesale/bikeCourierOutbox";
 import { refreshInsights } from "./insights";
 import { deliverIntegrationBatch } from "./integrationConsumer";
@@ -33,6 +33,7 @@ import { ensureSchema } from "./schema";
 import { scheduledJob } from "./scheduledJobs";
 import { jobs, type JobTask, type ScheduledJobId } from "./scheduledJobHealth";
 import { deliverScheduledWork, runScheduledWork, scheduledQueueLane, type Tick } from "./scheduledWork";
+import { d1CapacityLimit, isTransient } from "./d1Errors";
 import { browserMessagingNoise, codeFor, deviceOf, FILE_SERVED, recordError, redactErrorText, whereOf } from "./errors";
 import { audit } from "./audit";
 import { handleUnsubscribe } from "./email/unsubscribe";
@@ -80,7 +81,7 @@ export default {
     }
     let res: Response;
     let retried = false;
-    const measure = measureWorkspace(env.WORKSPACE_METRICS, req, url.pathname);
+    const measure = workspaceMeasurement(env, req, url.pathname);
     // Reads are tried once more if the database drops out for a moment (D1 can, briefly, during its own maintenance
     // or a network blip), instead of showing someone an error. Only reads: a write might have happened.
     const readOnly = (req.method === "GET" || req.method === "HEAD")
@@ -89,12 +90,12 @@ export default {
     const spare = readOnly && req.method === "POST" ? req.clone() : null;
     try {
       try {
-        res = await route(req, env, ctx, url);
+        res = await route(req, env, ctx, url, measure);
       } catch (e) {
         if (!readOnly || e instanceof ApiError || !isTransient(e)) throw e;
         await new Promise((r) => setTimeout(r, 150));
         retried = true;
-        res = await route(spare || req, env, ctx, url);
+        res = await route(spare || req, env, ctx, url, measure);
       }
     } catch (e) {
       if (e instanceof ApiError) res = errorResponse(e);
@@ -318,25 +319,8 @@ async function flagClock(env: Env, user: { name: string }, diffMs: number, ua: s
 /** The writes that move a change counter (diary saves, the rota, accounts and sites, stored files). */
 const ADMIN_SEARCH_PATH = "/api/admin/search";
 const TRADE_SHADOW_PATH = "/api/admin/reporting/trade-shadow";
-const isTradeChange = (path: string) => path === WHATSAPP_WEBHOOK_PATH || /^\/api\/(?:admin\/wholesale|wholesale|staff-orders)(?:\/|$)/.test(path);
+const isTradeChange = (path: string) => path === WHATSAPP_WEBHOOK_PATH || /^\/api\/(?:admin\/(?:wholesale|roasting)|wholesale|staff-orders)(?:\/|$)/.test(path);
 const LIVE_WRITES = /^\/api\/(db\/(set|update|delete)$|rota\/|admin\/(?!consumer(?:\/|$))|wholesale\/|staff-orders\/|assets)/;
-
-/** D1 can wrap the storage message in a generic D1_ERROR or a session verification error. */
-function d1CapacityLimit(error: unknown): "cpu" | "memory" | "queue" | "storage_timeout" | undefined {
-  for (let depth = 0; error && depth < 4; depth++) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (/\bD1 DB exceeded its CPU time limit and was reset\b/i.test(message)) return "cpu";
-    if (/\bD1 DB's isolate exceeded its memory limit and was reset\b/i.test(message)) return "memory";
-    if (/\b(?:D1 DB is overloaded|D1_ERROR: overloaded)\b/i.test(message)) return "queue";
-    if (/\bD1 DB storage operation exceeded timeout which caused object to be reset\b/i.test(message)) return "storage_timeout";
-    error = error instanceof Error ? error.cause : undefined;
-  }
-}
-
-/** A connection blip can recover immediately. Repeating work that exhausted D1 adds pressure. */
-function isTransient(e: unknown): boolean {
-  return !d1CapacityLimit(e) && /network connection lost|connection reset|storage caused object to be reset|object to be reset|D1_ERROR: internal|timed? ?out|Durable Object reset|try again/i.test(String((e as Error)?.message || e));
-}
 
 function sideEffectingRead(path: string): boolean {
   if (path === "/api/auth/transfer/issue" || path === "/api/auth/transfer/accept") return true;
@@ -385,7 +369,7 @@ const ADMIN_PAGES = new Set(["/admin", "/admin/", "/admin.html", "/admin/index.h
 const WHOLESALE_PAGES = new Set(["/wholesale", "/wholesale/", "/wholesale/index.html"]);
 const CRM_EMAIL_IMAGE = /^\/admin\/crm-media\/(?:(?:brazil-fazenda-bom-jesus-natural-3|house-blend|roastery|brew-v60)\.jpg|mark\.png)$/;
 const OLD_WHOLESALE_DASHBOARD = new Set(["/wholesale/dashboard", "/wholesale/dashboard/", "/wholesale/dashboard/index.html"]);
-async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
+async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL, measure: ReturnType<typeof workspaceMeasurement>): Promise<Response> {
   const isGet = req.method === "GET" || req.method === "HEAD";
   const app = appForHost(url.hostname, env.ROTA_HOST, env.ADMIN_HOST, env.PREVIEW_HOST, env.LEGACY_PREVIEW_HOST);
   if (url.origin === BRANDED_RETAIL_ORIGIN) {
@@ -565,7 +549,11 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
     if (!isGet) await limitWrites(req, env, ctx, passkeyLogin ? undefined : session?.user.id);
     return handlePasskeyAuth(req, env, p, req.headers.get("cf-connecting-ip") || "local", session);
   }
-  if (p.startsWith("/api/auth/")) return handleAuth(req, env, p.slice("/api/auth/".length), caller.kind === "user" ? caller : null, staffPasskeys);
+  if (p.startsWith("/api/auth/")) {
+    const response = await handleAuth(req, env, p.slice("/api/auth/".length), caller.kind === "user" ? caller : null, staffPasskeys);
+    if (caller.kind === "user") measure?.staffProof?.(app, response);
+    return response;
+  }
 
   // Wholesale cookies have their own namespace and are never accepted by any staff route.
   const wholesaleScope = app === "preview" || (app === "diary" && (p.startsWith("/api/wholesale/") || WHOLESALE_PAGES.has(p) || OLD_WHOLESALE_DASHBOARD.has(p) || (p.startsWith("/wholesale/") && isPreviewFile(p))));
@@ -618,6 +606,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
     return new Response(null, { status: 302, headers: { location: "/signin" + next, "cache-control": "no-store" } });
   }
   const user = caller.user;
+  if (measure?.database) env = measure.database(env);
   if (p === ADMIN_SEARCH_PATH) {
     if (app !== "admin" && (env.ADMIN_HOST || app !== "diary")) throw new ApiError(404, "not_found", "Open Search on the Admin address.");
     if (user.role !== "admin") throw new ApiError(403, "permission_denied", "Only admins can search Admin.");
@@ -697,6 +686,14 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
       return handleTradeShadow(req, env);
     }
     const r = p.slice("/api/admin/".length);
+    if (r === "roasting") {
+      if (env.ADMIN_HOST && app !== "admin") throw new ApiError(404, "not_found", "Open Roasting Hub on the Admin address.");
+      if (!isGet) await limitWrites(req, env, ctx, user.id);
+      const { handleRoasting } = await import("./roasting");
+      const response = await handleRoasting(req, env, caller);
+      if (!isGet && response.ok) await bumpChanges(env, ctx, p, "accounts");
+      return response;
+    }
     if (r === "crm" || r.startsWith("crm/")) {
       if (env.ADMIN_HOST && app !== "admin") throw new ApiError(404, "not_found", "Open CRM on the Admin address.");
       if (!isGet) await limitWrites(req, env, ctx, user.id);
@@ -732,7 +729,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   const db = p.match(/^\/api\/db\/([a-z]+)$/);
   if (db) {
     if (WRITE_OPS.has(db[1])) await limitWrites(req, env, ctx, user.id);
-    return handleDb(req, env, db[1], user);
+    return handleDb(req, env, db[1], caller);
   }
 
   // Stored files (allergen PDFs from before the matrix was generated): managers and admins only, so no one

@@ -22,7 +22,9 @@ window.AdminSickness = function ({ api, html, raw, svg, put, head, openSheet, cl
     const result = await api("GET", "/api/rota/sickness");
     if (started !== generation) return html``;
     data = result;
-    const matches = name => name.toLowerCase().includes(query.trim().toLowerCase());
+    const normalise = text => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const search = normalise(query.trim());
+    const matches = name => normalise(name).includes(search);
     const shown = data.employees.filter(employee => matches(employee.name) &&
       (filter === "all" || (filter === "review" ? employee.band.key !== "none" || employee.toReview > 0 : employee.score > 0 || employee.recordsThisYear)));
     const records = data.records.filter(record => matches(record.name));
@@ -34,16 +36,16 @@ window.AdminSickness = function ({ api, html, raw, svg, put, head, openSheet, cl
     }
     return html`${head("Sickness", "Review absences, self-certified forms and Bradford Factor scores.", html`<a class="btn" href="${rotaLink()}">${svg("plus")}Record sickness</a>`)}
       <div class="sk-page">
+        <div class="row glass sk-filter team-toolbar"><label class="search">${svg("search")}<input id="sickSearch" type="search" aria-label="Search sickness records" placeholder="Search by name" maxlength="120" value="${query}"></label><div class="seg admin-filters" role="group" aria-label="Who to show" data-sc-slider="admin-sickness-filter"><button type="button" data-act="sick-filter" data-id="sick" aria-pressed="${filter === "sick"}">With sickness</button><button type="button" data-act="sick-filter" data-id="review" aria-pressed="${filter === "review"}">Needs follow-up</button><button type="button" data-act="sick-filter" data-id="all" aria-pressed="${filter === "all"}">Everyone</button></div></div>
         ${followUps.size ? html`<section class="sk-review group glass team-panel" aria-labelledby="skReviewHeading">
           <header class="team-panel-head"><div><h2 id="skReviewHeading">To check</h2></div><span class="team-panel-count">${followUps.size} ${followUps.size === 1 ? "person" : "people"}</span></header>
           ${[...followUps.values()].map(([first, ...other]) => html`<button class="item" type="button" data-act="sick-person" data-id="${first.userId}"><span class="tx"><b>${first.name}</b><span>${first.text}</span></span><span class="end">${other.length ? html`<span class="pill">${other.length + 1} to check</span>` : ""}<span class="chev">${svg("chev")}</span></span></button>`)}</section>` : ""}
-        <div class="row glass sk-filter team-toolbar"><label class="search">${svg("search")}<input id="sickSearch" type="search" aria-label="Search sickness records" placeholder="Search by name" maxlength="120" value="${query}"></label><div class="seg admin-filters" role="group" aria-label="Who to show" data-sc-slider="admin-sickness-filter"><button type="button" data-act="sick-filter" data-id="sick" aria-pressed="${filter === "sick"}">With sickness</button><button type="button" data-act="sick-filter" data-id="review" aria-pressed="${filter === "review"}">Needs follow-up</button><button type="button" data-act="sick-filter" data-id="all" aria-pressed="${filter === "all"}">Everyone</button></div></div>
         <div class="team-columns sk-workspace"><section class="group glass team-panel">
-          <header class="team-panel-head"><div><h2>Absence records</h2><p>Bradford Factor over the last 52 weeks</p></div><span class="team-panel-count">${shown.length} ${shown.length === 1 ? "person" : "people"}</span></header>
+          <header class="team-panel-head"><div><h2>Absence records</h2><p>Bradford Factor over the last 52 weeks</p></div><span class="team-panel-count" role="status">${shown.length} ${shown.length === 1 ? "person" : "people"}</span></header>
         ${shown.length ? html`<div class="group sk-people">${shown.map((e) => html`<button class="item sk-person" type="button" data-act="sick-person" data-id="${e.userId}">
             <span class="tx"><b>${e.name}</b><span>${e.spells ? `${e.spells} ${e.spells === 1 ? "spell" : "spells"} · ${daysText(e.days)}` : "No counted sickness in the last 52 weeks"}${e.lastSick ? ` · last ${date(e.lastSick)}` : ""}${e.partDays ? ` · ${e.partDays} part ${e.partDays === 1 ? "day" : "days"} not counted` : ""}</span>${e.score ? html`<span>${when(e)}</span>` : ""}${e.toReview ? html`<span class="sk-action">${e.toReview} to check</span>` : ""}${e.band.key !== "none" ? html`<span class="sk-action">${e.band.action}</span>` : ""}</span>
             <span class="end">${band(e)}<span class="chev">${svg("chev")}</span></span></button>`)}</div>`
-          : html`<div class="empty">${svg("heart")}<span>${query || filter === "review" ? "No matching people." : "No sickness recorded in the last 52 weeks."}</span></div>`}</section>
+          : html`<div class="empty sk-empty">${svg(search ? "search" : "heart")}<span>${search ? "No matching people." : filter === "review" ? "Nobody needs follow-up." : "No sickness recorded in the last 52 weeks."}</span>${search ? html`<button type="button" class="btn soft" data-act="sick-reset">Clear search</button>` : ""}</div>`}</section>
         <div class="team-stack">
           <details class="sk-scale glass" data-preserve-open="sickness-scale"><summary><span class="sk-scale-copy"><b>Bradford Factor trigger points</b><span>${flagged ? `${flagged} ${flagged === 1 ? "person is" : "people are"} at a trigger point` : "No one is at a trigger point"}</span></span>${svg("chev")}</summary>
             <p class="hint">The score multiplies the square of the number of spells by days off over the last 52 weeks. Consecutive days count as one spell. Part days are excluded. A trigger starts a review of the circumstances, including health, disability and pregnancy.</p>
@@ -198,6 +200,13 @@ window.AdminSickness = function ({ api, html, raw, svg, put, head, openSheet, cl
       timer = setTimeout(() => { if (document.getElementById("sickSearch")) reload(); }, 200);
     },
     async act(name, id) {
+      if (name === "sick-reset") {
+        clearTimeout(timer);
+        query = "";
+        const input = document.getElementById("sickSearch");
+        if (input) { input.value = ""; input.focus(); }
+        await reload();
+      }
       if (name === "sick-filter") { if (["all","sick","review"].includes(id)) filter = id; await reload(); }
       if (name === "sick-person") openPerson(id);
       if (name === "sick-absence") openAbsence(id);

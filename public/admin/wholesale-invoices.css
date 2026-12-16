@@ -2123,3 +2123,65 @@ html[data-hide-figures] .w-invoicing .ph-financial-health :is(dt a, dd, small, .
 
 /* The daily checks mask names, dates and amounts in their own markup. */
 html[data-hide-figures] .w-invoicing .ph-daily-review :is(li > strong,li > span,.ph-daily-prior) { filter:none !important; }
+
+/* Queue controls retain their touch targets and show the selected group clearly. */
+.w-invoicing :is(.ph-receipts-header,.ph-billing-queue) .w-queue-controls > .btn:not([aria-pressed=true]) {
+  background:var(--ph-base);
+  color:var(--ph-sub);
+}
+.w-invoicing :is(.ph-receipts-header,.ph-billing-queue) .w-queue-controls > .btn[aria-pressed=true] {
+  background:var(--ph-lav);
+  color:var(--ph-mark);
+  box-shadow:inset 0 0 0 1px currentColor;
+}
+.w-invoicing :is(.ph-receipts-header,.ph-billing-queue) .w-queue-controls > .btn:hover { color:var(--ph-mark); }
+.w-invoicing .ph-receipts-list-panel .ph-review-filters { padding-inline:var(--ph-pad); }
+.w-invoicing .ph-review-filters > [role=group] > .btn { text-wrap:balance; line-height:1.3; }
+.w-invoicing .ph-receipts-list-panel .iw-list > .ph-receipt-row {
+  border-radius:0;
+  scroll-margin-block:10px;
+}
+.w-invoicing .ph-receipts-list-panel .ph-receipt-row .ph-row-end > .pill {
+  text-align:center;
+  text-wrap:balance;
+}
+.w-invoicing .ph-review-filters > [role=group] > .btn[aria-pressed=true] {
+  background:var(--ph-mark);
+  color:var(--ph-paper);
+}
+.w-invoicing .ph-empty-actions {
+  display:grid;
+  width:min(100%,30rem);
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));
+  gap:var(--ph-control-gap);
+}
+.w-invoicing .ph-empty-actions > .btn { min-width:0; white-space:normal; text-align:center; }
+.w-invoicing .ph-empty-receipts {
+  display:grid;
+  justify-items:center;
+  align-content:center;
+  gap:var(--ph-control-gap);
+  padding:var(--ph-pad);
+  text-align:center;
+  border-block-start:1px solid var(--ph-line);
+}
+.w-invoicing .ph-empty-receipts > span {
+  display:grid;
+  place-items:center;
+  width:36px;
+  height:36px;
+  border-radius:var(--ph-control-radius);
+  background:var(--ph-base);
+  color:var(--ph-sub);
+}
+.w-invoicing .ph-empty-receipts > p { margin:0; max-width:38ch; text-wrap:balance; }
+@media(max-width:360px) {
+  .w-invoicing .ph-mast {
+    column-gap:0;
+    padding-inline:max(8px,env(safe-area-inset-left,0px)) max(8px,env(safe-area-inset-right,0px));
+  }
+  .w-invoicing .ph-mast .ph-brand h1 { font-size:16px; }
+  .w-invoicing .ph-receipts-filters { grid-template-columns:minmax(0,1fr); }
+  .w-invoicing .ph-review-filters > [role=group] { grid-template-columns:minmax(0,1fr); }
+  .w-invoicing .ph-review-filters > [role=group] > .btn { display:flex; justify-content:space-between; min-height:44px; text-align:start; }
+}

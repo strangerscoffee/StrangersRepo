@@ -188,6 +188,11 @@ test("Admin sickness Back returns to the same row and retains an unsaved absence
       const search = p.getByRole("searchbox", { name: "Search sickness records" });
       await search.fill("A person without matching forms");
       await p.getByText("No forms match this search.").waitFor();
+      const clear = p.getByRole("button", { name: "Clear search", exact: true });
+      await clear.click();
+      await row.waitFor();
+      assert.equal(await search.inputValue(), "");
+      assert.equal(await search.evaluate(node => node === document.activeElement), true);
       assert.equal(await noSideways(p), true);
       assert.deepEqual(errors, []);
     } finally { await c.close(); }

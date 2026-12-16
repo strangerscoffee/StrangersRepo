@@ -753,12 +753,16 @@ test('Orders applies live row replacements and falls back to a fresh page on cor
   await page.goto(srv.base+'/orders');
   await page.locator('[data-order-id="'+first.id+'"]').waitFor();
   await page.waitForFunction(()=>window.SC?.live().open());
+  const stationary=page.locator('[data-order-id="'+sourceOrder.id+'"]');
+  await stationary.evaluate(node=>{window.untouchedOrder=node;});
   const updated=page.waitForResponse(queue);
   await edit('First replacement');
   const reply=await (await updated).json();
   assert.ok(reply.orderDelta.rows.some(Number.isInteger));
   assert.ok(reply.orderDelta.rows.some(o=>o.id===first.id&&o.note==='First replacement'));
   await page.locator('#orderList[aria-busy="false"]').waitFor();
+  await page.locator('[data-order-id="'+first.id+'"]').filter({hasText:'First replacement'}).waitFor();
+  assert.equal(await stationary.evaluate(node=>node===window.untouchedOrder),true,'verified deltas keep untouched orders mounted');
   let tampered=false;
   await page.route('**/api/staff-orders/orders?**',async route=>{
    const response=await route.fetch(),json=await response.json();

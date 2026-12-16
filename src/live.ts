@@ -8,8 +8,24 @@
 // free. Each connection and each change is one Durable Object request (docs/runtime-api.md, "Live updates").
 import { DurableObject } from "cloudflare:workers";
 import { Env } from "./http";
+import { LiveBatch } from "./liveBatch";
+
+async function counters(env: Env) {
+  const { results } = await env.DB.prepare("SELECT k, v FROM meta WHERE k IN ('seq', 'rota', 'accounts')").all<{ k: string; v: number }>();
+  const v = Object.fromEntries(results.map((r) => [r.k, r.v]));
+  return JSON.stringify({ docs: v.seq ?? 0, rota: v.rota ?? 0, accounts: v.accounts ?? 0 });
+}
 
 export class LiveHub extends DurableObject<Env> {
+  private readonly updates = new LiveBatch(async tradeOnly => {
+    const sockets = this.ctx.getWebSockets().filter(ws => !tradeOnly || !this.ctx.getTags(ws).includes("rota"));
+    if (!sockets.length) return;
+    const msg = await counters(this.env);
+    for (const ws of sockets) {
+      try { ws.send(msg); } catch { /* closing already */ }
+    }
+  });
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Keep-alives from pages ("ping") get "pong" from the runtime itself, without waking the object.
@@ -18,13 +34,10 @@ export class LiveHub extends DurableObject<Env> {
 
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
-    if (url.pathname === "/notify" && req.method === "POST") {
-      const msg = await req.text();
-      const tradeOnly = url.searchParams.get("topic") === "trade";
-      for (const ws of this.ctx.getWebSockets()) {
-        if (tradeOnly && this.ctx.getTags(ws).includes("rota")) continue;
-        try { ws.send(msg); } catch { /* closing already */ }
-      }
+    // Older Workers send /notify with their own snapshot during rollouts.
+    // Read current counters here so a delayed request cannot rewind a client.
+    if ((url.pathname === "/invalidate" || url.pathname === "/notify") && req.method === "POST") {
+      await this.updates.enqueue(url.searchParams.get("topic") === "trade");
       return new Response(null, { status: 204 });
     }
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("Expected a WebSocket.", { status: 426 });
@@ -52,8 +65,14 @@ export function openLive(req: Request, env: Env, rotaOnly: boolean): Promise<Res
 export async function notifyLive(env: Env, tradeOnly = false): Promise<void> {
   if (!env.LIVE) return;
   try {
-    const { results } = await env.DB.prepare("SELECT k, v FROM meta WHERE k IN ('seq', 'rota', 'accounts')").all<{ k: string; v: number }>();
-    const v = Object.fromEntries(results.map((r) => [r.k, r.v]));
-    await hub(env).fetch(tradeOnly ? "https://live/notify?topic=trade" : "https://live/notify", { method: "POST", body: JSON.stringify({ docs: v.seq ?? 0, rota: v.rota ?? 0, accounts: v.accounts ?? 0 }) });
+    const topic = tradeOnly ? "?topic=trade" : "";
+    const target = hub(env);
+    let result = await target.fetch("https://live/invalidate" + topic, { method: "POST" });
+    // A hub still on the previous build understands only the push protocol.
+    if (result.status === 426) {
+      await result.body?.cancel();
+      result = await target.fetch("https://live/notify" + topic, { method: "POST", body: await counters(env) });
+    }
+    if (!result.ok) throw new Error("Change notification failed: " + result.status);
   } catch (e) { console.error("live", e); }
 }

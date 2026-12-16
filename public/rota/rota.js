@@ -186,8 +186,13 @@
     };
   }
 
+  // Week updates and the requests poll often leave every navigation control unchanged.
+  let navState;
   function renderNav() {
     const cur = R.tab;
+    const state = [cur, R.auth?.user.role, R.badge].join("|");
+    if (navState === state && $("#snav").childElementCount && $("#tabbar").childElementCount) return;
+    navState = state;
     const restore = rememberFocus(document.body);
     const sn = $("#snav"); sn.replaceChildren();
     const link = (id, label, ic, badge) => el("a", { href: "#" + id, "data-rota-focus": "side:" + id, class: cur === id || tabOf(cur) === id && !TABS().includes(cur) && PAGES[cur]?.parent === id ? "on" : "", "aria-current": cur === id ? "page" : null },
@@ -235,12 +240,19 @@
     document.title = "Strangers Coffee - Rota"; // the same tab name on every page
   }
 
+  let badgeRequest = 0;
+  function updateBadge(r) {
+    R.badge = r.timeOff.length + r.requests.filter((q) => (q.kind === "claim" && q.status === "open") || (q.kind === "cover" && q.status === "accepted")).length;
+    renderNav();
+  }
   async function refreshBadge() {
-    if (!mgr()) return;
+    // The Requests view is already reading the same queue. Its result owns both
+    // the badge and the review list, including when an older badge read arrives late.
+    if (!mgr() || R.tab === "requests") return;
+    const owner = R.auth, request = ++badgeRequest;
     try {
       const r = await get("/api/rota/requests");
-      R.badge = r.timeOff.length + r.requests.filter((q) => (q.kind === "claim" && q.status === "open") || (q.kind === "cover" && q.status === "accepted")).length;
-      renderNav();
+      if (R.auth === owner && request === badgeRequest) updateBadge(r);
     } catch (e) { /* offline: keep the last count */ }
   }
 
@@ -1217,10 +1229,10 @@
   /* ---------- requests (admins) ---------- */
 
   async function renderRequests(_args, isCurrent) {
+    ++badgeRequest;
     const r = await get("/api/rota/requests");
     if (!isCurrent()) return [];
-    R.badge = r.timeOff.length + r.requests.filter((q) => (q.kind === "claim" && q.status === "open") || (q.kind === "cover" && q.status === "accepted")).length;
-    renderNav();
+    updateBadge(r);
     setHead("requests", "Requests", R.badge ? `${plural(R.badge, "request")} ${R.badge === 1 ? "needs" : "need"} review` : "No requests need your review");
     const types = { annual: "Annual leave", unpaid: "Unpaid leave", sick: "Sick leave", unauthorised: "Unauthorised absence", legacy: "Unclassified time off" };
     const noRequests = (title, detail) => el("section", { class: "panel request-empty" }, el("span", { class: "tile green", "aria-hidden": "true" }, svgi(ICON.check)), el("div", { class: "t" }, el("b", { text: title }), el("p", { class: "note", text: detail })));
@@ -1464,8 +1476,8 @@
   // and let the same route retry if a download fails while the device is offline.
   function rotaFeature(name, create) {
     let pending, view, attempts = 0;
+    const template = document.getElementById('rota-' + name + '-assets');
     async function load() {
-      const template = document.getElementById('rota-' + name + '-assets');
       const url = new URL(template.content.querySelector('script').getAttribute('src'), location.href);
       if (attempts++) url.searchParams.set('sc-asset-retry', String(attempts));
       const sheet = template.content.querySelector('link').cloneNode();
@@ -1491,6 +1503,7 @@
       } finally { clearTimeout(timer); }
     }
     return {
+      files: () => !pending && template && [template.content.querySelector("script").src, template.content.querySelector("link").href],
       load: () => pending ??= load(),
       ready: () => Boolean(view),
       clear: () => view?.clear(),
@@ -1511,6 +1524,16 @@
     amendWhy, effE, effS, shownSpan, span, notWorked, jobWord, hhmm, mins, hrs,
     hoursOn, hoursBar, contractLabel, loadWeek, readWeek,
   }));
+
+  SCStaffNavigation.preloadOnPress(control => {
+    if (!R.auth || R.offline) return;
+    const page = control.dataset.rotaFocus?.match(/^(?:tab|side):([a-z-]+)$/)?.[1] ||
+      (control.matches('.sick-link[href="#sick"]') && "sick");
+    if (!page || !allowed(page)) return;
+    if (page === "leave" || page === "leave-admin") return Leave.files();
+    if (page === "sick") return Sick.files();
+    if (page === "week") return Planner.files();
+  });
 
   async function leaveAction(trigger, action) {
     const contextIsCurrent = sheetContext();

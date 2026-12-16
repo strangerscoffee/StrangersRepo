@@ -10,6 +10,8 @@ export function configureIntegrationBindings(config, env) {
     config.services = [...(config.services ?? []), ...isolated.map(({ binding, service }) => ({ binding, service }))];
   }
   const scheduler = env.STRANGERS_SCHEDULED_QUEUES === '1';
+  const splitProviders = env.STRANGERS_SCHEDULED_PROVIDER_QUEUES === '1';
+  if (splitProviders && !scheduler) throw new Error('Scheduled provider queues require STRANGERS_SCHEDULED_QUEUES=1.');
   if (!scheduler && env.STRANGERS_ENABLE_QUEUES !== '1') return;
 
   const producers = env.STRANGERS_ENABLE_QUEUES === '1' ? [
@@ -22,9 +24,11 @@ export function configureIntegrationBindings(config, env) {
     dead_letter_queue: 'strangers-integration-recovery',
   }));
   if (scheduler) {
-    for (const lane of ['operations', 'accounts', 'delivery', 'maintenance']) {
+    const lanes = ['operations', 'accounts', 'delivery', 'maintenance'];
+    if (splitProviders) lanes.push('quickbooks', 'royal-mail', 'reporting');
+    for (const lane of lanes) {
       const queue = 'strangers-scheduled-' + lane;
-      producers.push({ binding: 'SCHEDULED_' + lane.toUpperCase() + '_QUEUE', queue });
+      producers.push({ binding: 'SCHEDULED_' + lane.toUpperCase().replaceAll('-', '_') + '_QUEUE', queue });
       consumers.push({ queue, max_batch_size: 1, max_batch_timeout: 1, max_concurrency: 1, max_retries: 3,
         dead_letter_queue: 'strangers-integration-recovery' });
     }

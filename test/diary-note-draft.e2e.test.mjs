@@ -75,6 +75,10 @@ for (const [label, width] of [["phone", 390], ["desktop", 1440]]) {
           if (isSubmitted(route.request())) await release.promise;
           await route.continue();
         };
+        // Discard must restore the acknowledged text even before the next snapshot arrives.
+        const poll = Promise.withResolvers();
+        const holdPoll = async route => { await poll.promise; await route.continue(); };
+        await page.route("**/api/db/poll", holdPoll);
         await page.route(writes, holdSave);
         try {
           await note.fill(submitted);
@@ -88,6 +92,8 @@ for (const [label, width] of [["phone", 390], ["desktop", 1440]]) {
           assert.equal(await note.inputValue(), submitted);
         } finally {
           release.resolve();
+          poll.resolve();
+          await page.unroute("**/api/db/poll", holdPoll);
           await page.unroute(writes, holdSave);
         }
       }

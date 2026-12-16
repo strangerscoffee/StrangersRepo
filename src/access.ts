@@ -25,10 +25,10 @@ export interface StaffWritePermission {
 }
 
 /** Match the original signed session and its current privileges in the protected write itself. */
-export async function staffWritePermission(req: Request, env: Env, actor: User, scope: "staff-orders" | "admin", session?: StaffSession): Promise<StaffWritePermission> {
+export async function staffWritePermission(req: Request, env: Env, actor: User, scope: "staff-orders" | "admin" | "diary", session?: StaffSession): Promise<StaffWritePermission> {
   const signIn = () => new ApiError(401, "unauthenticated", "Sign in to continue.");
   const denied = () => new ApiError(403, "permission_denied", scope === "admin"
-    ? "Only admins can do this." : "An admin needs to give you access to wholesale orders.");
+    ? "Only admins can do this." : scope === "diary" ? "Your access changed. Reload the diary." : "An admin needs to give you access to wholesale orders.");
   const original = session ?? await staffSessionForWrite(req, env);
   if (!original || original.user.id !== actor.id) throw signIn();
   if (original.user.role !== actor.role || (scope === "admin" && actor.role !== "admin")) throw denied();

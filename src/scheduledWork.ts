@@ -13,12 +13,16 @@ export type Tick = Pick<ScheduledController, "cron" | "scheduledTime">;
 type TaskFactory = (env: Env, tick: Tick) => JobTask[];
 type Report = (env: Env, id: ScheduledJobId, error: unknown, fiveMinutes: boolean) => Promise<void>;
 type Wake = { id: ScheduledJobId; slot: number; cron: string };
-type Lane = "operations" | "delivery" | "accounts" | "maintenance";
+const directLanes = ["operations", "delivery", "accounts", "maintenance"] as const;
+type DirectLane = typeof directLanes[number];
+type Lane = keyof typeof bindings;
 
 // Resolve the queue from the trusted binding, never from a message body.
 const bindings = {
   operations: "SCHEDULED_OPERATIONS_QUEUE", delivery: "SCHEDULED_DELIVERY_QUEUE",
   accounts: "SCHEDULED_ACCOUNTS_QUEUE", maintenance: "SCHEDULED_MAINTENANCE_QUEUE",
+  quickbooks: "SCHEDULED_QUICKBOOKS_QUEUE", "royal-mail": "SCHEDULED_ROYAL_MAIL_QUEUE",
+  reporting: "SCHEDULED_REPORTING_QUEUE",
 } as const;
 const laneByTask = {
   "standing-recovery": "operations", "royal-mail-dispatch": "operations", "royal-mail-bookings": "operations",
@@ -29,7 +33,16 @@ const laneByTask = {
   "quickbooks-history": "maintenance", "quickbooks-history-wake": "maintenance", "insights": "maintenance",
   "crm-sync": "maintenance", "crm-triggers": "maintenance", "checkout-diagnostics-retention": "maintenance",
   "backup": "maintenance", "tracking-retention": "maintenance", "history-retention": "maintenance", "payment-retention": "maintenance",
-} as const satisfies Record<ScheduledJobId, Lane>;
+} as const satisfies Record<ScheduledJobId, DirectLane>;
+// A scan has one destination per tick. Optional provider queues split long
+// reads from invoicing, standing orders and backups. Direct fallback still
+// runs in the original four groups even during a full queue outage.
+const providerLane: Partial<Record<ScheduledJobId, Lane>> = {
+  "receipt-wake": "quickbooks", "quickbooks-payments": "quickbooks",
+  "quickbooks-history": "quickbooks", "quickbooks-history-wake": "quickbooks",
+  "royal-mail-dispatch": "royal-mail", "royal-mail-bookings": "royal-mail", "royal-mail-tracking": "royal-mail",
+  "insights": "reporting", "crm-sync": "reporting",
+};
 const lanes = Object.keys(bindings) as Lane[];
 const minute = 60_000;
 // Higher than the scheduled and queue handler wall-clock limit. A crashed scan
@@ -44,24 +57,33 @@ export function scheduledQueueLane(name: string): Lane | undefined {
   return lanes.find(lane => name === "strangers-scheduled-" + lane);
 }
 
-async function stage(env: Env, tick: Tick, tasks: JobTask[]): Promise<Wake[]> {
+async function stage(env: Env, tick: Tick, tasks: JobTask[]) {
   const ids = [...new Set(tasks.map(([id]) => group(id)))];
   const now = Date.now();
   // Commit before sending. Only a newer slot can replace a prior intent.
   // Updating the pending slot leaves the current owner's lease untouched.
-  const pending = await env.DB.prepare(`INSERT INTO scheduled_work (id,cron,slot,issued_at)
+  const stageSlots = env.DB.prepare(`INSERT INTO scheduled_work (id,cron,slot,issued_at)
     SELECT value,?1,?2,?3 FROM json_each(?4) WHERE value IS NOT NULL
     ON CONFLICT(id) DO UPDATE SET slot=excluded.slot,cron=excluded.cron,issued_at=excluded.issued_at
       WHERE excluded.slot>slot RETURNING id,slot,cron`)
-    .bind(tick.cron, tick.scheduledTime, now, JSON.stringify(ids)).all<Wake>();
-  if (tick.cron !== "*/5 * * * *") return pending.results;
+    .bind(tick.cron, tick.scheduledTime, now, JSON.stringify(ids));
+  const recover = new Set<ScheduledJobId>();
+  if (tick.cron !== "*/5 * * * *") return { wakes: (await stageSlots.all<Wake>()).results, recover };
 
-  // Recover an interrupted publish, including less frequent nightly/weekly
-  // wakes. The table has a fixed upper bound of one row per job group.
-  const missed = await env.DB.prepare(`SELECT id,slot,cron FROM scheduled_work
+  // Read missed work BEFORE replacing recurring slots, in the same D1
+  // transaction. A queue that accepts messages but stops consuming must
+  // not erase its own backlog on every tick. Recover only the latest slot.
+  const missedSlots = env.DB.prepare(`SELECT id,slot,cron FROM scheduled_work
     WHERE started_slot<slot AND lease_until<=?1 AND issued_at BETWEEN ?2 AND ?3`)
-    .bind(now, now - maxDelay, now - 2 * minute).all<Wake>();
-  return [...pending.results, ...missed.results];
+    .bind(now, now - maxDelay, now - 2 * minute);
+  const [missed, pending] = await env.DB.batch<Wake>([missedSlots, stageSlots]);
+  const byId = new Map<ScheduledJobId, Wake>();
+  for (const wake of missed.results) {
+    recover.add(wake.id);
+    byId.set(wake.id, wake);
+  }
+  for (const wake of pending.results) byId.set(wake.id, wake);
+  return { wakes: [...byId.values()], recover };
 }
 
 async function execute(env: Env, wake: Wake, factory: TaskFactory, report: Report) {
@@ -94,25 +116,43 @@ async function execute(env: Env, wake: Wake, factory: TaskFactory, report: Repor
   }
 }
 
-async function dispatch(env: Env, lane: Lane, wakes: Wake[], factory: TaskFactory, report: Report) {
-  if (!wakes.length) return;
-  const queue = env[bindings[lane]];
-  if (queue) {
+async function dispatch(env: Env, lane: DirectLane, wakes: Wake[], recover: Set<ScheduledJobId>, factory: TaskFactory, report: Report) {
+  const outgoing = new Map<Lane, Wake[]>();
+  const direct: Wake[] = [];
+  for (const wake of wakes) {
+    const provider = providerLane[wake.id];
+    const target = provider && env[bindings[provider]] ? provider : lane;
+    if (recover.has(wake.id) || !env[bindings[target]]) {
+      if (recover.has(wake.id)) console.warn("Recovering unclaimed scheduled work", target, wake.id);
+      direct.push(wake);
+      continue;
+    }
+    const batch = outgoing.get(target) ?? [];
+    batch.push(wake);
+    outgoing.set(target, batch);
+  }
+  await Promise.all([...outgoing].map(async ([target, batch]) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       // One consumer invocation per group with its own subrequest budget.
       // Spread maintenance traffic away from the interactive shift boundary.
-      await queue.sendBatch(wakes.map((scheduled, i) => ({
+      const publish = env[bindings[target]]!.sendBatch(batch.map((scheduled, i) => ({
         body: { scheduled }, delaySeconds: lane === "maintenance" ? 10 + i * 5 : i * 2,
       })));
-      return;
+      // A stalled acknowledgement must leave time for the same D1 claim
+      // as an explicit rejection. A late delivery cannot replay that claim.
+      await Promise.race([publish, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Scheduled publish timeout")), 5000);
+      })]);
     } catch {
-      console.warn("Scheduled queue wake failed, checking durable work", lane);
-    }
-  }
+      console.warn("Scheduled queue wake failed, checking durable work", target);
+      direct.push(...batch);
+    } finally { clearTimeout(timer); }
+  }));
   // Claim immediately before each group. A stopped worker leaves later
   // groups recoverable by the maintenance scan, including a nightly backup.
   let failure: unknown;
-  for (const wake of wakes) {
+  for (const wake of direct) {
     try { await execute(env, wake, factory, report); }
     catch (error) { failure ??= error; }
   }
@@ -121,10 +161,10 @@ async function dispatch(env: Env, lane: Lane, wakes: Wake[], factory: TaskFactor
 
 export async function runScheduledWork(env: Env, tick: Tick, factory: TaskFactory, report: Report) {
   const tasks = factory(env, tick);
-  if (!tasks.length) return;
-  const wakes = await stage(env, tick, tasks);
-  const results = await Promise.allSettled(lanes.map(lane =>
-    dispatch(env, lane, wakes.filter(w => laneByTask[w.id] === lane), factory, report)));
+  if (!tasks.length && tick.cron !== "*/5 * * * *") return;
+  const { wakes, recover } = await stage(env, tick, tasks);
+  const results = await Promise.allSettled(directLanes.map(lane =>
+    dispatch(env, lane, wakes.filter(w => laneByTask[w.id] === lane), recover, factory, report)));
   // Wait for all the independent lanes even when a claim or evidence write fails.
   for (const result of results) if (result.status === "rejected") throw result.reason;
 }
@@ -134,8 +174,11 @@ export async function deliverScheduledWork(batch: MessageBatch<IntegrationSignal
   if (!lane) throw new Error("Unknown scheduler queue");
   for (const message of batch.messages) {
     const wake = message.body?.scheduled;
-    if (!wake || !Object.hasOwn(laneByTask, wake.id) || laneByTask[wake.id] !== lane ||
-        typeof wake.cron !== "string" || !Number.isSafeInteger(wake.slot)) {
+    // Accept a draining original queue during cutover. Both paths use the
+    // same database claim. No message may cross into another job's queue.
+    if (!wake || typeof wake.id !== "string" || !Object.hasOwn(laneByTask, wake.id) || group(wake.id) !== wake.id ||
+        (laneByTask[wake.id] !== lane && providerLane[wake.id] !== lane) ||
+        typeof wake.cron !== "string" || !Number.isSafeInteger(wake.slot) || wake.slot < 0) {
       console.error("Invalid scheduled wake", lane);
       message.ack();
       continue;

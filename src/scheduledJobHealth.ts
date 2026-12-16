@@ -1,4 +1,5 @@
 import type { Env } from "./http";
+import { isTransient } from "./d1Errors.ts";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -59,8 +60,18 @@ export async function recordScheduledRuns(env: Env, slot: number, runs: JobRun[]
       last_success_at=CASE WHEN excluded.last_success_at>COALESCE(last_success_at,0) THEN excluded.last_success_at ELSE last_success_at END,
       last_failure_at=CASE WHEN excluded.last_failure_at>COALESCE(last_failure_at,0) THEN excluded.last_failure_at ELSE last_failure_at END`)
     .bind(slot, JSON.stringify(runs));
-  if (release) await env.DB.batch([write, release]);
-  else await write.run();
+  if (!release) {
+    await write.run();
+    return;
+  }
+  // An acknowledgement can be lost after commit. Repeat only the same
+  // idempotent evidence and owner-guarded release, never the provider task.
+  try { await env.DB.batch([write, release]); }
+  catch (error) {
+    if (!isTransient(error)) throw error;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    await env.DB.batch([write, release]);
+  }
 }
 
 // Tasks which explicitly report a feature being disabled return false. A completed

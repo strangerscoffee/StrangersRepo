@@ -259,9 +259,10 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   function listing(id, title, count, tools, contents, footer, actions = "") {
     const orders = id === "wOrdersTitle";
     const heading = html`<h2 id="${id}">${title}</h2>`;
+    const jump = orders && data.orders.length ? html`<button class="btn sm soft w-jump-orders" type="button" data-act="wh-first-order">View orders${svg("chev")}</button>` : "";
     const result = html`<span class="w-result-count">${count}</span>`;
     return html`<section class="w-list-panel glass ${orders ? "w-orders-panel" : id === "wCustomersTitle" ? "w-customer-directory" : "w-catalogue-directory"}" aria-labelledby="${id}"><header class="w-list-header">
-      ${orders ? html`<div class="w-queue-heading">${heading}${result}</div>` : heading}
+      ${orders ? html`<div class="w-queue-heading">${heading}${result}${jump}</div>` : heading}
       <div class="w-header-actions">${orders ? "" : result}${actions}</div></header><div class="w-panel-tools">${tools}${query.trim() || (tab === "orders" && (!["all","open"].includes(status) || orderQueue || dispatchScope !== "all" || deliveryMethod !== "all")) || (tab === "customers" && approval !== "all") ? html`<div class="w-active-filters"><span>Filtered results${orderQueue ? ` · Customer orders: ${orderQueueLabels[orderQueue]}` : ""}${query.trim() ? ` · “${query.trim()}”` : ""}</span><button class="btn sm soft" type="button" data-act="wh-clear">Clear filters</button></div>` : ""}</div><div class="group w-record-list">${contents}</div>${footer}</section>`;
   }
   const merge = (first, next) => [...new Map([...first, ...next].map((row) => [row.id, row])).values()];
@@ -865,7 +866,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       <div class="segwrap w-filters"><div class="seg" role="group" aria-label="Order status">${statusChoices.map(value => html`<button type="button" data-act="wh-status" data-id="${value}" aria-pressed="${!orderQueue && status === value}">${statusLabel(value)}${dispatchScope === "all" && countStatus(value) > 0 ? html`<span class="w-status-count">${countStatus(value)}</span>` : ""}</button>`)}</div></div>
       <select class="w-status-select" id="wOrderStatus" aria-label="Order status">${orderQueue || ["history","attention"].includes(status) ? html`<option value="" selected disabled>Filter by status</option>` : ""}${statusChoices.map(value => html`<option value="${value}" ${!orderQueue && status === value ? raw("selected") : ""}>${statusLabel(value)}</option>`)}</select>
       ${picking ? html`<div class="w-print-bar w-picking" role="region" aria-label="Choose orders"><span class="w-picked-count" aria-live="polite">${picked.size ? `${picked.size} selected` : "Tap orders to select them"}</span><button class="btn sm soft" type="button" data-act="wh-pick-all">Select all shown</button><button class="btn sm soft" type="button" data-act="wh-totals" ${printUI && picked.size ? "" : raw("disabled")}>Bag totals</button><button class="btn sm" type="button" data-act="wh-print-picked" ${printUI && picked.size ? "" : raw("disabled")}>${svg("doc")}Print selected</button><button class="btn sm soft" type="button" data-act="wh-pick-done">Done</button><div class="w-batch" id="wBatch" role="group" aria-label="Change the selected orders">${batchControls()}</div></div>`
-        : html`<div class="w-print-bar">${!printUI ? "" : hasNew || rows.length ? html`<details class="w-print-menu"><summary class="btn sm ${rows.length ? "" : "soft"}">${svg("doc")}Print<span aria-hidden="true">⌄</span></summary><div class="w-print-options"><button class="btn sm soft" type="button" data-act="wh-print-shown" ${canPrintShown ? "" : raw("disabled")}>${rows.length > 200 ? "Print up to 200 selected orders" : "Print shown orders"}</button><button class="btn sm soft" type="button" data-act="wh-print-new" ${hasNew ? "" : raw("disabled")}>Print new orders</button><button class="btn sm soft" type="button" data-act="wh-pick-start" ${rows.length ? "" : raw("disabled")}>Select to print</button></div></details>` : html`<button class="btn sm" type="button" disabled>${svg("doc")}Print<span aria-hidden="true">⌄</span></button>`}<button class="btn sm soft" type="button" data-act="wh-pick-start" ${rows.length ? "" : raw("disabled")}>Select</button><button class="btn sm soft" type="button" data-act="wh-totals" ${printUI && hasPreparation ? "" : raw("disabled")}>Bag totals</button></div>`}</div>`;
+        : html`<div class="w-print-bar">${!printUI ? "" : hasNew || rows.length ? html`<details class="w-print-menu" data-preserve-open="wholesale-print"><summary class="btn sm ${rows.length ? "" : "soft"}">${svg("doc")}Print<span aria-hidden="true">⌄</span></summary><div class="w-print-options"><button class="btn sm soft" type="button" data-act="wh-print-shown" ${canPrintShown ? "" : raw("disabled")}>${rows.length > 200 ? "Print up to 200 selected orders" : "Print shown orders"}</button><button class="btn sm soft" type="button" data-act="wh-print-new" ${hasNew ? "" : raw("disabled")}>Print new orders</button><button class="btn sm soft" type="button" data-act="wh-pick-start" ${rows.length ? "" : raw("disabled")}>Select to print</button></div></details>` : html`<button class="btn sm" type="button" disabled>${svg("doc")}Print<span aria-hidden="true">⌄</span></button>`}<button class="btn sm soft" type="button" data-act="wh-pick-start" ${rows.length ? "" : raw("disabled")}>Select</button><button class="btn sm soft" type="button" data-act="wh-totals" ${printUI && hasPreparation ? "" : raw("disabled")}>Bag totals</button></div>`}</div>`;
     const list = listing("wOrdersTitle", "Order queue", resultCount(rows.length, data.count, "order"), wideOrders.matches ? html`` : tools,
       rows.length ? html`${orderColumns()}${rows.map(orderRow)}` : emptyState(filtered ? "search" : "coffee", filtered ? "No matching orders" : "No orders yet", filtered ? "Try another search or status, or clear your filters to see all orders." : "Customer orders will appear here when they’re placed.", filtered),
       html`${more("orders")}<p class="hint">Coffee subtotals are saved with each order. Delivery and invoicing are managed separately.</p>`, html`<button class="btn sm soft w-expand-queue" type="button" data-act="wh-full-queue" aria-pressed="${hideOrderPreview}">${hideOrderPreview ? "Show preview" : "Full width"}</button><a class="btn sm w-new-order" href="${(data.links?.diary || "").replace(/\/$/, "")}/orders#new"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</a> <a class="btn sm soft w-order-settings" href="#settings" data-settings-search="Wholesale" aria-label="Wholesale settings" title="Wholesale settings"><span class="w-settings-label">Settings</span><span class="w-settings-icon" aria-hidden="true">${svg("tune")}</span></a>`);
@@ -2619,7 +2620,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   return {
     // A live echo of a status change can arrive between the explicit reload
     // and opening the shipping form. Defer background draws, never navigation.
-    canAutoRefresh: () => !quickBusy.size && !openingShipping,
+    canAutoRefresh: () => !quickBusy.size && !openingShipping && !$(".w-print-menu[open]"),
     clear() { openingShipping = 0; customerTools = customerDirectory = false; pendingRoastPlan = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
     view,
     navigation,
@@ -2646,6 +2647,12 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       if (name === "wh-standing-review") { if (!preparation || !packing) return; selectSection("orders"); query = id; status = "all"; orderQueue = ""; await reload(); editOrder(id); return; }
       if (name === "wh-method" && preparation.deliveryMethods.some(([key])=>key===id)) { deliveryMethod=id; orderPages=1; await reload(); $("#wDeliveryMethod")?.focus({preventScroll:true}); return; }
       if (name === "wh-review-queue") { $("#wStandingIssues")?.scrollIntoView({ block: "center" }); $("#wStandingIssues button")?.focus({ preventScroll: true }); return; }
+      if (name === "wh-first-order") {
+        const first = $(".w-orders-panel [data-order-entry] > .w-order");
+        first?.focus({ preventScroll: true });
+        first?.scrollIntoView({ block: "start" });
+        return;
+      }
       if (name === "wh-full-queue") { hideOrderPreview = !hideOrderPreview; drawOrderPreview(!hideOrderPreview); return; }
       if (name === "wh-dispatch-scope" && ["all","today","upcoming"].includes(id)) {
         dispatchScope = id; packingOrder = ""; orderPages = 1; await reload(); $("#wDispatchScope")?.focus({ preventScroll:true }); return;
@@ -2718,7 +2725,13 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         }
       }
       if (name === "wh-next") await advanceOrder(id);
-      if (name === "wh-refresh-orders") { orderErrors.delete(id); await reload(); (document.querySelector(`[data-act="wh-next"][data-id="${id}"]`) || document.querySelector(`[data-act="wh-order"][data-id="${id}"]`))?.focus({ preventScroll: true }); }
+      if (name === "wh-refresh-orders") {
+        // The reload already includes the latest query. A pending search would cancel it.
+        clearTimeout(timer);
+        orderErrors.delete(id);
+        el?.focus({ preventScroll: true });
+        return reload();
+      }
       if (name === "wh-order") {
         if (!wideOrders.matches || hideOrderPreview) editOrder(id);
         else {
@@ -2732,7 +2745,9 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     },
     search(value) {
       query = value; packingOrder = ""; orderPages = customerPages = 1; clearTimeout(timer);
-      timer = setTimeout(async () => { await reload(); const input = $("#wq"); if (input) { input.focus(); input.setSelectionRange(query.length, query.length); } }, 250);
+      // Admin restores the live caret if the search still has focus. Don't
+      // pull it back from an order or menu opened while results were loading.
+      timer = setTimeout(reload, 250);
     },
   };
 };

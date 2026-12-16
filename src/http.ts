@@ -28,6 +28,9 @@ export interface Env {
   SCHEDULED_DELIVERY_QUEUE?: Queue<IntegrationSignal>;
   SCHEDULED_ACCOUNTS_QUEUE?: Queue<IntegrationSignal>;
   SCHEDULED_MAINTENANCE_QUEUE?: Queue<IntegrationSignal>;
+  SCHEDULED_QUICKBOOKS_QUEUE?: Queue<IntegrationSignal>;
+  SCHEDULED_ROYAL_MAIL_QUEUE?: Queue<IntegrationSignal>;
+  SCHEDULED_REPORTING_QUEUE?: Queue<IntegrationSignal>;
   SETUP_CODE?: string; // creates the first admin and resets an admin password
   SYNC_TOKEN?: string; // older name for SETUP_CODE, still accepted
   WRITE_LIMIT_PER_15_MIN?: string;

@@ -39,8 +39,8 @@ export const overlaps = (a: PlannedInterval, b: PlannedInterval) =>
 export const onTimeOff = <T extends Pick<TimeOff, "userId" | "from" | "to" | "fromTime" | "toTime">>(t: T[], uid: string, day: string, start?: string, end?: string) =>
   t.find((x) => absenceOverlaps(x, uid, day, start, end));
 
-export function availabilityIssue(p: Person, s: Shift): string | null {
-  const pat = p.pattern?.[DAY_KEYS[dow(s.day)]];
+export function availabilityIssue(p: Person, s: Shift, weekday = DAY_KEYS[dow(s.day)]): string | null {
+  const pat = p.pattern?.[weekday];
   if (pat === "off") return `can't usually work on ${dayName(s.day)}s`;
   if (pat && typeof pat === "object") {
     if ((pat.from && mins(s.start) < mins(pat.from)) || (pat.to && mins(s.end) > mins(pat.to))) {
@@ -80,8 +80,12 @@ export function computeProblems(ctx: Ctx, options: { personal?: boolean; duplica
   const out: Problem[] = [];
   const nm = namer(ctx.people, options.duplicateName);
   const inWeek = ctx.shifts.filter((s) => s.day >= ctx.days[0] && s.day <= ctx.days[6]);
-  const weekdays = new Map(ctx.days.map(d => [d, dayName(d)]));
-  const day = (d: string) => weekdays.get(d) ?? dayName(d);
+  const weekdays = new Map(ctx.days.map(d => [d, { name: dayName(d), key: DAY_KEYS[dow(d)] }]));
+  const day = (d: string) => weekdays.get(d)?.name ?? dayName(d);
+  // A team rota repeats the same opening dates and shift times. Scope
+  // these calculations to one snapshot so edits and DST dates stay distinct.
+  const openings = new Map<string, ReturnType<typeof openState>>();
+  const rests = new Map<string, number>();
   const offByUser = new Map<string, TimeOff[]>();
   for (const entry of ctx.timeOff) {
     if (!offByUser.has(entry.userId)) offByUser.set(entry.userId, []);
@@ -89,7 +93,9 @@ export function computeProblems(ctx: Ctx, options: { personal?: boolean; duplica
   }
 
   for (const s of inWeek) {
-    const state = openState(ctx, s.site, s.day);
+    const key = s.site + "|" + s.day;
+    let state = openings.get(key);
+    if (!state) { state = openState(ctx, s.site, s.day); openings.set(key, state); }
     if (!state.open) {
       out.push({ kind: "closed", severity: "error", day: s.day, site: s.site, shiftIds: [s.id],
         message: `${state.reason}, but has a shift ${s.start}–${s.end}` });
@@ -120,7 +126,7 @@ export function computeProblems(ctx: Ctx, options: { personal?: boolean; duplica
     }
     const p = ctx.people.get(s.userId);
     if (p) {
-      const why = availabilityIssue(p, s) || siteIssue(p, s);
+      const why = availabilityIssue(p, s, weekdays.get(s.day)?.key) || siteIssue(p, s);
       if (why) out.push({ kind: "availability", severity: "info", day: s.day, site: s.site, userId: s.userId, shiftIds: [s.id],
         message: `${nm(s.userId)} ${why} (${siteName(s.site)}, ${day(s.day)} ${s.start}–${s.end})` });
     }
@@ -157,7 +163,9 @@ export function computeProblems(ctx: Ctx, options: { personal?: boolean; duplica
     for (const [date, previous] of previousDay) { // counted in the week the second shift is in
       const a = boundaries.get(previous)?.last, b = boundaries.get(date)?.first;
       if (!a || !b) continue;
-      const gap = dailyRest(effEnd(a), date, effStart(b));
+      const restKey = date + "|" + effEnd(a) + "|" + effStart(b);
+      let gap = rests.get(restKey);
+      if (gap === undefined) { gap = dailyRest(effEnd(a), date, effStart(b)); rests.set(restKey, gap); }
       if (gap < REST_MINS) {
         out.push({ kind: "rest", severity: "warn", day: b.day, site: b.site, userId: uid, shiftIds: [a.id, b.id],
           message: `${nm(uid)} has ${fmtH(gap / 60)} between shifts (${shortDay(a.day)} ${effEnd(a)} to ${shortDay(b.day)} ${effStart(b)})` });

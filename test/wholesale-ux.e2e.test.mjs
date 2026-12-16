@@ -238,7 +238,23 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       assert.match(await error.textContent(), /changed|reload/i, "a redraw retains the unresolved conflict message");
       assert.equal(await quick.isDisabled(), true, "a redraw cannot re-enable an unresolved quick action");
       assert.equal(await page.locator(`[data-act="wh-refresh-orders"][data-id="${order.id}"]`).isVisible(), true, "explicit refresh remains available after the view redraws");
-      await page.locator(`[data-act="wh-refresh-orders"][data-id="${order.id}"]`).click();
+      const reloadOrders = page.locator(`[data-act="wh-refresh-orders"][data-id="${order.id}"]`);
+      if (device === "iPad" && color === "dark") {
+        // Reload before a pending search fires, then let the search timer expire during the read.
+        await page.clock.install();
+        const hold = Promise.withResolvers(), started = Promise.withResolvers();
+        await page.route("**/api/admin/wholesale/orders?*", async route => {
+          started.resolve();
+          await hold.promise;
+          await route.continue();
+        }, { times: 1 });
+        try {
+          await page.locator("#wq").dispatchEvent("input");
+          await reloadOrders.click();
+          await started.promise;
+          await page.clock.fastForward(500);
+        } finally { hold.resolve(); }
+      } else await reloadOrders.click();
       await page.waitForFunction((id) => {
         const button = document.querySelector(`[data-act="wh-next"][data-id="${id}"]`);
         return button && !button.disabled && button.textContent.trim() === "Open delivery";

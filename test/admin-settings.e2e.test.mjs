@@ -461,6 +461,8 @@ test("retrying a settings detail keeps keyboard navigation in the recovered deta
   const heading = page.getByRole("heading", {name:"Staff access", exact:true});
   assert.equal(await heading.evaluate(node => node === document.activeElement), true);
   await page.keyboard.press("Tab");
+  assert.equal(await page.getByRole("searchbox", {name:"Find staff by name or role"}).evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press("Tab");
   assert.equal(await page.getByRole("button", {name:"Edit account"}).first().evaluate(node => node === document.activeElement), true);
 });
 
@@ -559,3 +561,78 @@ for (const [screen, width, height, savedMarketClose, savedHarbourClose, laterMar
     assert.deepEqual(await closes.evaluate(input => [input.value, input === document.activeElement]), ["20:30",true]);
   });
 }
+
+test("Staff access filters loaded accounts locally and restores the search after an empty result", async t => {
+  const context = await openLocalBrowser(fixture, browser, {width:390,height:844}, true, {hasTouch:true});
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  const reads = [];
+  page.on("request", req => { if (req.url().endsWith("/api/admin/settings/team")) reads.push(req.method()); });
+  await page.goto(admin + "/#settings");
+  const settings = page.getByRole("searchbox", {name:"Search settings"});
+  await settings.fill("Staff access");
+  await settings.press("Enter");
+  const search = page.getByRole("searchbox", {name:"Find staff by name or role"});
+  const visible = page.locator("#asMembers .as-row:visible");
+  await visible.first().waitFor();
+  const total = await visible.count();
+  const name = await visible.first().locator("b").textContent();
+  await search.fill("no-such-person-123");
+  assert.equal(await visible.count(), 0);
+  await page.getByRole("button",{name:"Clear staff search"}).click();
+  assert.equal(await visible.count(), total);
+  assert.equal(await search.evaluate(node => node === document.activeElement),true);
+  await search.fill(name.toUpperCase());
+  await search.press("ArrowDown");
+  assert.ok(await visible.first().getByRole("button",{name:"Edit account"}).evaluate(node => node === document.activeElement));
+  for (const width of [320,390,820,1440]) {
+    await page.setViewportSize({width,height:844});
+    const [edit, access] = await Promise.all((await visible.first().getByRole("button").all()).map(b => b.boundingBox()));
+    assert.ok(edit.height >= 44 && Math.abs(edit.height-access.height)<1 && Math.abs(edit.width-access.width)<1);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  assert.deepEqual(reads, ["GET"]);
+});
+
+for (const width of [320, 1440]) test(`Settings jumps between categories and explains search matches at ${width}px`, async t => {
+  const context = await openLocalBrowser(fixture, browser, {width,height:700}, true, {hasTouch:width < 760});
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  await page.emulateMedia({colorScheme:width < 760 ? "dark" : "light", reducedMotion:"reduce"});
+  await page.goto(admin + "/#settings");
+  const nav = page.getByRole("navigation", {name:"Settings categories"});
+  const search = page.getByRole("searchbox", {name:"Search settings"});
+  await search.waitFor();
+  assert.equal(await nav.locator('[aria-current=page]').count(), width === 320 ? 0 : 1);
+  if (width === 1440) assert.equal(await nav.locator('[aria-current=page]').getAttribute("data-setting"), "account");
+  await capture(page, "settings-browse-" + width);
+  await page.getByRole("combobox", {name:"Jump to settings category"}).selectOption({label:"Delivery"});
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.setting), "royal-mail");
+  const first = await nav.locator('[data-setting="royal-mail"]').boundingBox();
+  assert.ok(first.y > 0 && first.y + first.height < 630);
+  assert.equal(new URL(page.url()).hash, "#settings");
+  await page.keyboard.press("End");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.setting), "about");
+  await page.keyboard.press("Home");
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.setting), "account");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.type("slack");
+  assert.equal(await nav.getByRole("link").count(), 2);
+  const match = nav.getByRole("link", {name:"Wholesale notifications", exact:true});
+  assert.match(await match.locator("small:visible").innerText(), /Slack/);
+  await capture(page, "settings-matches-" + width);
+  await search.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  assert.equal(await search.inputValue(), "");
+  assert.equal(await search.evaluate(el => el === document.activeElement), true);
+  assert.equal(await nav.getByRole("link").count(), 20);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (width === 1440) {
+    await page.goto(admin + "/#settings/about");
+    await page.locator(".as-about").waitFor();
+    const box = await nav.locator('[aria-current=page]').boundingBox(), frame = await nav.boundingBox();
+    assert.ok(box.y >= frame.y && box.y + box.height <= Math.min(frame.y + frame.height + 1, 700));
+  }
+});

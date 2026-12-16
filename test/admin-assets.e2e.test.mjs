@@ -463,3 +463,45 @@ test('a cold Payment Hub opens all four views before Order tools and keeps one p
   await ctx.close();
  }
 });
+
+test('pressing a Payment Hub shortcut loads the pinned payroll assets without starting a payroll request', async t => {
+ const ctx = await context({width:1440,height:900});
+ t.after(() => ctx.close());
+ const page = await ctx.newPage(), paths = [];
+ page.on('request', request => paths.push(logicalPath(new URL(request.url()).pathname)));
+ await page.goto(srv.base + '/admin#settings/data');
+ await page.locator('#main[aria-busy="false"]').waitFor();
+ const link = page.locator('a[href="#payment-hub/reconciliation?tool=payroll"]').first();
+ await link.waitFor({state:'attached'});
+ await link.dispatchEvent('keydown', {key:'Enter'});
+ await page.waitForFunction(() => performance.getEntriesByType('resource').some(e => new URL(e.name).pathname.endsWith('/shared/payroll-review.js')), null, {timeout:10000});
+ assert.equal(await page.evaluate(() => typeof window.SCPayroll), 'undefined');
+ assert.equal(paths.some(path => path.startsWith('/api/rota/hours')), false);
+ assert.equal(paths.some(path => path.endsWith('/admin/wholesale-print.js')), false);
+});
+
+test('Roasting Hub is beside Wholesale, searchable and available in More without loading it on Overview', {timeout:45000}, async t => {
+ const ctx = await context({width:1440,height:900});
+ t.after(() => ctx.close());
+ const page = await ctx.newPage(), paths = [];
+ page.on('request', request => paths.push(logicalPath(new URL(request.url()).pathname)));
+ await page.goto(srv.base + '/admin');
+ await page.locator('#main[aria-busy="false"] .admin-overview').waitFor();
+ const work = await page.locator('#sideNav [data-go]').evaluateAll(buttons => buttons.map(button => button.dataset.go));
+ assert.equal(work[work.indexOf('wholesale') + 1], 'roasting');
+ assert.equal(paths.some(path => path.startsWith('/admin/roasting.') || path === '/api/admin/roasting'), false);
+ await page.locator('#desktopFindPage').click();
+ await page.locator('[data-search-scope="pages"]').click();
+ await page.locator('#adminPageQuery').fill('green coffee stock');
+ await page.locator('[data-search-result="page:roasting"]').click();
+ await page.locator('#main[aria-busy="false"] .rh-hub').waitFor();
+ assert.equal(new URL(page.url()).hash, '#roasting');
+ assert.equal(await page.locator('#workspaceSection').textContent(), 'Roasting Hub');
+ assert.equal(paths.filter(path => path === '/api/admin/roasting').length, 1);
+ await page.setViewportSize({width:390,height:844});
+ await page.locator('#tabBar [data-go="more"]').click();
+ await page.locator('#main [data-go="roasting"]').click();
+ await page.locator('#main[aria-busy="false"] .rh-hub').waitFor();
+ assert.equal(await page.locator('#mobileWorkspaceSection').textContent(), 'Roasting Hub');
+ for (const asset of ['js','css']) assert.equal(paths.filter(path => path === '/admin/roasting.' + asset).length, 1);
+});

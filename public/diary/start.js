@@ -20,7 +20,19 @@ const diaryImports = {
   eho: () => import('./inspection-editor.js'),
   onboarding: () => import('./onboarding-editor.js'),
 };
+// The startup script and its relative modules share the same release directory.
+const diaryScript = document.currentScript.src;
 const diaryFeatures = Object.create(null);
+SCStaffNavigation.preloadOnPress(control => {
+  const tab = control.dataset.diaryNav;
+  if (!diaryReady || diarySessionEnded || diaryOffline || !Object.hasOwn(diaryImports, tab) ||
+      diaryFeatures[tab] || diaryFeatureLoads.has(tab) || !canTab(tab)) return;
+  const load = diaryImports[tab];
+  const file = load === loadLogs ? "logs" : load === loadManagement ? "management" :
+    ({ maintenance:"maintenance-workspace", inspect:"reports", plans:"plan-editor",
+       eho:"inspection-editor", onboarding:"onboarding-editor" })[tab] || tab;
+  return [new URL("./" + file + ".js", diaryScript)];
+});
 window.addEventListener("beforeunload",event=>{
   if(S.plan?.dirty||S.insp?.dirty||S.onb?.dirty){event.preventDefault();event.returnValue=""}
 });

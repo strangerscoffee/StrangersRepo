@@ -220,7 +220,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   const coffeeTotals = (rows) => { const m = new Map(); for (const w of rows) for (const [k, v] of Object.entries(w.byCoffee)) { const e = m.get(k) || [0, 0, 0, 0, 0]; v.forEach((x, i) => (e[i] += x)); m.set(k, e); } return m; };
 
   /* ---------- dispatch planning ---------- */
-  let dispatchModule, salesModule, counts = [], dispatchFailure = "", dispatchDay = "", scenario = { kind: "expected" };
+  let dispatchModule, salesModule, counts = [], stockVersions = new Map(), dispatchFailure = "", dispatchDay = "", scenario = { kind: "expected" };
   let evidence, followups, salesDrivers, extraError = "", salesFilters = { channel: "external", coffee: "", branch: "" };
   const localTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" });
   const figureHidden = () => document.documentElement.hasAttribute("data-hide-figures");
@@ -309,13 +309,19 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
 
   function enterStock() {
+    if (dispatchFailure) { toast("Reload to check the current stock before recording a count."); return; }
+    // Pin both tokens to the same evidence shown in this sheet. A background
+    // refresh must never attach a newer revision to an earlier physical count.
+    const shownCounts = counts, shownVersions = stockVersions, today = data.today, session = sessionRevision;
     const choices = data.dispatch.coffees.filter(coffee => data.palette.some(product => product.id === coffee.id));
     if (!choices.length) { toast("There is no coffee in the dispatch plan yet."); return; }
     const fill = () => {
-      const count = counts.find(value => value.coffee === $("#insCountCoffee").value);
-      $("#insCountKg").value = count?.countedDay === data.today ? count.grams / 1000 : "";
-      $("#insCountDay").value = data.today;
-      $("#insCountExisting").textContent = count ? `Previous count ${planKg(count.grams)} · ${longDay(count.countedDay)}` : "No recorded count";
+      const coffee = $("#insCountCoffee").value;
+      const count = shownCounts.find(value => value.coffee === coffee);
+      $("#insCountKg").value = count?.countedDay === today ? count.grams / 1000 : "";
+      $("#insCountDay").value = today;
+      $("#insCountExisting").textContent = shownVersions.get(coffee)?.dirty ? "Stock needs a fresh count." :
+        count ? `Previous count ${planKg(count.grams)} · ${longDay(count.countedDay)}` : "No recorded count";
     };
     let saving = false;
     openSheet(html`<div class="w-sheet ins-stock-sheet"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Record usable roasted stock</h2><p class="hint">Count unallocated roasted coffee. Leave packed orders out.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
@@ -326,10 +332,12 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       if (action !== "save" || saving) return;
       const field = $("#insCountKg"), problem = $("#insStockError"), coffee = $("#insCountCoffee").value;
       if (!field.reportValidity() || !$("#insCountDay").reportValidity()) return;
-      const prior = counts.find(value => value.coffee === coffee);
+      const prior = shownVersions.get(coffee);
       saving = true; button.disabled = true;
       try {
-        await api("PUT", root + "/stock", { coffee, grams: Math.round(Number(field.value) * 1000), countedDay: $("#insCountDay").value, ifVersion: prior?.version || 0 });
+        await api("PUT", root + "/stock", { coffee, grams: Math.round(Number(field.value) * 1000), countedDay: $("#insCountDay").value,
+          ifVersion: prior?.version ?? 0, stockRevision: prior?.stockRevision ?? 0 });
+        if (session !== sessionRevision || !problem.isConnected) return;
         closeSheet(); await showSelection({ focus: '[data-act="wh-ins-stock"]' }); toast("Stock count saved");
       } catch (error) { if (problem.isConnected) { problem.textContent = error.message; problem.hidden = false; } }
       finally { saving = false; button.disabled = false; }
@@ -449,20 +457,58 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
   // Search the customer list from site orders and QuickBooks history.
   function openPicker() {
-    const all = data.customers;
-    const maskedReport = workspace === "sales";
-    const list = (q) => { const t = q.trim().toLowerCase(), rows = all.filter((c) => !t || c.name.toLowerCase().includes(t)).slice(0, 100);
-      return rows.length ? html`${rows.map((c) => html`<button class="item ins-pick-row" type="button" data-sheet="pick" data-id="${c.key}"><span class="tx"><b>${maskedReport ? privateName(c.name) : c.name}</b><span class="${maskedReport ? "ins-private-value" : ""}">${kg(c.recentGrams, 0)} in the last 3 months${c.last ? ` · last order ${longDay(c.last)}` : ""}</span></span><span class="pill ${STATUS[c.status][1]}">${STATUS[c.status][0]}</span></button>`)}` : html`<p class="hint">No matching customers.</p>`; };
-    openSheet(html`<div class="w-sheet ins-picker"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Choose a customer</h2><p class="hint">See one customer's sales, coffees and forecast.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
-      ${maskedReport ? privateReportNote() : ""}
-      <label class="field"><span class="fl">Search customers</span><input id="insCustSearch" type="search" autocomplete="off" placeholder="Business name"></label>
-      ${customer ? html`<button class="btn soft" type="button" data-sheet="pick" data-id="">Show all customers</button>` : ""}
-      <div class="group ins-pick-list" id="insPickList">${list("")}</div></div>`, async (action, element) => {
+    // The full list is already loaded. Search every customer before limiting
+    // the rendered page, and disambiguate names across the entire list.
+    const matchText = text => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+    const names = new Map();
+    const all = data.customers.map(c => {
+      const name = matchText(c.name);
+      names.set(name, (names.get(name) || 0) + 1);
+      return { c, name };
+    });
+    const pageSize = 50;
+    let matches = all, shown = 0;
+    openSheet(html`<div class="w-sheet ins-picker ins-customer-picker"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Choose a customer</h2><p class="hint">See one customer's sales, coffees and forecast.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
+      ${privateReportNote()}
+      <label class="search">${svg("search")}<input id="insCustSearch" aria-label="Search customers" type="search" autocomplete="off" placeholder="Business name" aria-controls="insPickList"></label>
+      <div class="ins-pick-summary"><span id="insPickCount" class="hint ins-private-value" role="status"></span>
+        ${customer ? html`<button class="btn soft sm" type="button" data-sheet="pick" data-id="">Show all customers</button>` : ""}</div>
+      <div class="group ins-pick-list" id="insPickList"></div></div>`, async (action, element) => {
+      if (action === "more-customers") { render(shown); return; }
+      if (action === "clear-customers") { input.value = ""; search(); input.focus(); return; }
       if (action !== "pick") return;
       closeSheet(); await choose(element.dataset.id || null);
     });
-    const input = $("#insCustSearch");
-    input.addEventListener("input", () => put($("#insPickList"), list(input.value)));
+    const input = $("#insCustSearch"), list = $("#insPickList"), count = $("#insPickCount");
+    function render(offset) {
+      shown = Math.min(offset + pageSize, matches.length);
+      count.textContent = shown === matches.length ? `${n(shown)} ${shown === 1 ? "customer" : "customers"}` : `${n(shown)} of ${n(matches.length)} customers`;
+      const page = html`${matches.slice(offset, shown).map(({ c, name }) => html`<button class="item ins-pick-row" type="button" data-sheet="pick" data-id="${c.key}" aria-current="${c.key === customer}">
+        <span class="tx"><b>${privateName(c.name)}</b>
+          ${names.get(name) > 1 ? html`<span class="ins-private-value">${c.key.startsWith("account:") ? "Account ending " + c.key.slice(-8) : c.key.startsWith("site-order:") ? "Order ending " + c.key.slice(-8) : "Imported history"}</span>` : ""}
+          <span class="ins-private-value">${kg(c.recentGrams, 0)} in the last 3 months${c.last ? ` · last order ${longDay(c.last)}` : ""}</span></span>
+        <span class="pill ins-private-value ${STATUS[c.status][1]}">${STATUS[c.status][0]}</span></button>`)}
+        ${shown < matches.length ? html`<button class="btn soft" type="button" data-sheet="more-customers">Show more customers</button>` : ""}
+        ${!shown ? html`<div class="ins-no-matches"><p class="hint">${all.length ? "No matching customers." : "No customers yet."}</p>
+          ${all.length ? html`<button class="btn soft sm" type="button" data-sheet="clear-customers">Clear search</button>` : ""}</div>` : ""}`;
+      if (!offset) { put(list, page); list.scrollTop = 0; return; }
+      const next = document.createElement("div");
+      put(next, page);
+      list.lastElementChild.replaceWith(...next.children);
+      list.children[offset].focus();
+    }
+    function search() {
+      const words = matchText(input.value).trim().split(/\s+/);
+      matches = all.filter(({ name }) => words.every(word => name.includes(word)));
+      render(0);
+    }
+    input.addEventListener("input", search);
+    input.addEventListener("keydown", event => {
+      if (event.key !== "ArrowDown" || event.isComposing) return;
+      event.preventDefault();
+      list.querySelector("button")?.focus();
+    });
+    render(0);
     input.focus();
   }
   async function choose(key) {
@@ -647,18 +693,46 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     </details>`;
   }
 
+  const followupViews = new Map([["all", "All accounts"], ["falling", "Falling volume"], ["reorder", "Due to reorder"], ["unusual", "Unusual volume"]]);
+  let followupFilter = "all";
+  const matchesFollowup = (row, filter) => filter === "all" || !!row[filter];
+  const followupStatus = count => count ? `${n(count)} ${count === 1 ? "account" : "accounts"} · Ranked by kilograms at stake` : "No accounts in this group.";
+  function filterFollowups(filter) {
+    const panel = $(".ins-followups");
+    if (!panel || !followupViews.has(filter) || !followups) return;
+    // Filter the loaded evidence in place. Keep expanded comparisons and
+    // the source order, including accounts that match several reasons.
+    followupFilter = filter;
+    for (const button of panel.querySelectorAll("[data-act=wh-ins-followup-filter]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.id === filter));
+    }
+    let count = 0;
+    for (const row of panel.querySelectorAll(".ins-followup-row")) {
+      row.hidden = !row.dataset.reasons.split(" ").includes(filter);
+      if (!row.hidden) count++;
+    }
+    panel.querySelector(".ins-filter-status").textContent = followupStatus(count);
+  }
   function followupView() {
     if (!followups) return actionUnavailable("Customer follow-ups");
     const { rows, start, end, prior, priorEnd, year, yearEnd, coverage, unresolved } = followups;
     const names = new Map();
     for (const row of rows) names.set(row.name, (names.get(row.name) || 0) + 1);
-    const counts = [rows.filter(row => row.falling).length, rows.filter(row => row.reorder).length, rows.filter(row => row.unusual).length];
+    if (!followupViews.has(followupFilter)) followupFilter = "all";
+    const categories = [...followupViews].map(([key, label]) => ({
+      key, label, count: rows.filter(row => matchesFollowup(row, key)).length,
+    }));
     return html`<section class="ins-section glass ins-followups" aria-labelledby="insFollowups"><header class="ins-head">
       <h3 id="insFollowups">Customer follow-ups</h3><a class="btn sm soft" href="#crm/customers?source=wholesale">Open Customers</a></header>${privateReportNote()}
       <div class="ins-private-value ins-dispatch-content">
-        <p class="hint">${longDay(start)} to ${longDay(end)} vs ${longDay(prior)} to ${longDay(priorEnd)}. Ranked by kilograms at stake. Order dates for one-off purchases, dispatch dates for fulfilled standing deliveries, and transaction dates for reviewed QuickBooks history.</p>
-        <div class="ins-followup-summary">${["Falling volume", "Due to reorder", "Unusual order volume"].map((label, i) => html`<div><b>${counts[i]}</b><span>${label}</span></div>`)}</div>
-        ${rows.length ? html`<div class="ins-dispatch-rows">${rows.map(row => html`<details class="ins-dispatch-row ins-followup-row">
+        <p class="hint">${longDay(start)} to ${longDay(end)} vs ${longDay(prior)} to ${longDay(priorEnd)}</p>
+        ${rows.length ? html`<div class="ins-followup-filters" role="group" aria-label="Filter customer follow-ups">
+          ${categories.map(({key, label, count}) => html`<button type="button" data-act="wh-ins-followup-filter" data-id="${key}" aria-pressed="${followupFilter === key}" aria-controls="insFollowupRows">
+            <span>${label}</span><b>${n(count)}</b></button>`)}
+        </div>
+        <p class="hint ins-filter-status" role="status">${followupStatus(categories.find(c => c.key === followupFilter).count)}</p>
+        <div class="ins-dispatch-rows" id="insFollowupRows">${rows.map(row => html`<details class="ins-dispatch-row ins-followup-row"
+          data-reasons="${categories.filter(c => matchesFollowup(row, c.key)).map(c => c.key).join(" ")}" ${matchesFollowup(row, followupFilter) ? "" : raw("hidden")}>
           <summary><div><b>${row.name}</b>${names.get(row.name) > 1 ? html`<small>Account ending ${row.id.slice(-8)}</small>` : ""}<small>${row.falling ? "Falling volume" : ""}${row.falling && row.reorder ? " · " : ""}${row.reorder ? "Reorder due" : ""}
             ${row.unusual ? (row.falling || row.reorder ? " · " : "") + "Unusual volume" : ""}${row.hold || row.paused ? " · On hold or paused" : ""}</small></div>
             <div><small>Kg at stake</small><b>${kg(row.score)}</b></div><div><small>Last four weeks</small><b>${kg(row.current)}</b></div>
@@ -682,6 +756,8 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
             ${row.saleOrders.length ? html`<details class="ins-source-details"><summary>Same period last year · ${day(year)} to ${day(yearEnd)}</summary>${orderEvidence(row.saleOrders)}</details>` : ""}
           </div></details>`)}</div>` : html`<p class="ins-dispatch-empty">No verified accounts have fallen in volume, reached their reorder date or changed unusually in this period.</p>`}
         ${unresolved.length ? html`<details class="ins-source-details"><summary>Unconfirmed orders</summary><p class="hint">Up to 50 recent orders awaiting account identification.</p>${orderEvidence(unresolved)}</details>` : ""}
+        <details class="ins-source-details"><summary>How the comparison works</summary>
+          <p class="hint">Accounts can appear in more than one group. We use order dates for one-off purchases, dispatch dates for fulfilled standing deliveries and transaction dates for reviewed QuickBooks history.</p></details>
         ${sourceCoverage(coverage)}
       </div></section>`;
   }
@@ -865,6 +941,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     if (operationalRead === "stock") {
       dispatchModule = supplemental?.module;
       counts = supplemental?.response?.counts || [];
+      stockVersions = new Map((supplemental?.response?.stockVersions || []).map(value => [value.coffee, value]));
       dispatchFailure = supplemental?.response ? "" : "Stock counts are unavailable. Recount usable stock before committing to a batch plan.";
     }
     if (operationalRead === "forecast-evidence") evidence = supplemental;
@@ -1087,11 +1164,11 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
 
   return {
     view, settingsView,
-    state: () => ({ operationsView, period, measure, customer, accountingYear, accountingAccount, accountingMonth, salesSelection, salesCoffee, salesDetailOpen }),
-    restore(saved) { if (saved) ({ operationsView = "roast", period, measure, customer, accountingYear = "", accountingAccount = "", accountingMonth = "",
+    state: () => ({ operationsView, followupFilter, period, measure, customer, accountingYear, accountingAccount, accountingMonth, salesSelection, salesCoffee, salesDetailOpen }),
+    restore(saved) { if (saved) ({ operationsView = "roast", followupFilter = "all", period, measure, customer, accountingYear = "", accountingAccount = "", accountingMonth = "",
       salesSelection = "overview", salesCoffee = "", salesDetailOpen = false } = saved); },
     openRoastPlan() { operationsView = "roast"; customer = null; dispatchDay = ""; },
-    clear() { generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = operationsView = "roast"; period = "13"; measure = "pence"; accountingYear = accountingAccount = accountingMonth = salesCoffee = ""; salesSelection = "overview"; salesDetailOpen = false; roastExpanded.clear(); counts = []; dispatchDay = ""; scenario = { kind: "expected" }; evidence = followups = salesDrivers = null; salesFilters = { channel: "external", coffee: "", branch: "" }; },
+    clear() { generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = operationsView = "roast"; followupFilter = "all"; period = "13"; measure = "pence"; accountingYear = accountingAccount = accountingMonth = salesCoffee = ""; salesSelection = "overview"; salesDetailOpen = false; roastExpanded.clear(); counts = []; stockVersions = new Map(); dispatchDay = ""; scenario = { kind: "expected" }; evidence = followups = salesDrivers = null; salesFilters = { channel: "external", coffee: "", branch: "" }; },
     async act(name, id) {
       if (name === "wh-ins-view" && ["roast","forecast","followups","drivers"].includes(id) && operationsView !== id) {
         operationsView = id;
@@ -1102,6 +1179,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
         accountingMonth = id;
         await showSelection({ focus: `[data-act="wh-ins-accounting-month"][data-id="${CSS.escape(id)}"]` });
       }
+      if (name === "wh-ins-followup-filter") filterFollowups(id);
       if (name === "wh-ins-accounting-pick") openAccountingPicker();
       if (name === "wh-ins-accounting-reset") { accountingYear = accountingAccount = accountingMonth = ""; await showSelection(); }
       if (name === "wh-ins-sales-view" && ["overview", "customer", "forecast", "drivers"].includes(id)) {

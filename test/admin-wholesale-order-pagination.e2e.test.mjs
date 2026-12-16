@@ -97,6 +97,32 @@ test("Orders pagination keeps focus on a rejected request and moves to the first
   } finally { resume(); await context.close(); }
 });
 
+for (const width of [390, 1440]) test(`A refresh already in flight keeps the Print menu and keyboard selection at ${width}px`, async () => {
+  const { context, page } = await open(width, route => route.abort());
+  let resume;
+  const hold = new Promise(resolve => resume = resolve);
+  try {
+    await page.route("**/api/admin/wholesale/orders?*", async route => { await hold; await route.fallback(); });
+    const request = page.waitForRequest("**/api/admin/wholesale/orders?*");
+    const search = page.locator("#wq");
+    await search.focus();
+    await search.dispatchEvent("input");
+    await request;
+    await page.locator(".w-print-menu summary").press("Enter");
+    const shown = page.locator('.w-print-menu [data-act="wh-print-shown"]');
+    await shown.focus();
+    const oldButton = await shown.elementHandle();
+    resume();
+    await page.waitForFunction(button => !button.isConnected, oldButton);
+    await page.locator('#main[aria-busy="false"]').waitFor();
+    assert.equal(await shown.isVisible(), true);
+    assert.equal(await shown.evaluate(button => button === document.activeElement), true);
+    await page.keyboard.press("Escape");
+    assert.equal(await shown.isVisible(), false);
+    assert.equal(await page.locator(".w-print-menu summary").evaluate(el => el === document.activeElement), true);
+  } finally { resume(); await context.close(); }
+});
+
 test("Orders pagination preserves open Print menu and its focused control", async () => {
   let incoming, resume;
   const started = new Promise(resolve => incoming = resolve), hold = new Promise(resolve => resume = resolve);

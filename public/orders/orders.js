@@ -92,7 +92,8 @@
  const picked=new Set();
  let draft=null; // the order being taken for a customer (in memory only)
  let batch=null; // {status, confirm, running, done} while marking selected orders
- const weight=grams=>new Intl.NumberFormat('en-GB',{maximumFractionDigits:2}).format(grams/1000)+' kg';
+ const kilos=new Intl.NumberFormat('en-GB',{maximumFractionDigits:2});
+ const weight=grams=>kilos.format(grams/1000)+' kg';
  const date=at=>new Date(at).toLocaleString('en-GB',{timeZone:'Europe/London',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
  const dispatchDay=day=>new Date(day+'T12:00:00Z').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});
  const pill=value=>el('span',{class:'pill '+String(value).toLowerCase().replaceAll(' ','-')},value);
@@ -224,19 +225,45 @@
   if(row.delivery==='Roastery collection')return 'Collect order';
   return canViewShipping(row)?SCWholesalePreparation.dispatchStep(row)?.actionLabel||'View delivery':'Dispatch order';
  }
- function orderRow(row){
+ // A checked page delta carries unchanged summaries by reference. Keep only the
+ // mounted row's render inputs, never a second cache of results or permissions.
+ const mountedRows=new WeakMap();
+ function orderRow(row,prior){
   const chosen=picked.has(row.id),next=NEXT[row.status],working=busy.has(row.id);
+  const byOrdered=$('orderSort').value.startsWith('ordered'),wide=wideDesk.matches;
+  const previous=mountedRows.get(prior);
+  // A parcel's stage can change independently of its order version.
+  if(previous?.row===row&&previous.picking===picking&&previous.chosen===chosen&&previous.working===working&&
+     previous.wide===wide&&previous.byOrdered===byOrdered&&!(row.status==='Ready'&&canViewShipping(row))){
+   const current=String(row.id===activeOrder);
+   if(!picking&&wide&&prior.firstElementChild.getAttribute('aria-current')!==current)prior.firstElementChild.setAttribute('aria-current',current);
+   return prior;
+  }
   const known=shippingSummaries.get(row.id);
   const delivery=known?.owner===orderingIdentity&&known.version===row.version&&known.expires>Date.now()?known.result:null;
   const stage=SCWholesalePreparation.dispatchStep(row)?.stageLabel||(delivery&&shippingSummaryText(row,delivery)[0]);
   const bags=`${row.packs} ${row.packs===1?'bag':'bags'} · ${weight(row.grams)}`;
-  const byOrdered=$('orderSort').value.startsWith('ordered'),ordered='Ordered '+new Date(row.createdAt).toLocaleDateString('en-GB',{timeZone:'Europe/London',day:'numeric',month:'short'});
+  const ordered='Ordered '+new Date(row.createdAt).toLocaleDateString('en-GB',{timeZone:'Europe/London',day:'numeric',month:'short'});
   const deskMeta=[byOrdered?ordered:'',row.locationName===row.business?'':row.locationName,row.delivery==='Roastery collection'?'Collection':row.delivery,row.dispatchDate?dispatchDay(row.dispatchDate):'Unscheduled',row.hasCustomerNote||row.customerNote||row.note?'Note':''].filter(Boolean).join(' · ');
   const main=el('button',{type:'button',class:'order-row'+(picking?' is-picking':''),id:'order-info-'+row.id,'data-order-id':row.id,...(picking?{'aria-pressed':String(chosen)}:wideDesk.matches?{'aria-current':row.id===activeOrder?'true':'false'}:{}),onclick:()=>picking?togglePick(row.id):wideDesk.matches?chooseDeskOrder(row.id):openOrder(row.id)},
    picking?el('span',{class:'pick '+(chosen?'on':'off'),'aria-hidden':'true'},chosen?svg('ok'):null):null,
    el('span',{class:'queue-label'},el('span',{class:'queue-title'},el('b',{},row.business),el('span',{class:'queue-inline-state'},orderPill(row))),el('span',{class:'row-desktop-meta'},deskMeta),el('span',{class:'row-meta'},`${row.locationName===row.business?'':row.locationName+' · '}${row.delivery} · ${bags}`),dispatchText(row)?el('span',{class:'row-meta row-dispatch'},dispatchText(row)):null,!dispatchText(row)||byOrdered?el('span',{class:'row-meta'},date(row.createdAt)):null,row.onTab?el('span',{class:'row-meta row-tab'},'On tab'):null,row.note?el('span',{class:'row-meta row-note'},'Note: '+row.note):null,warning(row.account)),
    el('span',{class:'row-end'},orderPill(row),canViewShipping(row)&&row.status==='Ready'?el('small',{class:'row-delivery-stage','data-delivery-order':row.id,hidden:!stage},stage||''):null,el('span',{class:'row-desktop-meta'},bags),picking?null:svg('chev')));
-  return el('div',{class:'order-entry'+(picking?' is-picking':''),'aria-busy':String(working)},main,!picking&&next?el('button',{type:'button',class:'btn soft quick','data-quick':row.id,'aria-describedby':'order-info-'+row.id,disabled:working,onclick:()=>quick(row.id)},working?'Saving…':queueActionLabel(row)):null);
+  const entry=el('div',{class:'order-entry'+(picking?' is-picking':''),'aria-busy':String(working)},main,!picking&&next?el('button',{type:'button',class:'btn soft quick','data-quick':row.id,'aria-describedby':'order-info-'+row.id,disabled:working,onclick:()=>quick(row.id)},working?'Saving…':queueActionLabel(row)):null);
+  mountedRows.set(entry,{row,picking,chosen,working,wide,byOrdered});
+  return entry;
+ }
+ function drawOrderList(){
+  const list=$('orderList'),prior=new Map();
+  for(const entry of list.children)prior.set(entry.firstElementChild?.dataset.orderId,entry);
+  const entries=rows.map(row=>orderRow(row,prior.get(row.id)));
+  const retained=new Set(entries);
+  for(const entry of Array.from(list.children))if(!retained.has(entry))entry.remove();
+  let next=list.firstElementChild;
+  for(const entry of entries){
+   if(entry===next)next=next.nextElementSibling;
+   else list.insertBefore(entry,next);
+  }
  }
  // Batch actions: mark every selected order preparing, ready or dispatched, one at a time against the version on
  // screen (the same save as a single order, so dispatch emails and standing orders work as usual). Orders only move
@@ -304,7 +331,7 @@
   $('printBar').replaceChildren();$('pickTools').replaceChildren();$('pickTools').hidden=!picking;
   $(picking?'pickTools':'printBar').append(printBar());batchBar();updateOrderTools();
   $('orderCount').textContent=rows.length<total?`${rows.length} of ${total} orders`:`${total} ${total===1?'order':'orders'}`;
-  $('orderList').replaceChildren(...rows.map(orderRow));
+  drawOrderList();
   if(!rows.length)$('orderList').append(el('div',{class:'empty'},$('search').value.trim()?'No matching orders. Try another search or status.':'No orders in this view.'));
   $('loadMore').hidden=!cursor;
   drawDesk();

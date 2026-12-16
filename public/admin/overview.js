@@ -1,5 +1,5 @@
 // Daily Admin overview. Data and navigation use the existing authenticated shell.
-window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
+window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getData, links, shortcuts, saveShortcuts }) {
   const gbp = new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" });
   const kg = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 });
   const time = value => new Date(value).toLocaleTimeString("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit" });
@@ -20,7 +20,7 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
 
   function row({ title, detail, action, icon, tone, status, value, total, dismiss, id, className = "" }) {
     const content = html`
-      ${total != null ? html`<span class="ov-count num">${total}</span>` : icon ? html`<span class="ov-row-icon ${tone || ""}" aria-hidden="true">${svg(icon)}</span>` : ""}
+      ${total != null ? html`<span class="ov-count num ${tone || ""}">${total}</span>` : icon ? html`<span class="ov-row-icon ${tone || ""}" aria-hidden="true">${svg(icon)}</span>` : ""}
       <span class="ov-copy"><b>${title}</b>${detail ? html`<small>${detail}</small>` : ""}</span>
       ${value != null ? html`<strong class="ov-value num">${value}</strong>` : ""}
       ${status ? badge(status, tone) : ""}
@@ -30,10 +30,70 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
   }
 
   function metric(id, total, label, action, detail) {
-    return link(action, "ov-metric", html`<strong class="num">${total}</strong><span class="ov-metric-copy"><span class="ov-metric-label">${label}</span>${detail ? html`<small class="ov-metric-detail num">${detail}</small>` : ""}</span>${arrow()}`, id);
+    return link(action, "ov-metric", html`<strong class="num">${total}</strong><span class="ov-metric-copy"><span class="ov-metric-label">${label}</span></span>${detail ? html`<small class="ov-metric-detail num">${detail}</small>` : ""}${arrow()}`, id);
+  }
+
+  function shortcutLinks({pages, selected}) {
+    return html`${selected.map(id => pages.get(id)).filter(Boolean).map(page => html`
+      <a class="btn soft" href="${page.href || page.route}">${svg(page.icon)}<span>${page.title}</span></a>`)}`;
+  }
+
+  function editShortcuts(opener) {
+    const model = shortcuts();
+    const {groups, pages, selected, limit} = model;
+    openSheet(html`<form class="sheetform ov-picker">
+      <header><h2 id="sheetTitle">My shortcuts</h2>
+        <p>Choose up to ${limit} pages for Today and Search on this device. They appear in the order you choose them.</p>
+      </header>
+      <div class="sheetform-body">
+        ${groups.map(([title, ids]) => html`<section><h3>${title}</h3><div class="ov-choices">
+          ${ids.map(id => pages.get(id)).filter(Boolean).map(page => html`<label>
+            <input type="checkbox" value="${page.id}">${svg(page.icon)}<span>${page.title}</span><b aria-hidden="true"></b>
+          </label>`)}
+        </div></section>`)}
+      </div>
+      <footer class="sheetform-actions">
+        <p role="status"></p><p role="alert" hidden></p>
+        <div class="row"><button type="button" class="btn soft" data-sheet="close">Cancel</button>
+          <button type="submit" class="btn">Save shortcuts</button></div>
+      </footer>
+    </form>`, action => {
+      if (action !== "submit") return;
+      try { saveShortcuts(selected); }
+      catch {
+        const message = form.querySelector("[role=alert]");
+        message.textContent = "Couldn’t save shortcuts. Check that this browser allows site storage.";
+        message.hidden = false;
+        return;
+      }
+      const bar = document.getElementById("ov-shortcuts");
+      if (bar) {
+        put(bar, shortcutLinks(model));
+        bar.hidden = !selected.length;
+      }
+      closeSheet();
+    }, opener);
+    const form = document.querySelector("#sheet .ov-picker");
+    function sync() {
+      for (const box of form.querySelectorAll("input")) {
+        const index = selected.indexOf(box.value);
+        box.checked = index !== -1;
+        box.disabled = index === -1 && selected.length >= limit;
+        box.parentElement.querySelector("b").textContent = box.checked ? index + 1 : "";
+      }
+      form.querySelector("[role=status]").textContent = selected.length + " of " + limit + " selected" +
+        (selected.length === limit ? " · Untick one to choose another." : "");
+    }
+    form.addEventListener("change", ({ target }) => {
+      if (target.checked) selected.push(target.value);
+      else selected.splice(selected.indexOf(target.value), 1);
+      sync();
+    });
+    sync();
   }
 
   function view(d) {
+    const pins = shortcuts();
     const x = d.daily, l = links();
     const available = x.sources || { orders: true, approvals: true, invoices: true, staffHandovers: true };
     const overdueCount = x.invoices.overdueCount;
@@ -89,16 +149,16 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
         total: x.orders.standingRequests, status: "Review", tone: "acc", priority: 3, at: approvalAt.oldestStanding, action: wholesale("standing-requests"), id: "ov-standing-requests",
       },
       x.orders.prepareToday > 0 && {
-        title: "Prepare orders scheduled today", detail: "Wholesale · Due to dispatch today",
+        title: "Prepare for dispatch", detail: "Wholesale · Due to dispatch today",
         total: x.orders.prepareToday, status: "Today", tone: "acc", priority: 1, at: todayAt, action: wholesale("due-prepare"),
       },
       x.orders.readyToday > 0 && {
-        title: "Dispatch orders scheduled today", detail: "Wholesale · Packed and ready",
+        title: "Dispatch today’s orders", detail: "Wholesale · Packed and ready",
         total: x.orders.readyToday, status: "Ready", tone: "ok", priority: 1, at: todayAt, action: wholesale("due-ready"), id: "ov-due-ready",
       },
       paymentChecks > 0 && { ...paymentReview, status: "Review", id: "ov-attention-payment-review" },
       overdueCount > 0 && {
-        title: "Overdue invoices", total: overdueCount,
+        title: "Overdue invoices", total: overdueCount, detail: gbp.format(x.invoices.overduePence / 100) + " outstanding",
         status: "Overdue", tone: "warn", priority: 2, action: { href: "#payment-hub/invoices?queue=overdue" }, id: "ov-overdue-invoices",
       },
       x.leave.annual + x.leave.other > 0 && {
@@ -121,6 +181,8 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
       priority: notice.priority ?? (notice.tone === "bad" ? 0 : 2),
     })), ...due].sort((a, b) => a.priority - b.priority || Number(!!b.assigned) - Number(!!a.assigned) ||
       (a.at ?? Infinity) - (b.at ?? Infinity) || a.title.localeCompare(b.title));
+    // Never collapse an urgent item, even on unusually busy days.
+    const visible = Math.max(6, priorityRows.findLastIndex(item => item.priority === 0 || item.tone === "bad") + 1);
     const roast = x.roast?.next;
     const roastDetail = roast
       ? [kg.format(roast.grams / 1000) + " kg to prepare for " + (roast.day === d.today ? "today" : shortDay(roast.day)), count(roast.orders, "order")].join(" · ")
@@ -132,26 +194,35 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
 
     return html`<div class="admin-overview">
       <header class="ov-heading">
-        <div><h1>Today</h1><p>${date(x.asOf, { weekday: "long", day: "numeric", month: "long" })}</p></div>
+        <div><h1>Today</h1><p>${date(x.asOf, { weekday: "long", day: "numeric", month: "long" })} · As of ${time(x.asOf)}</p></div>
         <div class="ov-heading-actions">
           <button class="btn soft" type="button" data-act="overview-refresh" id="ov-refresh">${svg("refresh")}Refresh</button>
-          <button class="btn" type="button" data-act="overview-wholesale" data-id="all">Open order queue</button>
+          <button class="btn soft" type="button" data-act="overview-shortcuts" aria-haspopup="dialog">${svg("star")}Shortcuts</button>
+          <button class="btn" type="button" data-act="overview-wholesale" data-id="all" aria-label="Open order queue">${svg("coffee")}Order queue</button>
         </div>
       </header>
       <p id="ov-refresh-error" role="alert"></p>
+      <div class="ov-metrics ov-surface glass" role="group" aria-label="Today’s queues">
+        ${metric("ov-count-ready", amount("orders", x.orders.readyToday), "Ready to dispatch today", wholesale("due-ready"))}
+        ${metric("ov-count-invoices", amount("invoices", overdueCount), "Overdue invoices", wholesale("invoices"), overdueCount ? gbp.format(x.invoices.overduePence / 100) : "")}
+        ${metric("ov-count-requests", amount("approvals", pendingApprovals), "Pending approvals", { act: "overview-approvals", controls: "ov-reviews" })}
+      </div>
+      <nav id="ov-shortcuts" aria-label="My shortcuts" ${pins.selected.length ? "" : html`hidden`}>${shortcutLinks(pins)}</nav>
       <div class="ov-grid">
         <div class="ov-side ov-priority">
           <section class="ov-section ov-today ov-surface glass" aria-labelledby="ov-today-title">
             <header><h2 id="ov-today-title">Needs attention</h2>${priorityRows.length ? html`<span>${count(priorityRows.length, "item")}</span>` : ""}</header>
-            ${priorityRows.length ? html`<div class="ov-alerts">${priorityRows.slice(0, 6).map(row)}</div>` :
+            ${priorityRows.length ? html`<div class="ov-alerts">${priorityRows.slice(0, visible).map(row)}</div>` :
               html`<p class="ov-empty"><span class="ov-row-icon ok" aria-hidden="true">${svg("ok")}</span>No operational alerts right now.</p>`}
-            ${priorityRows.length > 6 ? html`<details class="ov-more" data-preserve-open="overview-priorities">
-              <summary>Show ${count(priorityRows.length - 6, "more item")}${arrow()}</summary>
-              <div class="ov-priorities-extra">${priorityRows.slice(6).map(row)}</div>
+            ${priorityRows.length > visible ? html`<details class="ov-more" data-preserve-open="overview-priorities">
+              <summary><span>Show ${count(priorityRows.length - visible, "more item")}</span><span>Show fewer items</span>${arrow()}</summary>
+              <div class="ov-priorities-extra">${priorityRows.slice(visible).map(row)}</div>
             </details>` : ""}
           </section>
           <section class="ov-section ov-work ov-surface glass" aria-labelledby="ov-work-title">
-            <header><h2 id="ov-work-title">Wholesale queues</h2></header>
+            <header><h2 id="ov-work-title">Wholesale queues</h2>
+              <a class="ov-shortcut" href="#roasting">${svg("roasting")}Roasting Hub</a>
+            </header>
             ${row({
               title: "Orders to prepare", detail: available.orders ? `${kg.format(x.orders.grams / 1000)} kg · ${oldest}` : "Order totals unavailable",
               action: wholesale("prepare"), total: amount("orders", x.orders.toPrepare),
@@ -161,6 +232,8 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
               action: wholesale("ready"), total: amount("orders", x.orders.ready),
             })}
           </section>
+        </div>
+        <div class="ov-side ov-context">
           <section id="ov-reviews" class="ov-section ov-reviews ov-surface glass" aria-labelledby="ov-review-title">
             <header><h2 id="ov-review-title" tabindex="-1">Awaiting review</h2><span>${available.approvals ? count(pendingApprovals, "request") : "Unavailable"}</span></header>
             ${row({ title: "Holiday requests", icon: "cal", value: amount("approvals", x.leave.annual), action: { href: l.rota + "#leave-admin" } })}
@@ -171,13 +244,6 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
             ${peopleNotices.map(notice => row({ ...notice, status: "Review" }))}
             ${sicknessNotices.map(notice => row({ ...notice, status: "New" }))}
           </section>
-        </div>
-        <div class="ov-side ov-context">
-          <div class="ov-metrics ov-surface glass" role="group" aria-label="Today’s queues">
-            ${metric("ov-count-ready", amount("orders", x.orders.readyToday), "Ready to dispatch today", wholesale("due-ready"))}
-            ${metric("ov-count-invoices", amount("invoices", overdueCount), "Overdue invoices", wholesale("invoices"), overdueCount ? gbp.format(x.invoices.overduePence / 100) : "")}
-            ${metric("ov-count-requests", amount("approvals", pendingApprovals), "Pending approvals", { act: "overview-approvals", controls: "ov-reviews" })}
-          </div>
           <section class="ov-section ov-planning ov-surface glass" aria-labelledby="ov-coming-title">
             <header><h2 id="ov-coming-title">Next up</h2></header>
             ${timedSites.map(site => row({
@@ -200,7 +266,9 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
             }) : ""}
           </section>
           <section class="ov-section ov-sites ov-surface glass" aria-labelledby="ov-sites-title">
-            <header><h2 id="ov-sites-title">Site diary checks</h2></header>
+            <header><h2 id="ov-sites-title">Site diary checks</h2>
+              ${x.sites.length ? html`<span>${x.sites.filter(s => s.done).length} signed off</span>` : ""}
+            </header>
             ${x.sites.length ? x.sites.map(s => row({
               title: s.name, status: s.label, tone: s.done ? "ok" : s.overdue ? "warn" : "",
               action: diarySite(s.id), className: "ov-site-row", id: `ov-diary-${s.id}`,
@@ -241,9 +309,9 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
     const target = new URL(links().diary, location.origin);
     target.searchParams.set("site", s.id);
     target.hash = "day";
-    const detail = s.dueAt
+    const detail = s.done ? "The daily diary has been signed off." : s.closed ? s.status : s.dueAt
       ? `${s.overdue ? "Overdue since" : "Due at"} ${s.dueAt}, from this site’s saved hours.`
-      : s.done ? "The daily diary has been signed off." : s.closed ? s.status : "No deadline is configured for the remaining checks.";
+      : "No deadline is configured for the remaining checks.";
     openSheet(html`<div class="ov-site-sheet">
       <header><div><h2 id="sheetTitle">${s.name} diary</h2><p>${s.status}</p></div><button class="btn soft icononly" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></header>
       <p>${detail}</p>
@@ -251,5 +319,5 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
     </div>`);
   }
 
-  return { view, site };
+  return { view, site, editShortcuts };
 };

@@ -24,6 +24,7 @@
 <template data-sc-group="crm-account"><link rel="stylesheet" href="/admin/crm-account.css"></template>
 <template data-sc-group="crm"><link rel="stylesheet" href="/admin/crm.css"><link rel="stylesheet" href="/admin/crm-account-consolidation.css"></template>
 <template data-sc-group="crm-intelligence"><link rel="stylesheet" href="/admin/crm-intelligence.css"></template>
+<template data-sc-group="roasting"><link rel="stylesheet" href="/admin/roasting.css"></template>
 <template data-sc-group="reliability"><link rel="stylesheet" href="/admin/reliability.css"></template>
 <template data-sc-group="overview"><link rel="stylesheet" href="/admin/overview.css"></template>
 <template data-sc-group="wholesale"><link rel="stylesheet" href="/shared/wholesale-preparation.css"></template>
@@ -50,19 +51,19 @@
 <body>
 <div class="app">
   <a class="skip-link" href="#main" data-act="skip-content">Skip to content</a>
-  <aside class="side">
+  <aside class="side" id="adminSide">
     <div class="brand"><span class="brandmark" role="img" aria-label="Strangers Coffee"></span><b>Admin</b></div>
     <button class="nav admin-find-trigger" id="desktopFindPage" type="button" data-act="find-page" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search Admin"><span data-icon="search"></span><span>Search Admin</span><kbd aria-hidden="true">Ctrl K</kbd></button>
     <div class="side-scroll">
       <nav class="sidenav" id="sideNav" aria-label="Admin sections"></nav>
-      <nav class="side-foot" aria-labelledby="sideStaffLabel">
-        <p class="side-label" id="sideStaffLabel">Staff workspaces</p>
-        <a class="nav app-link" id="sideDiary" href="/"><span data-icon="cal"></span>Kitchen Diary</a>
-        <a class="nav app-link" id="sideRota" href="/rota/"><span data-icon="clock"></span>Rota</a>
-        <a class="nav app-link" id="sideOrders" href="/orders"><span data-icon="coffee"></span>Staff Wholesale</a>
-      </nav>
     </div>
-    <button class="who" type="button" id="whoBtn" aria-haspopup="dialog"><span class="me" id="whoInit" aria-hidden="true"></span><span class="nm"><b id="whoName"></b><span>Admin</span></span></button>
+    <nav class="side-foot" aria-labelledby="sideStaffLabel">
+      <p class="side-label" id="sideStaffLabel">Staff workspaces</p>
+      <a class="nav app-link" id="sideDiary" href="/" aria-label="Kitchen Diary" title="Kitchen Diary"><span data-icon="cal"></span><span><span class="staff-long">Kitchen </span>Diary</span></a>
+      <a class="nav app-link" id="sideRota" href="/rota/"><span data-icon="clock"></span>Rota</a>
+      <a class="nav app-link" id="sideOrders" href="/orders" aria-label="Staff Wholesale" title="Staff Wholesale"><span data-icon="coffee"></span><span class="staff-long">Staff Wholesale</span><span class="staff-short">Orders</span></a>
+    </nav>
+    <button class="who" type="button" id="whoBtn" aria-haspopup="dialog"><span class="me" id="whoInit" aria-hidden="true"></span><span class="nm"><b id="whoName"></b><span>Admin</span></span><span data-icon="chev" aria-hidden="true"></span></button>
   </aside>
   <div class="col">
     <header class="topbar">
@@ -74,8 +75,10 @@
       </div>
     </header>
     <header class="workspace-context" id="workspaceContext" hidden>
-      <p class="workspace-location"><span>Admin</span><span data-icon="chev"></span><b id="workspaceSection"></b></p>
+      <button class="workspace-toggle" id="sidebarToggle" type="button" aria-controls="adminSide" aria-expanded="true" aria-label="Hide sidebar" title="Hide sidebar"><span data-icon="sidebar"></span></button>
+      <p class="workspace-location"><a id="workspaceHome" href="#overview" aria-label="Admin overview">Admin</a><span data-icon="chev"></span><b id="workspaceSection"></b></p>
       <time id="workspaceDate"></time>
+      <button class="admin-find-trigger" id="focusFindPage" type="button" data-act="find-page" aria-label="Search Admin" aria-haspopup="dialog"><span data-icon="search"></span>Search Admin</button>
     </header>
     <main id="main" tabindex="-1"><div class="sc-skeleton sc-skeleton-list" role="status" aria-label="Loading Admin…"><span class="sc-sr-only">Loading Admin…</span><div class="sc-sk-shapes" aria-hidden="true"><div class="sc-sk-card"><span class="sc-sk-bar sc-sk-icon"></span><div class="sc-sk-copy"><span class="sc-sk-bar sc-sk-title"></span><span class="sc-sk-bar sc-sk-line"></span><span class="sc-sk-bar sc-sk-short"></span></div></div><div class="sc-sk-card"><span class="sc-sk-bar sc-sk-icon"></span><div class="sc-sk-copy"><span class="sc-sk-bar sc-sk-title"></span><span class="sc-sk-bar sc-sk-line"></span><span class="sc-sk-bar sc-sk-short"></span></div></div><div class="sc-sk-card"><span class="sc-sk-bar sc-sk-icon"></span><div class="sc-sk-copy"><span class="sc-sk-bar sc-sk-title"></span><span class="sc-sk-bar sc-sk-line"></span><span class="sc-sk-bar sc-sk-short"></span></div></div></div></div></main>
   </div>
@@ -128,6 +131,7 @@
 <script type="application/x-sc-script" data-sc-module="AdminCrm" data-sc-group="crm" src="/admin/crm.js"></script>
 <script type="application/x-sc-script" data-sc-module="AdminCrmIntelligence" data-sc-group="crm-intelligence" src="/admin/crm-intelligence.js"></script>
 <script type="application/x-sc-script" data-sc-module="AdminReliability" data-sc-group="reliability" src="/admin/reliability.js"></script>
+<script type="application/x-sc-script" data-sc-module="AdminRoasting" data-sc-group="roasting" src="/admin/roasting.js"></script>
 <script type="application/x-sc-script" data-sc-module="AdminOverview" data-sc-group="overview" src="/admin/overview.js"></script>
 <script type="application/x-sc-script" data-sc-module="SCAdminStarted" data-sc-required src="/admin/admin.js"></script>
 <script src="/admin/boot.js"></script>

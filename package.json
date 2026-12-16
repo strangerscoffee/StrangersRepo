@@ -17,6 +17,8 @@
     "test:quickbooks": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test --test-concurrency=2 \"test/quickbooks-!(*.e2e).test.mjs\"",
     "benchmark:shift": "node scripts/benchmark-shift-capacity.mjs",
     "benchmark:shift:burst": "node scripts/benchmark-shift-capacity.mjs --burst",
+    "benchmark:shift:250": "node scripts/benchmark-shift-capacity.mjs --people=250",
+    "verify:recovery": "node scripts/rehearse-platform-recovery.mjs",
     "verify:platform": "node --test test/platform-workers.test.mjs test/platform-telemetry.test.mjs",
     "verify:platform:browser": "node --test test/platform-browser.lab.mjs",
     "verify:platform:packages": "node scripts/platform-worker-configs.mjs --package-lab",

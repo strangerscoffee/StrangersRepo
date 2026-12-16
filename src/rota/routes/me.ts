@@ -5,10 +5,10 @@ import { saveRotaPerson } from "../people";
 import { invalid, json } from "../../http";
 import { loadClosures, loadSites, loadTimeOff } from "../load";
 import { openState } from "../problems";
-import { visibleRequests } from "../requests";
+import { requestsOf, requestsRead } from "../requests";
 import { visibleShift } from "../privacy";
 import { markOvertime, toShift } from "../shift";
-import { ReqRow, RotaRequest, Shift, ShiftRow, ROTA_SITES, SITE_IDS } from "../types";
+import { RotaRequest, Shift, ShiftRow, ROTA_SITES, SITE_IDS } from "../types";
 import { checkPattern, checkSites, checkPrimarySite } from "../validate";
 import { addDays, dateOf, denied, isDay, londonToday, mondayOf, nowMs, parseJson, siteName } from "../util";
 import { hoursFromMinutes, shiftEndTimestamp, shiftPresence, sumWorkedMinutes } from "../../../public/rota/staffing.js";
@@ -142,8 +142,7 @@ export async function meRoutes(r: RotaRequest): Promise<Response | null> {
         WHERE u.id=? AND u.role=? AND u.active=1`).bind(user.id, user.role),
       env.DB.prepare("SELECT id, from_day, to_day, reason, status, decided_at, kind, version, from_time, to_time FROM rota_time_off WHERE user_id = ? AND to_day >= ? ORDER BY from_day")
         .bind(user.id, addDays(today, -30)),
-      env.DB.prepare("SELECT * FROM rota_requests WHERE (from_user = ? OR to_user = ? OR taker = ?) AND created_at > ? ORDER BY created_at DESC LIMIT 100")
-        .bind(user.id, user.id, user.id, nowMs() - 60 * 864e5),
+      requestsRead(env, user, { since: nowMs() - 60 * 864e5 }),
     ]);
     const p = profile.results[0] as {
       contract_min: number | null; contract_max: number | null; sites: string | null; pattern: string | null; primary_site: string | null;
@@ -155,7 +154,7 @@ export async function meRoutes(r: RotaRequest): Promise<Response | null> {
       user: { id: user.id, name: user.name, role: user.role, manager: mgr, admin, siteManager }, links, today, approvers: JSON.parse(p.approvers),
       contractMin: p.contract_min ?? null, contractMax: p.contract_max ?? null, contractHours: p.contract_max ?? null, sites: parseJson(p.sites, []), primarySite: p.primary_site || null, pattern: parseJson(p.pattern, {}),
       timeOff: offs.results.map((t: any) => ({ id: t.id, from: t.from_day, to: t.to_day, reason: t.reason, status: t.status, decidedAt: t.decided_at, kind:t.kind, version:t.version,fromTime:t.from_time,toTime:t.to_time })),
-      requests: await visibleRequests(env, reqs.results as ReqRow[], user),
+      requests: requestsOf(reqs.results, user),
       // Rota emails: their address (set by an admin) and which emails they get, which they choose themselves.
       email: { address: p.email || null, prefs: prefsOf(p.email_prefs), ready: emailReady(env), ...(siteManager ? { weeklySites: weeklySitesOf(p.email_prefs) } : {}) },
     });

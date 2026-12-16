@@ -30,6 +30,61 @@
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
     return Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
   }
+  // An authenticated staff proof can opt this tab into aggregate performance
+  // measurement. No standalone beacons, local identifiers, URLs or error text.
+  let metrics;
+  function stopMetrics() { metrics?.stop(); metrics = null; }
+  function privateBrowsingSignal() {
+    return navigator.globalPrivacyControl === true || /^(1|yes)$/i.test(navigator.doNotTrack || "");
+  }
+  function workspaceMetrics() {
+    let observer, navigationSent = false, next = performance.now() + 1000;
+    let interaction = 0, slowest = 0, calls = 0, failed = 0, errors = 0;
+    const bucket = ms => Math.min(7500, Math.ceil(Math.max(0, ms || 0) / 8));
+    const countError = () => { errors = Math.min(255, errors + 1); };
+    try {
+      if (PerformanceObserver.supportedEntryTypes.includes("event")) {
+        observer = new PerformanceObserver(list => {
+          for (const entry of list.getEntries()) if (entry.interactionId) {
+            interaction = Math.max(interaction, bucket(entry.duration));
+          }
+        });
+        observer.observe({ type: "event", durationThreshold: 16 });
+      }
+    } catch { /* Event Timing is optional. */ }
+    addEventListener("error", countError);
+    addEventListener("unhandledrejection", countError);
+    addEventListener("sc:session-invalid", stopMetrics);
+    return {
+      stop() {
+        observer?.disconnect();
+        removeEventListener("error", countError);
+        removeEventListener("unhandledrejection", countError);
+        removeEventListener("sc:session-invalid", stopMetrics);
+      },
+      api(elapsed, failure) {
+        slowest = Math.max(slowest, bucket(elapsed));
+        calls = Math.min(255, calls + 1);
+        if (failure) failed = Math.min(255, failed + 1);
+      },
+      attach(headers) {
+        if (performance.now() < next || document.hidden) return;
+        // Navigation load, first contentful paint, slowest interaction, slowest
+        // API response, API calls, API failures and uncaught errors. Zero means
+        // no observation for that timing (including an unsupported browser).
+        let load = 0, paint = 0;
+        if (!navigationSent && document.readyState === "complete") {
+          load = bucket(performance.getEntriesByType("navigation")[0]?.loadEventEnd);
+          paint = bucket(performance.getEntriesByName("first-contentful-paint", "paint")[0]?.startTime);
+          navigationSent = true;
+        }
+        if (!(load || paint || interaction || calls || errors)) return;
+        headers["x-sc-workspace-sample"] = [1, load, paint, interaction, slowest, calls, failed, errors].join(".");
+        next = performance.now() + 60000;
+        interaction = slowest = calls = failed = errors = 0;
+      },
+    };
+  }
   const realFetch = window.fetch.bind(window);
   const requestSignal = (input, init) => init?.signal === undefined ? input?.signal : init.signal;
   window.fetch = async (input, init) => {
@@ -58,7 +113,15 @@
     const send = /^\/api\/auth\/(?:me|logout)$/.test(path) ? authRequest : realFetch;
     const sessionRead = path === "/api/auth/me" || path === "/api/wholesale/session";
     const signal = requestSignal(input, init);
-    const res = await (sessionRead ? readSession(input, init, send) : send(input, init));
+    const observed = protectedCall && metrics, started = observed && performance.now();
+    let res;
+    try {
+      res = await (sessionRead ? readSession(input, init, send) : send(input, init));
+    } catch (error) {
+      if (observed && !signal?.aborted && error?.name !== "AbortError") observed.api(performance.now() - started, true);
+      throw error;
+    }
+    if (observed && !signal?.aborted) observed.api(performance.now() - started, res.status >= 400);
     // A response can arrive after its caller aborts. Check before applying session effects.
     signal?.throwIfAborted();
     if (path === "/api/auth/me" && res.ok) {
@@ -73,7 +136,8 @@
         signal?.throwIfAborted();
         if (conflict?.code === "session_changed") invalidateSession();
       }
-      if (sessionInvalid || ((sessionCheck || sessionLocked || generation !== sessionGeneration) && !(await ensureSession()))) throw sessionError();
+      if ((sessionCheck || sessionLocked || generation !== sessionGeneration) && !(await ensureSession())) throw sessionError();
+      requireReplySession();
       signal?.throwIfAborted();
     }
     if (/^\/api\/auth\/(?:login|switch|change|setup|recover|logout)$/.test(path) && res.ok) notifyAuthChange();
@@ -325,13 +389,29 @@
   async function readSession(input, init, send = authRequest) {
     // Bootstrap, identity proofs and the staff navigation read share the same server limit.
     if (sessionRetryRemaining()) throw sessionError();
+    const proof = input === "/api/auth/me" && init?.headers?.["x-sc-session-check"] === "1";
+    if (proof && metrics) try {
+      if (privateBrowsingSignal()) stopMetrics();
+      else metrics.attach(init.headers);
+    } catch { /* A sample must never block a session check. */ }
     const response = await send(input, init);
     requestSignal(input, init)?.throwIfAborted();
+    if (proof) try {
+      if (!sessionInvalid && response.ok && response.headers.get("x-sc-workspace-metrics") === "1" && !privateBrowsingSignal()) {
+        metrics ||= workspaceMetrics();
+      } else stopMetrics();
+    } catch { /* Monitoring is optional. */ }
     if (response.status === 429 || response.status === 503) {
       const delay = retryAfterMs(response);
       if (delay > 0) sessionRetryAt = Math.max(sessionRetryAt, performance.now() + delay);
     }
     return response;
+  }
+  function requireReplySession() {
+    if (sessionInvalid || sessionLocked || sessionAway) throw sessionError();
+    // A sibling tab can set the sign-out marker before its event reaches this tab.
+    // Check it at both release points, including when a previously cloned body finishes.
+    if (logoutIntent()) { finishLogout(); throw sessionError(); }
   }
   function guardResponse(response, generation) {
     for (const method of ["json", "text", "blob", "arrayBuffer", "bytes", "formData"]) {
@@ -339,7 +419,8 @@
       const read = response[method].bind(response);
       Object.defineProperty(response, method, { value: async (...args) => {
         const result = await read(...args);
-        if (sessionInvalid || ((sessionCheck || sessionLocked || generation !== sessionGeneration) && !(await ensureSession()))) throw sessionError();
+        if ((sessionCheck || sessionLocked || generation !== sessionGeneration) && !(await ensureSession())) throw sessionError();
+        requireReplySession();
         return result;
       } });
     }

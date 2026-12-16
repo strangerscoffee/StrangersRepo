@@ -99,6 +99,10 @@ for (const [screen, viewport] of [["small phone", { width: 320, height: 844 }], 
             && Math.abs(buttons[0].width - buttons[1].width) < 1 && Math.abs(buttons[0].top - buttons[1].top) < 1;
         });
         assert.ok(headerFits, "the queue title and count stay above an aligned row of equal-width actions");
+        await header.getByRole("button", { name: "View orders", exact:true }).click();
+        assert.ok(await panel.locator("[data-order-entry] > .w-order").first().evaluate(node => node === document.activeElement),
+          "the shortcut moves keyboard focus straight to the first result");
+        await p.evaluate(() => window.scrollTo({top:0, behavior:"instant"}));
         if (viewport.width === 320) {
           const printFits = await p.locator(".w-print-menu > summary").evaluate(node => {
             const arrow = node.querySelector("span:last-child").getBoundingClientRect();
@@ -163,6 +167,7 @@ for (const [screen, viewport] of [["small phone", { width: 320, height: 844 }], 
         await status.selectOption("Cancelled");
         await p.getByRole("heading", { name: "No matching orders" }).waitFor();
         await p.waitForFunction(() => document.activeElement.id === "wOrderStatus");
+        assert.equal(await panel.getByRole("button", { name: "Clear filters", exact:true }).count(), 1);
         await status.selectOption("all");
       } else {
         const lastFilter = p.locator('[data-act="wh-status"]').last(), lastStatus = await lastFilter.getAttribute('data-id'); await lastFilter.scrollIntoViewIfNeeded(); await lastFilter.click();

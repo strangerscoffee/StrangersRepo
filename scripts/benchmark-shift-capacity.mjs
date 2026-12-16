@@ -3,6 +3,7 @@
 //   node scripts/benchmark-shift-capacity.mjs --smoke           # ten people, one round
 //   node scripts/benchmark-shift-capacity.mjs --burst           # 250 sign-ins over 30 seconds
 //   node scripts/benchmark-shift-capacity.mjs --minutes=1     # paced 10-person control then 150 active
+//   node scripts/benchmark-shift-capacity.mjs --people=250    # 250 distinct people reading and saving
 //   node scripts/benchmark-shift-capacity.mjs --legacy          # old Worker without queue revisions
 // JSON lines. Errors fail the run. Local emulator timings are diagnostics, never production capacity.
 import assert from 'node:assert/strict';
@@ -21,18 +22,23 @@ const log = value => console.log(JSON.stringify(value));
 
 export function plan(args) {
   const { values } = parseArgs({ args, options: {
+    people: { type: 'string' },
     minutes: { type: 'string' }, burst: { type: 'boolean' }, smoke: { type: 'boolean' }, legacy: { type: 'boolean' }, rounds: { type: 'string' },
   } });
+  const people = Number(values.people ?? 150);
+  if (values.people !== undefined && (values.burst || values.smoke || !Number.isInteger(people) ||
+      people < 20 || people > 250 || people % mix.length !== 0))
+    throw Error('Choose a group of 20 to 250, in tens, separately from smoke or login bursts.');
   if (values.minutes !== undefined) {
     const minutes = Number(values.minutes);
     if (values.smoke || values.burst || values.rounds || !Number.isInteger(minutes) || minutes < 1 || minutes > 480)
       throw Error('Use --minutes=1 to 480 separately from burst and round settings.');
-    return { sizes: [10, 150], rounds: 0, minutes, conditional: !values.legacy, burst: false };
+    return { sizes: [10, people], rounds: 0, minutes, conditional: !values.legacy, burst: false };
   }
   const rounds = Number(values.rounds ?? (values.smoke || values.burst ? 1 : 3));
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > 10) throw Error('Choose 1 to 10 rounds.');
   if (values.burst && (values.smoke || values.rounds)) throw Error('Run the 250 sign-in burst separately.');
-  return { sizes: values.burst ? [250] : values.smoke ? [10] : [10, 150],
+  return { sizes: values.burst ? [250] : values.smoke ? [10] : [10, people],
     rounds, burst: !!values.burst, conditional: !values.legacy };
 }
 
@@ -241,7 +247,7 @@ async function run(options) {
     assert.equal(new Set(actors.map(actor => actor.cookie)).size, size);
     log({ uniqueSessions: size, verifiedIdentities: size, sharedLoopback: true });
     if (options.minutes) {
-      // Same loaded 150-account dataset for both groups. Four real saves, four
+      // Same loaded dataset for both groups. Four real saves, four
       // full reads and four independent identity proofs per person per minute.
       // Measure from the intended start so a saturated runner cannot hide lag.
       for (const n of options.sizes) {

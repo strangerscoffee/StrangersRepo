@@ -1190,6 +1190,7 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
   }
   function chooseTab(value) {
     if (!Object.hasOwn(tabs, value) || !finishDirect()) return;
+    if (tab !== value) inspectorBody.scrollTop = 0;
     lastField = '';
     tab = value;
     renderInspector();
@@ -1215,7 +1216,7 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
     publishButton = button('Publish', publish);
     publishButton.className = 'btn primary';
     status = element('span', { class: 'ce-status', role: 'status' });
-    actions = element('div', { class: 'ce-actions' }, status, undoButton, redoButton, saveButton, publishButton);
+    actions = element('div', { class: 'ce-actions', role: 'group', 'aria-label': 'Draft actions' }, status, undoButton, redoButton, saveButton, publishButton);
     pageTools = element('div', { class: 'ce-page-tools' });
     bar = element('div', { class: 'glass group ce-bar' }, field('Page or shared element', pageSelect), pageTools, actions);
     messages = element('div', { class: 'ce-message', role: 'status', hidden: '' });
@@ -1238,8 +1239,8 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
       element('span', {id:'ce-canvas-hint'}, 'Select text, a button or a photo to edit it here.'), pickerToggle, layoutScope);
     const canvasPanel = element('section', { class: 'glass group ce-canvas', 'aria-label': 'Page preview' }, canvasHeading, hint, picker, canvasArea);
     tabGroup = element('div', { class: 'seg ce-tabs ce-inspector-tabs', role: 'group', 'aria-label': 'Editor tools' });
-    for (const [id, text] of Object.entries(tabs)) tabGroup.append(element('button', { type: 'button', 'data-tab': id, onclick: () => chooseTab(id) }, text));
-    inspectorBody = element('div', { class: 'ce-inspector-body' });
+    for (const [id, text] of Object.entries(tabs)) tabGroup.append(element('button', { type: 'button', 'data-tab': id, 'aria-controls':'ce-inspector-body', onclick: () => chooseTab(id) }, text));
+    inspectorBody = element('div', { class: 'ce-inspector-body', id:'ce-inspector-body' });
     inspector = element('section', { class: 'glass group ce-inspector', 'aria-label': 'Page inspector' }, tabGroup, inspectorBody);
     const toolsJump = button('Edit page', () => { inspector.scrollIntoView({block:'start'}); tabGroup.querySelector('[aria-pressed=true]')?.focus({preventScroll:true}); }, 'soft sm ce-mobile-action');
     toolsJump.setAttribute('aria-label','Jump to page inspector');
