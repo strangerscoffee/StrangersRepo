@@ -56,9 +56,7 @@ for (const [screen, width, height, dark] of [["phone", 390, 844, true], ["phone"
     try {
       await page.goto(server.base + "/admin#wholesale");
       await selectWholesaleSection(page, "orders");
-      const status = page.locator("#wOrderStatus");
-      if (await status.isVisible()) await status.selectOption("Dispatched");
-      else await page.getByRole("button", { name: "History", exact: true }).or(page.getByRole("tab", { name: "History", exact: true })).first().click();
+      await page.locator("#wOrderStatus").selectOption("Dispatched");
       await page.getByRole("button", { name: /Dispatch Café/ }).first().click();
       const shown = page.locator("[data-dispatched-by]:visible").first();
       await shown.waitFor();

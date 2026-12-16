@@ -9,7 +9,7 @@ import { dailyBusiness } from "./adminOverview";
 type Part = "overview" | "overviewTrade" | "backup";
 type Model<T> = { overview: T; overviewTrade: Awaited<ReturnType<typeof dailyBusiness>>; backup: BackupSummary };
 type Row = { part: Part; source: string; revision: string | null; data: string | null; expires_at: number | null; lease: string | null };
-const dateKey = (day: string, token: string) => `v1/${day}/${token}`;
+const dateKey = (day: string, token: string) => `v2/${day}/${token}`;
 
 // Verify that dependencies still exist even after a schema change with no row mutations.
 // An unavailable read store falls back to the underlying reads, with normal per-source errors.
@@ -32,9 +32,9 @@ const current = `WITH parts AS (
 function readable(part: Part, value: any) {
   if (part === "backup") return value === null || Number.isSafeInteger(value?.count) && Number.isSafeInteger(value?.at);
   if (part === "overview") return value?.thisW && value.nextW && value.rota && Array.isArray(value.sites)
-    && Array.isArray(value.cover?.shifts) && Array.isArray(value.cover?.sites);
+    && Array.isArray(value.cover?.shifts) && Array.isArray(value.cover?.sites) && Array.isArray(value.cover?.staffing);
   return value?.sources?.orders && value.sources.approvals && value.sources.invoices && value.sources.staffHandovers
-    && value.orders && value.invoices && value.leave && value.roast?.available;
+    && value.orders && Number.isSafeInteger(value.invoices?.outstandingPence) && value.leave && value.roast?.available;
 }
 
 type Claim = { part: Part; revision: string; source: string };

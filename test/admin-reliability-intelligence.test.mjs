@@ -69,6 +69,11 @@ test("all orders count once across two periods even with multiple tasks and inco
   assert.equal(row(4).segment,"incomplete");
   assert.equal(row(6).recent,0);
   assert.equal(row(6).segment,"risk");
+  assert.equal(data.sales.length,12);
+  assert.deepEqual(data.sales.map(s => s.day),data.days.slice(0,-1));
+  assert.equal(data.sales.reduce((sum,s)=>sum+s.orders,0),20);
+  assert.equal(data.sales.reduce((sum,s)=>sum+s.missing,0),1);
+  assert.equal(data.sales.reduce((sum,s)=>sum+s.pricedPence,0),408650);
   assert.doesNotMatch(JSON.stringify(data),/private@example|Obsolete|Review order schedule/);
 });
 
@@ -76,10 +81,12 @@ test("filters, totals and pages cover the whole active directory", async () => {
   const search = await read(trends+"?q=harbOUR&segment=tasks");
   assert.equal(search.filtered,1);
   assert.equal(search.accounts[0].name,"Harbour Bridge Coffee");
+  assert.deepEqual(search.sales.map(s=>s.pricedPence),search.accounts[0].weeks);
   for (const tail of ["?page=0","?segment=bad","?q="+"x".repeat(101)]) assert.equal((await get(trends+tail)).status,400);
   await seed.db.batch(Array.from({length:22},(_,i) => seed.profile("extra"+i,"Extra "+i)));
   const pages = await Promise.all([read(trends),read(trends+"?page=2")]);
   assert.deepEqual(pages.map(p => p.accounts.length),[25,4]);
+  assert.deepEqual(pages[0].sales,pages[1].sales);
   assert.equal(new Set(pages.flatMap(p => p.accounts.map(a => a.id))).size,29);
   assert.equal((await read(trends+"?segment=risk")).filtered,2);
   assert.equal((await read(trends+"?q=NoResults")).accounts.length,0);
@@ -111,6 +118,7 @@ test("wholesale trends never mix an inactive source or unpublished generation in
     assert.equal(hidden.ready,false);
     assert.equal(hidden.filtered,0);
     assert.deepEqual(hidden.accounts,[]);
+    assert.deepEqual(hidden.sales,[]);
     await db.prepare("UPDATE crm_sources SET mode='live',error='fixture failure' WHERE id='wholesale'").run();
     const retained = await read(trends);
     assert.equal(retained.ready,true);

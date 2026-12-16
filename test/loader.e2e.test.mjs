@@ -334,7 +334,8 @@ for (const signal of ['storage', 'online']) test(`${signal} during an earlier ch
    await page.evaluate(() => dispatchEvent(new Event('online')));
   }
   held.resolve();
-  await page.locator(`#meBtn[aria-label="Signed in as ${peer.name}"]`).waitFor({ state: 'attached' });
+  await page.locator(`#adminMenu[title="Signed in as ${peer.name}"]`).waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#whoName').textContent(), peer.name);
   assert.equal(await name.count(), 0, 'the second Admin cannot inherit the previous form');
   assert.deepEqual(submitted, [], 'no write was sent under either Admin');
  } finally { held.resolve(); await context.close(); }

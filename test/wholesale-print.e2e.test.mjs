@@ -160,21 +160,16 @@ for (const [screen, viewport] of [["small phone", { width: 320, height: 844 }], 
       await p.goBack();
       await trigger.waitFor();
       assert.deepEqual(await layout(), before, "returning to Orders preserves the queue layout");
-      if (viewport.width <= 600 || viewport.width >= 1560) {
-        const toolbar = p.locator(viewport.width <= 600 ? ".w-orders-panel .w-order-toolbar" : ".w-order-controls");
-        assert.ok(await toolbar.evaluate(node => node.scrollWidth <= node.clientWidth + 1), "the filter toolbar fits");
-        const status = p.getByRole("combobox", {name:"Order status",exact:true});
-        await status.selectOption("Cancelled");
-        await p.getByRole("heading", { name: "No matching orders" }).waitFor();
-        await p.waitForFunction(() => document.activeElement.id === "wOrderStatus");
-        assert.equal(await panel.getByRole("button", { name: "Clear filters", exact:true }).count(), 1);
-        await status.selectOption("all");
-      } else {
-        const lastFilter = p.locator('[data-act="wh-status"]').last(), lastStatus = await lastFilter.getAttribute('data-id'); await lastFilter.scrollIntoViewIfNeeded(); await lastFilter.click();
-        await p.locator(`[data-act="wh-status"][data-id="${lastStatus}"][aria-pressed="true"]`).waitFor();
-        assert.equal(await lastFilter.getAttribute('aria-pressed'), 'true', 'the last status remains reachable in its own scroller');
-        await p.locator('[data-act="wh-status"][data-id="all"]').click();
-      }
+      const toolbar = p.locator(viewport.width < 1340 ? ".w-orders-panel .w-order-toolbar" : ".w-order-controls");
+      assert.ok(await toolbar.evaluate(node => node.scrollWidth <= node.clientWidth + 1), "the filter toolbar fits");
+      const status = p.getByRole("combobox", { name:"Order status", exact:true });
+      assert.equal(await status.locator('option[value="New"]').textContent(), "New · 2");
+      await status.selectOption("Cancelled");
+      await p.getByRole("heading", { name:"No matching orders" }).waitFor();
+      await p.waitForFunction(() => document.activeElement.id === "wOrderStatus");
+      assert.equal(await panel.getByRole("button", { name:"Clear filters", exact:true }).count(), 1);
+      assert.match(await panel.locator(".w-active-filters").textContent(), /Cancelled/);
+      await status.selectOption("all");
       await p.locator('[data-act="wh-order"]').first().waitFor();
       assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
       if (process.env.WHOLESALE_SCREENSHOT_DIR) { await panel.evaluate(node => node.scrollIntoView({ block: 'start' })); await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/orders-${screen}-${colorScheme}.png` }); }
@@ -182,6 +177,55 @@ for (const [screen, viewport] of [["small phone", { width: 320, height: 844 }], 
     } finally { await ctx.close(); }
   });
 }
+
+test("Orders shows live totals and opens the packing and filtering tools from a phone", async () => {
+  const ctx = await b.newContext({ viewport: {width:390,height:844}, isMobile:true, hasTouch:true, reducedMotion:"reduce" });
+  try {
+    const [name, value] = ADMIN.split("=");
+    await ctx.addCookies([{ name, value, url:srv.base }]);
+    const page = await ctx.newPage();
+    await page.goto(srv.base + "/admin#wholesale/orders/all");
+    const tabs = page.getByRole("navigation", {name:"Order views"});
+    await tabs.waitFor();
+    assert.deepEqual(await tabs.getByRole("link").allTextContents(), ["Fulfilment","Online","Tracking","History"]);
+    assert.deepEqual(await page.locator(".w-order-metrics strong").allTextContents(), ["2","0","0"]);
+    assert.match(await page.locator(".w-orders-actions a").getAttribute("href"), /\/orders#new$/);
+    await page.getByRole("button", {name:"Packing list", exact:true}).click();
+    await page.locator('.w-print-options [data-act="wh-print-new"]').waitFor();
+    await page.locator(".w-print-menu summary").click();
+    await page.getByRole("button", {name:"Filters", exact:true}).click();
+    await page.locator("#wq:focus").waitFor();
+    await tabs.getByRole("link", {name:"History"}).click();
+    await tabs.locator('[aria-current="page"]', {hasText:"History"}).waitFor();
+    assert.match(page.url(), /#wholesale\/orders\/history$/);
+  } finally { await ctx.close(); }
+});
+
+test("Orders lets a keyboard user move from search through the queue without changing the selection", async () => {
+  for (const width of [390,1440]) {
+    const ctx = await b.newContext({ viewport:{width,height:900}, colorScheme:width===390?"dark":"light", reducedMotion:"reduce" });
+    try {
+      const [name,value] = ADMIN.split("=");
+      await ctx.addCookies([{ name,value,url:srv.base }]);
+      const page = await ctx.newPage();
+      await page.goto(srv.base + "/admin#wholesale/orders/all");
+      const rows = page.locator(".w-order");
+      await rows.first().waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      if (process.env.ORDER_HUB_SHOTS) await page.screenshot({path:`${process.env.ORDER_HUB_SHOTS}/orders-${width===390?"phone":"desktop"}.png`});
+      await page.getByRole("searchbox",{name:"Search wholesale orders"}).press("ArrowDown");
+      for (const [key,index] of [["",0],["ArrowDown",1],["ArrowUp",0],["End",1],["Home",0]]) {
+        if (key) await page.keyboard.press(key);
+        assert.ok(await rows.nth(index).evaluate(node => node === document.activeElement), `Focus landed on row ${index+1} after ${key}`);
+        if (width === 1440) assert.equal(await rows.first().getAttribute("aria-pressed"),"true");
+        assert.equal(await page.locator("#scrim:visible").count(),0);
+      }
+      await page.keyboard.press("Enter");
+      if (width === 390) await page.locator("#scrim:visible").waitFor();
+      else await page.locator("#wOrderPreview .w-preview-panel").waitFor();
+    } finally { await ctx.close(); }
+  }
+});
 
 test("print new orders, pick orders to print, and see the bags to process", async () => {
   for (const [name, viewport, isMobile] of [["phone", { width: 390, height: 844 }, true], ["iPad", { width: 1180, height: 820 }, false]]) {

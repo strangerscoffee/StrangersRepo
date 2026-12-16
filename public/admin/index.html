@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en-GB" data-sc-staff>
+<html lang="en-GB" data-sc-staff class="admin-v2">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -47,13 +47,14 @@
 <template data-sc-group="qb-customer-history"><link rel="stylesheet" href="/admin/quickbooks-history.css"></template>
 <template data-sc-group="team sickness"><link rel="stylesheet" href="/admin/workspace-team.css"></template>
 <link rel="stylesheet" href="/shared/workspace-theme.css">
+<link rel="stylesheet" href="/admin/admin-shell.css">
+<template data-sc-group="schedule team sickness"><link rel="stylesheet" href="/admin/people.css"></template>
 </head>
 <body>
 <div class="app">
   <a class="skip-link" href="#main" data-act="skip-content">Skip to content</a>
   <aside class="side" id="adminSide">
-    <div class="brand"><span class="brandmark" role="img" aria-label="Strangers Coffee"></span><b>Admin</b></div>
-    <button class="nav admin-find-trigger" id="desktopFindPage" type="button" data-act="find-page" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search Admin"><span data-icon="search"></span><span>Search Admin</span><kbd aria-hidden="true">Ctrl K</kbd></button>
+    <div class="brand"><span class="brandmark" role="img" aria-label="Strangers Coffee"></span><b>Strangers<small>Admin</small></b></div>
     <div class="side-scroll">
       <nav class="sidenav" id="sideNav" aria-label="Admin sections"></nav>
     </div>
@@ -67,18 +68,23 @@
   </aside>
   <div class="col">
     <header class="topbar">
-      <div class="brand"><span class="brandmark" role="img" aria-label="Strangers Coffee"></span><b>Admin</b></div>
+      <button id="adminMenu" class="admin-tool" data-go="more" aria-label="More" type="button"><span data-icon="menu"></span><span id="menuCount"></span></button>
       <span class="topbar-section" id="mobileWorkspaceSection" hidden></span>
+      <button class="admin-find-trigger" id="mobileFindPage" type="button" data-act="find-page" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search Admin"><span data-icon="search"></span><span class="admin-mobile-query">Search</span></button>
       <div class="topbar-actions">
-        <button class="admin-find-trigger" id="mobileFindPage" type="button" data-act="find-page" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search Admin"><span data-icon="search"></span></button>
-        <button class="me" type="button" id="meBtn" aria-haspopup="dialog" aria-label="Account"></button>
+        <button type="button" class="admin-tool admin-bell" aria-label="Notifications" aria-haspopup="dialog" data-act="admin-notifications"><span data-icon="bell"></span><span class="admin-unread" hidden></span></button>
+        <button class="admin-new" type="button" data-act="admin-new" aria-haspopup="dialog"><span data-icon="plus"></span>New</button>
       </div>
     </header>
     <header class="workspace-context" id="workspaceContext" hidden>
       <button class="workspace-toggle" id="sidebarToggle" type="button" aria-controls="adminSide" aria-expanded="true" aria-label="Hide sidebar" title="Hide sidebar"><span data-icon="sidebar"></span></button>
       <p class="workspace-location"><a id="workspaceHome" href="#overview" aria-label="Admin overview">Admin</a><span data-icon="chev"></span><b id="workspaceSection"></b></p>
       <time id="workspaceDate"></time>
+      <button class="admin-find-trigger" id="desktopFindPage" type="button" data-act="find-page" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search Admin"><span data-icon="search"></span><span>Search anything…</span><kbd>Ctrl K</kbd></button>
       <button class="admin-find-trigger" id="focusFindPage" type="button" data-act="find-page" aria-label="Search Admin" aria-haspopup="dialog"><span data-icon="search"></span>Search Admin</button>
+      <button type="button" class="admin-tool" data-act="admin-theme" aria-label="Choose theme" aria-haspopup="dialog"><span data-icon="moon"></span></button>
+      <button type="button" class="admin-tool admin-bell" aria-label="Notifications" aria-haspopup="dialog" data-act="admin-notifications"><span data-icon="bell"></span><span class="admin-unread" hidden></span></button>
+        <button class="admin-new" type="button" data-act="admin-new" aria-haspopup="dialog"><span data-icon="plus"></span>New</button>
     </header>
     <main id="main" tabindex="-1"><div class="sc-skeleton sc-skeleton-list" role="status" aria-label="Loading Admin…"><span class="sc-sr-only">Loading Admin…</span><div class="sc-sk-shapes" aria-hidden="true"><div class="sc-sk-card"><span class="sc-sk-bar sc-sk-icon"></span><div class="sc-sk-copy"><span class="sc-sk-bar sc-sk-title"></span><span class="sc-sk-bar sc-sk-line"></span><span class="sc-sk-bar sc-sk-short"></span></div></div><div class="sc-sk-card"><span class="sc-sk-bar sc-sk-icon"></span><div class="sc-sk-copy"><span class="sc-sk-bar sc-sk-title"></span><span class="sc-sk-bar sc-sk-line"></span><span class="sc-sk-bar sc-sk-short"></span></div></div><div class="sc-sk-card"><span class="sc-sk-bar sc-sk-icon"></span><div class="sc-sk-copy"><span class="sc-sk-bar sc-sk-title"></span><span class="sc-sk-bar sc-sk-line"></span><span class="sc-sk-bar sc-sk-short"></span></div></div></div></div></main>
   </div>
@@ -132,6 +138,7 @@
 <script type="application/x-sc-script" data-sc-module="AdminCrmIntelligence" data-sc-group="crm-intelligence" src="/admin/crm-intelligence.js"></script>
 <script type="application/x-sc-script" data-sc-module="AdminReliability" data-sc-group="reliability" src="/admin/reliability.js"></script>
 <script type="application/x-sc-script" data-sc-module="AdminRoasting" data-sc-group="roasting" src="/admin/roasting.js"></script>
+<script type="application/x-sc-script" data-sc-module="AdminPeople" data-sc-group="schedule team sickness" src="/admin/people.js"></script>
 <script type="application/x-sc-script" data-sc-module="AdminOverview" data-sc-group="overview" src="/admin/overview.js"></script>
 <script type="application/x-sc-script" data-sc-module="SCAdminStarted" data-sc-required src="/admin/admin.js"></script>
 <script src="/admin/boot.js"></script>

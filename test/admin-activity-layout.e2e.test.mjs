@@ -51,7 +51,7 @@ test("Admin sidebar can be hidden without losing the current filter, search or k
   assert.ok(await search.evaluate(b => document.activeElement === b));
   assert.equal(await query.inputValue(), "shift");
   await search.click();
-  await page.getByRole("navigation", { name: "Related pages" }).getByRole("link", {name:"Roasting Hub"}).click();
+  await page.getByRole("navigation", { name: "Related pages" }).getByRole("link", {name:"Roastery"}).click();
   await page.waitForURL(url => url.hash === "#roasting");
   await sidebar.waitFor();
   assert.equal(await toggle.getAttribute("aria-expanded"), "true");
@@ -64,14 +64,14 @@ test("Admin sidebar can be hidden without losing the current filter, search or k
   assert.equal(await search.count(), 1);
 });
 
-test("More has six aligned shortcuts and tapping the selected tab returns to the top", async t => {
+test("More has six aligned shortcuts and tapping its header control returns to the top", async t => {
   const context = await browser.newContext({viewport:{width:320,height:640},hasTouch:true,reducedMotion:"reduce"});
   t.after(() => context.close());
   await context.addCookies([auth]);
   const page = await context.newPage();
   await page.goto(server.base + "/admin#more");
   await page.locator(".more-work").waitFor();
-  const sizes = await page.locator(".more-work button").evaluateAll(nodes => nodes.map(node => ({
+  const sizes = await page.locator(".more-work .more-link").evaluateAll(nodes => nodes.map(node => ({
     width: node.offsetWidth, height: node.offsetHeight, radius: parseFloat(getComputedStyle(node).borderRadius),
     fits: node.scrollWidth <= node.clientWidth + 1
   })));
@@ -79,7 +79,7 @@ test("More has six aligned shortcuts and tapping the selected tab returns to the
   assert.ok(sizes.every(s => s.fits && s.radius > 0 && s.height >= 44 && s.height === sizes[0].height && s.width === sizes[0].width));
   await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
   assert.ok(await page.evaluate(() => scrollY > 0));
-  await page.locator('#tabBar [data-go="more"]').tap();
+  await page.locator('#adminMenu[data-go="more"]').tap();
   await page.waitForFunction(() => scrollY === 0);
   await page.locator("#mobileFindPage").tap();
   const shortcuts = page.locator("[data-search-prefix]");

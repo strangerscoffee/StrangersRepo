@@ -126,6 +126,19 @@ test("Admin turns open demand into a roast plan and traces a held batch through 
   await save(page, "settings", {chargeGrams: "11.4", yieldGrams: "9.6"});
   await tab(page, "stock");
   await shot(page, "stock");
+  const requests = [];
+  const checkRequest = r => { if (r.url().includes(hub)) requests.push(r.url()); };
+  page.on("request", checkRequest);
+  await page.fill("#rhLotQuery", "cedar 202");
+  assert.equal(await page.locator('.rh-lots [data-act="rh-lot"]:visible').count(), 1);
+  await page.locator("#rhLotCount").filter({ hasText:"1 of 4 lots" }).waitFor();
+  await page.fill("#rhLotQuery", "absent supplier");
+  await page.getByText("No matching lots.", { exact:false }).waitFor();
+  await act("lot-clear").click();
+  assert.equal(await page.locator('.rh-lots [data-act="rh-lot"]:visible').count(), 4);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "rhLotQuery");
+  page.off("request", checkRequest);
+  assert.deepEqual(requests, [], "local lot filtering must not read the server");
   const other = page.locator(".rh-stock details");
   await other.locator("summary").press("Enter");
   assert.ok(await other.locator("[data-act=rh-count]").first().isVisible());
@@ -205,7 +218,7 @@ for (const [width,height,scheme] of [[390,844,"dark"], [320,700,"light"]]) {
     await fits(page, "plan coverage");
     await page.locator('#sheet [type=submit]').click();
     await page.locator(".rh-hero").getByText("160 kg").waitFor();
-    for (const key of ["plan","stock","batches","trace"]) {
+    for (const key of ["plan","stock","purchasing","batches","trace"]) {
       await tab(page, key);
       await fits(page, key);
     }
@@ -224,3 +237,48 @@ for (const [width,height,scheme] of [[390,844,"dark"], [320,700,"light"]]) {
     assert.deepEqual(errors, []);
   });
 }
+
+test("Planning a roast carries the selected lot and charge forward without recording a yield or deducting stock", async t => {
+  const before = await api();
+  if (!before.settings.chargeGrams) {
+    await api({ action:"settings", requestId:crypto.randomUUID(), ifVersion:before.settings.version, chargeGrams:11400, yieldGrams:9600 });
+  }
+  const {page,errors} = await visit(t, 390, 844, "dark");
+  const writes = [];
+  page.on("request", r => { if (r.url() === worker.base + hub && r.method() === "POST") writes.push(r.method()); });
+  const lot = before.lots.find(l => l.code === "ET-202");
+  await page.locator('.rh-demand-row[data-id="rocko"]').click();
+  await page.locator('#sheet [data-sheet=prepare]').click();
+  await page.locator('#sheet [name=lotId]').waitFor();
+  assert.equal(await page.locator('#sheet [name=lotId]').inputValue(), lot.id, "keep the selected coffee when planning");
+  await page.keyboard.press("Escape");
+  await page.locator('.rh-title [data-act="rh-prepare"]').click();
+  const form = page.locator("#sheet form");
+  assert.equal(await form.locator('[name="lotId"]').inputValue(), "", "a choice of lots requires an explicit selection");
+  await form.locator('[name="lotId"]').selectOption(lot.id);
+  await form.locator('[name="greenGrams"]').fill("5.7");
+  await form.locator(".rh-calculation").getByText("4.8 kg").waitFor();
+  await form.locator(".rh-calculation").getByText("19.2 kg").waitFor();
+  await fits(page, "batch planner");
+  await form.locator('button[type="submit"]').click();
+  await form.getByRole("heading", {name:"Log a batch"}).waitFor();
+  assert.equal(await form.locator('[name="lotId"]').inputValue(),lot.id);
+  assert.equal(await form.locator('[name="greenGrams"]').inputValue(),"5.7");
+  assert.equal(await form.locator('[name="roastedGrams"]').inputValue(),"");
+  assert.equal(await form.locator('[name="status"]').inputValue(),"held");
+  await form.locator('[name="roastedGrams"]').fill("4.8");
+  await form.locator('[name="greenGrams"]').fill("61");
+  await form.locator(".rh-calculation").getByText("Enter up to 60 kg", {exact:false}).waitFor();
+  assert.equal(await form.locator(".rh-calculation dd").first().innerText(), "—");
+  await form.locator('[name="greenGrams"]').fill("3");
+  await form.locator(".rh-calculation").getByText("Roasted weight must", {exact:false}).waitFor();
+  await form.locator('[name="greenGrams"]').fill("5.7");
+  await form.locator(".rh-calculation").getByText("84.2%").waitFor();
+  await page.keyboard.press("Escape");
+  await tab(page,"purchasing");
+  await page.locator('.rh-card [data-id="decaf"]').filter({hasText:"10.8 kg short"}).waitFor();
+  await fits(page, "purchase review");
+  await shot(page, "purchase-review");
+  assert.deepEqual(writes, []);
+  assert.deepEqual(errors, []);
+});

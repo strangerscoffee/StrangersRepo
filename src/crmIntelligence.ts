@@ -39,7 +39,9 @@ export async function customerIntelligence(env: Env, params: URLSearchParams, no
   // join tasks to individual orders: multiple open tasks must not multiply turnover.
   const rank = `CASE segment WHEN 'risk' THEN 0 WHEN 'growing' THEN 1 WHEN 'steady' THEN 2
     WHEN 'baseline' THEN 3 WHEN 'incomplete' THEN 4 ELSE 5 END, ABS(previous-recent) DESC, sort_name, id`;
-  const sql = `WITH weekly AS (
+  // Reuse the date-bounded facts for both the account rows and the sales
+  // curve. Aggregate across matching accounts before paginating the table.
+  const sql = `WITH weekly AS MATERIALIZED (
     SELECT o.customer,
       CASE ${week} ELSE 11 END AS bucket, MAX(o.created_at) AS latest,
       COUNT(*) AS n, COUNT(*)-COUNT(o.total_pence) AS missing, TOTAL(o.total_pence) AS amount
@@ -58,7 +60,7 @@ export async function customerIntelligence(env: Env, params: URLSearchParams, no
     SELECT customer,COUNT(*) AS tasks,MIN(NULLIF(due,'')) AS nextDue FROM crm_account_records
     WHERE ${taskAccess} AND source='wholesale' AND mode='live' AND kind='task' AND complete=0 GROUP BY customer
   ), accounts AS MATERIALIZED (
-    SELECT 'wholesale:'||p.external_id AS id,p.name,p.status,p.sort_name,v.latest,v.weeks,
+    SELECT 'wholesale:'||p.external_id AS id,p.external_id,p.name,p.status,p.sort_name,v.latest,v.weeks,
       COALESCE(v.orders,0) AS orders, COALESCE(v.missing,0) AS missing,
       CASE WHEN v.customer IS NULL THEN 0 ELSE v.previous END AS previous,
       CASE WHEN v.customer IS NULL THEN 0 ELSE v.recent END AS recent,
@@ -75,6 +77,11 @@ export async function customerIntelligence(env: Env, params: URLSearchParams, no
       AND instr(p.sort_name,?)>0
   ), matches AS (
     SELECT * FROM accounts WHERE ${filter}
+  ), sales AS (
+    SELECT w.bucket, SUM(w.n) AS orders, SUM(w.missing) AS missing,
+      CASE WHEN TOTAL(w.amount)<=${Number.MAX_SAFE_INTEGER} THEN CAST(TOTAL(w.amount) AS INTEGER) END AS priced
+    FROM weekly w WHERE w.customer IN (SELECT external_id FROM matches)
+    GROUP BY w.bucket
   ), totals AS (
     SELECT COUNT(*) AS total, COUNT(*) FILTER(WHERE segment='risk') AS risk,
       COUNT(*) FILTER(WHERE segment='growing') AS growing,
@@ -83,7 +90,9 @@ export async function customerIntelligence(env: Env, params: URLSearchParams, no
       COUNT(*) FILTER(WHERE segment='inactive') AS inactive,
       COUNT(*) FILTER(WHERE segment='baseline') AS baseline,
       CASE WHEN ${taskAccess} THEN COUNT(*) FILTER(WHERE tasks>0) END AS withTasks,
-      (SELECT COUNT(*) FROM matches) AS filtered FROM accounts
+      (SELECT COUNT(*) FROM matches) AS filtered,
+      (SELECT json_group_object(bucket,json_array(orders,missing,priced)) FROM sales) AS salesWeeks
+    FROM accounts
   ), portion AS (
     SELECT * FROM matches ORDER BY ${rank} LIMIT ? OFFSET ?
   )
@@ -95,10 +104,15 @@ export async function customerIntelligence(env: Env, params: URLSearchParams, no
   const { results } = await env.DB.prepare(sql).bind(...bounds.slice(1, -1), bounds[0], bounds[12], today, q.toLowerCase(),
     ...(filter === "segment=?" ? [segment] : []), pageSize, (Number(page) - 1) * pageSize)
     .all<TrendRow & { total: number; risk: number; growing: number; steady: number; incomplete: number; inactive: number;
-      baseline: number; withTasks: number | null; filtered: number; syncedAt: number | null; syncError: number; generation: number }>();
+      baseline: number; withTasks: number | null; filtered: number; salesWeeks: string; syncedAt: number | null; syncError: number; generation: number }>();
   const { total, risk, growing, steady, incomplete, inactive, baseline, withTasks, filtered, syncedAt, syncError, generation } = results[0];
+  const sales = JSON.parse(results[0].salesWeeks) as Record<string, [number,number,number|null]>;
   return {
     days, asOf: now, syncedAt, syncError: !!syncError, ready: !!generation, page: Number(page), pageSize, filtered, q, segment,
+    sales: generation ? days.slice(0,-1).map((day, i) => {
+      const [orders,missing,pricedPence] = sales[i] ?? [0,0,0];
+      return { day, orders, missing, pricedPence };
+    }) : [],
     counts: { all: total, risk, growing, steady, incomplete, inactive, baseline, tasks: withTasks },
     accounts: results.filter(row => row.id).map(({ id, name, status, segment, latest, previous, recent, orders, missing, tasks, nextDue, weeks }) => {
       const amounts = JSON.parse(weeks || "{}") as Record<string, number | null>;

@@ -13,7 +13,7 @@ import { ApiError, Env, invalid, json, readJson } from "./http";
 import { addDays, isDay, londonToday, mondayOf, rotaWeekSummary } from "./rota";
 import { diaryReminderReady, sendDiaryReminderTest } from "./slackDiary";
 import { daySignatureNeedsReview, SLACK_DIARY_SITES, timesText } from "./slackDiaryText";
-import { dailyOperations, londonMinutes } from "./adminOverview";
+import { dailyOperations, dayStaffing, londonMinutes } from "./adminOverview";
 import { loadClosures, loadSites } from "./rota/load";
 import { hoursOn, openState } from "./rota/problems";
 import { mins } from "./rota/util";
@@ -109,6 +109,7 @@ async function planningSummary(env: Env, today: string, week: string, next: stri
     rota: { hours: displayHours(sumWorkedMinutes(worked)), overtime: displayHours(sumOvertimeMinutes(worked, current.overtimeMinutes)), published: current.published },
     cover: {
       published: current.published,
+      staffing: dayStaffing(today, current),
       sites: current.sites.map(({ id, name, opensAt, closesAt, dayHours }) => ({ id, name, opensAt, closesAt, dayHours })),
       shifts: current.shifts.filter(s => !s.userId && s.day === today).map(({ site, day, start, end }) => ({ site, day, start, end, userId: null })),
     },

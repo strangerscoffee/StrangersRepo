@@ -209,11 +209,11 @@ for (const pick of ["Select", "Select to print"]) {
       if (pick === "Select to print") await page.locator(".w-print-menu summary").press("Enter");
       const control = page.getByRole("button", { name: pick, exact: true });
       await control.focus();
-      const badge = '[data-act="wh-status"][data-id="New"] .w-status-count';
-      const beforeCount = Number(await page.locator(badge).textContent());
+      const badge = '#wOrderStatus option[value="New"]';
+      const beforeCount = Number((await page.locator(badge).textContent()).split(" · ")[1]);
       assert.ok(beforeCount > 0);
       resume();
-      await page.waitForFunction(([selector, count]) => Number(document.querySelector(selector)?.textContent) === count, [badge, beforeCount + 1]);
+      await page.waitForFunction(([selector, count]) => Number(document.querySelector(selector)?.textContent.split(" · ")[1]) === count, [badge, beforeCount + 1]);
       assert.equal(await control.evaluate(button => button === document.activeElement), true);
     } finally { resume(); await context.close(); }
   });

@@ -1,0 +1,257 @@
+/* The rota, directory and absence views use the same section navigation. */
+.admin-v2 .ps-tabs {
+  display:flex;
+  align-items:stretch;
+  gap:clamp(20px,2.3vw,32px);
+  overflow-x:auto;
+  scrollbar-width:thin;
+  min-width:0;
+  border-bottom:1px solid var(--line);
+  margin:0 0 20px;
+}
+.admin-v2 .ps-tabs > :is(a,button) {
+  display:inline-flex;
+  align-items:center;
+  flex:none;
+  min-height:46px;
+  padding:8px 1px 13px;
+  background:none;
+  border:0;
+  position:relative;
+  color:var(--muted);
+  font-size:15px;
+  line-height:1.3;
+  font-weight:570;
+  cursor:pointer;
+  text-decoration:none;
+}
+.admin-v2 .ps-tabs > [aria-current="page"] {color:var(--accent);font-weight:710}
+.admin-v2 .ps-tabs > [aria-current="page"]::after {
+  content:"";
+  position:absolute;
+  inset:auto 0 0;
+  border-radius:3px 3px 0 0;
+  height:3px;
+  background:var(--accent);
+}
+.admin-v2 .ps-tabs > :focus-visible {outline-offset:-3px}
+.admin-v2 .ps-tabs > [aria-current="page"] {scroll-initial-target:auto}
+#peopleSchedule {
+  --ps-gap:var(--workspace-panel-gap,12px);
+  --ps-pad:clamp(16px,1.56vw,24px);
+  container:people / inline-size;
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:var(--ps-gap);
+}
+#peopleSchedule .ps-tabs {margin:4px 0 2px}
+#peopleSchedule .ps-intro,.ps-panel > header {
+  display:flex;
+  gap:12px;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+}
+.ps-intro h1 {font-size:clamp(26px,2.3vw,33px);font-weight:730;letter-spacing:-.045em;line-height:1.17}
+.ps-intro p {font-size:15px;margin-top:6px;color:var(--muted)}
+.ps-actions,.ps-controls {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--workspace-gap,8px)}
+#peopleSchedule .btn {font-size:14px;min-height:44px;min-width:0;text-align:center;white-space:normal;text-wrap:balance;line-height:1.3}
+#peopleSchedule .btn .i {width:17px;height:17px}
+#peopleSchedule .ps-outline {background:var(--surface);border:1px solid var(--line);color:var(--fg)}
+.ps-layout {display:grid;gap:var(--ps-gap);align-items:start;grid-template-columns:minmax(0,1fr)}
+.ps-metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--ps-gap)}
+.ps-metrics > :is(a,button),.ps-panel {
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:var(--workspace-radius-panel,16px);
+  padding:var(--ps-pad);
+  color:var(--fg);
+  min-width:0;
+}
+.ps-metrics > :is(a,button) {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  text-align:left;
+  cursor:pointer;
+  text-decoration:none;
+  font:inherit;
+}
+.ps-metrics > [aria-pressed=true] {color:var(--accent);border-color:var(--accent);background:var(--tint)}
+.ps-metrics span {display:flex;align-items:center;gap:10px;color:var(--muted);font-size:14px;font-weight:570}
+.ps-metrics .i {width:34px;height:34px;flex:none;padding:8px;border-radius:10px;background:var(--tint);color:var(--accent)}
+.ps-metrics [data-id=open] .i {color:var(--warn);background:var(--warn-bg)}
+.ps-metrics > :first-child .i {color:var(--ok);background:var(--ok-bg)}
+.ps-metrics [aria-pressed=true] span {color:var(--accent)}
+.ps-metrics b {font-size:clamp(21px,1.8vw,28px);font-weight:700;line-height:1.26;letter-spacing:-.03em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ps-metrics b.ps-unknown {font-size:14px;color:var(--muted)}
+.ps-panel h2 {font-size:19px;letter-spacing:-.025em;line-height:1.3;font-weight:710}
+.ps-week {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin:18px 0 7px}
+.ps-week button {
+  display:grid;place-items:center;position:relative;
+  gap:2px;min-height:66px;min-width:0;padding:9px 1px 13px;
+  border:0;
+  background:var(--sunk);color:var(--fg);
+  border-radius:var(--workspace-radius-control,10px);cursor:pointer;
+}
+.ps-week button[aria-current=date]:not([aria-pressed=true]) {box-shadow:inset 0 0 0 1px var(--accent)}
+.ps-week button[aria-pressed=true] {background:var(--primary,var(--workspace-highlight));color:white}
+.ps-week span,.ps-week small {font-size:13px;line-height:1.35;color:var(--muted)}
+.ps-week small {display:none;font-size:12px}
+.ps-week button[aria-pressed=true] :is(span,small) {color:inherit}
+.ps-week b {font-size:17px;line-height:1.3;font-weight:670}
+.ps-week i {position:absolute;bottom:6px;border-radius:50%;width:5px;height:5px;background:#e09639}
+.ps-row {
+  display:flex;align-items:center;gap:14px;
+  padding:16px 1px;width:100%;min-width:0;
+  color:var(--fg);text-decoration:none;text-align:left;
+  border:0;background:none;cursor:pointer;
+}
+.ps-row + .ps-row {border-top:1px solid var(--line)}
+.ps-avatar {
+  display:grid;place-items:center;
+  background:var(--tint);
+  color:var(--accent);
+  width:40px;height:40px;border-radius:50%;
+  flex:none;font-size:13px;font-weight:710;
+}
+.ps-txt {min-width:0;flex:1;overflow-wrap:anywhere}
+.ps-txt b {display:block;font-size:15px;font-weight:650;line-height:1.3}
+.ps-txt small {display:block;font-size:13.5px;margin-top:3px;color:var(--muted);line-height:1.45}
+.ps-status {
+  background:var(--sunk);
+  color:var(--muted);
+  font-size:13px;font-weight:650;
+  text-align:center;
+  line-height:1.3;
+  max-width:38%;
+  border-radius:999px;
+  padding:4px 10px;
+}
+.ps-status.ok {background:var(--ok-bg);color:var(--ok)}
+.ps-status.warn,.ps-open {background:var(--warn-bg);color:var(--warn)}
+#psDays:not([data-filter="open"]) .ps-show-open,
+#psDays:not([data-filter="working"]) .ps-show-working,
+#psDays[data-filter=""] .ps-filter-bar,
+#psDays:not([data-filter=""]) h3 small,
+#psDays[data-filter="open"] .ps-row:not([data-ps-state="open"]),
+#psDays[data-filter="working"] .ps-row:not([data-ps-state="working"]),
+#psDays .ps-hide {display:none}
+#psDays h3,.ps-filter-bar,.ps-summary h3 {display:flex;align-items:center;gap:6px;padding:14px 0 0;font-weight:650;font-size:14px}
+#psDays h3 small {margin-inline-start:auto;color:var(--muted);font-size:13px;font-weight:540}
+.ps-filter-bar {justify-content:space-between;padding:0;color:var(--accent);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.ps-filter-bar button,.ps-empty a,.ps-extra {
+  font:inherit;display:inline-flex;align-items:center;gap:5px;min-height:44px;border:none;
+  color:var(--accent);background:none;font-size:14px;font-weight:620;cursor:pointer;text-decoration:none;
+}
+.ps-filter-bar button .i,.ps-empty a .i,.ps-extra .i {width:16px;height:16px}
+.ps-empty {font-size:14px;color:var(--muted);padding:16px 0}
+.ps-empty:has(a) {padding:8px 0;display:flex;align-items:center;justify-content:space-between;gap:0 8px;flex-wrap:wrap}
+.ps-controls {
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  max-width:450px;
+  margin-inline:auto;
+  border-top:1px solid var(--line);
+  padding-top:14px;
+}
+.ps-controls [data-id="back"] svg.i {transform:rotate(180deg)}
+.ps-summary > p {font-size:14px;color:var(--muted);line-height:1.5}
+.ps-summary .ps-assigned {margin:14px 0 8px}
+.ps-assigned b {font-weight:680;color:var(--fg)}
+.ps-summary progress {appearance:none;display:block;width:100%;height:7px;border:none;border-radius:6px;overflow:hidden;accent-color:var(--accent);background:var(--sunk)}
+.ps-summary progress::-webkit-progress-bar {background:var(--sunk)}
+.ps-summary progress::-webkit-progress-value {background:var(--accent);border-radius:6px}
+.ps-summary progress::-moz-progress-bar {background:var(--accent);border-radius:6px}
+.ps-summary .ps-total {margin:8px 0 13px;font-size:13px}
+.ps-summary h3 {border-top:1px solid var(--line);justify-content:space-between}
+.ps-gap {display:flex;align-items:center;gap:8px;min-height:52px;color:var(--fg);text-decoration:none;padding:10px 0}
+.ps-gap .ps-txt b {font-size:14px;font-weight:610;font-variant-numeric:tabular-nums}
+.ps-gap .i {flex:none;width:16px;height:16px;color:var(--muted)}
+.ps-gap + .ps-gap {border-top:1px solid var(--line)}
+.ps-links {display:flex;flex-wrap:wrap;gap:0 20px;padding-top:6px;margin-top:4px;border-top:1px solid var(--line)}
+.ps-links a {display:inline-flex;align-items:center;gap:6px;min-height:44px;text-decoration:none;color:var(--accent);font-size:14px;font-weight:610}
+.ps-links .i {width:15px;height:15px}
+.ps-training p {color:var(--muted);font-size:14px;margin-block:8px 16px}
+.ps-training .btn {display:flex;margin-bottom:8px}
+.ps-training-filters {display:flex;align-items:center;gap:4px 12px;flex-wrap:wrap}
+.ps-training-filters .search {flex:1 1 180px;min-width:0;margin:0}
+.ps-training-filters label:last-child {display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px;cursor:pointer}
+.ps-training-filters input[type=checkbox] {width:18px;height:18px;accent-color:var(--admin-primary)}
+.ps-training [hidden] {display:none}
+@container people (min-width:630px) {
+  .ps-panel:not(.ps-summary) {
+    display:grid;align-items:center;column-gap:10px;
+    grid-template-columns:minmax(0,1fr) auto auto;
+  }
+  .ps-panel > header {display:contents}
+  .ps-panel > header > .btn {grid-column:3;grid-row:1}
+  .ps-week,#psDays {grid-column:1/-1;min-width:0}
+  .ps-week button {padding-block:9px 13px}
+  .ps-week small {display:block}
+  .ps-controls {grid-row:1;grid-column:2;margin:0;border:none;padding:0;grid-template-columns:44px auto 44px}
+  #peopleSchedule .ps-controls [aria-label] {font-size:0;padding:0;gap:0}
+  #peopleSchedule .ps-controls [aria-label] svg.i {display:block;width:18px;height:18px}
+  #psDays .ps-row:last-child {padding-bottom:5px}
+}
+@container people (min-width:880px) {
+  .ps-layout {grid-template-columns:minmax(0,1fr) minmax(288px,29%)}
+  .ps-links {display:grid;grid-template-columns:auto max-content;gap:0 8px}
+}
+@container people (max-width:629px) {
+  #psDays[data-filter=""] h3 {display:none}
+  .ps-metrics > :is(a,button) {flex-direction:column;align-items:start}
+  .ps-metrics .i {display:none}
+}
+@media (hover:hover) {
+  .ps-tabs > :is(a,button):hover,.ps-row:hover b,.ps-gap:hover b {color:var(--accent)}
+  .ps-week button:hover,.ps-metrics > :is(button,a):hover {box-shadow:inset 0 0 0 1px var(--accent)}
+  .ps-links a:hover,.ps-empty a:hover,.ps-extra:hover,.ps-filter-bar button:hover {text-decoration:underline}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .ps-week button,.ps-metrics > * {transition:background-color .16s,color .16s,box-shadow .16s}
+}
+@media (max-width:760px) {
+  #peopleSchedule .ps-intro {flex-direction:column;align-items:stretch;gap:22px}
+  .ps-intro p {font-size:14px}
+  .admin-v2 .ps-tabs {gap:clamp(12px,calc(16vw - 50px),19px);margin-bottom:16px;scrollbar-width:none}
+  #peopleSchedule .ps-tabs {gap:clamp(16px,5vw,24px)}
+  .admin-v2 .ps-tabs > :is(a,button) {font-size:14px;min-height:46px;padding-block:10px 13px}
+  .ps-week {gap:4px}
+  .ps-week span {font-size:12px}
+  .ps-week button {min-height:62px}
+  #peopleSchedule .ps-actions .btn {padding-inline:7px}
+  .ps-metrics {gap:8px}
+  .ps-metrics .i {display:none}
+  .ps-metrics > :is(a,button) {padding:12px;border-radius:var(--workspace-radius-control,10px)}
+  .ps-metrics span {font-size:13px}
+  .ps-metrics b {font-size:20px}
+  .ps-panel h2 {font-size:18px}
+  #peopleSchedule .ps-panel > header .btn {padding-inline:12px}
+  .ps-avatar {width:34px;height:34px}
+  .ps-row {padding:14px 0;gap:10px}
+  .ps-row .ps-status {font-size:12px;padding-inline:8px}
+  .ps-row .ps-txt b {font-size:14.5px}
+  .ps-row .ps-txt small {font-size:13px}
+  #peopleSchedule .ps-controls .btn {padding-inline:3px;font-size:13px;gap:3px}
+  #peopleSchedule .ps-controls .btn svg.i {width:14px;height:14px}
+}
+@media (max-width:460px) {
+  .ps-metrics {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ps-metrics > :first-child {grid-column:1/-1;flex-direction:row;align-items:center}
+  .ps-links {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px}
+}
+@media (max-width:365px) {
+  #peopleSchedule .ps-panel {padding-inline:12px}
+  .ps-week button {min-height:54px}
+  .ps-week span {font-size:11px}
+  .ps-week b {font-size:15px}
+  .ps-panel > header {gap:8px;flex-wrap:nowrap}
+  .ps-panel h2 {font-size:16px}
+  #peopleSchedule .ps-panel > header .btn {font-size:13px;padding-inline:7px;gap:4px}
+  #peopleSchedule .ps-controls .btn svg.i {display:none}
+}
+@media (forced-colors:active) {
+  .ps-week button[aria-pressed=true],.ps-metrics > [aria-pressed=true] {outline:2px solid ButtonText}
+  .ps-week i {background:ButtonText}
+}

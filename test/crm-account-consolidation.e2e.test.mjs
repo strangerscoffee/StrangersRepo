@@ -125,6 +125,12 @@ test('Customers layout keeps source, branch, and parcel context through phone an
       const commercial = page.getByRole('link', { name: new RegExp(businessName) });
       const retail = page.getByRole('link', { name: new RegExp(shopName) });
       await commercial.waitFor();
+      const addCustomer = page.getByRole('link', { name: 'Add customer', exact: true });
+      await addCustomer.waitFor();
+      assert.equal(await page.locator('.crm-heading-tools [data-crm-add-customer]').count(), 1);
+      assert.equal(await addCustomer.getAttribute('href'), '#wholesale/customers/new');
+      assert.equal(await page.locator('#main').getByText(/^(?:New|Add) customer$/i).count(), 1, 'one customer creation action in the directory');
+      assert.equal(await page.locator('.crm-direct[href="#payment-hub/payments"]').count(), 1);
       assert.match(await commercial.innerText(), /Wholesale/i);
       assert.match(await retail.innerText(), /Consumer/i);
       const source = page.getByRole('group', { name: 'Source', exact: true });
@@ -166,11 +172,31 @@ test('Customers layout keeps source, branch, and parcel context through phone an
       await page.getByRole('link', { name: 'Wholesale customer tools' }).waitFor();
       await fit(page, `${width}px directory tools`);
       await page.locator('.crm-directory-tools summary').click();
-      await commercial.focus();
+      const searchBox = page.getByRole('searchbox', { name:'Search customers' });
+      await searchBox.press('ArrowDown');
+      assert.ok(await commercial.evaluate(node => node === document.activeElement));
+      await page.keyboard.press('ArrowDown');
+      assert.ok(await retail.evaluate(node => node === document.activeElement));
+      await page.keyboard.press('Escape');
+      assert.ok(await searchBox.evaluate(node => node === document.activeElement));
+      await searchBox.press('ArrowDown');
       await page.keyboard.press('Enter');
       await page.getByRole('heading', { name: businessName, exact: true }).waitFor();
+      const overview = page.locator('.ac-overview-grid');
+      await overview.getByText(contactEmail, { exact: true }).waitFor();
+      await overview.getByText('Ren at Market Hall', { exact: true }).waitFor();
+      assert.equal(await overview.getByRole('link', {name:contactEmail, exact:true}).getAttribute('href'), 'mailto:'+encodeURIComponent(contactEmail));
+      assert.equal(await overview.getByRole('link', {name:'market@harbourcoffeelayout.example'}).getAttribute('href'), 'mailto:market%40harbourcoffeelayout.example');
+      await fitScreen('account');
+      const policy = await overview.getByRole('link', { name: 'Edit accounts email' }).getAttribute('href');
+      assert.match(policy, /tool=policy&customer=harbour-layout-qa&branch=all/);
+      await overview.getByRole('button', { name: 'Manage contacts' }).click();
+      await page.getByRole('button', { name: 'Add contact', exact: true }).waitFor();
 
       await page.goto(`${accountHref}?tab=people&branch=${market}`);
+      // The contact is already visible under All locations. Wait for the requested
+      // branch to render after the hash change before checking the contact again.
+      await page.waitForFunction(id => document.querySelector('.ac-top select')?.value === id, market);
       await page.getByText('Ren at Market Hall', { exact: true }).waitFor();
       assert.equal(await page.getByLabel('Location', { exact: true }).inputValue(), market);
       await fitScreen('people');
@@ -220,6 +246,12 @@ test('Customers layout keeps source, branch, and parcel context through phone an
       assert.equal(await page.getByLabel('Location', { exact: true }).count(), 0);
       assert.equal(await page.getByRole('button', { name: 'Change service', exact: true }).count(), 0);
       await fitScreen('consumer');
+      if (width === 390) {
+        await page.goto(`${admin}/#crm/customers`);
+        await addCustomer.click();
+        await page.locator('#wCustomerForm').getByRole('heading', { name: 'Add customer' }).waitFor();
+        await fitScreen('new-customer');
+      }
       assert.deepEqual(errors, []);
     } finally {
       await context.close();

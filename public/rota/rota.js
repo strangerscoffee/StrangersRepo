@@ -300,8 +300,10 @@
     R.tab = page;
     renderNav();
     if (!preserveOverlay) closeSheets();
+    const requestLeave = page === "leave" && location.hash === "#leave/request";
     document.body.dataset.page = page;
     const seq = ++renderSeq;
+    const leaveContext = requestLeave && sheetContext();
     const box = $("#page"), key = page + JSON.stringify(args) + (page === "day" ? "" : R.week), changed = key !== renderKey;
     // Only page-independent actions with an explicit key can keep focus through a refresh.
     // Always remove the previous route's controls before loading another page.
@@ -316,13 +318,22 @@
     }
     box.setAttribute("aria-busy", "true");
     try {
-      const out = await PAGE_RENDER[page](args, () => seq === renderSeq, page === "week" ? loadedWeek : undefined);
+      let afterMount;
+      const out = await PAGE_RENDER[page](args, () => seq === renderSeq, page === "week" ? loadedWeek : undefined,
+        handler => { afterMount = handler; });
       if (seq !== renderSeq || R.auth !== owner) return;
       const content = [out].flat().filter(Boolean);
       if (!preserveDayAmendments || !replaceDayKeepingAmendments(box, content)) box.replaceChildren(...content);
       renderedDayOwner = page === "day" ? owner : undefined;
       if (changed || animate) SC.reveal(box);
       restore();
+      afterMount?.();
+      // The shortcut uses the same loaded, permission-checked request button as Holidays.
+      if (requestLeave && leaveContext() && location.hash === "#leave/request" && !activeOverlay) {
+        history.replaceState(null, "", "#leave");
+        const trigger = $('#pageAction [data-rota-focus="request-leave"]');
+        if (trigger && !trigger.disabled && !R.offline) trigger.click();
+      }
     } catch (e) {
       if (seq !== renderSeq || R.auth !== owner) return;
       if (controls.dataset.actionsKey) controls.replaceChildren();
@@ -1544,7 +1555,7 @@
   }
 
   function featurePage(feature, method, read) {
-    return async (args, isCurrent, loaded) => {
+    return async (args, isCurrent, loaded, onMount) => {
       const owner = R.auth;
       const prefetched = read && !feature.ready();
       const [ui, data] = await Promise.all([feature.load(), loaded ?? read?.(args)]);
@@ -1554,7 +1565,7 @@
         throw new Error("Couldn't verify your sign-in. Try again.");
       }
       if (!isCurrent() || R.auth !== owner) return [];
-      return ui[method](args, isCurrent, data);
+      return ui[method](args, isCurrent, data, onMount);
     };
   }
 

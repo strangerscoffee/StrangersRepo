@@ -1,6 +1,12 @@
 // Daily Admin overview. Data and navigation use the existing authenticated shell.
-window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getData, links, shortcuts, saveShortcuts }) {
+window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getData, links, shortcuts, saveShortcuts, getUser, getPreferences }) {
   const gbp = new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" });
+  const figuresHidden = () => document.documentElement.hasAttribute("data-hide-figures");
+  const balance = pence => figuresHidden() ? "Hidden" : gbp.format(pence / 100);
+  // QuickBooks errors and customer task notes can contain amounts in prose.
+  // Withhold the whole field rather than trying to parse a truncated amount.
+  const shield = text => /[£€$]|\bGBP\b/i.test(text) ? "Figures hidden" : text;
+  const privateNotice = notice => ({ ...notice, title: shield(notice.title), detail: shield(notice.detail), eyebrow: shield(notice.eyebrow) });
   const kg = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 });
   const time = value => new Date(value).toLocaleTimeString("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit" });
   const date = (value, options) => new Date(value).toLocaleDateString("en-GB", { timeZone: "Europe/London", ...options });
@@ -29,8 +35,85 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
     return dismiss ? html`<div class="ov-notice">${button}<div class="ov-dismiss"><button class="btn soft icononly" type="button" data-act="dismiss" data-id="${dismiss}" aria-label="Dismiss ${title}">${svg("x")}</button></div></div>` : button;
   }
 
-  function metric(id, total, label, action, detail) {
-    return link(action, "ov-metric", html`<strong class="num">${total}</strong><span class="ov-metric-copy"><span class="ov-metric-label">${label}</span></span>${detail ? html`<small class="ov-metric-detail num">${detail}</small>` : ""}${arrow()}`, id);
+  const hubs = { orders: "Orders", roasting: "Roastery", people: "People", customers: "Customers", other: "Operations" };
+  const urgent = item => item.priority === 0 || item.tone === "bad";
+  let selectedHub = "";
+  const preferences = () => getPreferences?.() || { hide: [], schedule: true, focus: "" };
+
+  function hubFor({ action }) {
+    const { href = "", act, id } = action;
+    if (href.startsWith("#payment-hub") || href.startsWith("#crm") || href === "#wholesale/invoices") return "customers";
+    if (act === "overview-wholesale") return ["invoices", "invoice-review", "pending-applications"].includes(id) ? "customers" : "orders";
+    if (act === "overview-site" && id === "roastery") return "roasting";
+    if (href.startsWith(links().rota + "#") || act === "overview-approvals") return "people";
+    return "other";
+  }
+
+  function metrics({ daily: x }) {
+    const { orders, invoices, onShift, sources: sources = { orders: true, invoices: true } } = x;
+    const { focus, hide } = preferences();
+    const money = sources.invoices && Number.isSafeInteger(invoices.outstandingPence);
+    const shiftDetail = !onShift ? (x.thisWeekPublished ? "Rota unavailable" : "Rota unpublished")
+      : onShift.people ? "Rota · " + count(onShift.sites, "location")
+      : x.shiftStarts?.length ? "Next start at " + x.shiftStarts[0].at : "No one scheduled now";
+    const cards = [
+      ["orders", "parcel", "Orders to fulfil", sources.orders ? orders.toPrepare + orders.ready : null,
+        orders.ready + " ready to dispatch", wholesale("all")],
+      ["roasting", "coffee", "Coffee to pack", sources.orders ? kg.format(orders.grams / 1000) + " kg" : null,
+        count(orders.toPrepare, "order") + " to prepare", { href: "#roasting" }],
+      ["people", "people", "On shift", onShift?.people, shiftDetail, { href: "#schedule" }],
+      ["customers", "wallet", "Outstanding", money ? balance(invoices.outstandingPence) : null,
+        count(invoices.overdueCount, "overdue invoice") + (invoices.reviewCount ? " · " + invoices.reviewCount + " to check" : ""), { href: "#payment-hub/invoices" }],
+    ].filter(([key]) => !hide?.includes(key)).sort(([a], [b]) => Number(b === focus) - Number(a === focus));
+    if (!cards.length) return "";
+    return html`<div class="ov-metrics ov-cards-${cards.length}" role="group" aria-label="Today’s queues">
+      ${cards.map(([key, icon, label, value, detail, action]) => link(action, "ov-metric ov-" + key, html`
+        <span class="ov-metric-label"><span class="ov-symbol">${svg(icon)}</span>${label}${arrow()}</span>
+        <strong class="num ${String(value).length > 11 ? "ov-long" : String(value).length > 9 ? "ov-wide" : ""}">${value ?? "—"}</strong>
+        <small>${value != null || key === "people" ? detail : "Totals unavailable"}</small>`, "ov-card-" + key))}
+    </div>`;
+  }
+
+  function greeting(x, priorities) {
+    const hour = Number(time(x.asOf).slice(0, 2));
+    const name = getUser?.()?.name?.trim().split(/\s+/)[0];
+    const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+    const size = new Set(priorities.map(p => p.hub)).size;
+    return html`<header class="ov-heading">
+      <div>
+        <p class="ov-date">${svg("cal")}${date(x.asOf, { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</p>
+        <h1 aria-label="Today">${greeting}${name ? ", " + name : ""}</h1>
+        ${priorities.length ? html`<button id="ov-jump" class="ov-summary" type="button" aria-controls="ov-priority-content">
+          <span>You have <b>${count(priorities.length, "priority", "priorities")}</b> ${size > 1 ? "across " + size + " hubs" : "today"}.</span>${arrow()}
+        </button>` : html`<p class="ov-summary">Last checked at ${time(x.asOf)}.</p>`}
+      </div>
+      <img src="/admin/norwich-morning.svg" alt="" width="720" height="190" fetchpriority="high">
+    </header>`;
+  }
+
+  function schedule(x, timedSites) {
+    if (preferences().schedule === false) return "";
+    const events = [
+      ...timedSites.map(site => ({
+        at: site.dueAt, title: site.name, detail: site.status, action: diarySite(site.id), id: "ov-next-" + site.id, tone: "diary",
+      })),
+      ...(x.shiftStarts || []).map(slot => ({
+        at: slot.at, title: count(slot.starts, "shift") + " starting", detail: "Team rota", action: { href: "#schedule" }, tone: "shift",
+      })),
+    ].sort((a, b) => a.at.localeCompare(b.at));
+    const event = ({ at, title, detail, action, id, tone }) => link(action, "ov-slot ov-" + tone, html`
+      <time>${at}</time><span class="ov-track" aria-hidden="true"></span>
+      <span class="ov-copy"><b>${title}</b><small>${detail}</small></span>${arrow()}`, id);
+    return html`<section class="ov-section ov-schedule ov-surface glass" aria-labelledby="ov-schedule-title">
+      <header><h2 id="ov-schedule-title">Today’s schedule</h2><a class="ov-shortcut" href="#schedule" aria-label="Open rota">${svg("cal")}Rota</a></header>
+      ${!x.thisWeekPublished ? html`<p class="ov-empty">This week’s rota is unpublished. Draft shifts aren’t shown here.</p>`
+        : events.length ? "" : html`<p class="ov-empty">No more shift starts or diary deadlines scheduled today.</p>`}
+      ${events.length ? html`<div class="ov-timeline">${events.slice(0, 5).map(event)}</div>` : ""}
+      ${events.length > 5 ? html`<details class="ov-more" data-preserve-open="overview-schedule">
+        <summary><span>Show ${count(events.length - 5, "more event")}</span><span>Show fewer events</span>${arrow()}</summary>
+        <div class="ov-timeline">${events.slice(5).map(event)}</div>
+      </details>` : ""}
+    </section>`;
   }
 
   function shortcutLinks({pages, selected}) {
@@ -92,9 +175,10 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
     sync();
   }
 
-  function view(d) {
-    const pins = shortcuts();
+  function overviewModel(d) {
     const x = d.daily, l = links();
+    const hidden = figuresHidden();
+    const attention = hidden ? d.attention.map(privateNotice) : d.attention;
     const available = x.sources || { orders: true, approvals: true, invoices: true, staffHandovers: true };
     const overdueCount = x.invoices.overdueCount;
     const paymentChecks = x.invoices.reviewCount;
@@ -112,20 +196,20 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
     };
     const timedSites = x.sites.filter(site => !site.done && !site.closed && !site.overdue && site.dueAt)
       .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
-    const closures = d.attention.filter(notice => notice.dismiss?.startsWith("closed:")).map(notice => {
+    const closures = attention.filter(notice => notice.dismiss?.startsWith("closed:")).map(notice => {
       const id = notice.dismiss.split(":")[1];
       return { ...notice, action: x.sites.some(site => site.id === id) ? diarySite(id) : notice.action };
     });
     const operationalNotices = [
-      ...x.alerts,
+      ...(hidden ? x.alerts.map(privateNotice) : x.alerts),
       ...closures,
-      ...d.attention.filter(notice => notice.action.href === "#payment-hub" || notice.action.href?.startsWith("#payment-hub?tool=automatic") || notice.action.href === "#wholesale/invoices" || notice.action.href?.startsWith("#crm/customers/")),
+      ...attention.filter(notice => notice.action.href === "#payment-hub" || notice.action.href?.startsWith("#payment-hub?tool=automatic") || notice.action.href === "#wholesale/invoices" || notice.action.href?.startsWith("#crm/customers/")),
     ];
     // Leave deadlines and accrual reviews belong with the routine requests. Scheduled rota publication is in Next up.
-    const peopleNotices = d.attention.filter(notice => notice.action.href === l.rota + "#leave-admin");
+    const peopleNotices = attention.filter(notice => notice.action.href === l.rota + "#leave-admin");
     // New sickness forms sit with the people reviews, each with its own dismiss (src/rota/sickness.ts).
-    const sicknessNotices = d.attention.filter(notice => notice.dismiss?.startsWith("sickness:"));
-    const backgroundNotices = d.attention.filter(notice => !notice.dismiss?.startsWith("closed:") && !notice.dismiss?.startsWith("sickness:") &&
+    const sicknessNotices = attention.filter(notice => notice.dismiss?.startsWith("sickness:"));
+    const backgroundNotices = attention.filter(notice => !notice.dismiss?.startsWith("closed:") && !notice.dismiss?.startsWith("sickness:") &&
       (notice.dismiss || notice.icon === "user" || notice.icon === "lock" || notice.action.go === "sites"));
     const due = [
       x.orders.late > 0 && {
@@ -158,7 +242,7 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
       },
       paymentChecks > 0 && { ...paymentReview, status: "Review", id: "ov-attention-payment-review" },
       overdueCount > 0 && {
-        title: "Overdue invoices", total: overdueCount, detail: gbp.format(x.invoices.overduePence / 100) + " outstanding",
+        title: "Overdue invoices", total: overdueCount, detail: hidden ? "Balance hidden" : balance(x.invoices.overduePence) + " outstanding",
         status: "Overdue", tone: "warn", priority: 2, action: { href: "#payment-hub/invoices?queue=overdue" }, id: "ov-overdue-invoices",
       },
       x.leave.annual + x.leave.other > 0 && {
@@ -176,13 +260,89 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
 
     const priorityRows = [...operationalNotices.map(notice => ({
       ...notice,
-      detail: [notice.eyebrow, notice.detail].filter(Boolean).join(" · "),
+      detail: [notice.status === "In progress" ? "" : notice.eyebrow, notice.detail].filter(Boolean).join(" · "),
       status: notice.status || (notice.tone === "bad" ? "Urgent" : notice.dismiss ? "Closed" : notice.action.act === "overview-site" ? "Overdue" : "Review"),
       priority: notice.priority ?? (notice.tone === "bad" ? 0 : 2),
     })), ...due].sort((a, b) => a.priority - b.priority || Number(!!b.assigned) - Number(!!a.assigned) ||
       (a.at ?? Infinity) - (b.at ?? Infinity) || a.title.localeCompare(b.title));
-    // Never collapse an urgent item, even on unusually busy days.
-    const visible = Math.max(6, priorityRows.findLastIndex(item => item.priority === 0 || item.tone === "bad") + 1);
+    const focus = preferences().focus;
+    for (const item of priorityRows) item.hub = hubFor(item);
+    // Urgent work always precedes personal preferences. Stable sort preserves
+    // assignment and deadline ordering within each group.
+    if (focus) priorityRows.sort((a, b) => Number(urgent(b)) - Number(urgent(a)) ||
+      Number(!urgent(b) && b.hub === focus) - Number(!urgent(a) && a.hub === focus));
+    return { available, overdueCount, pendingApprovals, amount, shiftRequests, timedSites, peopleNotices, sicknessNotices, backgroundNotices, priorityRows };
+  }
+
+  function priorities(d) {
+    return d?.daily ? overviewModel(d).priorityRows : [];
+  }
+
+  function reviewQueues(x, available, shiftRequests) {
+    const requests = [
+      { title: "Holiday requests", icon: "cal", value: x.leave.annual, action: { href: links().rota + "#leave-admin" } },
+      shiftRequests,
+      { title: "Other absence requests", icon: "cal", value: x.leave.other, action: { href: links().rota + "#leave-admin" } },
+      { title: "Wholesale applications", icon: "people", value: x.pendingAccounts, action: { act: "wh-pending" } },
+      { title: "Standing order requests", icon: "coffee", value: x.orders.standingRequests || 0, action: wholesale("standing-requests") },
+    ];
+    if (!available) return html`<p class="ov-empty">Counts are unavailable. Open a queue to check its requests.</p>
+      ${requests.map(request => row({ ...request, value: "—" }))}`;
+    const active = requests.filter(request => request.value > 0);
+    if (active.length) return active.map(row);
+    return html`<details class="ov-inactive" data-preserve-open="overview-empty-approvals">
+      <summary><span>No pending requests</span><b>View queues</b>${arrow()}</summary>
+      ${requests.map(row)}
+    </details>`;
+  }
+
+  function priorityContent(list, all) {
+    const hiddenUrgent = selectedHub ? all.filter(item => item.hub !== selectedHub && urgent(item)).length : 0;
+    const context = selectedHub ? html`<div class="ov-filter-context">
+      <span role="status">${list.length} of ${all.length} priorities${hiddenUrgent ? html`<b>${hiddenUrgent} urgent in other hubs</b>` : ""}</span>
+      <button id="ov-show-all" type="button" aria-controls="ov-priority-content">Show all</button>
+    </div>` : "";
+    const visible = Math.max(6, list.findLastIndex(item => item.priority === 0 || item.tone === "bad") + 1);
+    if (!list.length) return html`${context}<p class="ov-empty"><span class="ov-row-icon ok" aria-hidden="true">${svg("ok")}</span>
+      ${selectedHub ? "No priorities for " + hubs[selectedHub] + "." : "Nothing needs attention right now."}</p>`;
+    return html`${context}<div class="ov-alerts">${list.slice(0, visible).map(row)}</div>
+      ${list.length > visible ? html`<details class="ov-more" data-preserve-open="overview-priorities">
+        <summary><span>Show ${count(list.length - visible, "more item")}</span><span>Show fewer items</span>${arrow()}</summary>
+        <div class="ov-priorities-extra">${list.slice(visible).map(row)}</div>
+      </details>` : ""}`;
+  }
+
+  function filterRows(list) {
+    return selectedHub ? list.filter(item => item.hub === selectedHub) : list;
+  }
+
+  function applyFilter(hub) {
+    selectedHub = hub;
+    const all = priorities(getData());
+    const rows = filterRows(all);
+    document.getElementById("ov-priority-count").textContent = rows.length;
+    put(document.getElementById("ov-priority-content"), priorityContent(rows, all));
+  }
+  document.addEventListener("change", ({ target }) => {
+    if (target.id === "ov-hub") applyFilter(target.value);
+  });
+  document.addEventListener("click", ({ target }) => {
+    if (!target.closest("#ov-jump, #ov-show-all")) return;
+    const filter = document.getElementById("ov-hub");
+    if (selectedHub) {
+      filter.value = "";
+      applyFilter("");
+    }
+    filter.closest("section").scrollIntoView({ block: "start" });
+    filter.focus({ preventScroll: true });
+  });
+  window.addEventListener("sc:session-locked", () => { selectedHub = ""; });
+
+  function view(d) {
+    const pins = shortcuts();
+    const x = d.daily, l = links();
+    const { available, overdueCount, pendingApprovals, amount, shiftRequests, timedSites, peopleNotices, sicknessNotices, backgroundNotices, priorityRows } = overviewModel(d);
+    const shown = filterRows(priorityRows);
     const roast = x.roast?.next;
     const roastDetail = roast
       ? [kg.format(roast.grams / 1000) + " kg to prepare for " + (roast.day === d.today ? "today" : shortDay(roast.day)), count(roast.orders, "order")].join(" · ")
@@ -193,62 +353,59 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
       : "No outstanding customer orders";
 
     return html`<div class="admin-overview">
-      <header class="ov-heading">
-        <div><h1>Today</h1><p>${date(x.asOf, { weekday: "long", day: "numeric", month: "long" })} · As of ${time(x.asOf)}</p></div>
-        <div class="ov-heading-actions">
-          <button class="btn soft" type="button" data-act="overview-refresh" id="ov-refresh">${svg("refresh")}Refresh</button>
-          <button class="btn soft" type="button" data-act="overview-shortcuts" aria-haspopup="dialog">${svg("star")}Shortcuts</button>
-          <button class="btn" type="button" data-act="overview-wholesale" data-id="all" aria-label="Open order queue">${svg("coffee")}Order queue</button>
-        </div>
-      </header>
+      ${greeting(x, priorityRows)}
       <p id="ov-refresh-error" role="alert"></p>
-      <div class="ov-metrics ov-surface glass" role="group" aria-label="Today’s queues">
-        ${metric("ov-count-ready", amount("orders", x.orders.readyToday), "Ready to dispatch today", wholesale("due-ready"))}
-        ${metric("ov-count-invoices", amount("invoices", overdueCount), "Overdue invoices", wholesale("invoices"), overdueCount ? gbp.format(x.invoices.overduePence / 100) : "")}
-        ${metric("ov-count-requests", amount("approvals", pendingApprovals), "Pending approvals", { act: "overview-approvals", controls: "ov-reviews" })}
-      </div>
-      <nav id="ov-shortcuts" aria-label="My shortcuts" ${pins.selected.length ? "" : html`hidden`}>${shortcutLinks(pins)}</nav>
+      ${metrics(d)}
       <div class="ov-grid">
         <div class="ov-side ov-priority">
           <section class="ov-section ov-today ov-surface glass" aria-labelledby="ov-today-title">
-            <header><h2 id="ov-today-title">Needs attention</h2>${priorityRows.length ? html`<span>${count(priorityRows.length, "item")}</span>` : ""}</header>
-            ${priorityRows.length ? html`<div class="ov-alerts">${priorityRows.slice(0, visible).map(row)}</div>` :
-              html`<p class="ov-empty"><span class="ov-row-icon ok" aria-hidden="true">${svg("ok")}</span>No operational alerts right now.</p>`}
-            ${priorityRows.length > visible ? html`<details class="ov-more" data-preserve-open="overview-priorities">
-              <summary><span>Show ${count(priorityRows.length - visible, "more item")}</span><span>Show fewer items</span>${arrow()}</summary>
-              <div class="ov-priorities-extra">${priorityRows.slice(visible).map(row)}</div>
-            </details>` : ""}
+            <header><h2 id="ov-today-title">Needs attention <span id="ov-priority-count" aria-live="polite">${shown.length}</span></h2>
+              <select id="ov-hub" aria-label="Filter priorities by hub" aria-controls="ov-priority-content">
+                <option value="">All hubs</option>
+                ${Object.entries(hubs).map(([key, label]) => html`<option value="${key}" ${selectedHub === key ? "selected" : ""}>${label}</option>`)}
+              </select>
+            </header>
+            <div id="ov-priority-content">${priorityContent(shown, priorityRows)}</div>
           </section>
+          <div class="ov-heading-actions">
+            <button class="btn soft" type="button" data-act="overview-refresh" id="ov-refresh">${svg("refresh")}Refresh</button>
+            <button class="btn soft" type="button" data-act="overview-shortcuts" aria-haspopup="dialog">${svg("star")}Shortcuts</button>
+            <button class="btn" type="button" data-act="overview-wholesale" data-id="all" aria-label="Open order queue">${svg("parcel")}Order queue</button>
+          </div>
+          <nav id="ov-shortcuts" aria-label="My shortcuts" ${pins.selected.length ? "" : html`hidden`}>${shortcutLinks(pins)}</nav>
           <section class="ov-section ov-work ov-surface glass" aria-labelledby="ov-work-title">
             <header><h2 id="ov-work-title">Wholesale queues</h2>
               <a class="ov-shortcut" href="#roasting">${svg("roasting")}Roasting Hub</a>
             </header>
-            ${row({
-              title: "Orders to prepare", detail: available.orders ? `${kg.format(x.orders.grams / 1000)} kg · ${oldest}` : "Order totals unavailable",
-              action: wholesale("prepare"), total: amount("orders", x.orders.toPrepare),
-            })}
-            ${row({
-              title: "Ready to dispatch", detail: !available.orders ? "Order totals unavailable" : x.orders.ready ? "Prepared and awaiting fulfilment" : "No orders awaiting dispatch",
-              action: wholesale("ready"), total: amount("orders", x.orders.ready),
-            })}
+            <div class="ov-fulfilment">
+              ${row({
+                title: "Orders to prepare", detail: available.orders ? `${kg.format(x.orders.grams / 1000)} kg · ${oldest}` : "Order totals unavailable",
+                action: wholesale("prepare"), total: amount("orders", x.orders.toPrepare),
+              })}
+              ${row({
+                title: "Ready to dispatch", detail: !available.orders ? "Order totals unavailable" : x.orders.ready ? "Prepared and awaiting fulfilment" : "No orders awaiting dispatch",
+                action: wholesale("ready"), total: amount("orders", x.orders.ready),
+              })}
+            </div>
+            <div class="ov-queue-links">
+              ${row({ id: "ov-count-ready", title: "Ready to dispatch today", total: amount("orders", x.orders.readyToday), action: wholesale("due-ready") })}
+              ${row({ id: "ov-count-invoices", title: "Overdue invoices", total: amount("invoices", overdueCount),
+                detail: available.invoices ? balance(x.invoices.overduePence) : "Invoice totals unavailable", action: wholesale("invoices") })}
+              ${row({ id: "ov-count-requests", title: "Pending approvals", total: amount("approvals", pendingApprovals),
+                action: { act: "overview-approvals", controls: "ov-reviews" } })}
+            </div>
           </section>
         </div>
         <div class="ov-side ov-context">
+          ${schedule(x, timedSites)}
           <section id="ov-reviews" class="ov-section ov-reviews ov-surface glass" aria-labelledby="ov-review-title">
             <header><h2 id="ov-review-title" tabindex="-1">Awaiting review</h2><span>${available.approvals ? count(pendingApprovals, "request") : "Unavailable"}</span></header>
-            ${row({ title: "Holiday requests", icon: "cal", value: amount("approvals", x.leave.annual), action: { href: l.rota + "#leave-admin" } })}
-            ${row(shiftRequests)}
-            ${x.leave.other ? row({ title: "Other absence requests", icon: "cal", value: x.leave.other, action: { href: l.rota + "#leave-admin" } }) : ""}
-            ${row({ title: "Wholesale applications", icon: "people", value: amount("approvals", x.pendingAccounts), action: { act: "wh-pending" } })}
-            ${x.orders.standingRequests ? row({ title: "Standing order requests", icon: "coffee", value: x.orders.standingRequests, action: wholesale("standing-requests") }) : ""}
+            ${reviewQueues(x, available.approvals, shiftRequests)}
             ${peopleNotices.map(notice => row({ ...notice, status: "Review" }))}
             ${sicknessNotices.map(notice => row({ ...notice, status: "New" }))}
           </section>
           <section class="ov-section ov-planning ov-surface glass" aria-labelledby="ov-coming-title">
             <header><h2 id="ov-coming-title">Next up</h2></header>
-            ${timedSites.map(site => row({
-              title: site.name, detail: site.status, icon: "cal", status: site.label, tone: "acc", action: diarySite(site.id), id: `ov-next-${site.id}`,
-            }))}
             ${!x.thisWeekPublished ? row({ title: "Publish this week’s rota", action: { href: `${l.rota}#week/${d.week}` }, icon: "warn", tone: "warn" }) : ""}
             ${row({
               title: "Next week’s rota",
@@ -319,5 +476,5 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
     </div>`);
   }
 
-  return { view, site, editShortcuts };
+  return { view, site, editShortcuts, priorities };
 };

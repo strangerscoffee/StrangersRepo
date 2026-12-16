@@ -3,8 +3,8 @@
 // The queue, packing schedule and printable plan use the same authorised demand snapshot.
 window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, reload, toast, active }) {
   const root = "/api/admin/roasting";
-  const sections = { today: "Today", plan: "Roast plan", batches: "Batches", stock: "Stock", trace: "Traceability" };
-  const titles = { ...sections, today: "Today’s production", batches: "Batch log" };
+  const sections = { today: "Roast plan", batches: "Batches", stock: "Stock", purchasing: "Purchasing" };
+  const tools = { plan: "Packing schedule", trace: "Traceability" };
   const kgFormat = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 3 });
   const amount = grams => kgFormat.format(grams / 1000);
   const kg = grams => grams == null ? "—" : amount(grams) + " kg";
@@ -28,90 +28,8 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
     return html`<span class="rh-product"><span class="rh-bag rh-label-${tint}" aria-hidden="true"><i>${mark}</i></span>
       ${stack(r.title, sub || [...new Set([r.origin, r.process].filter(Boolean))].join(" · "))}</span>`;
   };
-  const illustration = html`<svg viewBox="0 0 410 270" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" class="rh-roaster" fill="none" stroke-linejoin="round" stroke-linecap="round">
-<defs>
-<pattern id="rh-slant" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 4 4 0" stroke="#332656" stroke-width=".8"/></pattern>
-<pattern id="rh-grate" width="4.5" height="4.5" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".95" fill="#32284e"/></pattern>
-<pattern id="rh-beans" width="17" height="14" patternUnits="userSpaceOnUse"><g fill="#bb7f54" stroke="#302140" stroke-width="1"><ellipse transform="translate(4 4) rotate(-35)" rx="4" ry="2.6"/><ellipse transform="translate(12 10) rotate(22)" rx="3" ry="2.3"/></g><path d="m3 5 2-2m6 6 2 2" stroke="#45304c" stroke-width=".9"/></pattern>
-<g id="rh-nut"><circle r="2.4" fill="#ded4ff"/><path d="m-1 .5 2-1" stroke-width="1"/></g>
-<g id="rh-coffee"><ellipse rx="6.8" ry="4.6" fill="#ad7141"/><path d="M-5 0C-3 3 2-3 5 0" stroke-width="1.3"/></g>
-</defs>
-<g stroke="#8870c9" stroke-width="1.15" opacity=".5">
-<circle cx="201" cy="140" r="116" stroke="none" fill="#d6cbfb"/>
-<circle cx="201" cy="140" r="131" stroke-dasharray="1 6"/>
-<path d="M81 73h-38q0-7 11-6c1-10 16-15 20-4 8-1 11 4 7 10m5 0h15m216 17h58q-2-8-16-9c-6-17-25-9-26 1q-12-2-16 8m-8 0h-13M36 165c53-12 71-76 132-39l142 12c31-18 62-7 101 6M38 177q40-16 63-14m221-14q32-14 89 12M48 182q59-19 98-8m154-20q50-14 110 20M70 187q45-13 79-7m189-17q40 8 73 27M95 192q46-10 55-6m190-14 64 26"/>
-<path d="M85 99v12m-6-6h12m227-48v11m-5-5h10M45 137v7m-4-3h8m318-32v9m-5-5h10M105 49v7m-4-3h8"/>
-</g>
-<path fill="#beaee9" opacity=".65" d="M52 218q79-20 228-15 97 4 101 20-15 15-154 24-91 9-171-8-38-7-4-21Z"/>
-<g stroke="#302747" stroke-width="2.2">
-<!-- Cyclone separator and duct -->
-<path fill="#7e70a7" d="M259 135V86q0-17 17-17h40v14h-33q-10 0-10 11v44Z"/>
-<path stroke="#ece5ff" stroke-width="3" d="M265 102V87q0-11 13-11h27"/>
-<path fill="#514478" d="M314 98V43q0-16 17-16h18v15h-11q-9 0-9 11v45Z"/>
-<path d="M318 83V46q0-15 14-15h14" stroke="#b6a9da" stroke-width="3"/>
-<path fill="#e2d9f9" d="M346 24h5v21h-5zM311 58h21v6h-21z"/>
-<path fill="#74649c" d="M300 83q22-7 43 0v48l-16 43v30h-12v-31l-15-42Z"/>
-<path stroke="none" fill="#474062" d="M328 82h13v49l-16 42v30h-5v-30l8-42Z"/>
-<path d="M306 89v39l12 38" stroke="#ddd5fb" stroke-width="3"/>
-<path d="M298 83q22-8 47 0v5q-16-4-47 0ZM298 128h46v6h-46Z" fill="#c6b8f4"/>
-<path fill="#4d426d" d="M306 187h29v27q-10 5-29 0Z"/><path d="M310 192v18m3-20v20m12-118v33" stroke="#9689ba" stroke-width="1.4"/>
-<!-- rear chassis -->
-<path d="M190 164 281 148l26 17v43l-99 18-58-16Z" fill="#362f4d"/>
-<path fill="#1b1a31" d="M212 218h11v14h-11zm66-8h10v11h-10zM149 206h11v12h-11z"/>
-<path fill="#504774" d="m184 162 95-13v61l-97 16Z"/>
-<path fill="#8174aa" d="m225 168 49-8v43l-49 9z"/>
-<path d="m231 173 37-6m-37 11 37-6m-37 12 37-6m-37 12 37-6m-37 12 37-6m-37 12 37-6" stroke-width="2.4"/>
-<path fill="#38304f" d="m276 116 19 1q10 15 3 34l-20 5Z"/><path d="M288 121q7 15 2 30" stroke="#b5a7d6"/>
-<!-- hopper -->
-<path fill="#f7f2ff" d="M121 29q46-19 94-2l-37 51v16h-21V76Z"/>
-<path fill="#8979b1" stroke="none" d="m194 32 19-3-36 49v14h-12V75Z"/>
-<path fill="url(#rh-slant)" stroke="none" d="m204 34-27 42v15h-5V74Z"/>
-<path fill="#c0b1e2" d="M118 26q49-17 99-3v6q-52 11-99 2Z"/>
-<ellipse cx="167.5" cy="25.4" rx="49.5" ry="7.4" fill="#f8f3ff"/>
-<ellipse cx="167.5" cy="26" rx="43" ry="4.8" fill="#514565"/>
-<path d="m134 38 19 26m-12-25 8 11" stroke-width="1.3"/>
-<path d="M152 73h31v6h-31zm22 9h23v4h-23z" fill="#e6a957"/>
-<rect x="191" y="79" width="21" height="9" rx="4" fill="#ae7350"/>
-<!-- drum -->
-<path d="M161 91q54-14 83-11c45 4 58 76 11 91l-87 16Z" fill="#393153"/>
-<path d="M169 96q55-11 77-11c25 2 35 31 33 46" stroke="#736498" stroke-width="5"/>
-<path d="M207 97q28 29 9 77m44-85q33 37 4 76" stroke="#8372ac" stroke-width="2"/>
-<path d="M245 105l16 10-7 21-16 2-7-20Z" fill="#f1ebff" stroke="none"/>
-<text x="246.5" y="129" fill="#393153" font-size="21" font-style="italic" font-weight="bold" stroke="none" text-anchor="middle" font-family="Georgia,serif">S</text>
-<path d="M123 135q0-48 44-49c29-2 50 25 49 54v69l-9 12-84-17Z" fill="#ede8fc"/>
-<path d="M194 104q17 15 16 38v65l-6 9-8-2V117Z" fill="#a497c5" stroke="none"/>
-<path d="m143 96 51 6 10 25v65h-75v-68Z" fill="url(#rh-grate)" stroke="none"/>
-<ellipse cx="165" cy="137" rx="48" ry="50" fill="#fdfaff"/>
-<ellipse cx="165" cy="137" rx="42.5" ry="44" fill="#b4a8d2"/>
-<ellipse cx="165" cy="137" rx="36" ry="37" fill="#514571"/>
-<path d="M137 141q-4-28 27-33" stroke="#998ac4" stroke-width="3"/>
-<g stroke-width="1.4"><use href="#rh-nut" x="165" y="96"/><use href="#rh-nut" x="165" y="178"/><use href="#rh-nut" x="126" y="137"/><use href="#rh-nut" x="204" y="137"/><use href="#rh-nut" x="137" y="108"/><use href="#rh-nut" x="193" y="108"/><use href="#rh-nut" x="137" y="165"/><use href="#rh-nut" x="193" y="165"/></g>
-<path d="M139 147q26-9 51 0v20q-25 18-51 0Z" fill="#e5ddf7"/>
-<path d="m132 163 55 3-19 18-52-3z" fill="#a894cb"/>
-<path d="m140 165 39 2-13 13-39-3Z" fill="#453653"/>
-<circle cx="164" cy="136" r="12" fill="#e2ac62"/><circle cx="164" cy="136" r="6" fill="#fff6da"/>
-<path d="m162 132-43-16-3 5 45 18Z" fill="#c7bded"/><rect x="94" y="108" width="34" height="13" rx="6" transform="rotate(20 111 114)" fill="#b47046"/>
-<circle cx="183" cy="120" r="8" fill="#fff"/><path d="m183 120 2-4" stroke-width="1.5"/>
-<path d="M201 163h7v26h-7z" fill="#f2b767"/><path d="M207 166l15-19"/><circle cx="223" cy="145" r="4.5" fill="#cc8356"/>
-<!-- cooling tray -->
-<path d="M70 201h10v34H70zm100 6h11v30h-11z" fill="#433c61"/>
-<path d="M59 191h138v21c0 23-138 22-138 0Z" fill="#655883"/>
-<path d="M62 199h46v25q-32-1-46-11Z" fill="#998abb" stroke="none"/>
-<path d="M60 207c13 20 123 18 136-1M60 211c13 20 123 18 136-1" stroke-width="1.2"/>
-<ellipse cx="128" cy="191" rx="70" ry="17.8" fill="#fdfbff"/>
-<ellipse cx="128" cy="191" rx="62.3" ry="13.9" fill="#624459"/>
-<ellipse cx="128" cy="191" rx="61" ry="13" fill="url(#rh-beans)" stroke="none"/>
-<path d="m96 201 31-13 43-5m-75-1 32 6 41 13" stroke-width="5"/><path d="m96 201 31-13 43-5m-75-1 32 6 41 13" stroke="#c6badb" stroke-width="2"/>
-<rect x="121" y="177" width="12" height="16" rx="3" fill="#d0c4ed"/><ellipse cx="127" cy="177" rx="7" ry="3" fill="#fff"/>
-<path d="m107 210 35 1v16h-36z" fill="#9386ba"/><path d="m106 224 35 1-10 15-38-2Z" fill="#e1d9f0"/><path d="m112 227 23 1-6 8-24-1Z" fill="#443656"/>
-<!-- sacks -->
-<path d="M298 159q6-7 16 0l15-5 15 5 10-4-5 17q21 24 12 43l6 8q-30 11-72 2c-9-21-3-39 9-51Z" fill="#e8d1a7"/>
-<path d="M299 222q34 5 45-5 13-8 3-40l6 6q12 21 6 32l5 7q-37 10-65 1Z" stroke="none" fill="#c4a076"/>
-<path d="M306 168q20 8 42-1m-44 6q22 7 45-1m-29 2-8 8m26-9 5 7m7 36 10-3m-57-9 4 8m43-50-3 4m-36-5 2 6" stroke-width="1.5"/>
-<path d="M309 190q19 3 36-2m-37 20q19 6 38-1" stroke-width="1.3"/>
-<use href="#rh-coffee" transform="translate(327 200) rotate(-35)"/>
-<g stroke-width="1.6"><use href="#rh-coffee" transform="translate(255 238) rotate(-26)"/><use href="#rh-coffee" transform="translate(280 233) rotate(20)"/><use href="#rh-coffee" transform="translate(274 246) rotate(-10)"/><use href="#rh-coffee" transform="translate(302 242) rotate(35)"/></g>
-</g></svg>`;
+  const illustration = html`<img class="rh-roaster" src="/admin/roaster.svg" alt="" width="364" height="270">`;
+  const bean = html`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3C10-1 0 11 3 17s11 6 16-1c4-6 2-11-2-13zM18 4c-8 4-2 12-12 16"/></svg>`;
   const printIcon = html`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8V3h12v5M6 17H4q-2 0-2-2v-5q0-2 2-2h16q2 0 2 2v5q0 2-2 2h-2M6 14h12v7H6zM17 11h.1"/></svg>`;
 
   let tab = "today", ahead = 0, undated = false, search = "", held = false, data;
@@ -120,19 +38,24 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
   const title = id => coffee(id)?.title || id;
   const queue = () => data.rows.filter(r => r.demandGrams > 0);
   const available = () => data.lots.filter(l => l.availableGrams > 0);
-  const needGreen = r => !r.demandGrams ? 0 : r.batchesNeeded == null || !data.settings.chargeGrams ? null :
+  const needGreen = r => !r.demandGrams || r.remainingGrams === 0 ? 0 : r.batchesNeeded == null || !data.settings.chargeGrams ? null :
     r.batchesNeeded * data.settings.chargeGrams;
   const included = o => o.dispatchDate ? o.dispatchDate <= data.through : undated;
   const scope = () => (ahead ? "Through " + day(data.through) : "Due today or earlier") + (undated ? " + undated" : "");
   const shortDate = r => r.dueDay && r.dueDay <= data.through ?
     (r.dueDay < data.today ? "Overdue · " + day(r.dueDay) : r.dueDay === data.today ? "Due today" : "Due " + day(r.dueDay)) : "No date";
   const splitLots = r => r.greenBatches != null && r.batchesNeeded > r.greenBatches && needGreen(r) <= r.greenGrams;
+  function blocker(r) {
+    if (r.heldGrams) return "Review hold";
+    if (!data.settings.yieldGrams) return "Set yield";
+    if (r.greenGrams < needGreen(r)) return "Green short";
+    return splitLots(r) ? "Split lots" : "";
+  }
   function state(r) {
     if (r.stockGrams == null) return badge("Count needed", "warn");
     if (!r.remainingGrams) return badge("Covered", "ok");
-    if (!data.settings.yieldGrams) return badge("Set yield", "warn");
-    if (r.greenGrams < needGreen(r)) return badge("Green short", "warn");
-    if (splitLots(r)) return badge("Split lots", "warn");
+    const risk = blocker(r);
+    if (risk) return badge(risk, "warn");
     return r.batchCount ? badge("In progress", "acc") : badge("Queued");
   }
   function totals() {
@@ -143,20 +66,45 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
       released: sum(data.rows, "releasedGrams"), held: sum(data.rows, "heldGrams"),
       green: batches == null ? null : batches * data.settings.chargeGrams };
   }
-  function hero({ left, missing, batches, released }) {
-    const demand = data.demandGrams;
-    const percent = demand && left != null ? Math.floor((demand - left) * 100 / demand) : null;
+  function hero({ left, missing, held, batches }) {
+    const label = ahead || undated ? scope() : "Today’s production";
+    const ready = left == null || data.issues.length ? null : data.demandGrams - left;
+    const covered = data.demandGrams && ready != null ? Math.floor(100 * ready / data.demandGrams) : null;
     return html`<section class="rh-hero">
-      ${illustration}
-      <div class="rh-hero-main"><h2>${missing.length ? "Stock to check" : "Left to roast"}</h2>
-      <strong class="rh-amount">${missing.length ? html`${missing.length} <small>${missing.length === 1 ? "coffee" : "coffees"}</small>` :
-        html`${amount(left)}<small> kg</small>`}</strong>
-      ${percent == null ? html`<p>${missing.length ? "Count roasted stock to calculate the shortfall." : "No orders due in this plan."}</p>` :
-        html`<div class="rh-cover"><span>Demand covered</span><b>${percent}%</b></div>
-        <progress max="100" value="${percent}" aria-label="Demand covered"></progress>`}
+      <div class="rh-hero-main">
+        <div class="rh-scope"><button type="button" class="rh-coverage" data-act="rh-scope" aria-haspopup="dialog" aria-label="Change plan coverage. ${label}">${label}${svg("tune")}</button></div>
+        ${data.issues.length ? html`<h2>Check order lines</h2>
+          <span>${kg(data.demandGrams)} to pack from verified lines</span>` :
+          missing.length ? html`<h2>Stock to check</h2>
+          <span>${kg(data.demandGrams)} to pack · ${count(missing.length, "coffee")} to count</span>` :
+          html`<h2>${left ? kg(left) + " left to roast" : data.demandGrams ? "Roasting covered" : "No coffee due"}</h2>
+          <span>${[kg(data.demandGrams) + " to pack", held ? kg(held) + " on hold" : batches ? count(batches, "batch") + " needed" : ""].filter(Boolean).join(" · ")}</span>`}
+        ${covered != null && html`<div class="rh-progress">
+          <progress value="${ready}" max="${data.demandGrams}" aria-label="Roasted stock covering planned demand"></progress>
+          <b>${covered}% covered</b>
+        </div>`}
       </div>
-      ${numbers([["Demand", kg(demand)], ["Released today", kg(released)], ["Batches left", batches ?? "—"]])}
+      ${illustration}
     </section>`;
+  }
+  function planEmpty() {
+    if (data.issues.length) return empty("Check the flagged order lines before relying on this plan.");
+    if (!data.futureCount && (!data.undatedCount || undated)) return empty("No unpacked coffee due in this plan.");
+    return html`<div class="rh-empty rh-empty-action">No coffee due in this plan. Other orders fall outside the current dates.
+      ${press("Change coverage", "scope", "", "tune", "rh-text")}</div>`;
+  }
+  function demandCard(rows) {
+    const content = rows.length ? html`<div class="rh-demand">
+      ${rows.map(r => {
+        const detail = [kg(r.demandGrams) + " ordered", r.stockGrams == null ? null : kg(r.stockGrams) + " ready",
+          r.heldGrams > 0 ? kg(r.heldGrams) + " held" : null].filter(Boolean).join(" · ");
+        const risk = blocker(r);
+        return press(html`<span class="rh-sign">${bean}</span>${stack(r.title, detail)}
+          ${!r.remainingGrams ? state(r) : risk ? stack(kg(r.remainingGrams) + " needed", badge(risk, "warn")) :
+            badge(kg(r.remainingGrams) + " needed", "acc")}`, "coffee", r.coffee, null, "rh-row rh-demand-row");
+      })}
+    </div>` : planEmpty();
+    return card("Demand by coffee", content, press("Stock", "tab", "stock", null, "rh-text"));
   }
   function attention(t) {
     const alerts = [];
@@ -168,33 +116,30 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
     if (data.undatedCount && !undated) add(count(data.undatedCount, "order") + " without a date", kg(data.undatedGrams) + " outside this plan", "scope", "", "cal");
     if (t.missing.length) add("Count roasted stock", t.missing.length === 1 ? t.missing[0].title : count(t.missing.length, "coffee") + " need a count", "count", t.missing[0].coffee, "bag");
     if (!data.settings.yieldGrams) add("Set batch size", "Confirm green weight and expected yield", "settings", "", "roasting");
-    const short = t.rows.filter(r => needGreen(r) > r.greenGrams);
+    const short = t.rows.filter(r => !r.heldGrams && needGreen(r) > r.greenGrams);
     if (short.length) add("Green coffee short", short.length === 1 ? short[0].title + " · " + kg(needGreen(short[0]) - short[0].greenGrams) + " short" :
-      count(short.length, "coffee") + " need more stock", "tab", "stock");
-    const split = t.rows.find(splitLots);
+      count(short.length, "coffee") + " need more stock", "tab", "purchasing");
+    const split = t.rows.find(r => !r.heldGrams && splitLots(r));
     if (split) add("Split lots", split.title + " needs smaller charges across lots", "coffee", split.coffee, "bag");
     if (t.held) add("Quality review", count(data.heldCount, "batch") + " on hold · " + kg(t.held), "held", "", "clock");
     return card("Needs attention", alerts.length ? html`<div class="rh-alert-list">${alerts}</div>` :
       html`<div class="rh-alert rh-empty"><span class="rh-sign rh-clear">${svg("ok")}</span>${stack("Nothing flagged", data.cutoff ? "Royal Mail collection by " + data.cutoff : "All checks for this plan are clear.")}</div>`,
       badge(alerts.length, alerts.length ? "warn" : "ok"));
   }
-  function queueCard(rows, plan) {
-    const list = plan ? rows : rows.slice(0, 6);
-    const content = rows.length ? html`<div class="rh-table ${plan ? "rh-plan" : ""}">
+  function queueCard(rows) {
+    const content = rows.length ? html`<div class="rh-table rh-plan">
       <div class="rh-head rh-line"><span>Coffee</span><span>Next dispatch</span>
-        ${plan && html`<span class="rh-wide">Demand</span><span class="rh-wide">Available</span>`}
+        <span class="rh-wide">Demand</span><span class="rh-wide">Available</span>
         <span>To roast</span><span>Status</span></div>
-      ${list.map(r => press(html`${product(r)}
+      ${rows.map(r => press(html`${product(r)}
         <span class="rh-due">${shortDate(r)}</span>
-        ${plan && html`<span class="rh-wide">${kg(r.demandGrams)}</span><span class="rh-wide">${kg(r.stockGrams)}</span>`}
+        <span class="rh-wide">${kg(r.demandGrams)}</span><span class="rh-wide">${kg(r.stockGrams)}</span>
         ${stack(kg(r.remainingGrams), r.batchesNeeded == null ? "" : count(r.batchesNeeded, "batch") )}
         ${state(r)}${svg("chev")}`, "coffee", r.coffee, null, "rh-row rh-line"))}
-    </div>` : empty(data.undatedGrams && !undated ? "No dated orders due. Include undated orders in the plan to see their demand." :
-      "No unpacked coffee due in this plan.");
-    return card("Roast queue", content, plan ? badge(count(rows.length, "coffee")) :
-      press(html`Full plan ${svg("chev")}`, "tab", "plan", null, "rh-text"));
+    </div>` : planEmpty();
+    return card("Roast queue", content, badge(count(rows.length, "coffee")));
   }
-  function breakdown() {
+  function breakdown(t) {
     const segments = [
       ["Overdue", data.overdueGrams, "warn"],
       ["Due today", 0, "today"],
@@ -211,7 +156,7 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
       <div class="rh-strip" aria-hidden="true">${parts.map(([,g,tone]) => html`<i class="rh-swatch ${tone}" style="flex-grow:${g}"></i>`)}</div>
       ${parts.map(([key,g,tone]) => html`<div class="rh-split"><i class="rh-swatch ${tone}"></i>${key}<strong>${kg(g)}</strong></div>`)}
     </div>` : empty("No unpacked wholesale coffee.");
-    return card("All open demand", body);
+    return card("All open demand", html`${body}${total > 0 && html`<div class="rh-inset">${kg(t.released)} released today</div>`}`);
   }
   function batchRow(batch) {
     return press(html`${product(batch, batch.code + " · " + batch.lotCode)}
@@ -219,12 +164,14 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
       "batch", batch.id, null, "rh-row rh-entry");
   }
   function today(t) {
-    return html`<div class="rh-home">
-      ${hero(t)}${attention(t)}${queueCard(t.rows, false)}
-      <div class="rh-side">${breakdown()}
-      ${card("Latest batch", data.batches.length ? batchRow(data.batches[0]) : empty("No batches logged yet."),
-        press(html`All batches ${svg("chev")}`, "tab", "batches", null, "rh-text"))}</div>
-    </div>`;
+    return html`
+      ${data.issues.length > 0 && html`<div class="rh-issue">${press(count(data.issues.length, "order issue") + " excluded from demand", "issues", "", "warn", "rh-text")}</div>`}
+      <div class="rh-home">
+        <div class="rh-side">${demandCard(t.rows)}
+          ${card("Latest batch", data.batches.length ? batchRow(data.batches[0]) : empty("Log your first roast to see its batch and quality status here."),
+            press(html`All batches ${svg("chev")}`, "tab", "batches", null, "rh-text"))}</div>
+        <div class="rh-side">${attention(t)}${breakdown(t)}</div>
+      </div>`;
   }
 
   function plan(t) {
@@ -236,13 +183,54 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
         ${t.missing.length ? html`<p>Count roasted stock for ${count(t.missing.length, "coffee")} to complete this plan.</p>` : ""}
         ${data.issues.length ? press(count(data.issues.length, "order issue"), "issues", "", "warn", "rh-text") : ""}
       </div>`, press("Set batch size", "settings", "", "tune", "rh-text"))}
-      ${queueCard(t.rows, true)}
+      ${queueCard(t.rows)}
       ${card("Packing schedule", html`${data.cutoff && html`<p class="rh-inset">Royal Mail collection by ${data.cutoff} UK time</p>`}
         ${schedule.length ? schedule.map(({r,o}) => press(html`
           ${stack(o.business || o.reference, r.title + " · " + count(o.bags, "bag") + " · " + kg(o.grams))}
           ${badge(day(o.dispatchDate), o.dispatchDate && o.dispatchDate < data.today ? "warn" : "")}${svg("chev")}`,
           "coffee", r.coffee, null, "rh-row rh-entry")) : empty("No bags due in this plan.")}`, badge(count(data.orderCount, "order")))}
       ${data.futureCount > 0 && html`<p class="rh-note">${count(data.futureCount, "order")} due later · ${kg(data.futureGrams)} beyond this plan</p>`}`;
+  }
+  // Stock and purchasing share the same full list. Filter only those already
+  // authorised rows, keeping the plan totals and availability unchanged.
+  let lotQuery = "";
+  const words = text => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  function matchingLots() {
+    const terms = words(lotQuery.trim()).split(/\s+/);
+    const names = new Map(data.rows.map(r => [r.coffee, r.title]));
+    return new Set(data.lots.filter(l => {
+      const text = words([names.get(l.coffee), l.title, l.code, l.supplier].join(" "));
+      return terms.every(t => text.includes(t));
+    }).map(l => l.id));
+  }
+  const lotCount = n => n === data.lots.length ? count(n, "lot") : n + " of " + data.lots.length + " lots";
+  function filterLots(value) {
+    if (!active() || !data || !["stock","purchasing"].includes(tab)) return;
+    const list = document.querySelector(".rh-lots");
+    if (!list) return;
+    lotQuery = value;
+    const matches = matchingLots();
+    for (const button of list.querySelectorAll('[data-act="rh-lot"]')) button.hidden = !matches.has(button.dataset.id);
+    list.querySelector(".rh-lot-empty").hidden = matches.size > 0;
+    list.querySelector('[data-act="rh-lot-clear"]').hidden = !value;
+    document.querySelector("#rhLotCount").textContent = lotCount(matches.size);
+  }
+  function lotList(bySupplier = false) {
+    const titleText = bySupplier ? "Suppliers & lots" : "Green lots";
+    if (!data.lots.length) return card(titleText, empty("Add a green lot with its supplier and weight to start logging batches."));
+    const matches = matchingLots();
+    return card(titleText, html`<div class="rh-lots">
+      <div class="rh-find"><label class="search">${svg("search")}<input type="search" id="rhLotQuery" maxlength="100"
+        autocomplete="off" placeholder="Lot, coffee or supplier" aria-label="Filter lots by code, coffee or supplier" value="${lotQuery}"></label>
+        <button type="button" class="rh-text" data-act="rh-lot-clear" ${!lotQuery && html`hidden`}>Clear</button>
+      </div>
+      <p class="rh-empty rh-lot-empty" ${matches.size > 0 && html`hidden`}>No matching lots. Try a shorter name or a lot code.</p>
+      ${data.lots.map(l => html`<button type="button" class="rh-row rh-entry" data-act="rh-lot"
+        data-id="${l.id}" ${!matches.has(l.id) && html`hidden`}>
+        ${bySupplier ? stack(l.supplier, title(l.coffee) + " · " + l.code) :
+          product({coffee: l.coffee, title: title(l.coffee)}, l.code + " · " + l.supplier)}
+        ${stack(kg(l.availableGrams), l.availableGrams === 0 ? badge("Empty") : "On hand")}${svg("chev")}</button>`)}
+    </div>`, html`<span class="rh-badge" role="status" id="rhLotCount">${lotCount(matches.size)}</span>`);
   }
   function stock(t) {
     const inPlan = t.rows.length ? t.rows : data.rows;
@@ -251,16 +239,13 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
     const stockRow = r => press(html`${product(r, r.stockChanged ? "Packing changed · count again" : r.countedDay ? "Last count " + day(r.countedDay) : "No count yet")}
       ${r.stockGrams == null ? badge("Count stock", "acc") : stack(kg(r.stockGrams), "Available")}${svg("chev")}`,
       "count", r.coffee, null, "rh-row rh-entry");
-    return html`${numbers([["Green stock", kg(sum(data.lots, "availableGrams"))], ["Green needed", kg(t.green)], ["Lots", data.lots.length]])}
+    return html`${numbers([["Green stock", kg(sum(data.lots, "availableGrams"))], ["Green needed", t.green == null ? "To check" : kg(t.green)], ["Lots", data.lots.length]])}
       <div class="rh-stock">
-      ${card("Green lots", data.lots.length ? data.lots.map(l => press(html`
-        ${product({coffee: l.coffee, title: title(l.coffee)}, l.code + " · " + l.supplier)}
-        ${stack(kg(l.availableGrams), l.availableGrams === 0 ? badge("Empty") : "On hand")}${svg("chev")}`, "lot", l.id, null, "rh-row rh-entry")) :
-        empty("Add a lot with its supplier and green weight to start logging batches."), badge(count(data.lots.length, "lot")))}
+      ${lotList()}
       ${card("Roasted stock", html`<p class="rh-inset">${t.missing.length
         ? "Count unpacked stock for " + count(t.missing.length, "coffee") + " to complete this plan."
         : "Count unpacked coffee available now. Released batches update today’s confirmed counts."}</p>
-        ${inPlan.map(stockRow)}
+        ${inPlan.length ? inPlan.map(stockRow) : empty("No coffees in the catalogue yet.")}
         ${other.length > 0 && html`<details data-preserve-open="rh-other-coffees">
           <summary>Outside this plan (${other.length})</summary>${other.map(stockRow)}</details>`}`,
         badge(known.length + " of " + inPlan.length + " counted"))}</div>`;
@@ -275,7 +260,7 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
           <label class="search">${svg("search")}<input type="search" id="rhQuery" maxlength="100" value="${search}"
             placeholder="Batch, lot or coffee" aria-label="Batch, lot, supplier, coffee, operator or note" enterkeyhint="search"></label>
           <button type="submit" class="btn soft" data-act="rh-search">Search</button>
-          ${tracing && html`<small>Also search by supplier, operator or roast notes.</small>`}
+          <small>Also search by supplier, operator or roast notes.</small>
         </form>
         ${(held || data.heldCount > 0 || search) && html`<div class="rh-filter">
           ${(held || data.heldCount > 0) && html`<button type="button" class="rh-text" data-act="rh-held" aria-pressed="${String(held)}">
@@ -287,32 +272,73 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
           ${stack(kg(b.roastedGrams), b.status === "held" ? badge("On hold", "warn") : badge("Released", "ok"))}
           ${stack(tracing ? b.supplier : b.operator, stamp(b.at))}${svg("chev")}`, "batch", b.id, null, "rh-row rh-entry rh-history")) :
           empty(search && held ? "No held batches match. Turn off On hold to include released batches." :
-            search ? "No matching batches. Try a lot code or the coffee name." : held ? "No batches on hold." : "No batches logged yet.")}
+            search ? "No matching batches. Try a lot code or the coffee name." : held ? "No batches on hold. Turn off On hold to see released coffee." :
+            "Log your first roast to track its lot, weight and quality status here.")}
         ${data.moreBatches && empty("Showing the latest matches. Narrow your search to find an older roast.")}`,
       html`<span role="status">${badge(resultCount)}</span>`)}`;
   }
+  // The green purchase review is read-only. All weights come from the same authorised snapshot
+  // as the production plan. Held or uncounted stock must be checked before relying on a shortfall.
+  function purchasing(t) {
+    const rows = t.rows.map(r => {
+      const needed = needGreen(r);
+      const gap = needed == null ? null : Math.max(0, needed - r.greenGrams);
+      if (r.stockGrams == null) return {r, status: "Count stock", act: "count"};
+      if (r.heldGrams && r.remainingGrams) return {r, status: "Review hold", act: "held"};
+      if (needed == null) return {r, status: "Set yield", act: "settings"};
+      if (splitLots(r)) return {r, status: "Split lots", act: "coffee"};
+      return {r, status: gap ? kg(gap) + " short" : "Covered", gap, act: "coffee"};
+    });
+    const short = rows.filter(v => v.gap > 0);
+    const check = rows.filter(v => v.gap == null);
+    const covered = rows.filter(v => v.gap === 0);
+    const list = [...short, ...check, ...covered];
+    return html`${numbers([["Green shortfall", data.issues.length || check.length ? "To check" : kg(sum(short, "gap"))],
+        ["Coffees to check", check.length], ["Covered", covered.length]])}
+      <div class="rh-stock">
+      ${card("Green coffee needs", html`<p class="rh-inset">Shortfalls allow for the stock on hand and the green weight of full batches. Check each batch fits a single lot.
+        ${data.issues.length > 0 && press(count(data.issues.length, "order issue"), "issues", "", "warn", "rh-text")}</p>
+        ${list.length ? list.map(({r, status, act, gap}) => press(html`
+          ${product(r, (act === "held" ? kg(r.heldGrams) + " on hold" : needGreen(r) == null ? "Requirement unknown" :
+            kg(needGreen(r)) + " needed") + " · " + kg(r.greenGrams) + " in stock")}
+          ${badge(status, gap === 0 ? "ok" : "warn")}${svg("chev")}`, act, r.coffee, null, "rh-row rh-entry")) :
+          planEmpty()}`, press("View stock", "tab", "stock", null, "rh-text"))}
+      ${lotList(true)}</div>
+    `;
+  }
+
+  const tabButtons = entries => Object.entries(entries).map(([id,name]) => html`<button type="button" data-act="rh-tab" data-id="${id}"
+      ${tab === id && html`aria-current="page"`}>${name}</button>`);
+  function controls(showDates) {
+    return html`<div class="rh-scope">
+      ${showDates && press(html`<span>${scope()}${data.undatedCount > 0 && !undated &&
+        html`<small>${count(data.undatedCount, "undated order")} excluded</small>`}</span>`, "scope", "", "tune", "rh-text")}
+      <button class="rh-icon" data-act="rh-refresh" type="button" title="Refresh" aria-label="Refresh">${svg("refresh")}</button>
+      ${tab === "today" && html`<button class="rh-icon" data-act="rh-print" type="button" title="Print plan" aria-label="Print plan">${printIcon}</button>`}
+    </div>`;
+  }
   function render() {
-    const t = totals(), onPlan = tab === "today" || tab === "plan";
+    const t = totals(), stockView = tab === "stock" || tab === "purchasing";
+    const shortcuts = html`<div class="rh-tools">
+      <nav class="rh-tabs" aria-label="Production tools">${tabButtons(tools)}</nav>
+      ${controls(tab === "plan" || stockView)}
+    </div>`;
+    const log = press(html`${bean}Log a roast`, "log", "", null, "btn");
+    const actions = stockView ? html`${press("Count stock", "count", "", "bag", "btn rh-outline")}
+          ${press("Add lot", "add", "", "plus", "btn")}` :
+      html`${tab === "plan" ? press(html`${printIcon}Print plan`, "print", "", null, "btn rh-outline") :
+        press("Plan batch", "prepare", "", "plus", "btn rh-outline")}${log}`;
     return html`<div class="rh-hub">
-      <nav aria-label="Roasting Hub" class="rh-tabs">
-        ${Object.entries(sections).map(([id,name]) => html`<button type="button" data-act="rh-tab" data-id="${id}"
-          ${tab === id && html`aria-current="page"`}>${name}</button>`)}
-      </nav>
       <header class="rh-title">
-        <div><h1>${titles[tab]}</h1><p>${svg("cal")}${day(data.today, true)}</p></div>
-        <div class="rh-actions">
-          ${onPlan && press(html`${printIcon}Print plan`, "print", "", null, "btn rh-outline")}
-          ${tab === "stock" ? press("Add lot", "add", "", "plus", "btn") : press("Log batch", "log", "", "plus", "btn")}
-        </div>
+        <div><h1>Roastery</h1><p>Production, quality checks and green coffee.</p></div>
+        <div class="rh-actions">${actions}</div>
       </header>
+      <nav aria-label="Roastery" class="rh-tabs rh-primary">${tabButtons(sections)}</nav>
       <p id="rhRefreshError" role="alert" hidden></p>
-      ${(onPlan || tab === "stock") && html`<div class="rh-scope">
-        ${press(html`<span>${scope()}${tab === "plan" && data.undatedCount > 0 && !undated &&
-          html`<small>${count(data.undatedCount, "undated order")} excluded</small>`}</span>`, "scope", "", "tune", "rh-text")}
-        ${tab === "stock" ? press("Count stock", "count", "", "bag", "rh-text") :
-          press("Refresh", "refresh", "", "refresh", "rh-text")}
-      </div>`}
-      ${tab === "today" ? today(t) : tab === "plan" ? plan(t) : tab === "stock" ? stock(t) : history(t)}
+      ${tab === "today" && hero(t)}
+      ${shortcuts}
+      ${tab === "today" ? today(t) : tab === "plan" ? plan(t) : tab === "stock" ? stock(t) :
+        tab === "purchasing" ? purchasing(t) : history(t)}
     </div>`;
   }
 
@@ -386,10 +412,14 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
   const chooser = id => select("coffee", "Coffee", [["", "Choose coffee"], ...data.rows.map(r => [r.coffee, r.title])], id);
   function settings() {
     const s = data.settings;
-    record("Set batch size", html`<p>These weights also set the batch size and expected yield in Wholesale Insights.</p>
+    const form = record("Set batch size", html`<p>Enter both weights in 10 g steps. These settings also apply to Wholesale Insights.</p>
       <div class="rh-pair">${weight("chargeGrams", "Green weight", s.chargeGrams, .01, .01, 500)}
         ${weight("yieldGrams", "Expected yield", s.yieldGrams, .01, .01, 500)}</div>`, "Save settings", f =>
       ({ action: "settings", chargeGrams: grams(f.chargeGrams), yieldGrams: grams(f.yieldGrams), ifVersion: s.version }), "Batch size saved");
+    const {chargeGrams, yieldGrams} = form.elements;
+    const limit = () => { yieldGrams.max = Math.min(500, chargeGrams.valueAsNumber || 500); };
+    form.addEventListener("input", limit);
+    limit();
   }
   function addLot(id) {
     record("Add a green lot", html`${chooser(id)}${textField("code", "Lot code", 64)}${textField("supplier", "Supplier", 100)}
@@ -398,26 +428,81 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
   }
   function countStock(id) {
     const { rows, today: countedDay } = data;
-    record("Count roasted stock", html`${chooser(id)}
+    const form = record("Count roasted stock", html`${chooser(id)}
+      <div class="rh-count-hint" aria-live="polite"></div>
       <p>Enter the unpacked coffee available now, including today’s released batches. Exclude coffee on hold. This replaces the count in Wholesale Insights.</p>
       ${weight("grams", "Available roasted weight")}`, "Save count", f =>
       ({ action: "stock", countedDay, coffee: f.coffee, grams: grams(f.grams), ifVersion: rows.find(r => r.coffee === f.coffee).stockVersion }),
       "Roasted stock updated");
+    const hint = form.querySelector(".rh-count-hint");
+    function previous() {
+      const row = rows.find(r => r.coffee === form.elements.coffee.value);
+      hint.textContent = !row ? "" : row.stockChanged ? "Packing has changed since the last count. Count again." :
+        row.stockGrams != null ? kg(row.stockGrams) + " recorded today." : "No confirmed count today.";
+    }
+    form.elements.coffee.addEventListener("change", previous);
+    previous();
   }
-  function logBatch(id) {
+  function lotPicker(lots, selected) {
+    const choices = lots.map(l => [l.id, l.code + " · " + title(l.coffee) + " · " + kg(l.availableGrams)]);
+    // A lot identifies the source of a roast. Never silently default to one of several.
+    if (lots.length > 1) choices.unshift(["", "Choose a green lot"]);
+    return select("lotId", "Green lot", choices, selected || choices[0][0]);
+  }
+  function planBatch(id) {
+    const lots = available().filter(l => !id || l.coffee === id), {settings} = data;
+    const schedule = secondary("tab", "Packing schedule", "plan");
+    if (!settings.chargeGrams || !lots.length) {
+      const missing = !settings.chargeGrams;
+      return sheet("Plan batch", html`<p>${missing ? "Set a green charge and expected yield to estimate the output of a batch." :
+        "Add a green lot before planning a batch."}</p>${schedule}`,
+        html`${secondary("close", "Cancel")}${missing ? secondary("settings", "Set batch size") : secondary("add", "Add lot", id)}`);
+    }
+    const form = edit("Plan batch", html`
+      ${lotPicker(lots)}${weight("greenGrams", "Proposed green weight", settings.chargeGrams, .001, .001, 500)}
+      <div class="rh-calculation" aria-live="polite"></div>
+      <p>Estimate based on ${kg(settings.yieldGrams)} from a ${kg(settings.chargeGrams)} charge. Planning leaves stock unchanged. Enter the actual yield after roasting.</p>
+      ${schedule}`, "Continue to log", f => {
+        const selected = lots.find(l => l.id === f.lotId);
+        const charge = grams(f.greenGrams);
+        if (!selected || charge < 1 || charge > selected.availableGrams) throw new Error("Check the lot and available weight.");
+        if (lot(f.lotId)?.version !== selected.version || settings.version !== data.settings.version) {
+          throw new Error("The stock or batch settings changed. Reopen the plan to check them.");
+        }
+        // Carry forward the operator’s choice, never a predicted yield or a quality decision.
+        logBatch(selected.coffee, f.lotId, charge);
+      });
+    const {lotId, greenGrams} = form.elements;
+    function recalculate() {
+      const selected = lots.find(l => l.id === lotId.value);
+      const charge = grams(greenGrams.value);
+      const row = selected && coffee(selected.coffee);
+      greenGrams.max = selected ? Math.min(500, selected.availableGrams / 1000) : 500;
+      const usable = row && greenGrams.validity.valid && charge > 0 && charge <= selected.availableGrams && charge <= 500000;
+      const projected = usable ? Math.round(charge * settings.yieldGrams / settings.chargeGrams) : null;
+      const left = usable && row.remainingGrams != null ? Math.max(0, row.remainingGrams - projected) : null;
+      put(form.querySelector(".rh-calculation"), row ? html`
+        ${numbers([["In lot", kg(selected.availableGrams)], ["Est. yield", kg(projected)], ["Still needed", kg(left)]])}
+        ${!usable ? html`<p class="rh-error">Enter up to ${kg(Math.min(selected.availableGrams, 500000))} in 1 g steps.</p>` : row.stockGrams == null && row.demandGrams > 0 ?
+          html`<p>Count roasted stock to check the remaining demand.</p>` : row.heldGrams > 0 ?
+            html`<p>${kg(row.heldGrams)} awaiting release. Check held batches before roasting more.</p>` :
+            projected > row.remainingGrams && row.remainingGrams != null ? html`<p>${kg(projected - row.remainingGrams)} above this plan’s remaining demand.</p>` : ""}
+        ` : html``);
+    }
+    form.addEventListener("input", recalculate);
+    recalculate();
+  }
+  function logBatch(id, selected, charge = data.settings.chargeGrams) {
     const lots = available().filter(l => !id || l.coffee === id);
     if (!lots.length) {
       sheet("Green coffee needed", html`<p>Add a green lot${id && " for " + title(id)} or update a depleted lot before logging a batch.</p>`,
         html`${secondary("close", "Cancel")}${secondary("add", "Add lot", id)}`);
       return;
     }
-    const choices = lots.map(l => [l.id, title(l.coffee) + " · " + l.code]);
-    // Multiple lots are a traceability decision. Do not silently default to the first one.
-    if (lots.length > 1) choices.unshift(["", "Choose a green lot"]);
     const form = record("Log a batch", html`
-      ${select("lotId", "Green lot", choices, choices[0][0])}
+      ${lotPicker(lots, selected)}
       <div class="rh-lot-preview"></div>
-      <div class="rh-pair">${weight("greenGrams", "Green weight", data.settings.chargeGrams, .001, .001, 500)}
+      <div class="rh-pair">${weight("greenGrams", "Green weight", charge, .001, .001, 500)}
         ${weight("roastedGrams", "Roasted weight", null, .001, .001, 500)}</div>
       <div class="rh-calculation" aria-live="polite"></div>
       ${select("status", "Quality status", [["held", "Hold for review"], ["released", "Release to stock"]], "held")}
@@ -428,12 +513,16 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
     const { lotId, greenGrams, roastedGrams } = form.elements;
     function calculate() {
       const l = lots.find(l => l.id === lotId.value), g = grams(greenGrams.value), r = grams(roastedGrams.value);
-      const valid = g > 0 && r > 0 && r <= g;
       greenGrams.max = l ? Math.min(500, l.availableGrams / 1000) : 500;
-      roastedGrams.max = g ? Math.min(500, g / 1000) : 500;
+      roastedGrams.max = g > 0 ? Math.min(500, g / 1000) : 500;
+      const chargeOK = l && greenGrams.validity.valid;
+      const valid = chargeOK && roastedGrams.validity.valid;
+      const error = l && greenGrams.value && !chargeOK ? "Enter up to " + kg(Math.min(l.availableGrams, 500000)) + " of green coffee in 1 g steps." :
+        chargeOK && roastedGrams.value && !valid ? "Roasted weight must be between 1 g and " + kg(g) + " in 1 g steps." : "";
       put(form.querySelector(".rh-lot-preview"), l ? product(l, l.code + " · " + kg(l.availableGrams) + " available") : html``);
-      put(form.querySelector(".rh-calculation"), numbers([["Roast yield", valid ? (100 * r / g).toFixed(1) + "%" : "—"],
-        ["Weight loss", valid ? kg(g - r) : "—"], ["Green left", l && g && g <= l.availableGrams ? kg(l.availableGrams - g) : "—"]]));
+      put(form.querySelector(".rh-calculation"), html`${numbers([["Roast yield", valid ? (100 * r / g).toFixed(1) + "%" : "—"],
+        ["Weight loss", valid ? kg(g - r) : "—"], ["Green left", chargeOK ? kg(l.availableGrams - g) : "—"]])}
+        ${error && html`<p class="rh-error">${error}</p>`}`);
     }
     form.addEventListener("input", calculate);
     calculate();
@@ -449,15 +538,19 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
       html`${secondary("close", "Done")}${held ? secondary("release", "Release batch", b.id) : secondary("lot", "View lot", b.lotId)}`);
   }
   function inspectCoffee(r) {
+    const short = blocker(r) === "Green short";
     sheet(r.title, html`${product(r)}${numbers([["Demand", kg(r.demandGrams)], ["Available", kg(r.stockGrams)], ["To roast", kg(r.remainingGrams)]])}
       ${info([["Batches needed", r.batchesNeeded ?? "—"], ["Green needed", kg(needGreen(r))], ["Green on hand", kg(r.greenGrams)],
         ["Released today", kg(r.releasedGrams)], ["All on hold", kg(r.heldGrams)]])}
       ${splitLots(r) && html`<p>The green stock spans several lots. Only ${count(r.greenBatches, "batch")} can use the full charge. Log smaller batches separately by lot.</p>`}
+      ${short && html`<p class="rh-short">${kg(needGreen(r) - r.greenGrams)} short for full batches.</p>`}
+      ${r.heldGrams > 0 && secondary("held", "Review held batches")}
+      ${r.remainingGrams > 0 && r.greenGrams > 0 && secondary("prepare", "Plan batch", r.coffee)}
       <h3>Open orders</h3>
       ${r.orders.map(o => html`<div class="rh-order">${stack(o.business || o.reference, [o.reference, o.delivery, day(o.dispatchDate)].filter(Boolean).join(" · "))}
         ${stack(kg(o.grams), included(o) ? count(o.bags, "bag") : "Outside plan")}</div>`)}`,
       html`${secondary("close", "Done")}${r.stockGrams == null ? secondary("count", "Count stock", r.coffee) :
-        secondary("log", "Log batch", r.coffee)}`);
+        !r.greenGrams || (short && tab === "purchasing") ? secondary("add", "Add lot", r.coffee) : secondary("log", "Log batch", r.coffee)}`);
   }
   function inspectLot(l) {
     const r = coffee(l.coffee);
@@ -497,6 +590,7 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
     if (next.held) params.set("held", 1);
     const snapshot = await read(root + (params.size ? "?" + params : ""));
     if (!active()) return html``;
+    if (next.tab !== tab) lotQuery = "";
     ({ tab, ahead, undated, search, held } = next);
     data = snapshot;
     return render();
@@ -513,19 +607,28 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
     }
     switch (name) {
       case "rh-tab":
-        if (Object.hasOwn(sections, id)) {
+        if (Object.hasOwn(sections, id) || Object.hasOwn(tools, id)) {
           // Batch and trace views share the same ledger. Keep its applied filters when switching columns.
           return change(id === "batches" || id === "trace" ? {tab: id} : {tab: id, search: "", held: false});
         }
         break;
-      case "rh-held": return tab === "today" ? change({tab: "batches", held: true}) :
+      case "rh-held": return tab !== "trace" && tab !== "batches" ? change({tab: "batches", held: true}) :
         change({held: !held, search: document.querySelector("#rhQuery").value.trim()});
       case "rh-refresh": return reload();
+      case "rh-lot-clear": {
+        const field = document.querySelector("#rhLotQuery");
+        if (!field) return;
+        field.value = "";
+        filterLots("");
+        field.focus({ preventScroll: true });
+        return;
+      }
       case "rh-scope": return filters();
       case "rh-print": return printPlan();
       case "rh-settings": return settings();
       case "rh-add": return addLot(id);
       case "rh-count": return countStock(id);
+      case "rh-prepare": return planBatch(id);
       case "rh-log": return logBatch(id);
       case "rh-coffee": return inspectCoffee(coffee(id));
       case "rh-lot": return inspectLot(lot(id));
@@ -550,5 +653,5 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
           (i.line == null ? "" : "Line " + (i.line + 1) + " · ") + i.reason)}</div>`));
     }
   }
-  return { view, action };
+  return { view, action, filterLots };
 };

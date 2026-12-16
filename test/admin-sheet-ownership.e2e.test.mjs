@@ -233,14 +233,15 @@ for (const [width, height] of [[390, 844], [1440, 900]]) {
   });
 }
 
-test("the account dialog restores focus to the visible account button after a viewport change", async () => {
+test("the account dialog restores focus to the visible account or menu control after a viewport change", async () => {
   const context = await openLocalBrowser(fixture, browser, { width: 390, height: 740 }, true);
   try {
     const page = await context.newPage();
     await page.goto(admin + "/#overview");
-    await page.locator('#meBtn[aria-label^="Signed in as "]').waitFor();
+    await page.locator('#adminMenu[data-go="more"]').click();
+    await page.locator('#main #meBtn[aria-label^="Signed in as "]').waitFor();
     const dialog = page.getByRole("dialog");
-    for (const [id, width, nextId] of [["meBtn", 1440, "whoBtn"], ["whoBtn", 390, "meBtn"]]) {
+    for (const [id, width, nextId] of [["meBtn", 1440, "whoBtn"], ["whoBtn", 390, "adminMenu"]]) {
       const opener = page.locator("#" + id);
       await opener.waitFor();
       await opener.focus();

@@ -502,13 +502,14 @@ export default function createPlanner({
     return [el("div", { class: "split" }, el("div", { class: "stack" }, siteGrid(d, false), legend), peoplePanel(d))];
   }
 
-  async function renderWeek([day, mode], isCurrent, loaded) {
+  async function renderWeek([day, mode, shiftId, ...extra], isCurrent, loaded, onMount) {
     if (mode === "fortnight" && /^\d{4}-\d{2}-\d{2}$/.test(day || "")) {
       R.week = monday(day);
       return fortnight.view(R.week, isCurrent);
     }
     // #week/<date> (from the admin section) opens that week; the address then goes back to #week.
     if (/^\d{4}-\d{2}-\d{2}$/.test(day || "")) { R.week = monday(day); try { history.replaceState(null, "", "#week"); } catch (e) { /* ignore */ } }
+    const editorContext = sheetContext();
     const d = await loadWeek(R.week, true, isCurrent, loaded);
     if (!isCurrent()) return [];
     R.weekData = d;
@@ -525,7 +526,8 @@ export default function createPlanner({
     $("#pageTitle").append(" ", status[0] === "chg" && d.changes
       ? el("button", { type: "button", class: "wstatus chg", "data-w": "", title: "See what's changed", onclick: (e) => publishSheet(d, e.currentTarget) }, status[1])
       : el("span", { class: "wstatus " + status[0], text: status[1] }));
-    if (R.pday > 6) R.pday = 0;
+    if (d.days.includes(day) && (mode === "add" || mode === "shift")) R.pday = d.days.indexOf(day);
+    else if (R.pday > 6) R.pday = 0;
     const pub = settled ? btn("Up to date", null, "btn ghost pubbtn", { disabled: true, title: "Nothing to send: everyone has the latest" })
       : el("button", { type: "button", class: "btn pubbtn", "data-w": "", onclick: (e) => publishSheet(d, e.currentTarget) }, svgi(ICON.send), d.published ? `Publish ${plural(d.changesSincePublish, "change")}` : "Publish week");
     const today = londonToday();
@@ -548,6 +550,19 @@ export default function createPlanner({
       el("div", { class: "rota-week-actions" }, fortnight.trigger(d.week), prep?.trigger, clear, pub));
     weekBody = el("div", { class: "stack" }, ...weekBodyKids(d));
     enableShiftMoves(weekBody, d);
+    // Admin links select the existing authorised editor once, after its week is mounted.
+    // The URL never contains shift details or bypasses a review or confirmation.
+    if (d.days.includes(day) && !extra.length && (mode === "shift" ? shiftId : !shiftId && ["add", "publish"].includes(mode))) {
+      onMount(() => {
+        if (!isCurrent() || !editorContext() || R.auth?.user.role !== "admin" || R.offline ||
+            location.hash !== "#week" || !toolbar.isConnected || !$("#sheet").hidden) return;
+        if (mode === "add" && d.sites.length) return newShift(d, firstOpenSite(d, day), day);
+        if (mode === "publish") return settled ? toast("This rota is already up to date.") : publishSheet(d, pub);
+        const shift = d.shifts.find(s => s.id === shiftId && s.day === day);
+        if (shift) openShift(shift, d);
+        else toast("This shift is no longer on that day. Check the current rota.");
+      });
+    }
     if (!prep) return [toolbar, problemPanel(d), weekBody];
     return [toolbar, el("div", { class: "prep-stage" }, el("div", { class: "prep-layout" },
       prep.panel, el("div", { class: "prep-board stack" }, problemPanel(d), weekBody)))];
