@@ -34,6 +34,8 @@ export default function createLeaveUI(c) {
         const b = yearPicked ? data.balances.find(b => b.from === year) || current : current;
         year = b?.from || '';
         setHead('leave', 'Holidays', b ? `${fmt(b.from, { day: "numeric", month: "short", year: "numeric" })} – ${fmt(b.to, { day: "numeric", month: "short", year: "numeric" })}` : 'Your holiday allowance and team calendar', {
+            // These actions navigate or read a new dashboard on click. Neither uses the displayed month or balance.
+            actionsKey: `leave:${mgr()}:${data.enabled}`,
             actions: [mgr() ? ghost('Manage leave', () => go('leave-admin')) : null, btn('Request leave', (event) => request(undefined, undefined, event.currentTarget), 'btn', { disabled: !data.enabled, 'data-rota-focus': 'request-leave' })].filter(Boolean)
         });
         const out = [];

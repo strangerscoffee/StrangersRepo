@@ -2687,7 +2687,9 @@
     SC.watchChanges(15000, (c) => `${c.accounts}.${c.rota}.${S.page === "overview" || S.page === "activity" ? c.docs : ""}`,
       () => !!S.me && !["consumer", "crm", "settings", "system-health", "reliability"].includes(S.page) &&
         (S.page !== "wholesale" || wholesale?.canAutoRefresh?.() !== false) &&
-        $("#scrim").hidden && !$('#iwRecovery, dialog[open], #paymentHubPayroll [aria-busy="true"]') &&
+        $("#scrim").hidden && !$("#iwRecovery, dialog[open]") &&
+        // Sign-off refreshes the review and focuses its download. Defer the live echo until focus leaves.
+        !$('#paymentHubPayroll [aria-busy="true"], #paymentHubPayroll .payroll-signoff:focus-within') &&
         !typing() && $("#main").getAttribute("aria-busy") !== "true", () => {
         if (S.page !== "overview") refreshSick(); // Overview already refreshes this badge.
         return reload();

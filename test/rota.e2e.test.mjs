@@ -1087,7 +1087,9 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     }
     await payroll.waitFor();
     assert.match(await payroll.getAttribute("href"), new RegExp(`month=${month}&format=csv&signoff=\\d+`));
-    assert.equal(await m.page.locator(`a[href="/api/rota/hours?month=${month}&format=shifts"]`).count(), 1);
+    const shifts = m.page.locator(`a[href="/api/rota/hours?month=${month}&format=shifts"]`);
+    await shifts.waitFor();
+    assert.equal(await shifts.count(), 1);
     assert.equal(await m.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no sideways scrolling");
     const csv = await m.page.evaluate(async (u) => (await fetch(u)).text(), `/api/rota/hours?month=${month}&format=csv`);
     assert.match(csv, /^Name,"Hours \(actual if amended, otherwise scheduled\)",Basic hours,Overtime hours/);

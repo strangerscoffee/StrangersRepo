@@ -139,7 +139,7 @@ for (const [label, viewport, scheme] of runs) test(`checklist notes on a ${label
     });
     // Anyone can clear it, ticked or not; it says what's left.
     await list.getByText("Not every item is ticked yet").waitFor();
-    assert.ok(await list.getByRole("button", { name: "Clear checklist: Stock run needed" }).isEnabled());
+    await list.getByRole("button", { name: "Clear checklist: Stock run needed", disabled: false }).waitFor();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "nothing spills sideways");
     // In the page: the card can be redrawn between finding it and scrolling to it.
     await page.evaluate(() => [...document.querySelectorAll("#handCard .hand-check")].find((c) => c.textContent.includes("Stock run needed"))?.scrollIntoView({ block: "center" }));
@@ -174,6 +174,55 @@ for (const [label, viewport, scheme] of runs) test(`checklist notes on a ${label
     await card.locator(".hand-note", { hasText: "Fridge 2 is noisy" }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await ctx.close(); }
+});
+
+test("Clear waits for this checklist's pending ticks and follows them into the offline queue", { timeout: 60000 }, async () => {
+  const path = "handover/stock";
+  const note = { kind: "checklist", day: "2026-01-01", by: "web:Will Owner", at: Date.now() - DAY, cleared: null,
+    items: { cups: { t: "Count cups", n: 0, done: null }, lids: { t: "Count lids", n: 1, done: null } } };
+  await call("POST", "/api/db/set", { path, data: { ...note, text: "Stock check" } });
+  await call("POST", "/api/db/set", { path: "handover/other", data: { ...note, text: "Other list" } });
+  const ctx = await staffContext({ width: 820, height: 1180 }, true, "light");
+  const page = await ctx.newPage(), held = Promise.withResolvers(), release = Promise.withResolvers();
+  let offline = true;
+  await page.route("**/api/db/update", async route => {
+    const body = route.request().postDataJSON();
+    if (body.path === path && body.patch.items?.cups && offline) {
+      held.resolve();
+      await release.promise;
+      return route.abort("connectionreset");
+    }
+    return route.continue();
+  });
+  try {
+    await page.goto(srv.base + "/");
+    const card = page.locator("#handCard"), list = card.locator("[data-note=stock]");
+    await card.getByText(/2 notes to pass on/).waitFor();
+    if (await page.locator("#handList").isHidden()) await card.locator(".sec").click();
+    await list.getByLabel("Count cups").check();
+    await held.promise;
+    const lids = page.waitForResponse(r => r.url().endsWith("/api/db/update") && r.request().postDataJSON().patch.items?.lids);
+    await list.getByLabel("Count lids").check();
+    assert.ok((await lids).ok());
+    await list.getByText("2 of 2 complete").waitFor();
+    const clear = list.getByRole("button", { name: "Clear checklist: Stock check" });
+    assert.ok(await clear.isDisabled());
+    assert.ok(await card.getByRole("button", { name: "Clear checklist: Other list" }).isEnabled());
+    release.resolve();
+    await clear.click();
+    await list.waitFor({ state: "detached" });
+    const queued = await page.evaluate(path => Object.entries(localStorage)
+      .filter(([key, raw]) => key.startsWith("sfbb.queue.") && raw.includes(path))
+      .map(([, raw]) => JSON.parse(raw)).sort((a, b) => a.queuedAt - b.queuedAt).map(w => Object.keys(w.patch)), path);
+    assert.deepEqual(queued, [["items"], ["cleared"]]);
+    const cleared = page.waitForResponse(r => r.url().endsWith("/api/db/update") && r.request().postDataJSON().patch.cleared);
+    offline = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    assert.ok((await cleared).ok());
+    const saved = (await call("POST", "/api/db/get", { path })).body.data;
+    assert.equal(saved.cleared.by, "web:Sam Staff");
+    for (const item of Object.values(saved.items)) assert.equal(item.done.by, "web:Sam Staff");
+  } finally { release.resolve(); await ctx.close(); }
 });
 
 for (const [label, viewport] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1440, height: 900 }]]) {

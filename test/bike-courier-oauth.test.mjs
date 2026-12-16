@@ -7,10 +7,11 @@ import { Miniflare } from "miniflare";
 
 const root = fileURLToPath(new URL("../",import.meta.url));
 const {outputFiles} = await build({stdin:{resolveDir:root,contents:`
+  export { migrateOrderCommands } from './src/orderCommand';
   export * from './src/bikeCourier/connection';
   export * from './src/bikeCourier/connectionSchema';
   export * from './src/wholesale/bikeCourierOutboxSchema';`},bundle:true,platform:"node",format:"esm",write:false});
-const {handleBikeConnection,bikeSender,bikeRecipient,BIKE_CONNECTION_SCHEMA,BIKE_REPLY_SCHEMA} = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
+const {migrateOrderCommands,handleBikeConnection,bikeSender,bikeRecipient,BIKE_CONNECTION_SCHEMA,BIKE_REPLY_SCHEMA} = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
 const admin = {id:"boss",name:"Boss",role:"admin"};
 const base = "https://admin.example.test/api/admin/wholesale/bike-courier";
 const testToken = "test-token-for-registered-bike-sender";
@@ -29,6 +30,8 @@ before(async()=>{
     "ALTER TABLE bike_courier_connection ADD COLUMN hours TEXT",
     "ALTER TABLE bike_courier_connection ADD COLUMN cancel_template TEXT NOT NULL DEFAULT 'strangers_bike_cancelled'",
     "ALTER TABLE bike_courier_connection ADD COLUMN cancel_verified INTEGER NOT NULL DEFAULT 0"].map(s=>DB.prepare(s)));
+  // Sampled audit retention also prunes expired order commands.
+  await migrateOrderCommands(DB);
   await DB.prepare("CREATE TABLE audit_log (id INTEGER PRIMARY KEY, at INTEGER, kind TEXT, actor TEXT, text TEXT)").run();
   env = {DB, ADMIN_HOST:"admin.example.test",WHATSAPP_APP_ID:"101",WHATSAPP_LOGIN_CONFIG_ID:"102",WHATSAPP_BUSINESS_ACCOUNT_ID:"103",
     WHATSAPP_PHONE_NUMBER_ID:"104",WHATSAPP_APP_SECRET:"fixture-app-secret",WHATSAPP_TOKEN_KEY:Buffer.alloc(32,17).toString("base64")};
