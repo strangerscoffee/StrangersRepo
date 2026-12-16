@@ -1102,14 +1102,21 @@
       const peoplePanes = keepScroll ? peoplePaneOffsets() : options.peoplePanes;
       const settingsFocus = startingFocus && document.activeElement !== startingFocus && document.activeElement !== document.body
         ? document.activeElement : null;
-      const orderSearch = keepScroll && nextPage === "wholesale" && document.activeElement?.id === "wq" ? document.activeElement : null;
-      const orderSelection = orderSearch ? [orderSearch.selectionStart, orderSearch.selectionEnd, orderSearch.selectionDirection] : null;
+      // An operator can start typing after a live refresh began. Capture the field just before replacement.
+      const searchId = nextPage === "wholesale" ? "wq" : nextPage === "payment-hub" ? "wiSearch" : "";
+      const activeSearch = keepScroll && searchId && document.activeElement?.id === searchId ? document.activeElement : null;
+      const selection = activeSearch && [activeSearch.selectionStart, activeSearch.selectionEnd, activeSearch.selectionDirection];
       put(main, view);
       if (nextPage === "payment-hub") paymentHubSyncDispose = paymentHub.mountPaymentHubReceiptSync(main);
-      if (orderSelection) {
-        const search = main.querySelector("#wq");
-        search?.focus({preventScroll:true});
-        search?.setSelectionRange(...orderSelection);
+      if (activeSearch) {
+        const search = main.querySelector("#" + searchId);
+        if (search) {
+          const filters = search.closest(".ph-work-filters");
+          if (filters) filters.open = true;
+          search.value = activeSearch.value;
+          search.focus({preventScroll:true});
+          search.setSelectionRange(...selection);
+        }
       }
       for (const id of openDetails) {
         const details = main.querySelector(`details[data-preserve-open="${CSS.escape(id)}"]`);
@@ -2680,7 +2687,8 @@
     SC.watchChanges(15000, (c) => `${c.accounts}.${c.rota}.${S.page === "overview" || S.page === "activity" ? c.docs : ""}`,
       () => !!S.me && !["consumer", "crm", "settings", "system-health", "reliability"].includes(S.page) &&
         (S.page !== "wholesale" || wholesale?.canAutoRefresh?.() !== false) &&
-        $("#scrim").hidden && !$("#iwRecovery, dialog[open]") && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => {
+        $("#scrim").hidden && !$('#iwRecovery, dialog[open], #paymentHubPayroll [aria-busy="true"]') &&
+        !typing() && $("#main").getAttribute("aria-busy") !== "true", () => {
         if (S.page !== "overview") refreshSick(); // Overview already refreshes this badge.
         return reload();
       });

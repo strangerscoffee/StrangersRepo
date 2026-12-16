@@ -335,7 +335,7 @@ window.AdminPaymentHub = function ({ trade, isActive, navigationPath, onPendingA
     const activeVisit = () => isActive() && accountsEmailVisit === visit && location.hash === visit.route && history.state?.adminEntry === visit.entry;
     const draw = (focus = false) => {
       if (!activeVisit()) return;
-      const current = $("#phAccountsEmailImport");
+      const current = host.querySelector("#phAccountsEmailImport");
       if (!current) return;
       put(current, accountsEmailBody(visit.state, visit.pending));
       if (focus) current.querySelector(".ph-email-source")?.focus({preventScroll:true});

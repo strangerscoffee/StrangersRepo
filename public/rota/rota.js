@@ -315,7 +315,10 @@
     } finally { if (seq === renderSeq) box.setAttribute("aria-busy", "false"); }
   }
   let shiftPointer = null;
-  const busy = () => shiftPointer !== null || R.savingShiftMove || !!$("#page .shift-dragging") || !$("#sheet").hidden || ($("#peopleSheet") && !$("#peopleSheet").hidden) || ($("#acctMenu") && !$("#acctMenu").hidden) ||
+  // A sheet can still be loading from its button. The sickness form and its
+  // confirmation stay in place until the person chooses to leave them.
+  const busy = () => R.tab === "sick" || !!$('#page[aria-busy="true"], #main button[data-busy], #main button:active') ||
+    shiftPointer !== null || R.savingShiftMove || !!$("#page .shift-dragging") || !$("#sheet").hidden || ($("#peopleSheet") && !$("#peopleSheet").hidden) || ($("#acctMenu") && !$("#acctMenu").hidden) ||
     (document.activeElement && document.activeElement.closest?.("#page") && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) || !!$("#page [data-dirty]");
   // An admin can pick up a card while a live read is in flight. Keep this board
   // until the gesture and its review finish, then reread the latest week.
@@ -1602,7 +1605,7 @@
       if (await SC.ensureSession() && !busy()) refreshPage();
     });
     // Rota revisions include staff account changes. Wait until the planner is idle to redraw.
-    SC.watchChanges(10000, (c) => c.rota, () => !busy(), () => { if (R.weekData) R.weekData._at = 0; refreshBadge(); refreshPage(); }, true);
+    SC.watchChanges(10000, (c) => c.rota, () => !busy(), () => { if (R.weekData) R.weekData._at = 0; refreshBadge(); return refreshPage(); }, true);
     // Typing into a page's form marks it, so a refresh doesn't throw it away.
     $("#page").addEventListener("input", (e) => { if (e.target.matches("input,select,textarea")) e.target.setAttribute("data-dirty", ""); });
     render();

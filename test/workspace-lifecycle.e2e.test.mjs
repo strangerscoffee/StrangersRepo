@@ -121,6 +121,29 @@ test("live bursts schedule one redraw, retain the newest revision during work an
   assert.deepEqual(await page.evaluate(() => [drawn, channels[0].closed]), [[100, 102], true]);
 });
 
+test("a live refresh waits for an action begun during the redraw delay and replays the newest change once", async t => {
+  const page = await tab(t);
+  await page.evaluate(() => {
+    window.drawn = [];
+    window.actionPending = false;
+    window.dispose = SC.watchChanges(15000, c => c.docs, () => !actionPending, key => drawn.push(key));
+    channels[0].push(11);
+    window.actionPending = true;
+  });
+  await page.clock.runFor(200);
+  await page.evaluate(() => channels[0].push(12));
+  await page.clock.runFor(200);
+  assert.deepEqual(await page.evaluate(() => drawn), []);
+  await page.evaluate(() => {
+    window.actionPending = false;
+    document.dispatchEvent(new Event("focusout"));
+    document.dispatchEvent(new Event("close"));
+  });
+  await page.clock.runFor(500);
+  assert.deepEqual(await page.evaluate(() => drawn), [12]);
+  await page.evaluate(() => dispose());
+});
+
 test("persisted pages close their socket and resume a single live subscription", async t => {
   const page = await tab(t);
   await page.evaluate(() => {

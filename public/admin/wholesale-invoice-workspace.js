@@ -484,6 +484,11 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     if (ownedFocus || focus && previous === document.body) {
       const target = (focus && host.querySelector(focus)) || (previousControl && host.querySelector(previousControl)) ||
         (previousHeading && host.querySelector(previousHeading)) || (review && host.querySelector("#iwRecoveryTitle"));
+      // A posting update can arrive before the debounced search has applied the operator's input.
+      if (previous.id === "wiSearch" && target?.id === previous.id) {
+        target.value = previous.value;
+        target.setSelectionRange(previous.selectionStart, previous.selectionEnd, previous.selectionDirection);
+      }
       target?.focus?.({ preventScroll: true });
       return target;
     }
