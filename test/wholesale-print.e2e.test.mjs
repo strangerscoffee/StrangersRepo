@@ -203,9 +203,19 @@ test("print new orders, pick orders to print, and see the bags to process", asyn
     assert.match((await p.locator(".wp-tiles").innerText()).replace(/\s+/g, " "), /250 g bags 20 1 kg bags 6 All bags 26 11 kg of coffee/, name);
     assert.match(await p.locator(".wp-body").innerText(), /To pack: by coffee, size and grind/);
     await p.locator('[data-sheet="close"]').first().click();
-
-    await p.locator(".w-print-menu summary").click();
-    await p.locator('[data-act="wh-print-new"]').click(); await p.waitForFunction(() => window.__printed);
+    // Let the sheet finish closing first.
+    await p.locator(".wp-body").waitFor({ state: "detached" });
+    // The page redraws once the settings saved above come back from the server, which closes the print menu, so open
+    // it (mid-screen: on a phone it otherwise sits behind the tab bar) and click, again if a redraw got in the way.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await p.locator(".w-print-menu summary").evaluate((summary) => summary.scrollIntoView({ block: "center" }));
+        if (!await p.locator(".w-print-menu").evaluate((menu) => menu.open)) await p.locator(".w-print-menu summary").click();
+        await p.locator('[data-act="wh-print-new"]').click({ timeout: 4000 });
+        break;
+      } catch (error) { if (attempt >= 5) throw error; }
+    }
+    await p.waitForFunction(() => window.__printed);
     const printed = await p.evaluate(() => window.__printed);
     assert.match(printed, /Bags to process/); assert.match(printed, /Own labels/); assert.equal((printed.match(/Packed by/g) || []).length, 2, `${name}: a packing sheet per new order`);
     assert.match(printed, /Local bike delivery/);
