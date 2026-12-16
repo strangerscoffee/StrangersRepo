@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const { el, initials } = window.SC;
-  const money = p => Number.isFinite(p) ? (p / 100).toLocaleString('en-GB', {style:'currency',currency:'GBP'}) : 'Unconfirmed';
+  const money = p => document.documentElement.hasAttribute('data-hide-figures') ? 'Hidden' : Number.isFinite(p) ? (p / 100).toLocaleString('en-GB', {style:'currency',currency:'GBP'}) : 'Unconfirmed';
   const dayLabel = d => d ? new Date(typeof d === 'number' ? d : d + 'T12:00:00Z').toLocaleDateString('en-GB', {day:'numeric',month:'short',year:'numeric',timeZone:'Europe/London'}) : 'No date';
   const day = (ms = Date.now()) => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).format(ms);
   const overviewKinds = ['task','equipment','onboarding','training'];
@@ -31,6 +31,9 @@
     el('div',{class:'ac-row-text'},el('strong',{},title),detail ? el('small',{},detail) : null,description ? note(description) : null),end);
   const rows = (...items) => el('div',{class:'ac-rows'},...items);
   const metric = (title,value) => el('div',{},el('dt',{},title),el('dd',{},value));
+  const contactAddress = email => /^[^@\s\u0000-\u001f\u007f]+@[^@\s\u0000-\u001f\u007f]+\.[^@\s\u0000-\u001f\u007f]+$/.test(email||'')
+    ? el('a',{class:'ac-contact-email',href:'mailto:'+encodeURIComponent(email)},email.slice(0,email.indexOf('@')),el('wbr'),email.slice(email.indexOf('@')))
+    : email || 'No email recorded';
   const names = {task:'Task',contact:'Contact',onboarding:'Onboarding',equipment:'Equipment',training:'Training',preferences:'Coffee preferences'};
   const stageNames = ['Enquiry','Sample sent','Tasting','Pricing agreed','First order'];
   const roles = ['Purchasing','Delivery','Billing','Manager'];
@@ -138,12 +141,14 @@
         draw();
         shell.querySelector('.ac-top select')?.focus({preventScroll:true});
       };
+      const locationSummary=wholesale && locs().length ? ' · '+locs().length+(locs().length===1?'\u00a0location':'\u00a0locations') : '';
       const hero=el('header',{class:'ac-hero'},el('div',{class:'ac-hero-main'},
         el('span',{class:'ac-monogram','aria-hidden':'true'},initials(customer.name)),
-        el('div',{},el('div',{class:'ac-eyebrow'},identity),el('h1',{},customer.name),
-          el('p',{},[customer.email,wholesale?locs().length+' '+(locs().length===1?'location':'locations'):null].filter(Boolean).join(' · ')))),
-        el('dl',{class:'ac-metrics'},metric('Recorded orders',String(customer.orderCount)),
-          metric(wholesale?'Applied to invoices':'Recorded net paid',Number.isFinite(customer.netPaidPence)?money(customer.netPaidPence):'—'),has('tasks')?metric('Open tasks',String(state.records.filter(r=>r.kind==='task'&&!r.complete).length)):null));
+        el('div',{},el('div',{class:'ac-eyebrow'},identity+locationSummary),el('h1',{},customer.name),
+          customer.email ? el('p',{},contactAddress(customer.email)) : null)),
+        el('dl',{class:'ac-metrics','aria-label':'Whole account totals'},metric('Recorded orders',String(customer.orderCount)),
+          metric(wholesale?'Applied to invoices':'Recorded net paid',money(customer.netPaidPence)),has('tasks')?metric('Open tasks',String(state.records.filter(r=>r.kind==='task'&&!r.complete).length)):null));
+      if (branch!=='all' && tab==='Overview') hero.append(note('Totals include all locations.'));
       const nav=el('nav',{class:'ac-nav','aria-label':'Account sections'},...tabs.map(t=>el('button',{type:'button','aria-current':t===tab?'page':null,onclick:()=>{tab=t;draw();shell.querySelector('.ac-nav [aria-current]').focus({preventScroll:true});}},t)));
       const switcher=select(tabs,tab);
       switcher.onchange=()=>{tab=switcher.value;draw();shell.querySelector('.ac-mobile-nav select').focus({preventScroll:true});};
@@ -187,7 +192,21 @@
       has('tasks')?action('Add task',()=>recordForm('task'),true):null);
       const other=has('standing')?block('Next dispatch',schedule().length?standingRow(schedule()[0]):note('No upcoming standing order for this location.')):
         has('preferences')?block('Last fulfilled purchase',lastPurchase()):null;
-      const overviewCards=[due.length||has('tasks')?attention:null,other].filter(Boolean);
+      // Reuse the authorised account snapshot. Only the details view loads
+      // the location-specific ledger or opens an editor.
+      const billingSummary=wholesale && has('billing') ? block('Billing',rows(
+        row('Accounts email',company().billingEmail ? contactAddress(company().billingEmail) : 'No billing email recorded',
+          branch==='all' ? el('a',{href:billingHref({tool:'policy'}),class:'ac-button','aria-label':'Edit accounts email'},'Edit') : null),
+        row('Company terms',company().terms.label),
+        has('ledger') ? el('a',{class:'ac-button ac-overview-ledger',href:billingHref()},'Open in Payment Hub') : null),
+        action('View billing',()=>openSection('billing'))) : null;
+      const contacts=has('people') ? saved().filter(r=>r.kind==='contact') : [];
+      const contactSummary=has('people') ? block('Contacts',listOr(contacts.slice(0,3).map(r=>
+        row(r.title,contactAddress(r.extra.email),badge(r.extra.role,'teal'))),
+        'No contacts recorded for this location.'),contacts.length
+          ? action('Manage contacts',()=>openSection('people'))
+          : action('Add contact',()=>recordForm('contact'))) : null;
+      const overviewCards=[due.length||has('tasks')?attention:null,other,billingSummary,contactSummary].filter(Boolean);
       if (!overviewCards.length) overviewCards.push(block('Account sections',rows(...sections().filter(t=>t!=='Overview').map(t=>row(t,'',action('Open',()=>openSection(t)))))));
       return el('div',{class:'ac-grid ac-overview-grid'},...overviewCards);
     }
@@ -279,10 +298,7 @@
       return el('div',{class:'ac-grid'},
         has('access')?extension('crm','AdminCrmAccountDirectory','access'):null,
         block('People',listOr(contacts.map(r=>{
-          const email=r.extra.email;
-          const address=/^[^@\s\u0000-\u001f\u007f]+@[^@\s\u0000-\u001f\u007f]+\.[^@\s\u0000-\u001f\u007f]+$/.test(email||'')
-            ? el('a',{class:'ac-contact-email',href:'mailto:'+encodeURIComponent(email)},email)
-            : email || 'No email recorded';
+          const address=contactAddress(r.extra.email);
           return el('div',{class:'ac-row'},
             el('div',{class:'ac-row-text'},el('strong',{},r.title),el('small',{},r.extra.locations.map(locationName).join(' · ')),
               el('small',{},address),r.detail?el('p',{class:'ac-note ac-contact-notes'},r.detail):null),

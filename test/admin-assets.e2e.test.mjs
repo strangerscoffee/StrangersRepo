@@ -82,9 +82,9 @@ test('Overview loads its own assets and switching sections loads the requested w
   }
 
   const loaded=paths.filter(path=>path.endsWith('/admin/wholesale.js')).length;
-  await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  await nav.getByRole('button',{name:'Today',exact:true}).click();
   await page.locator('#main[aria-busy="false"] .admin-overview').waitFor();
-  await nav.getByRole('button',{name:'Wholesale',exact:true}).click();
+  await nav.getByRole('button',{name:'Orders',exact:true}).click();
   await page.getByRole('heading',{name:'Orders & dispatch',exact:true}).waitFor();
   assert.equal(paths.filter(path=>path.endsWith('/admin/wholesale.js')).length,loaded,'a return visit reuses the loaded section');
   await page.getByRole('button', { name: 'Postal stages', exact: true }).click();
@@ -114,7 +114,7 @@ test('Orders opens before Payment Hub downloads, and a missing invoice dependenc
   invoicesMayFinish.resolve();
   await page.locator('#main').getByText('Payment Hub couldn’t start.').waitFor();
   await page.locator('#main').getByRole('button',{name:'Reload Admin'}).waitFor();
-  await page.locator('#sideNav').getByRole('button',{name:'People',exact:true}).click();
+  await page.locator('#sideNav [data-go="people"]').click();
   await page.getByRole('heading',{name:'People',exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>typeof WholesaleInvoices),'undefined');
   assert.deepEqual(errors,[]);
@@ -269,7 +269,7 @@ test('leaving Overview while its first read is pending keeps the newer page', { 
  try {
   await page.goto(srv.base + '/admin#overview', { waitUntil: 'domcontentloaded' });
   await Promise.all([code.promise, data.promise]);
-  await page.locator('#sideNav').getByRole('button', { name: 'People', exact: true }).click();
+  await page.locator('#sideNav [data-go="people"]').click();
   const people = page.getByRole('heading', { name: 'People', exact: true });
   await people.waitFor();
   allowCode.resolve();
@@ -312,7 +312,8 @@ test('an optional script exception is reported once and has inline recovery',asy
   await page.locator('#main').getByRole('button',{name:'Reload Admin'}).waitFor();
   assert.equal(await page.locator('#sc-error').count(),0);
   assert.deepEqual(reports.map(report=>logicalError(report.message)), ['Simulated sickness initialization failure']);
-  await page.locator('#tabBar').getByRole('button',{name:'People',exact:true}).click();
+  await page.locator('#adminMenu[data-go="more"]').click();
+  await page.locator('#main [data-go="people"]').click();
   await page.getByRole('heading',{name:'People',exact:true}).waitFor();
  } finally {await ctx.close();}
 });
@@ -332,7 +333,7 @@ test('finishing a section download after navigation leaves the current page and 
   const requested=page.waitForRequest(request=>new URL(request.url()).pathname.endsWith('/admin/sickness.js'));
   await nav.getByRole('button',{name:'Sickness',exact:true}).click();
   await requested;
-  await nav.getByRole('button',{name:'People',exact:true}).click();
+  await nav.locator('[data-go="people"]').click();
   const people=page.getByRole('heading',{name:'People',exact:true});
   await people.waitFor();
   held.resolve();
@@ -359,7 +360,7 @@ test('a stalled direct section download allows navigation and a timed-out script
   await page.goto(srv.base+'/admin#sickness',{waitUntil:'domcontentloaded'});
   await requested;
   const nav=page.locator('#sideNav');
-  await nav.getByRole('button',{name:'People',exact:true}).click();
+  await nav.locator('[data-go="people"]').click();
   await page.getByRole('heading',{name:'People',exact:true}).waitFor();
   await nav.getByRole('button',{name:'Sickness',exact:true}).click();
   await page.locator('#main').getByText(/Sickness couldn’t start/).waitFor();
@@ -480,7 +481,7 @@ test('pressing a Payment Hub shortcut loads the pinned payroll assets without st
  assert.equal(paths.some(path => path.endsWith('/admin/wholesale-print.js')), false);
 });
 
-test('Roasting Hub is beside Wholesale, searchable and available in More without loading it on Overview', {timeout:45000}, async t => {
+test('Roastery follows Orders in the five hubs, is searchable and opens from the dock without preloading on Today', {timeout:45000}, async t => {
  const ctx = await context({width:1440,height:900});
  t.after(() => ctx.close());
  const page = await ctx.newPage(), paths = [];
@@ -488,7 +489,8 @@ test('Roasting Hub is beside Wholesale, searchable and available in More without
  await page.goto(srv.base + '/admin');
  await page.locator('#main[aria-busy="false"] .admin-overview').waitFor();
  const work = await page.locator('#sideNav [data-go]').evaluateAll(buttons => buttons.map(button => button.dataset.go));
- assert.equal(work[work.indexOf('wholesale') + 1], 'roasting');
+ const hubs = ['overview','crm','wholesale','roasting','schedule'];
+ assert.deepEqual(work.slice(0, 5), hubs);
  assert.equal(paths.some(path => path.startsWith('/admin/roasting.') || path === '/api/admin/roasting'), false);
  await page.locator('#desktopFindPage').click();
  await page.locator('[data-search-scope="pages"]').click();
@@ -496,12 +498,16 @@ test('Roasting Hub is beside Wholesale, searchable and available in More without
  await page.locator('[data-search-result="page:roasting"]').click();
  await page.locator('#main[aria-busy="false"] .rh-hub').waitFor();
  assert.equal(new URL(page.url()).hash, '#roasting');
- assert.equal(await page.locator('#workspaceSection').textContent(), 'Roasting Hub');
+ assert.equal(await page.locator('#workspaceSection').textContent(), 'Roastery');
  assert.equal(paths.filter(path => path === '/api/admin/roasting').length, 1);
  await page.setViewportSize({width:390,height:844});
- await page.locator('#tabBar [data-go="more"]').click();
- await page.locator('#main [data-go="roasting"]').click();
+ await page.locator('#adminMenu[data-go="more"]').click();
+ await page.locator('#main .more-work').waitFor();
+ const dock = page.locator('#tabBar button[data-go]');
+ assert.deepEqual(await dock.evaluateAll(buttons => buttons.map(button => button.dataset.go)), hubs);
+ assert.deepEqual(await dock.locator('.tab-label').allTextContents(), ['Today','Customers','Orders','Roastery','People']);
+ await page.locator('#tabBar [data-go="roasting"]').click();
  await page.locator('#main[aria-busy="false"] .rh-hub').waitFor();
- assert.equal(await page.locator('#mobileWorkspaceSection').textContent(), 'Roasting Hub');
+ assert.equal(await page.locator('#mobileWorkspaceSection').textContent(), 'Roastery');
  for (const asset of ['js','css']) assert.equal(paths.filter(path => path === '/admin/roasting.' + asset).length, 1);
 });

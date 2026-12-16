@@ -1,3 +1,6 @@
+import { shiftPresence } from "../shared/shift-presence.js";
+export { shiftPresence, absenceOverlaps } from "../shared/shift-presence.js";
+
 // The planner and the Worker use the same rules for paid hours, cover and daily rest.
 const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
 export const REST_MINS = 11 * 60; // UK Working Time Regulations: 11 hours' daily rest
@@ -42,39 +45,6 @@ export function dailyRest(end, day, start) {
 /** The latest Unix second at which a shift could end at this London wall time. */
 export function shiftEndTimestamp({ day, end }) {
   return Date.parse(day + "T" + end + ":00Z") / 1000 - londonOffset(day, end, false) * 60;
-}
-
-/** Approved absence dates are inclusive. Part-day times are half-open. */
-export function absenceOverlaps(off, userId, day, from, until) {
-  return off.userId === userId && off.from <= day && off.to >= day &&
-    (!off.fromTime || !off.toTime || !from || !until || (off.fromTime < until && off.toTime > from));
-}
-
-/** The intervals someone was, or is expected to be, present for this shift. */
-export function shiftPresence(shift, timeOff = []) {
-  if (!shift.userId) return [];
-  const amended = shift.actualStart != null && shift.actualEnd != null;
-  const from = amended ? shift.actualStart : shift.start;
-  const until = amended ? shift.actualEnd : shift.end;
-  if (from >= until) return [];
-
-  // A break duration changes paid hours. Without its start time it gives no boundary for cover.
-  let present = [{ from, until }];
-  for (const off of timeOff) {
-    // Worked times on an amended shift are authoritative when someone goes home sick.
-    if (off.status !== "approved" || (amended && off.kind === "sick") ||
-        !absenceOverlaps(off, shift.userId, shift.day, from, until)) continue;
-    if (!off.fromTime || !off.toTime) return [];
-    const { fromTime, toTime } = off;
-    present = present.flatMap(span => {
-      if (fromTime >= span.until || toTime <= span.from) return [span];
-      const remaining = [];
-      if (span.from < fromTime) remaining.push({ from: span.from, until: fromTime });
-      if (toTime < span.until) remaining.push({ from: toTime, until: span.until });
-      return remaining;
-    });
-  }
-  return present;
 }
 
 /** Simultaneous cover for shifts at a single site and date, including empty intervals. */

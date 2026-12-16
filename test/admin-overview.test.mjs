@@ -1,12 +1,12 @@
 import{test,before,after}from'node:test';import assert from'node:assert/strict';import{createRequire}from'node:module';import{fileURLToPath}from'node:url';
 import{startServer,SETUP_CODE}from'./harness.mjs';import{quoted,seedOverview}from'./admin-overview-fixture.mjs';
-const {build}=createRequire(import.meta.url)('esbuild');const built=await build({entryPoints:[fileURLToPath(new URL('../src/adminOverview.ts',import.meta.url))],bundle:true,write:false,format:'esm',platform:'neutral',target:'es2022',logLevel:'silent'});const{dailySiteStatus,dailyOperations}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
+const {build}=createRequire(import.meta.url)('esbuild');const built=await build({entryPoints:[fileURLToPath(new URL('../src/adminOverview.ts',import.meta.url))],bundle:true,write:false,format:'esm',platform:'neutral',target:'es2022',logLevel:'silent'});const{dailySiteStatus,dailyOperations,dayStaffing}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
 let srv,admin,fixture;
 before(async()=>{srv=await startServer();const r=await fetch(srv.base+'/api/auth/setup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'Overview Admin',username:'overview.admin',password:'admin-pass-123',code:SETUP_CODE})});assert.equal(r.status,200);admin=r.headers.getSetCookie().find(s=>/^sfbb_session=[\w-]/.test(s)).split(';')[0];fixture=await seedOverview(srv,admin,{history:210});});
 after(async()=>await srv?.stop());
 async function get(path,cookie=admin){const r=await fetch(srv.base+path,{headers:{cookie}});return{status:r.status,body:await r.json()};}
 test('daily overview counts all real records, keeps absence types separate and queues exclude previews/tombstones',async()=>{
- const {status,body}=await get('/api/admin/overview');assert.equal(status,200);const x=body.daily;assert.equal(x.orders.toPrepare,2);assert.equal(x.orders.grams,3000);assert.equal(x.orders.ready,1);assert.equal(x.pendingAccounts,1);assert.deepEqual(x.leave,{annual:1,other:1});assert.equal(x.annualLeaveMonday,1,'annual leave counts people once and excludes sickness');assert.equal(x.invoices.overdueCount,1);assert.equal(x.invoices.overduePence,124000);
+ const {status,body}=await get('/api/admin/overview');assert.equal(status,200);const x=body.daily;assert.equal(x.orders.toPrepare,2);assert.equal(x.orders.grams,3000);assert.equal(x.orders.ready,1);assert.equal(x.pendingAccounts,1);assert.deepEqual(x.leave,{annual:1,other:1});assert.equal(x.annualLeaveMonday,1,'annual leave counts people once and excludes sickness');assert.equal(x.invoices.overdueCount,1);assert.equal(x.invoices.overduePence,124000);assert.equal(x.invoices.outstandingPence,124000);
  const clock=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(x.asOf));if(clock<'23:59')assert(x.alerts.some(a=>a.title==='Cover needed at Cafe'));assert(x.sites.some(s=>s.id==='asg'&&s.overdue));assert(!x.sites.some(s=>s.id==='factory'));assert.equal(x.nextWeek.week,fixture.next);
  assert.equal(x.orders.prepareToday,1);assert.equal(x.orders.readyToday,1);assert.equal(x.orders.staffHandovers,0);
  for(const [queue,count]of [['prepare',2],['ready',1],['due-prepare',1],['due-ready',1]]){const r=await get('/api/admin/wholesale/orders?queue='+queue);assert.equal(r.status,200);assert.equal(r.body.count,count);assert.equal(r.body.orders.length,count);assert(r.body.orders.every(o=>o.preview===false&&!o.deletedAt));if(queue.startsWith('due-'))assert(r.body.orders.every(o=>o.dispatchDate===fixture.today));}
@@ -124,4 +124,27 @@ test('Overview shows the latest Slack issue across diary reminders and wholesale
     await srv.sqlAsync(`DELETE FROM admin_dismissed WHERE key='slack_failed';
       DELETE FROM audit_log WHERE kind='slack_failed' AND text IN (${[dismissed, earlier, latest].map(quoted).join(',')})`);
   }
+});
+
+test("Daily staffing changes at London shift boundaries and the shared projection stays anonymous", () => {
+  const today = "2026-07-14";
+  const shift = { day: today, site: "Cafe", userId: "private-id", start: "09:00", end: "12:00" };
+  const shifts = [shift, { ...shift, site: "Office" }, { ...shift, userId: null },
+    { ...shift, userId: "another-private-id", actualStart: "10:00", actualEnd: "13:00" },
+    { ...shift, userId: "ignored", day: "2026-07-15" }];
+  const staffing = dayStaffing(today, { shifts, published: true });
+  assert.doesNotMatch(JSON.stringify(staffing), /private|Office|Cafe|userId|ignored/);
+  assert.deepEqual(dayStaffing(today, { shifts, published: false }), []);
+  const at = (time, published = true) => dailyOperations(today, Date.parse(today + "T" + time + ":00Z"),
+    { sites: [], shifts, staffing, published }, [], "/rota/");
+  assert.equal(at("08:30", false).onShift, null);
+  assert.deepEqual(at("08:00").onShift, { people: 1, sites: 2 });
+  assert.deepEqual(at("08:00").shiftStarts, [{ at: "10:00", starts: 1 }]);
+  assert.deepEqual(at("09:00").onShift, { people: 2, sites: 2 });
+  assert.deepEqual(at("11:00").onShift, { people: 1, sites: 1 });
+  assert.deepEqual(at("12:00").onShift, { people: 0, sites: 0 });
+  const timeOff = [{ userId: "private-id", from: today, to: today, fromTime: "10:00", toTime: "11:00", status: "approved" }];
+  const edited = dayStaffing(today, { shifts, published: true, timeOff });
+  assert.deepEqual(edited.find(slot => slot.at === "10:00"), { at: "10:00", people: 1, sites: 1, starts: 1 });
+  assert.deepEqual(edited.find(slot => slot.at === "11:00"), { at: "11:00", people: 2, sites: 2, starts: 2 });
 });

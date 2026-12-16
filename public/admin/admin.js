@@ -15,6 +15,11 @@
   const put = (el, t) => { el.innerHTML = t[RAW]; };
 
   const P = {
+    wallet: '<path d="M20 9V7H5a2 2 0 0 1 0-4h12v4M3 5v13a2 2 0 0 0 2 2h15v-5m1-5h-4a2.5 2.5 0 0 0 0 5h4z"/>',
+    menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+    moon: '<path d="M20.7 14a9 9 0 0 1-10.8-11 9.1 9.1 0 1 0 10.8 11Z"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21a3 3 0 0 0 4 0"/>',
+    team: '<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M9 3v4m6-4v4M7 20a5 4 0 0 1 10 0"/><circle cx="12" cy="12" r="2.6"/>',
     sidebar: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16m7-11-3 3 3 3"/>',
     star: '<path d="m12 2 3 6.4 7 .9-5.1 5 1.3 7L12 18l-6.2 3.3 1.3-7-5.1-5 7-.9Z"/>',
     shop: '<path d="M4 11v9h16v-9M5 4h14l3 6a3.3 3.3 0 0 1-6.7 0 3.3 3.3 0 0 1-6.6 0A3.3 3.3 0 0 1 2 10l3-6Zm4 16v-5h5v5"/>',
@@ -54,6 +59,8 @@
     copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   };
   const svg = (k) => raw(`<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${P[k]}</svg>`);
+  const keyboardHint = $("#desktopFindPage kbd");
+  if (keyboardHint && /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform)) keyboardHint.textContent = "⌘ K";
   document.querySelectorAll("[data-icon]").forEach((e) => { e.innerHTML = svg(e.dataset.icon)[RAW]; });
 
   /* ---------- data ---------- */
@@ -136,6 +143,7 @@
   const sheetBackground = [$(".app"), $("#tabBar")];
   let sheetDone = null, lastFocus = null, sheetVersion = 0;
   function openSheet(content, onAct, opener = document.activeElement) {
+    inboxPrivacy?.disconnect();
     sheetVersion++;
     const replacing = !scrim.hidden;
     if (!replacing) lastFocus = opener;
@@ -152,6 +160,9 @@
   function closeSheet() {
     window.SCWholesalePacking?.dismissConfirmation();
     if (scrim.hidden) return;
+    inboxPrivacy?.disconnect();
+    bellRequest?.abort();
+    bellRequest = undefined;
     const findingPage = !!sheet.querySelector(".admin-page-finder");
     if (findingPage) { disposeSearch?.(); disposeSearch = undefined; }
     scrim.hidden = true;
@@ -160,11 +171,13 @@
     for (const root of sheetBackground) root.inert = false;
     let opener = lastFocus?.id === "wSection" ? $("#wSection") : lastFocus;
     if (["meBtn", "whoBtn"].includes(opener?.id) && !opener.getClientRects().length) {
-      opener = $(opener.id === "meBtn" ? "#whoBtn" : "#meBtn");
+      opener = desktopNav.matches ? $("#whoBtn") : $("#adminMenu");
     }
-    if (findingPage && opener?.id && !opener.isConnected) opener = document.getElementById(opener.id);
+    if (opener?.id && !opener.isConnected) opener = document.getElementById(opener.id);
     if (findingPage && (!opener?.isConnected || opener === document.body || !opener.getClientRects().length)) {
-      opener = $(desktopNav.matches ? ($(".app").classList.contains("sidebar-hidden") ? "#focusFindPage" : "#desktopFindPage") : "#mobileFindPage");
+      const hubSearch = $("#phFindPage");
+      opener = hubSearch?.getClientRects().length ? hubSearch :
+        $(desktopNav.matches ? ($(".app").classList.contains("sidebar-hidden") ? "#focusFindPage" : "#desktopFindPage") : "#mobileFindPage");
     }
     if (opener?.matches(".activity-open") && S.page === "activity" && !opener.getClientRects().length) {
       const id = CSS.escape(opener.dataset.id);
@@ -241,8 +254,14 @@
     ["Team and sites", [["people", "People", "people"], ["sickness", "Sickness", "heart"]]],
     ["System", [["reliability", "Reliability and deployment", "release"], ["system-health", "System health", "shield"], ["activity", "Activity", "pulse"], ["settings", "Settings", "tune"]]],
   ];
-  const TABS = [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["people", "People", "people"], ["activity", "Activity", "pulse"], ["more", "More", "more"]];
-  const PAGE_LABELS = new Map([...NAV_GROUPS.flatMap(([, items]) => items), TABS.at(-1)].map(([id, title]) => [id, title]));
+  const TABS = [["overview", "Today", "grid"], ["crm", "Customers", "people"], ["wholesale", "Orders", "parcel"], ["roasting", "Roastery", "coffee"], ["schedule", "People", "team"]];
+  const PAGE_LABELS = new Map([...NAV_GROUPS.flatMap(([, items]) => items), ...TABS, ["people","Team"], ["more","More"]].map(([id, title]) => [id, title]));
+  const activeTab = () => {
+    if (S.page === "payment-hub") return new URLSearchParams(paymentHubRoute?.query).get("tool") === "payroll" ? "schedule" : "crm";
+    if (S.page === "people" || S.page === "sickness") return "schedule";
+    if (S.page === "consumer" && location.hash.startsWith("#consumer/orders")) return "wholesale";
+    return S.page;
+  };
   const formerPages = new Map([["sites","sites"], ["security","security"], ["data","data"]]);
   const desktopNav = matchMedia("(min-width:1024px)");
   const splitPeople = matchMedia("(min-width:1150px)");
@@ -268,14 +287,25 @@
     const active = $("#sideNav [aria-current=page]") || $("#sideNav [aria-current=location]") || $("#sideNav .is-current");
     if (!active || !pane.clientHeight) return;
     const bounds = pane.getBoundingClientRect(), row = active.getBoundingClientRect();
-    if (row.top < bounds.top) pane.scrollTop -= bounds.top - row.top + 6;
-    else if (row.bottom > bounds.bottom) pane.scrollTop += row.bottom - bounds.bottom + 6;
+    if (row.top < bounds.top + 18) pane.scrollTop -= bounds.top - row.top + 18;
+    else if (row.bottom > bounds.bottom - 18) pane.scrollTop += row.bottom - bounds.bottom + 18;
   }
+  // Signal additional links only at edges that actually have hidden content.
+  const sideScroll = $(".side-scroll");
+  function updateSidebarEdges() {
+    const {scrollTop, clientHeight, scrollHeight} = sideScroll;
+    sideScroll.classList.toggle("has-before", scrollTop > 1);
+    sideScroll.classList.toggle("has-after", scrollHeight - clientHeight - scrollTop > 1);
+  }
+  const sideSize = new ResizeObserver(updateSidebarEdges);
+  sideSize.observe(sideScroll);
+  sideSize.observe($("#sideNav"));
+  sideScroll.addEventListener("scroll", updateSidebarEdges, {passive:true});
   $("#sidebarToggle")?.addEventListener("click", () => setSidebar($(".app").classList.contains("sidebar-hidden")));
   const settingsDirectory = [
     ["Personal", [
       ["account", "My account", "user", "blue", "Sign-in details, password and passkeys", "login security credentials face id touch id"],
-      ["display", "Display & privacy", "shield", "indigo", "Financial figures on this device", "hide sales money balances screen privacy keyboard"],
+      ["display", "Display & privacy", "shield", "indigo", "Dashboard, theme, shortcuts and financial figures", "hide sales money balances screen privacy keyboard appearance dark light personalise"],
     ]],
     ["Team & locations", [
       ["sites", "Sites & schedules", "house", "green", "Diary setup, rota settings and site Slack connections", "café locations opening hours copy checks staffing slack alerts kitchen"],
@@ -315,7 +345,10 @@
     wholesale: ["Orders, packing and delivery", "wholesale/orders/all", "wholesale/orders/dispatch", "wholesale/orders/postal", "wholesale/insights"],
     roasting: ["Roast plans, stock and batch records", "wholesale/orders/all", "wholesale/insights"],
     consumer: ["Storefront, products and online orders", "consumer/orders"],
-    crm: ["Accounts, contacts and follow-ups", "crm/customers", "crm/intelligence"],
+    crm: ["Customer priorities and recent activity", "crm/customers", "crm/followups", "crm/intelligence"],
+    "crm/customers": ["Customer directory, contacts and orders", "crm", "crm/followups", "crm/intelligence"],
+    "wholesale/orders/all": ["Wholesale orders, packing and dispatch", "wholesale/orders/dispatch", "wholesale/orders/postal", "consumer/orders"],
+    schedule: ["Weekly rota, leave and training", "people", "sickness", "payment-hub/reconciliation?tool=payroll"],
     "payment-hub": ["Receipts, invoices and reconciliation", "payment-hub/payments", "payment-hub/invoices", "payment-hub/reconciliation", "payment-hub/reconciliation?tool=payroll"],
     people: ["Staff accounts, roles and access", "sickness", "settings/security"],
     sickness: ["Staff absences and return to work", "people"],
@@ -324,19 +357,28 @@
     activity: ["Changes, sign-ins and errors", "system-health", "settings/security"],
     settings: ["Personal preferences, sites and integrations", "settings/account", "settings/display", "settings/sites", "settings/about"],
   };
+  // Match the five primary links first while preserving the original URLs and vocabulary.
+  const hubSearch = {
+    overview: ["overview","dashboard home overview priorities tasks"],
+    crm: ["crm/customers","directory crm customer accounts contacts"],
+    wholesale: ["wholesale/orders/all","wholesale dispatch fulfilment fulfillment packing shipping"],
+    roasting: ["roasting","roasting hub production roaster green coffee stock roast plan demand schedule lots traceability"],
+    schedule: ["schedule","weekly rota shifts cover team staff absence leave holiday requests"]
+  };
   const destinations = [
-    ...NAV_GROUPS.flatMap(([group, items]) => items.map(([id, title, icon]) => ({
-      id, title, icon, group,
-      ...(id === "roasting" ? {description:"Production and roast batches", keywords:"roastery roaster green coffee stock roast plan demand schedule lots traceability"} : {}),
-    }))),
+    ...TABS.map(([tab,title,icon]) => ({id:hubSearch[tab][0],title,icon,group:"Work",keywords:hubSearch[tab][1]})),
+    {id:"crm", title:"Customer overview", group:"Customers", icon:"shop", keywords:"today crm priorities"},
+    {id:"crm/followups",title:"Follow-ups",group:"Customers",icon:"cal",keywords:"crm followups tasks follow up"},
+    {id:"wholesale",title:"Wholesale",group:"Work",icon:"coffee",keywords:"orders"},
+    ...NAV_GROUPS.flatMap(([group, items]) => items.filter(([id]) => !Object.hasOwn(hubSearch,id))
+      .map(([id, title, icon]) => ({id, title:PAGE_LABELS.get(id) || title, icon, group}))),
     ...[["payments", "Receipts", "dl"], ["invoices", "Invoices", "doc"], ["reconciliation", "Reconcile", "pulse"]]
       .map(([id, title, icon]) => ({ id: "payment-hub/" + id, title, icon, group: "Payment Hub" })),
     { id: "payment-hub/reconciliation?tool=payroll", title: "Payroll review", icon: "clock", group: "Payment Hub" },
-    ...[["orders/all", "Wholesale orders", "coffee"], ["orders/dispatch", "Dispatch queue", "bag"],
+    ...[["orders/dispatch", "Dispatch queue", "bag"],
       ["orders/postal", "Royal Mail", "parcel"], ["insights", "Insights", "chart"]]
       .map(([id, title, icon]) => ({ id: "wholesale/" + id, title, icon, group: "Wholesale" })),
     { id: "crm/intelligence", title: "Customer intelligence", icon: "pulse", group: "Customers" },
-    { id: "crm/customers", title: "Customer directory", icon: "people", group: "Customers" },
   ];
   const searchScopes = [["all","All"], ["orders","Orders"], ["money","Money"], ["people","People"], ["customers","Customers"], ["pages","Pages"]];
   const searchShortcuts = [
@@ -373,7 +415,7 @@
   const shortcutGroups = [
     ["Orders & customers", ["wholesale/orders/all","wholesale/orders/dispatch","wholesale/orders/postal","roasting","consumer/orders","wholesale/insights","crm/customers","crm/intelligence"]],
     ["Finance", ["payment-hub/payments","payment-hub/invoices","payment-hub/reconciliation","payment-hub/reconciliation?tool=payroll"]],
-    ["Team & sites", ["rota","diary","people","sickness","settings/sites","settings/access"]],
+    ["Team & sites", ["schedule","rota","diary","people","sickness","settings/sites","settings/access"]],
     ["System", ["activity","system-health","reliability","settings"]]
   ];
   const shortcutIds = new Set(shortcutGroups.flatMap(([, ids]) => ids));
@@ -424,19 +466,38 @@
     const destinationsForQuery = [...destinations,
       ...settingsDirectory.flatMap(([, entries]) => entries.map(([id,title,icon,,description,keywords]) => ({id:"settings/" + id,title,icon,group:"Settings",description,keywords}))),
       {id:"consumer/orders",title:"Shop orders",icon:"bag",group:"Consumer (Preview)",description:"Includes older and guest shop orders",keywords:"retail consumer online shop checkout order SC"},
-      {id:"rota",href:rota,title:"Weekly rota",icon:"clock",group:"Staff",keywords:"staff rota shifts planning schedule"},
+      {id:"rota",href:rota,title:"Rota planner",icon:"clock",group:"Staff",keywords:"staff rota shifts planning schedule"},
       {id:"diary",href:diary("day"),title:"Kitchen Diary",icon:"cal",group:"Staff",keywords:"daily daily checks food safety"},
       ...[["week","Weekly Diary"],["deliveries","Diary deliveries"],["templog","Temperature log"],["cleaning","Cleaning checks"],
         ["allergens","Allergens"],["maintenance","Maintenance"],["history","Diary history"],["inspect","Diary inspection"],
         ["firelog","Fire safety log"],["records","Diary records"],["setup","Diary setup"]]
         .map(([tab,title]) => ({id:"diary/" + tab,href:diary(tab),title,icon:"cal",group:"Kitchen Diary"})),
     ];
+    // Only local menus can supply executable actions. Remote hits remain links.
+    if (query.trim() && !site) {
+      for (const [hub,key,title,icon,href] of newActions()) {
+        destinationsForQuery.push({id:"new/"+key, title, icon, href, group:"New", action:title,
+          description:"New · " + PAGE_LABELS.get(hub), run:href ? undefined : () => openEditor(key)});
+      }
+      for (const [key,title,icon,description,keywords] of [
+        ["reports","Reports","chart","Sales, accounts, payroll and audit history","reporting exports"],
+        ["personalise","Personalise dashboard","tune","Summary cards and priorities","customise customize personalize home"],
+        ["shortcuts","My shortcuts","star","Pin pages to Today and Search","favourites favorites pins"],
+        ["theme","Theme","moon","Change Admin appearance","dark mode light mode system colours"],
+        ["notifications","Notifications","bell","Open work and unread alerts","alerts inbox"]
+      ]) {
+        destinationsForQuery.push({id:"action/"+key,title,icon,group:"Admin",action:title,description,keywords,
+          run:() => dashboardAction("admin-"+key,document.activeElement)});
+      }
+    }
     const words = searchWord(query).split(/\s+/);
     const pages = destinationsForQuery.filter(({ title, group, id, keywords = "", description = "" }) =>
       (site !== "office" || !/^diary(?:\/|$)/.test(id)) &&
       words.every(word => searchWord(`${title} ${group} ${id} ${keywords} ${description}`).includes(word)))
       .map(page => ({ ...page, key:"page:" + page.id, subtitle:pageHints[page.id]?.[0] || page.description || page.group, route:"#" + page.id, local:true }));
-    pages.sort((a,b) => Number(searchWord(b.title).includes(searchWord(query))) - Number(searchWord(a.title).includes(searchWord(query))));
+    const needle = searchWord(query);
+    const rank = page => searchWord(page.title) === needle ? 2 : Number(searchWord(page.title).includes(needle));
+    pages.sort((a,b) => rank(b) - rank(a));
     if (day) pages.unshift({key:"page:rota-date",local:true,href:rota,title:"Rota for " + dmyIso(day),subtitle:"Staff · Weekly rota",icon:"clock",group:"Staff"});
     return pages;
   }
@@ -463,6 +524,7 @@
     return {...hit, href, group:linked ? "Customers" : group, icon, action:linked ? "Open billing account" : action, key:hit.kind + ":" + hit.id};
   }
   async function openSearchHit(hit, state) {
+    if (typeof hit.run === "function") { closeSheet(); return hit.run(); }
     if (hit.href) { location.assign(hit.href); return; }
     const source = history.state?.adminEntry, hash = location.hash;
     const origin = document.activeElement;
@@ -570,7 +632,9 @@
       put(detail, html`<p class="admin-search-kicker">${selected.group}</p><h3>${safeText(title)}</h3>
         <div class="admin-search-meta"><span>${safeText(subtitle)}</span>${statusBadge(safeText(status))}</div>
         ${facts.length ? html`<dl class="admin-search-facts">${facts.map(({label,value}) => html`<div><dt>${safeText(label)}</dt><dd>${safeText(value)}</dd></div>`)}</dl>` : ""}
-        <div class="admin-search-actions"><a class="btn" href="${selected.href || selected.route}" data-search="open">${selected.action || "Open page"}</a></div>
+        <div class="admin-search-actions">${typeof selected.run === "function"
+          ? html`<button type="button" class="btn" data-search="open">${selected.action}</button>`
+          : html`<a class="btn" href="${selected.href || selected.route}" data-search="open">${selected.action || "Open page"}</a>`}</div>
         ${related.length ? html`<nav class="admin-search-related" aria-label="Related pages"><h4 class="admin-search-kicker">Related pages</h4>
           ${related.map(page => html`<a href="${page.route}" data-search-page="${page.id}">${svg(page.icon)}<span>${page.title}</span>${svg("chev")}</a>`)}</nav>` : ""}`);
     }
@@ -785,6 +849,262 @@
     const next = key ? root.querySelector(key) : null;
     if (next?.getClientRects().length) next.focus({ preventScroll: true });
   }
+  /* Dashboard preferences affect presentation only. All permissions stay with the existing session. */
+  const cardLabels = { orders:"Orders to fulfil", roasting:"Coffee to pack", people:"On shift", customers:"Outstanding" };
+  const teamLabels = { orders:"Orders", roasting:"Roastery", people:"People", customers:"Customers" };
+  const preferenceKey = () => "sc.admin.dashboard." + S.me.id;
+  function dashboardPreferences() {
+    let saved;
+    try { saved = JSON.parse(localStorage.getItem(preferenceKey())); } catch {}
+    const hide = Object.keys(cardLabels).filter(key => Array.isArray(saved?.hide) && saved.hide.includes(key));
+    return {
+      focus:Object.hasOwn(cardLabels, saved?.focus) ? saved.focus : "",
+      hide:hide.length === Object.keys(cardLabels).length ? [] : hide, schedule:saved?.schedule !== false,
+      theme:["light","dark"].includes(saved?.theme) ? saved.theme : "system",
+    };
+  }
+  function setAppearance(theme) {
+    if (theme === "system") document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.dataset.theme = theme;
+  }
+  let bellRequest, inboxPrivacy, seenAlerts = new Set();
+  function resetDashboard() {
+    bellRequest?.abort(); seenAlerts.clear();
+    S.sickNew = 0;
+    for (const bell of document.querySelectorAll(".admin-bell")) bell.setAttribute("aria-label","Notifications");
+    $("#adminMenu").title = "";
+    $("#adminMenu").removeAttribute("aria-description");
+    $("#menuCount").replaceChildren();
+    for (const label of document.querySelectorAll(".admin-unread")) { label.hidden = true; label.textContent = ""; }
+    setAppearance("system");
+  }
+  const panelTitle = title => html`<header class="account-sheet-header admin-panel-title"><h2 id="sheetTitle">${title}</h2>
+    <button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></header>`;
+  function sideShortcuts() {
+    const { pages, selected } = overviewShortcuts();
+    const entries = selected.map(id => pages.get(id)).filter(Boolean);
+    if (!entries.length) return html`<div class="side-group side-shortcuts"><button type="button" class="nav" id="sideShortcuts" data-act="admin-shortcuts" aria-haspopup="dialog">${svg("star")}Add shortcuts</button></div>`;
+    return html`<div class="side-group side-shortcuts">
+      <button class="side-label" type="button" id="sideShortcuts" data-act="admin-shortcuts" aria-haspopup="dialog" aria-label="Edit shortcuts">Shortcuts ${svg("pen")}</button>
+      ${entries.map(p => html`<a class="nav" href="${p.href || p.route}">${svg(p.icon)}${p.title}</a>`)}
+    </div>`;
+  }
+  function notificationRows() {
+    const rows = overviewUI?.priorities?.(cache.overview) || [];
+    const notices = new Map();
+    for (const entry of rows) {
+      const a = entry.action;
+      // Do not key read state by the formatted balance or a ticking countdown.
+      const title = /[£€$]|\bGBP\b/i.test(entry.title) ? "Figures hidden" : entry.title;
+      const identity = entry.dismiss || entry.id || JSON.stringify([a.href,a.go,a.act,a.id,title,entry.at]);
+      const key = JSON.stringify([identity,entry.total,entry.status,entry.tone,entry.at]);
+      if (!notices.has(identity)) notices.set(identity, {...entry, key});
+    }
+    if (S.sickNew && !rows.some(r => r.action.go === "sickness" || r.dismiss?.startsWith("sickness:"))) {
+      notices.set("sick", {title:plural(S.sickNew,"new sickness form"),icon:"heart",action:{go:"sickness"},key:"sick-"+S.sickNew});
+    }
+    if (S.locked && !rows.some(r => r.action.go === "security" || r.action.href === "#settings/security")) {
+      notices.set("locked", {title:plural(S.locked,"locked account"),icon:"lock",action:{href:"#settings/security"},key:"locked-"+S.locked});
+    }
+    return [...notices.values()];
+  }
+  function renderBell() {
+    const list = notificationRows();
+    const count = list.filter(r => !seenAlerts.has(r.key)).length;
+    for (const bell of document.querySelectorAll(".admin-bell")) {
+      bell.setAttribute("aria-label",count ? `Notifications, ${count} unread` : "Notifications");
+      const label = bell.querySelector(".admin-unread");
+      label.hidden = !count; label.textContent = count > 99 ? "99+" : String(count);
+    }
+  }
+  function showInbox(opener, unreadOnly = false) {
+    const entries = notificationRows();
+    seenAlerts = new Set(entries.map(row => row.key).filter(id => seenAlerts.has(id)));
+    renderBell();
+    const unread = entries.length - seenAlerts.size;
+    const filter = unreadOnly && unread > 0;
+    openSheet(html`${panelTitle("Notifications")}
+      <div class="admin-notice-heading">
+        <p role="status">${unread} unread · ${entries.length} open</p>
+        ${unread ? html`<button class="btn soft sm" type="button" data-sheet="read">Mark all as read</button>` : ""}
+      </div>
+      ${unread && seenAlerts.size ? html`<div class="admin-notice-filter" role="group" aria-label="Filter notifications">
+        <button type="button" data-sheet="all" aria-pressed="${!filter}">All</button>
+        <button type="button" data-sheet="unread" aria-pressed="${filter}">Unread</button>
+      </div>` : ""}
+      <div class="menu admin-notices">${entries.map((row,i) => {
+        const read = seenAlerts.has(row.key);
+        if (filter && read) return "";
+        return html`<button type="button" data-sheet="open" data-index="${i}">
+          <span class="admin-menu-icon ${row.tone || ""}" aria-hidden="true">${svg(row.icon || "bell")}</span>
+          <span class="admin-notice-copy"><b>${row.title}${row.total != null ? html` <span class="admin-total">${row.total}</span>` : ""}</b>
+            ${row.detail ? html`<small>${row.detail}</small>` : ""}
+            ${row.status ? html`<small class="admin-notice-state ${row.tone || ""}">${row.status}</small>` : ""}
+          </span>
+          ${read ? "" : html`<i><span class="sc-sr-only">Unread</span></i>`}${svg("chev")}
+        </button>`;
+      })}</div>
+      ${entries.length ? "" : html`<p class="admin-inbox-empty">${svg("ok")}Nothing needs attention right now.</p>`}`, async (action,button) => {
+      if (action === "read") {
+        seenAlerts = new Set(entries.map(r => r.key));
+        showInbox(opener); return;
+      }
+      if (action === "all" || action === "unread") {
+        showInbox(opener,action === "unread");
+        sheet.querySelector('[data-sheet="'+action+'"]')?.focus({preventScroll:true});
+        return;
+      }
+      const row = entries[Number(button.dataset.index)];
+      if (!row || action !== "open") return;
+      seenAlerts.add(row.key);
+      renderBell(); closeSheet();
+      const a = row.action;
+      if (a.href) { location.assign(a.href); return; }
+      if (a.act === "overview-approvals" && S.page !== "overview") {
+        saveRoute(); if (!await show("overview")) return;
+      }
+      await act(a.act || "go", a.id || a.go, opener);
+    }, opener);
+    // A keyboard privacy change can happen while a financial reminder is open.
+    inboxPrivacy = new MutationObserver(() => {
+      if (!S.me || !sheet.querySelector(".admin-notices")) return;
+      const index = document.activeElement?.dataset.index;
+      const scroll = sheet.scrollTop;
+      showInbox(opener,filter);
+      sheet.scrollTop = scroll;
+      if (index) sheet.querySelector('[data-index="'+index+'"]')?.focus({preventScroll:true});
+    });
+    inboxPrivacy.observe(document.documentElement,{attributeFilter:["data-hide-figures"]});
+  }
+  function editDashboard(opener, themeOnly) {
+    const prefs = dashboardPreferences();
+    openSheet(html`${panelTitle(themeOnly ? "Theme" : "Personalise dashboard")}
+      <form class="admin-preferences">
+      <div class="admin-preferences-body">
+      <label>Appearance<select name="theme">
+        ${[["system","Use device setting"],["light","Light"],["dark","Dark"]].map(([id,text]) => html`<option value="${id}" ${prefs.theme===id?raw("selected"):""}>${text}</option>`)}
+      </select></label>
+      ${themeOnly ? "" : html`<label>Show first on Today<select name="focus">
+        <option value="">All hubs</option>
+        ${Object.entries(teamLabels).map(([key,label]) => html`<option value="${key}" ${prefs.focus===key?raw("selected"):""}>${label}</option>`)}
+      </select></label><p class="admin-preferences-hint">Urgent work always comes first.</p>
+      <fieldset><legend>Summary cards</legend>
+        ${Object.entries(cardLabels).map(([key,label]) => html`<label><input type="checkbox" name="cards" value="${key}" ${prefs.hide.includes(key)?"":raw("checked")}>${label}</label>`)}
+        <label><input type="checkbox" name="schedule" ${prefs.schedule?raw("checked"):""}>Today’s schedule</label>
+      </fieldset>`}
+      </div>
+      <footer class="admin-preferences-actions">
+        <p role="alert" hidden></p>
+        <div class="row">${themeOnly ? html`<button type="button" class="btn soft" data-sheet="close">Cancel</button>` :
+          html`<button type="button" class="btn soft" data-sheet="shortcuts">Save &amp; edit shortcuts</button>`}
+          <button class="btn" type="submit">${themeOnly ? "Save theme" : "Save dashboard"}</button></div>
+      </footer>
+      </form>`, async (action) => {
+        const form = sheet.querySelector("form");
+        const values = new FormData(form);
+        const error = text => { const message = form.querySelector('[role="alert"]'); message.hidden=false; message.textContent=text; };
+        if (!themeOnly) {
+          const visible = values.getAll("cards");
+          if (!visible.length) return error("Choose at least one summary card.");
+          prefs.hide = Object.keys(cardLabels).filter(id => !visible.includes(id));
+          prefs.focus = values.get("focus"); prefs.schedule = values.has("schedule");
+        }
+        prefs.theme = values.get("theme");
+        try { localStorage.setItem(preferenceKey(), JSON.stringify(prefs)); }
+        catch { return error("This browser couldn’t save your settings."); }
+        closeSheet(); setAppearance(prefs.theme);
+        const owner = S.me;
+        const revision = sheetVersion, route = location.hash;
+        if (!themeOnly && S.page === "overview") await reload();
+        if (!S.me || S.me !== owner || !scrim.hidden || revision !== sheetVersion || route !== location.hash) return;
+        if (action === "shortcuts") await dashboardAction("admin-shortcuts",opener);
+        else toast("Preferences saved");
+      },opener);
+  }
+  function newActions() {
+    const items = [
+      ["wholesale","order","New order","parcel",S.staffOrdersUrl+"#new"],
+      ["crm","customer","New customer","shop"],
+      ["roasting","roast","Log a roast","coffee"],
+      ["roasting","lot","Add green lot","bag"],
+      ["schedule","shift","Add shift","cal",appSearchLink(S.links.rota, "week/"+londonToday()+"/add")],
+      ["schedule","leave","Request leave","clock",appSearchLink(S.links.rota, "leave/request")],
+      ["schedule","member","Add person","user"]
+    ];
+    return items.sort(([a],[b]) => Number(b===activeTab()) - Number(a===activeTab()));
+  }
+  async function openEditor(key) {
+    const owner = S.me;
+    if (!owner || owner.role !== "admin") return;
+    const roast = key === "roast" || key === "lot";
+    const page = roast ? "roasting" : key === "customer" ? "wholesale" : "people";
+    const tools = page === "wholesale" && location.hash !== "#wholesale/customers/tools";
+    if (S.page !== page || tools || $("#main").getAttribute("aria-busy") === "true") {
+      saveRoute();
+      const ok = await show(page, {focusContent:true,wholesaleRoute:tools ? {section:"customers",view:"tools"} : undefined});
+      if (!ok || S.me !== owner || S.page !== page || !scrim.hidden) return;
+    }
+    const name = roast ? key === "roast" ? "rh-log" : "rh-add" : key === "customer" ? "wh-customer" : "add";
+    if (roast && roasting) return act(name, "", $("#main"));
+    const trigger = $("#main").querySelector(`[data-act="${name}"]:not([data-id])`);
+    if (!trigger || trigger.disabled) return toast("This action is unavailable. Check the workspace before trying again.");
+    await act(name,trigger.dataset.id,trigger);
+  }
+  async function dashboardAction(name, opener) {
+    const owner = S.me;
+    if (!owner || owner.role !== "admin" || !scrim.hidden) return;
+    if (name === "admin-new") {
+      openSheet(html`${panelTitle("New")}<div class="menu admin-create">
+        ${newActions().map(([hub,key,label,icon,href]) => {
+          const item = html`<span class="admin-menu-icon ${hub}">${svg(icon)}</span><b>${label}</b><small>${PAGE_LABELS.get(hub)}</small>${svg("chev")}`;
+          return href ? html`<a href="${href}">${item}</a>` : html`<button type="button" data-sheet="${key}">${item}</button>`;
+        })}
+        </div>`, key => { closeSheet(); return openEditor(key); }, opener);
+      return;
+    }
+    if (name === "admin-personalise" || name === "admin-theme") return editDashboard(opener,name==="admin-theme");
+    if (name === "admin-reports") {
+      openSheet(html`${panelTitle("Reports")}<div class="menu admin-reports">
+        <a href="#crm/intelligence">${svg("chart")}Customer intelligence</a>
+        <a href="#wholesale/insights">${svg("coffee")}Wholesale insights</a>
+        <a href="#payment-hub/reconciliation">${svg("wallet")}Reconciliation</a>
+        <a href="#payment-hub/reconciliation?tool=payroll">${svg("clock")}Payroll review</a>
+        <a href="#activity">${svg("pulse")}Audit history</a>
+        </div>`, null, opener);
+      return;
+    }
+    if (name !== "admin-notifications" && name !== "admin-shortcuts") return;
+    const notices = name === "admin-notifications";
+    const route = location.hash;
+    const controller = bellRequest = new AbortController();
+    openSheet(html`${panelTitle(notices ? "Notifications" : "My shortcuts")}<p role="status">Loading…</p>`,null,opener);
+    const revision = sheetVersion;
+    const current = () => S.me === owner && location.hash === route && !controller.signal.aborted &&
+      !scrim.hidden && sheetVersion === revision;
+    try {
+      if (!await loadSection("overview",current) || !current()) return;
+      if (!notices) return overviewUI.editShortcuts(opener);
+      const d = await readOverview(controller.signal);
+      if (!current()) return;
+      cache.overview = d;
+      if (S.locked !== d.stats.people.locked) {
+        S.locked = d.stats.people.locked;
+        updateBadge("settings");
+      }
+      showInbox(opener);
+    } catch (error) {
+      if (current()) openSheet(html`${panelTitle(notices?"Notifications":"My shortcuts")}<p role="alert">${error.message}</p>
+        <button class="btn" type="button" data-sheet="retry">Try again</button>`, () => { closeSheet(); return dashboardAction(name,opener); },opener);
+    }
+  }
+
+
+  function navBadge(id) {
+    const count = id === "settings" ? S.locked : id === "sickness" && S.page !== "sickness" ? S.sickNew : 0;
+    if (!count) return html``;
+    const description = id === "settings" ? plural(count, "account") + " locked" : plural(count, "new sickness form");
+    return html`<span class="badge" aria-label="${description}">${count > 99 ? "99+" : count}</span>`;
+  }
   function renderNav() {
     if (!S.me) return;
     const today = londonToday();
@@ -800,12 +1120,11 @@
     workspaceDate.dateTime = today;
     workspaceDate.textContent = isoShort(today);
     $("#workspaceContext").hidden = false;
-    const badge = (limit = Infinity) => S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > limit ? limit + "+" : S.locked}</span>` : "";
-    // New sickness forms this admin hasn't seen (the owner's request, 15 Dec 2026; cleared by opening Sickness).
-    const sickBadge = () => S.sickNew && S.page !== "sickness" ? html`<span class="badge" aria-label="${plural(S.sickNew, "new sickness form")}">${S.sickNew > 99 ? "99+" : S.sickNew}</span>` : "";
     const sideButton = ([id, title, icon]) => {
+      if (id === "people") title = "Team";
+      if (id === "reliability") title = "Reliability";
       if (id === "crm" && S.page === "crm") return html`<div class="nav-customers"><button class="nav" type="button" data-go="crm" aria-current="location" aria-expanded="${String(customersExpanded)}" aria-controls="crmSidebarHost">${svg(icon)}${title}</button><div id="crmSidebarHost" ${customersExpanded ? "" : raw("hidden")}></div></div>`;
-      if (id !== "wholesale") return html`<button class="nav" type="button" data-go="${id}" aria-current="${S.page === id ? "page" : "false"}">${svg(icon)}${title}${id === "settings" ? badge() : id === "sickness" ? sickBadge() : ""}</button>`;
+      if (id !== "wholesale") return html`<button class="nav" type="button" data-go="${id}" aria-current="${S.page === id ? "page" : "false"}">${svg(icon)}${title}${navBadge(id)}</button>`;
       const current = S.page === "wholesale";
       if (initializedSections.has("wholesale") && !wholesale) return html`<button class="nav" type="button" data-go="wholesale" aria-current="${current ? "page" : "false"}">${svg(icon)}${title}</button>`;
       return html`<div class="nav-wholesale">
@@ -816,18 +1135,44 @@
         <div id="wholesaleSubnav" class="nav-wholesale-subnav" role="group" aria-label="Wholesale sections" ${wholesaleExpanded ? "" : raw("hidden")}>${wholesale?.navigation({ active: current }) || (wholesaleExpanded ? html`<span role="status">Loading sections…</span>` : "")}</div>
       </div>`;
     };
-    updateNav($("#sideNav"), html`${NAV_GROUPS.map(([title, items]) => html`<div class="side-group" role="group" aria-label="${title}"><p class="side-label" aria-hidden="true">${title}</p>${items.map(sideButton)}</div>`)}`);
+    const tools = NAV_GROUPS.flatMap(([, entries]) => entries).filter(([id]) => !TABS.some(([tab]) => tab === id));
+    updateNav($("#sideNav"), html`<div class="side-group primary-hubs">${TABS.map(sideButton)}</div>
+      ${sideShortcuts()}
+      <div class="side-group extra-tools" role="group" aria-label="Other tools">
+        <p class="side-label">Tools</p>
+        <button class="nav" type="button" data-act="admin-reports">${svg("chart")}Reports</button>
+        ${tools.filter(([id]) => id !== "settings").map(sideButton)}
+        <button class="nav" type="button" data-act="admin-personalise">${svg("star")}Personalise</button>
+        ${sideButton(["settings","Settings","tune"])}
+      </div>`);
     const customerHost = $("#crmSidebarHost");
     if (customerHost && customerHost.firstElementChild !== (customerSidebar || null)) {
       customerHost.replaceChildren(...(customerSidebar ? [customerSidebar] : []));
     }
-    const tab = TABS.some(([id]) => id === S.page) ? S.page : "more";
+    const tab = activeTab();
     updateNav($("#tabBar"), html`${TABS.map(([id, title, icon]) => html`
       <button type="button" data-go="${id}" aria-current="${tab === id ? (S.page === id ? "page" : "location") : "false"}">
-        ${svg(icon)}<span class="tab-label">${id === "wholesale" ? html`Whole<wbr>sale` : title}</span>${id === "more" ? (S.locked ? badge(99) : sickBadge()) : ""}
+        ${svg(icon)}<span class="tab-label">${title}</span>
       </button>`)}`);
+    const sick = S.page === "sickness" ? 0 : S.sickNew;
+    const menuTotal = S.locked + sick;
+    const summary = [S.locked && plural(S.locked,"locked account"), sick && plural(sick,"new sickness form")].filter(Boolean).join(", ");
+    put($("#menuCount"), html`${menuTotal ? html`<span class="badge" aria-label="${summary}">${menuTotal > 99 ? "99+" : menuTotal}</span>` : ""}`);
+    if (summary) $("#adminMenu").setAttribute("aria-description",summary);
+    else $("#adminMenu").removeAttribute("aria-description");
+    $("#adminMenu").setAttribute("aria-current", S.page === "more" ? "page" : "false");
+    renderBell();
     wholesale?.syncNavigation(desktopNav.matches, S.page === "wholesale", S.page === "settings" && settingsTopic === "carrier-checks");
     if (S.page === "settings") settingsUI?.updateSecurity();
+  }
+  function updateBadge(id) {
+    renderNav();
+    // Keep the More buttons, focus and any open dialog intact while counts change.
+    const button = S.page === "more" && $(`#main .more-link[data-go="${id}"]`);
+    if (button) {
+      button.querySelector(".badge")?.remove();
+      button.insertAdjacentHTML("beforeend",navBadge(id)[RAW]);
+    }
   }
   async function refreshSick() {
     const owner = S.me;
@@ -835,8 +1180,7 @@
       const count = S.page === "sickness" ? 0 : (await api("GET", "/api/admin/sickness/new")).count;
       if (!owner || S.me !== owner || count === S.sickNew || S.page === "sickness") return;
       S.sickNew = count;
-      if (S.page === "more") await reload();
-      else renderNav();
+      updateBadge("sickness");
     } catch (e) { /* keep the last count */ }
   }
   async function refreshBadge() {
@@ -846,8 +1190,7 @@
       const count = (await api("GET", "/api/admin/security")).locked.length;
       if (!owner || S.me !== owner || count === S.locked) return;
       S.locked = count;
-      if (S.page === "more") await reload();
-      else renderNav();
+      updateBadge("settings");
     } catch (e) { /* keep the last count */ }
   }
 
@@ -1400,7 +1743,7 @@
   const unavailable = (page) => {
     throw Object.assign(new Error(PAGE_LABELS.get(page) + " couldn’t start. Reload Admin to try again."), { reloadAdmin: true });
   };
-  let wholesale, trade, paymentHub, pendingAccounts, sickness, consumer, overviewUI, settingsUI, roasting;
+  let wholesale, trade, paymentHub, pendingAccounts, sickness, consumer, overviewUI, settingsUI, roasting, peopleUI;
   let cache = {};
   const initializedSections = new Set();
   function leaveRoasting() {
@@ -1409,7 +1752,7 @@
   }
   const sectionGroups = {
     roasting: "roasting", reliability: "reliability", overview: "overview", wholesale: "wholesale", "payment-hub": "payment-hub", consumer: "consumer", sickness: "sickness", crm: "crm", settings: "settings",
-    people: "team", sites: "team", activity: "team", security: "team", data: "team",
+    schedule: "schedule", people: "team", sites: "team", activity: "team", security: "team", data: "team",
   };
   const pageReadPaths = {
     roasting: "/api/admin/roasting", overview: "/api/admin/overview", people: "/api/admin/people", sites: "/api/admin/sites",
@@ -1430,6 +1773,13 @@
     const group = sectionGroups[page];
     if (group) await window.SCAdminAssets.load(group);
     if (!current()) return false;
+    if (["schedule","people","sickness"].includes(page) && !peopleUI) {
+      peopleUI = install(window.AdminPeople, {
+        html, svg, api, put, openSheet, closeSheet, reload, toast, links: () => S.links, show,
+        active: () => S.me?.role === "admin" && ["schedule","people","sickness"].includes(S.page)
+      });
+      if (!peopleUI) unavailable(page);
+    }
     if (initializedSections.has(page)) {
       if (page === "payment-hub" && !paymentHub) unavailable(page);
       return true;
@@ -1496,8 +1846,9 @@
     } else if (page === "overview") {
       overviewUI = install(window.AdminOverview, {
         html, raw, svg, openSheet, closeSheet, put, getData: () => cache.overview, links: () => S.links,
+        getUser: () => S.me, getPreferences: dashboardPreferences,
         shortcuts: overviewShortcuts,
-        saveShortcuts: ids => localStorage.setItem(shortcutKey(), JSON.stringify(ids))
+        saveShortcuts: ids => { localStorage.setItem(shortcutKey(), JSON.stringify(ids)); renderNav(); }
       });
     }
     return true;
@@ -1568,7 +1919,14 @@
     }
     if (wholesaleSettingTopics.has(topic)) {
       if (!await loadSection("wholesale", current)) return html``;
-      return wholesale.settingsView(topic, read, ui);
+      const content = await wholesale.settingsView(topic, read, ui);
+      if (topic !== "display") return content;
+      const choose = (name, title) => html`<button class="btn sm soft" type="button" data-act="admin-${name}" aria-haspopup="dialog">${title}</button>`;
+      return html`${ui.card("Admin dashboard", [
+        ui.row("Appearance", "Light, dark or your device setting.", choose("theme","Theme")),
+        ui.row("Today", "Choose the cards and priorities you see first.", choose("personalise","Personalise")),
+        ui.row("My shortcuts", "Pin up to four pages on this device.", choose("shortcuts","Edit shortcuts"))
+      ])}${content}`;
     }
     return html``;
   }
@@ -1704,8 +2062,9 @@
       if (active()) put(right, html`<div class="iw-panel-body"><p role="alert">${error.message}</p><button class="btn soft" type="button" data-act="reload-payroll">Try again</button></div>`);
     }
   }
+  VIEWS.schedule = read => peopleUI ? peopleUI.view(read) : unavailable("schedule");
   VIEWS.roasting = read => roasting ? roasting.view(read) : unavailable("roasting");
-  VIEWS.sickness = () => sickness ? sickness.view() : unavailable("sickness");
+  VIEWS.sickness = async () => sickness ? html`${peopleUI.tabs("sickness")}${await sickness.view()}` : unavailable("sickness");
   VIEWS.consumer = () => consumer ? consumer.view() : unavailable("consumer");
   VIEWS.overview = async read => {
     if (!overviewUI) unavailable("overview");
@@ -1742,6 +2101,7 @@
     const missingRecord = S.peopleRouteId && !d.people.some(person => person.id === S.peopleRouteId);
     return html`
       ${head("People", "Manage staff accounts, rota details and training.", html`<button class="btn" type="button" data-act="add">${svg("plus")}Add person</button>`)}
+      ${peopleUI.tabs("people")}
       <div class="toolbar glass people-tools team-toolbar">
         <label class="search">${svg("search")}<input id="q" type="search" placeholder="Name, username or email" aria-label="Search people" value="${S.q}"></label>
         <div class="seg admin-filters" role="group" aria-label="Show" data-sc-slider="admin-people-filter">${filters.map(([k, t]) => html`<button type="button" aria-pressed="${S.filter === k}" data-filter="${k}">${t}</button>`)}</div>
@@ -2096,13 +2456,19 @@
   };
 
   VIEWS.more = async () => html`
-    ${head("More", "")}
+    <header class="admin-more-heading"><h1>More</h1><button class="btn soft" type="button" data-act="admin-personalise" aria-haspopup="dialog">${svg("tune")}Personalise</button></header>
+    <nav class="admin-more-tools" aria-label="Dashboard tools">
+      <button class="btn soft" type="button" data-act="admin-reports" aria-haspopup="dialog">${svg("chart")}Reports</button>
+      <button class="btn soft" type="button" data-act="admin-theme" aria-haspopup="dialog">${svg("moon")}Theme</button>
+    </nav>
     ${NAV_GROUPS.map(([title, items], index) => html`<section class="more-section" aria-labelledby="moreGroup${index}">
       <h2 class="label" id="moreGroup${index}">${title}</h2>
       <div class="more-grid ${title === "Work" ? "more-work" : ""}">
         ${items.filter(([id]) => !TABS.some(([tab]) => tab === id)).map(([id, name, icon]) => html`
-          <button class="glass more-link" type="button" data-go="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span>${id === "settings" && S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > 99 ? "99+" : S.locked}</span>` : ""}${id === "sickness" && S.sickNew ? html`<span class="badge" aria-label="${plural(S.sickNew, "new sickness form")}">${S.sickNew > 99 ? "99+" : S.sickNew}</span>` : ""}</button>`)}
-        ${title === "Work" ? [["royal-mail", "Royal Mail", "parcel"], ["insights", "Insights", "chart"]].map(([id, name, icon]) => html`
+          <button class="glass more-link" type="button" data-go="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${id === "people" ? "Team" : name}</span>${navBadge(id)}</button>`)}
+        ${title === "Work" ? [["intelligence","Customer intelligence","pulse"],["followups","Follow-ups","cal"]].map(([route,name,icon]) => html`
+          <a class="glass more-link" href="#crm/${route}"><span class="ic acc">${svg(icon)}</span><span>${name}</span></a>`) : ""}
+        ${title === "Work" ? [["royal-mail", "Royal Mail", "parcel"], ["insights", "Wholesale insights", "chart"]].map(([id, name, icon]) => html`
           <button class="glass more-link" type="button" data-act="wh-tab" data-id="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span></button>`) : ""}
       </div>
     </section>`)}
@@ -2115,7 +2481,7 @@
     </section>
     <section class="more-section more-account" aria-labelledby="moreAccount">
       <h2 class="label" id="moreAccount">Account</h2>
-      <div class="group glass"><div class="item has-action"><span class="av" aria-hidden="true">${ini(S.me.name)}</span><span class="tx"><b>${S.me.name}</b><span>Admin</span></span><span class="end"><button class="btn sm soft" type="button" data-act="logout">Sign out</button></span></div></div>
+      <div class="group glass"><div class="item has-action"><button type="button" id="meBtn" class="av" data-act="admin-account" aria-label="Signed in as ${S.me.name}" aria-haspopup="dialog">${ini(S.me.name)}</button><span class="tx"><b>${S.me.name}</b><span>Admin</span></span><span class="end"><button class="btn sm soft" type="button" data-act="logout">Sign out</button></span></div></div>
     </section>`;
 
   /* ---------- actions ---------- */
@@ -2388,6 +2754,8 @@
   }
 
   async function act(name, id, el) {
+    if (name === "admin-account") return accountMenu({currentTarget:el});
+    if (name.startsWith("admin-")) return dashboardAction(name, el);
     if (name === "find-page") { findPage(el); return; }
     if (name === "people-clear-search" && S.page === "people") {
       clearTimeout(searchT);
@@ -2419,6 +2787,13 @@
       return;
     }
     if (name === "settings-retry") { await goSettings(settingsTopic); return; }
+    if (name.startsWith("ps-")) {
+      if (peopleUI && S.me?.role === "admin" && ["schedule","people","sickness"].includes(S.page) && el?.isConnected) {
+        try { await peopleUI.action(name, id, el); }
+        catch (error) { if (S.me) toast(error.message); }
+      }
+      return;
+    }
     if (name.startsWith("rh-")) {
       if (S.me?.role !== "admin" || S.page !== "roasting" || !roasting || !el?.isConnected) return;
       try { await roasting.action(name, id, el); }
@@ -2654,14 +3029,21 @@
 
   function accountMenu(event) {
     if (!S.me) return;
+    const opener = event.currentTarget;
     openSheet(html`<header class="account-sheet-header"><h2 id="sheetTitle">${S.me.name}</h2><button class="btn soft" type="button" data-sheet="close" aria-label="Close account menu">${svg("x")}</button></header>
       <div class="menu">
         <a href="${S.links.diary}">${svg("cal")}Kitchen Diary</a>
         <a href="${S.links.rota}">${svg("clock")}Rota</a>
+        <button type="button" data-sheet="personalise">${svg("star")}Personalise dashboard</button>
         <button type="button" data-sheet="settings">${svg("tune")}Settings</button>
         <button type="button" data-sheet="account-settings">${svg("key")}Account &amp; sign-in</button>
         <button type="button" class="danger" data-sheet="logout">${svg("out")}Sign out</button>
-      </div>`, (a) => { if (a === "logout") act("logout"); else if (a === "settings" || a === "account-settings") { closeSheet(); goSettings(a === "settings" ? "" : "account"); } }, event.currentTarget);
+      </div>`, a => {
+        if (a === "logout") return act("logout");
+        closeSheet();
+        if (a === "personalise") editDashboard(opener);
+        else if (a === "settings" || a === "account-settings") goSettings(a === "settings" ? "" : "account");
+      }, opener);
   }
 
   /* ---------- events ---------- */
@@ -2736,7 +3118,11 @@
         return;
       }
     }
-    if (e.target.closest("#sheet")) return;
+    if (e.target.closest("#sheet")) {
+      const report = e.target.closest('.admin-reports a[href^="#"]');
+      if (report && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) closeSheet();
+      return;
+    }
     const setting = e.target.closest('a[href="#settings"], a[href^="#settings/"]');
     if (setting && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
       e.preventDefault();
@@ -2750,7 +3136,9 @@
     const g = e.target.closest("[data-go]");
     if (g) {
       e.preventDefault();
-      if (g.dataset.go === S.page && g.closest("#tabBar,#sideNav")) {
+      const hubRoot = g.closest("#tabBar") && (g.dataset.go === "crm" && location.hash !== "#crm/customers" ||
+        g.dataset.go === "wholesale" && location.hash !== "#wholesale/orders/all");
+      if (!hubRoot && g.dataset.go === S.page && g.closest("#tabBar,#sideNav,#adminMenu")) {
         if (S.page === "crm" && g.closest("#sideNav")) {
           customersExpanded = !customersExpanded;
           renderNav();
@@ -2765,7 +3153,11 @@
         return;
       }
       saveRoute();
-      show(g.dataset.go, { focusContent: !!g.closest("#main") }); return;
+      const primary = g.closest("#tabBar,.primary-hubs");
+      show(g.dataset.go, { focusContent: !!g.closest("#main"),
+        crm: primary && g.dataset.go === "crm" ? {section:"customers"} : undefined,
+        wholesaleRoute: primary && g.dataset.go === "wholesale" ? {section:"orders",view:"all"} : undefined
+      }); return;
     }
     const a = e.target.closest("[data-act]");
     if (a) { e.preventDefault(); act(a.dataset.act, a.dataset.id, a); return; }
@@ -2794,6 +3186,7 @@
   // Search as you type, keeping the cursor in the box.
   let searchT;
   document.addEventListener("input", (e) => {
+    if (e.target.id === "rhLotQuery" && S.page === "roasting") { roasting?.filterLots(e.target.value); return; }
     if (e.target.id === "consumerSearch") { consumer?.search(e.target.value); return; }
     if (e.target.id === "sickSearch") { sickness?.search(e.target.value); return; }
     if (e.target.id === "wiSearch") { trade?.searchInvoices?.(e.target.value); return; }
@@ -2805,7 +3198,7 @@
     clearTimeout(searchT);
     searchT = setTimeout(() => { if (S.page === page) { S.local = page === "people"; reload(); } }, 200);
   });
-  $("#meBtn").addEventListener("click", accountMenu);
+
   $("#whoBtn").addEventListener("click", accountMenu);
   let historyFrame = 0, checkingStartup = true;
   const routeChanged = event => {
@@ -2840,7 +3233,7 @@
     clearTimeout(routeTimer);
     routeTimer = setTimeout(() => { if (S.me && routeHash() === location.hash) saveRoute(); }, 100);
   }, { passive: true, capture: true });
-  const navigationControls = '#tabBar [data-go],#sideNav [data-go],#sideNav [data-act^="wh-"],#wSection,#wSectionsHost [data-act="wh-pending"]';
+  const navigationControls = '#adminMenu,#tabBar [data-go],#sideNav [data-go],#sideNav [data-act^="wh-"],#wSection,#wSectionsHost [data-act="wh-pending"]';
   let focusedNavigation = null;
   document.addEventListener("focusin", (event) => { focusedNavigation = event.target.closest(navigationControls); });
   desktopNav.addEventListener("change", () => {
@@ -2859,7 +3252,7 @@
       const id = previous.dataset.go === "more" && desktopNav.matches ? S.page : previous.dataset.go;
       const selector = desktopNav.matches ? "#sideNav" : "#tabBar";
       const tab = desktopNav.matches || TABS.some(([key]) => key === id) ? id : "more";
-      target = $(`${selector} [data-go="${CSS.escape(tab)}"]`);
+      target = tab === "more" ? (desktopNav.matches ? $("#workspaceHome") : $("#adminMenu")) : $(`${selector} [data-go="${CSS.escape(tab)}"]`);
     } else {
       const id = previous?.dataset.id || wholesale?.currentSection();
       const selector = previous?.dataset.act === "wh-pending" ? '#sideNav [data-act="wh-pending"]' :
@@ -2887,7 +3280,7 @@
   }
   // Deadlines and the UK date can change without a write. Never refresh over an open editor.
   setInterval(() => {
-    if (S.me && S.page === "overview" && !document.hidden && $("#scrim").hidden && !typing() && $("#main").getAttribute("aria-busy") !== "true") reload();
+    if (S.me && ["overview","schedule"].includes(S.page) && !document.hidden && $("#scrim").hidden && !typing() && $("#main").getAttribute("aria-busy") !== "true") reload();
   }, 60000);
 
   // Safari can bring the page back from memory after the session has ended: check, and go to sign-in if so.
@@ -2902,6 +3295,8 @@
         paymentHubSyncDispose?.();
         paymentHubSyncDispose = undefined;
         leaveRoasting();
+        peopleUI = undefined;
+        resetDashboard();
         cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;
         $("#workspaceContext").hidden = true;
         closeSheet(); for (const id of ["#main", "#sheet", "#sideNav", "#tabBar", "#whoName", "#whoInit"]) $(id)?.replaceChildren();
@@ -2921,7 +3316,8 @@
       $("#sideDiary").href = S.links.diary; $("#sideRota").href = S.links.rota;
       const sideOrders = $("#sideOrders");
       if (sideOrders) sideOrders.href = S.staffOrdersUrl;
-      $("#meBtn").textContent = ini(S.me.name); $("#meBtn").setAttribute("aria-label", `Signed in as ${S.me.name}`);
+      $("#adminMenu").title = `Signed in as ${S.me.name}`;
+      setAppearance(dashboardPreferences().theme);
       $("#whoInit").textContent = ini(S.me.name); $("#whoName").textContent = S.me.name;
       watchAdminChanges();
       const route = startupRoute();

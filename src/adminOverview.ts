@@ -7,6 +7,7 @@ import { countStaffHandovers } from "./wholesale/collectionHandover";
 import { addDays } from "./rota/util";
 import { quickbooksCheck, receiptsCheck, type QuickbooksRow, type ReceiptsRow } from "./systemHealth";
 import { scheduledChecksFor, type ScheduledJobRow } from "./scheduledJobHealth";
+import { shiftPresence } from "../public/rota/staffing.js";
 
 type Week = Awaited<ReturnType<typeof rotaWeekSummary>>;
 export interface DiaryStatus { id: string; name: string; setUp: boolean; closed: boolean; pct: number; status: string }
@@ -138,12 +139,47 @@ export async function dailyBusiness(env: Env, today: string, nextWeek: string) {
       staffHandovers: staffHandovers ?? 0, standingRequests: approvalDates.standingRequests },
     sources: { orders: !!orders, approvals: !!approvals, invoices: !!invoices, staffHandovers: staffHandovers !== null },
     pendingAccounts, leave: { annual, other }, annualLeaveMonday, shiftRequests, approvalDates, roast,
-    invoices: { overdueCount: invoices?.overdueCount || 0, overduePence: invoices?.overduePence || 0, reviewCount: invoices?.reviewCount || 0 },
+    invoices: { outstandingPence: invoices?.outstandingPence ?? null, overdueCount: invoices?.overdueCount || 0, overduePence: invoices?.overduePence || 0, reviewCount: invoices?.reviewCount || 0 },
   };
 }
 
 type OpenShift = Pick<Week["shifts"][number], "site" | "day" | "userId" | "start" | "end">;
-type OperationalWeek = { sites: OperatingSite[]; published: boolean; shifts: OpenShift[] };
+
+// Cache changes in the day's scheduled headcount, never assignments. A response
+// can cross a shift boundary while the anonymous planning snapshot is still warm.
+export function dayStaffing(today: string, week: Pick<Week, "shifts" | "published" | "timeOff">) {
+  if (!week.published) return [];
+  const changes = new Map<string, { person: string; site: string; delta: number }[]>();
+  const change = (at: string, person: string, site: string, delta: number) => {
+    const rows = changes.get(at) ?? [];
+    rows.push({ person, site, delta });
+    changes.set(at, rows);
+  };
+  for (const shift of week.shifts) {
+    if (!shift.userId || shift.day !== today) continue;
+    for (const { from, until } of shiftPresence(shift, week.timeOff)) {
+      change(from, shift.userId, shift.site, 1);
+      change(until, shift.userId, shift.site, -1);
+    }
+  }
+  const people = new Map<string, number>(), sites = new Map<string, number>();
+  function add(totals: Map<string, number>, id: string, delta: number) {
+    const value = (totals.get(id) || 0) + delta;
+    if (value) totals.set(id, value);
+    else totals.delete(id);
+  }
+  return [...changes.keys()].sort().map(at => {
+    let starts = 0;
+    for (const { person, site, delta } of changes.get(at)!) {
+      add(people, person, delta);
+      add(sites, site, delta);
+      if (delta > 0) starts++;
+    }
+    return { at, people: people.size, sites: sites.size, starts };
+  });
+}
+
+type OperationalWeek = { sites: OperatingSite[]; published: boolean; shifts: OpenShift[]; staffing?: ReturnType<typeof dayStaffing> };
 
 export function dailyOperations(today: string, now: number, week: OperationalWeek, diaries: DiaryStatus[], rotaLink: string) {
   const localMinutes = londonMinutes(now);
@@ -168,5 +204,13 @@ export function dailyOperations(today: string, now: number, week: OperationalWee
       action: { label: "Review shift", href: `${rotaLink}#day/${shift.site}/${today}` } });
   }
   for (const site of sites.filter(s => s.overdue)) alerts.push({ tone: "warn", icon: "cal", title: `${site.name}: ${site.status.toLowerCase()}`, detail: `Overdue since ${site.dueAt} · Today`, priority: 0, at: Math.floor(now / 60_000) * 60_000 + (minutes(site.dueAt!) - localMinutes) * 60_000, action: { label: "View checks", act: "overview-site", id: site.id } });
-  return { sites, alerts };
+  const onShift = week.published && week.staffing ? { people: 0, sites: 0 } : null;
+  const shiftStarts: { at: string; starts: number }[] = [];
+  if (onShift) for (const slot of week.staffing || []) {
+    if (minutes(slot.at) <= localMinutes) {
+      onShift.people = slot.people;
+      onShift.sites = slot.sites;
+    } else if (slot.starts) shiftStarts.push({ at: slot.at, starts: slot.starts });
+  }
+  return { sites, alerts, onShift, shiftStarts };
 }

@@ -210,7 +210,7 @@ for (const [device, sample, options] of [
     assert.deepEqual(saved.trackingNumbers, sample.tracking);
 
     await page.reload();
-    await page.getByRole("group", {name:"Work stage"}).getByRole("button", {name:"History",exact:true}).click();
+    await page.getByRole("navigation", {name:"Order views"}).getByRole("link", {name:"History",exact:true}).click();
     await orderButton.click();
     for (const number of sample.tracking) {
       const link = inspector.locator(".w-dispatch-reference").getByRole("link", { name: number, exact: true });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { chromium } from "playwright";
 import { admin, startEditorFixture, openLocalBrowser } from "./editor-integration-fixture.mjs";
@@ -85,11 +85,44 @@ test("Admin moves between checks, releases, incidents and wholesale trends", asy
         await page.evaluate(()=>window.scrollTo(0,0));
         await account.waitFor();
         await snapshot(page,"intelligence");
+        const sales = page.getByRole("region",{name:"Sales overview"});
+        assert.equal(await sales.locator(".ci-total strong").innerText(),"£4,086.50");
+        await sales.getByText(/1 order has no recorded price/).waitFor();
+        await sales.getByRole("combobox",{name:"Sales period"}).selectOption("6");
+        assert.equal(await sales.locator(".ci-total strong").innerText(),"£1,751.50");
+        const weekly = sales.getByRole("slider",{name:"Inspect weekly sales"});
+        await weekly.press("Home");
+        assert.equal(await weekly.inputValue(),"0");
+        assert.match(await weekly.getAttribute("aria-valuetext"),/£/);
+        await weekly.press("End");
+        assert.equal(await weekly.inputValue(),"5");
+        assert.match(await weekly.getAttribute("aria-valuetext"),/Incomplete/);
+        await sales.locator(".ci-tooltip").waitFor();
+        assert.ok(await sales.evaluate(section=> {
+          const tip=section.querySelector(".ci-tooltip").getBoundingClientRect();
+          return tip.width>0 && tip.right<=section.getBoundingClientRect().right+1;
+        }));
+        await snapshot(page,"weekly-sales");
+        await sales.locator("summary").click();
+        assert.equal(await sales.locator(".ci-sales-weeks dd").count(),6);
+        assert.equal(await sales.locator(".ci-sales-weeks dd").last().innerText(),"Incomplete");
         await page.locator(".ci-metric[data-signal=risk]").click();
         await page.getByText("2 accounts · At risk",{exact:true}).waitFor();
+        assert.ok(await page.locator(".ci-metric[data-signal=risk]").evaluate(button=>button===document.activeElement));
+        assert.equal(await sales.locator(".ci-total strong").innerText(),"£960.00");
+        assert.equal(await sales.locator(".ci-split dd").last().innerText(),"2");
         await page.getByRole("searchbox",{name:"Search wholesale accounts"}).fill("bridge");
         await page.getByRole("button",{name:"Search accounts",exact:true}).click();
         await page.locator(".ci-notice").getByText(/1 account matching/).waitFor();
+        assert.equal(await sales.locator(".ci-split dd").last().innerText(),"1");
+        if (width === 390) {
+          const downloading = page.waitForEvent("download");
+          await page.getByRole("button",{name:"Export CSV",exact:true}).click();
+          const f = await downloading;
+          const lines = (await readFile(await f.path(),"utf8")).split("\r\n");
+          assert.equal(lines.length,7);
+          assert.match(lines.at(-1),/,1,0,195\.00$/);
+        }
         await account.locator("summary").first().click();
         await account.locator(".ci-body").getByText("£1,200.00",{exact:true}).waitFor();
         await account.locator(".ci-weeks summary").click();
@@ -116,8 +149,20 @@ test("Admin moves between checks, releases, incidents and wholesale trends", asy
         }), "the delayed history event keeps the restored account open");
         assert.equal(await page.locator(".ci-tools input").inputValue(),"bridge");
         assert.equal(await page.locator(".ci-tools select").inputValue(),"risk");
+        assert.equal(await sales.getByRole("combobox",{name:"Sales period"}).inputValue(),"6");
         await page.getByRole("button",{name:"Clear filters"}).click();
         await page.locator(".ci-notice").getByText("7 accounts · All accounts").waitFor();
+        if (width === 390) {
+          await db.prepare("UPDATE crm_sources SET error='fixture' WHERE id='wholesale'").run();
+          try {
+            await page.getByRole("combobox",{name:"Filter by trend"}).selectOption("incomplete");
+            await sales.getByText(/The last refresh failed/).waitFor();
+            assert.equal(await sales.locator(".ci-total strong").innerText(),"Unknown");
+            assert.equal(await sales.locator(".ci-split dd").first().innerText(),"1");
+          } finally {
+            await db.prepare("UPDATE crm_sources SET error=NULL WHERE id='wholesale'").run();
+          }
+        }
         assert.deepEqual(errors,[]);
       } catch(error) {
         console.log(width, page.url(), errors, (await page.locator("#main").innerText()).slice(-850));

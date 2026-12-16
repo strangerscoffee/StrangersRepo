@@ -741,11 +741,12 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
 .w-invoicing [data-sync-tone=ok] .ph-sync-dot{background:var(--ph-green)}
 .w-invoicing [data-sync-tone=warn] .ph-sync-dot{background:var(--ph-amber)}
 .w-invoicing .ph-mast :is(.ph-sync-toggle,.ph-mast-privacy,.ph-mast-search) .i{width:17px;height:17px}
-.w-invoicing .ph-mast .ph-mast-search,.w-invoicing .ph-sync-icon{display:none}
+.w-invoicing .ph-sync-icon{display:none}
 .w-invoicing .ph-mast .ph-mast-privacy{grid-area:1/3;width:35px}
 .w-invoicing .ph-mast :is(.ph-mast-privacy,.ph-mast-search):hover,.w-invoicing .ph-mast .ph-mast-privacy[aria-pressed=true]{color:var(--ph-mark);background:var(--ph-base)}
 .w-invoicing .ph-mast-search:focus-visible{outline:2px solid var(--ph-mark,var(--focus-ink));outline-offset:2px}
-@media(max-width:1279px){
+/* Admin search lives in the masthead at every width while the global header is hidden. */
+@media screen{
   .w-invoicing .ph-mast{grid-template-columns:minmax(0,1fr) auto auto auto}
   .w-invoicing .ph-mast .ph-mast-search{display:inline-flex;grid-area:1/2}
   .w-invoicing .ph-mast .ph-sync-toggle{grid-area:1/3}

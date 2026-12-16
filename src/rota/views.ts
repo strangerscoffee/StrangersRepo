@@ -58,7 +58,7 @@ export async function rotaWeekSummary(env: Env, week: string) {
   const { ctx, row } = await weekSnapshot(env, week);
   const shifts = ctx.shifts.filter((s) => s.day >= ctx.days[0] && s.day <= ctx.days[6]);
   const overtimeMinutes = markOvertime(shifts, ctx.people);
-  return { week, published: !!row?.published_at, shifts, overtimeMinutes, problems: computeProblems(ctx), people: ctx.people, sites: [...ctx.sites.values()] };
+  return { week, published: !!row?.published_at, shifts, timeOff: ctx.timeOff, overtimeMinutes, problems: computeProblems(ctx), people: ctx.people, sites: [...ctx.sites.values()] };
 }
 
 export async function weekProblems(env: Env, day: string, user: User) {

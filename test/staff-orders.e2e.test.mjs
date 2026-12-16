@@ -755,26 +755,41 @@ test('Orders applies live row replacements and falls back to a fresh page on cor
   await page.waitForFunction(()=>window.SC?.live().open());
   const stationary=page.locator('[data-order-id="'+sourceOrder.id+'"]');
   await stationary.evaluate(node=>{window.untouchedOrder=node;});
-  const updated=page.waitForResponse(queue);
+  const firstVersion=order.version+1;
+  const updated=page.waitForResponse(async response=>{
+   if(!queue(response)||!response.ok())return false;
+   const data=await response.json();
+   return (data.orderDelta?.rows||data.orders||[]).some(o=>o.id===first.id&&o.version===firstVersion);
+  });
   await edit('First replacement');
-  const reply=await (await updated).json();
+  const live=await updated,reply=await live.json();
   assert.ok(reply.orderDelta.rows.some(Number.isInteger));
   assert.ok(reply.orderDelta.rows.some(o=>o.id===first.id&&o.note==='First replacement'));
   await page.locator('#orderList[aria-busy="false"]').waitFor();
   await page.locator('[data-order-id="'+first.id+'"]').filter({hasText:'First replacement'}).waitFor();
   assert.equal(await stationary.evaluate(node=>node===window.untouchedOrder),true,'verified deltas keep untouched orders mounted');
+  // A coalesced live hint may check the same queue again before the second edit lands.
+  // Only corrupt that edit's delta, and only accept its subsequent unconditional retry.
+  const nextVersion=order.version+1;
+  const replacement=o=>o.id===first.id&&o.version===nextVersion&&o.note==='Verified replacement';
   let tampered=false;
-  await page.route('**/api/staff-orders/orders?**',async route=>{
-   const response=await route.fetch(),json=await response.json();
-   const row=json.orderDelta?.rows.find(o=>o.id===first.id);
-   if(row){row.note='Mismatched data';tampered=true;}
+  const recovered=page.waitForRequest(r=>tampered&&r.url()===live.url()&&r.method()==='GET'&&!r.headers()['x-sc-order-revision']);
+  await page.route(live.url(),async route=>{
+   if(tampered||!route.request().headers()['x-sc-order-revision'])return route.continue();
+   const response=await route.fetch();
+   if(!response.ok())return route.fulfill({response});
+   const json=await response.json(),row=json.orderDelta?.rows.find(replacement);
+   if(!row||tampered)return route.fulfill({response});
+   row.note='Mismatched data';tampered=true;
    await route.fulfill({response,json});
-  },{times:1});
-  const recovered=page.waitForResponse(r=>queue(r)&&!r.request().headers()['x-sc-order-revision']);
+  });
   await edit('Verified replacement');
-  const canonical=await (await recovered).json();
+  const recovery=await (await recovered).response();
+  assert.ok(recovery?.ok());
+  const canonical=await recovery.json();
   assert.equal(tampered,true);
   assert.ok(canonical.orders.some(o=>o.id===first.id&&o.note==='Verified replacement'));
+  assert.ok(canonical.orders.some(replacement));
   await page.locator('#orderList[aria-busy="false"]').waitFor();
   await page.locator('[data-order-id="'+first.id+'"]').click();
   assert.equal(await page.locator('#editNote').inputValue(),'Verified replacement');

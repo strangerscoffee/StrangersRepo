@@ -18,7 +18,7 @@ test('overview order queues open full real-customer results, support clearing, a
  const{ctx,page,errors}=await open(1180,'light');try{
   await page.locator('[data-act="overview-wholesale"][data-id="prepare"]').click();await page.locator('.w-active-filters').waitFor();assert.match(await page.locator('.w-active-filters').innerText(),/Customer orders: to prepare/);assert.equal(await page.locator('.w-order').count(),2);
   assert.equal(await page.locator('.fulfil-stages [data-id="prepare"]').getAttribute('aria-pressed'),'true');
-  assert.equal(await page.locator('.w-filters [aria-pressed="true"]').count(),0);
+  assert.equal(await page.locator('#wOrderStatus').inputValue(),'');
   await page.locator('.w-active-filters [data-act="wh-clear"]').click();await page.locator('.w-active-filters').waitFor({state:'detached'});assert.equal(await page.locator('.w-order').count(),200,'full list retains paging');
   await page.locator('[data-go="overview"]:visible').first().click();await page.locator('.admin-overview').waitFor();await page.locator('[data-act="overview-wholesale"][data-id="ready"]').click();await page.locator('.w-active-filters').waitFor();assert.match(await page.locator('.w-active-filters').innerText(),/ready to dispatch/);assert.equal(await page.locator('.w-order').count(),1);
   await page.locator('[data-go="overview"]:visible').first().click();await page.locator('.admin-overview').waitFor();await page.locator('.admin-overview [data-act="wh-pending"]').click();await page.locator('#wq').waitFor();assert.equal(await page.locator('.w-customer').count(),1);assert.match(await page.locator('.w-active-filters').innerText(),/Filtered results/);assert.deepEqual(errors,[]);
@@ -179,7 +179,8 @@ test("Admin profile and sheets contain long names, email addresses and keyboard 
  const {user}=await response.json();
  const {ctx,page,errors}=await open(320,"dark");
  try {
-  await page.locator('#tabBar [data-go="people"]').click();
+  await page.locator("#adminMenu").click();
+  await page.locator('#main [data-go="people"]').click();
   const person=page.locator(`[data-person="${user.id}"]`);
   await person.press("Enter");
   await page.locator(".person-workspace").waitFor();
@@ -246,7 +247,8 @@ test("People opens a focused profile at intermediate desktop widths", async () =
 test("Compact Admin filters remain visible and an open site leaves its neighbour compact", async () => {
  const {ctx,page,errors}=await open(320,"dark");
  try {
-  await page.locator('#tabBar [data-go="activity"]').click();
+  await page.locator("#adminMenu").click();
+  await page.locator('#main [data-go="activity"]').click();
   await page.getByRole("button",{name:"Errors",exact:true}).click();
   await page.locator('[data-feed="errors"][aria-pressed="true"]').waitFor();
   const hiddenFilters=await page.getByRole("group",{name:"Activity type"}).locator("button").evaluateAll(buttons=>
@@ -365,7 +367,8 @@ test("Activity search keeps the selected text and an open report through a redra
  assert.ok(response.ok);
  const {ctx,page,errors}=await open(393,"light");
  try {
-  await page.locator('#tabBar [data-go="activity"]').click();
+  await page.locator("#adminMenu").click();
+  await page.locator('#main [data-go="activity"]').click();
   await page.getByRole("button",{name:"Errors",exact:true}).click();
   const report=page.locator(".haserr").filter({hasText:message}).locator(".errdetail");
   await report.locator("summary").click();
@@ -388,7 +391,8 @@ test("Activity search keeps the selected text and an open report through a redra
 test("Activity date filters stay inside the toolbar on phones and still filter the audit history", async () => {
  const {ctx,page,errors}=await open(320,"dark");
  try {
-  await page.locator('#tabBar [data-go="activity"]').click();
+  await page.locator("#adminMenu").click();
+  await page.locator('#main [data-go="activity"]').click();
   const toolbar=page.locator(".activity-tools");
   const from=page.getByLabel("Activity from date");
   const to=page.getByLabel("Activity to date");
@@ -433,7 +437,7 @@ test("Orders opens the selected queue directly and appends the next cursor witho
     assert.equal(reads[0].pathname, "/api/admin/wholesale/orders");
     assert.equal(reads[0].searchParams.get("workspace"), "1");
     assert.equal(reads[0].searchParams.get("status"), "open");
-    await page.locator('[data-act="wh-status"][data-id="Dispatched"]').click();
+    await page.locator('#wOrderStatus').selectOption('Dispatched');
     await page.waitForFunction(() => document.querySelectorAll("[data-order-entry]").length === 200);
     const firstRows = await page.locator("[data-order-entry]").evaluateAll(rows => rows.map(row => row.dataset.orderEntry));
     await page.getByRole("button", {name:"Load more orders"}).click();
@@ -654,6 +658,133 @@ for (const width of [320, 1440]) test(`Overview shortcuts are ordered, editable 
     for (const id of ids) await pick(id).uncheck();
     await save.click();
     assert.equal(await shortcuts.isVisible(), false);
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+test("Today reuses verified queue totals and filters priorities without removing work", async () => {
+  const {ctx, page, errors} = await open(393, "dark");
+  try {
+    const header = page.locator(".ov-heading");
+    assert.match(await header.innerText(), /Good (morning|afternoon|evening), Overview/);
+    assert.ok(await header.locator("img").evaluate(img => img.decode().then(() => img.naturalWidth > 0)));
+    const metrics = page.locator(".ov-metrics");
+    assert.equal(await metrics.locator(".ov-metric").count(), 4);
+    assert.equal(await metrics.locator(".ov-orders strong").innerText(), "3");
+    assert.equal(await metrics.locator(".ov-roasting strong").innerText(), "3 kg");
+    assert.equal(await metrics.locator(".ov-people strong").innerText(), "0");
+    assert.equal(await metrics.locator(".ov-customers strong").innerText(), "£1,240.00");
+    const filter = page.locator("#ov-hub"), count = page.locator("#ov-priority-count");
+    const total = Number(await count.textContent());
+    const work = page.locator("#ov-priority-content .ov-row");
+    assert.equal(await work.count(), total);
+    await filter.selectOption("orders");
+    const selected = Number(await count.textContent());
+    assert.equal(await work.count(), selected);
+    assert.ok(selected > 0 && selected < total);
+    assert.equal(await work.locator("text=Overdue invoices").count(), 0);
+    await filter.selectOption("customers");
+    assert.ok(await page.locator("#ov-overdue-invoices").isVisible());
+    await filter.selectOption("");
+    assert.equal(await work.count(), total);
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 393, 600, 640, 768, 820, 960, 1080, 1440]) {
+      await page.setViewportSize({width, height: 900});
+      assert.ok(await header.evaluate(el => {
+        const copy = el.querySelector("div").getBoundingClientRect();
+        const art = el.querySelector("img").getBoundingClientRect();
+        return copy.right <= art.left || copy.bottom <= art.top;
+      }), `Today’s greeting stays clear of the artwork at ${width}px`);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+test("Today and the notification list respect hidden figures, including amounts in invoice notices", async () => {
+  const { ctx, page, errors } = await open(393, "light");
+  try {
+    await page.route("**/api/admin/overview", async route => {
+      const response = await route.fetch();
+      if (response.status() === 304) return route.fulfill({ response });
+      const data = await response.json();
+      data.attention.push({ title: "Invoice conflict", detail: "Existing invoice for £8,642.11",
+        icon: "warn", tone: "warn", action: { href: "#payment-hub?tool=automatic" } });
+      await route.fulfill({ response, json: data });
+    });
+    await page.evaluate(() => localStorage.setItem("sc.admin.hideFigures", "1"));
+    await page.reload();
+    await page.locator("#ov-card-customers").waitFor();
+    assert.equal(await page.locator("#ov-card-customers strong").innerText(), "Hidden");
+    assert.match(await page.locator("#ov-overdue-invoices").textContent(), /Balance hidden/);
+    const overview = await page.locator(".admin-overview").textContent();
+    assert.match(overview, /Invoice conflict/);
+    assert.doesNotMatch(overview, /£|1,240\.00|8,642\.11/);
+    await page.locator(".admin-bell:visible").click();
+    const notices = page.locator(".admin-notices");
+    await notices.waitFor();
+    assert.match(await notices.textContent(), /Invoice conflict/);
+    assert.doesNotMatch(await notices.textContent(), /£|1,240\.00|8,642\.11/);
+    await page.evaluate(() => document.documentElement.removeAttribute("data-hide-figures"));
+    await notices.getByText(/8,642\.11/).first().waitFor();
+    await page.locator('#sheet [data-sheet="read"]').click();
+    await notices.locator("button").first().focus();
+    await page.evaluate(() => document.documentElement.setAttribute("data-hide-figures", ""));
+    assert.doesNotMatch(await notices.textContent(), /£|1,240\.00|8,642\.11/);
+    assert.match(await page.locator(".admin-notice-heading").innerText(), /^0 unread/);
+    assert.equal(await page.locator(".admin-unread:visible").count(), 0);
+    assert.equal(await notices.locator('button:focus').count(), 1);
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+test("Today keeps filtered urgent work discoverable and returns keyboard focus to the priority filter", async () => {
+  const { ctx, page, errors } = await open(320, "dark");
+  try {
+    const hub = page.locator("#ov-hub");
+    const total = await page.locator("#ov-priority-count").textContent();
+    await hub.selectOption("customers");
+    await page.locator("#ov-overdue-invoices").waitFor();
+    assert.match(await page.locator(".ov-filter-context").innerText(), /urgent in other hubs/);
+    await page.locator("#ov-show-all").press("Enter");
+    assert.equal(await hub.inputValue(), "");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "ov-hub");
+    assert.equal(await page.locator("#ov-priority-count").textContent(), total);
+    await hub.selectOption("orders");
+    await page.locator("#ov-jump").press("Space");
+    assert.equal(await hub.inputValue(), "");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "ov-hub");
+    assert.ok(await hub.evaluate(el => el.getBoundingClientRect().top >= document.querySelector(".topbar").getBoundingClientRect().bottom));
+    assert.equal(new URL(page.url()).hash, "#overview");
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+test("Today distinguishes empty queues from missing evidence and keeps empty request lists reachable", async () => {
+  const { ctx, page, errors } = await open(393, "light");
+  try {
+    let available = true;
+    await page.route("**/api/admin/overview", async route => {
+      const response = await route.fetch(), data = await response.json();
+      Object.assign(data.daily, {
+        sites: [], thisWeekPublished: false, onShift: null, shiftStarts: [], alerts: [],
+        leave: { annual: 0, other: 0 }, pendingAccounts: 0, shiftRequests: 0,
+      });
+      data.daily.orders.standingRequests = 0;
+      data.daily.sources.approvals = available;
+      await route.fulfill({ response, json: data });
+    });
+    await page.reload();
+    await page.locator(".ov-inactive").waitFor();
+    assert.match(await page.locator(".ov-schedule").innerText(), /unpublished/);
+    const requests = page.locator(".ov-reviews [data-act=wh-pending]");
+    assert.equal(await requests.isVisible(), false);
+    await page.locator(".ov-inactive summary").press("Enter");
+    await requests.waitFor();
+    available = false;
+    await page.reload();
+    await page.locator("#ov-unavailable-approvals").waitFor();
+    assert.match(await page.locator(".ov-reviews").innerText(), /Counts are unavailable/);
+    assert.equal(await page.locator(".ov-inactive").count(), 0);
+    assert.equal(await requests.isVisible(), true);
     assert.deepEqual(errors, []);
   } finally { await ctx.close(); }
 });

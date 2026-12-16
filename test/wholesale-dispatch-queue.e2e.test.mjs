@@ -500,7 +500,7 @@ test("Orders & dispatch keeps all methods, history and handover in one role-awar
           inside: rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 };
       });
     });
-    assert.equal(stageLayout.length, 5);
+    assert.equal(stageLayout.length, role === "admin" ? 4 : 5);
     assert.ok(stageLayout.every(({width,height,inside}) => width >= 44 && height >= 44 && inside),
       `${role} ${width}px: every work stage fits without scrolling: ${JSON.stringify(stageLayout)}`);
     await row(id).waitFor();
@@ -553,7 +553,7 @@ test("Orders & dispatch keeps all methods, history and handover in one role-awar
       });
       assert.ok(placeholderFits, `${width}px: search hint fits without clipping`);
     } else if (role==="admin") {
-      assert.equal(await page.getByRole("group",{name:"Order status",exact:true}).isVisible(),true);
+      assert.equal(await page.getByRole("combobox",{name:"Order status",exact:true}).isVisible(),true);
     }
     await method.selectOption("bike");
     await row(id).waitFor({state:"detached"});
@@ -565,7 +565,12 @@ test("Orders & dispatch keeps all methods, history and handover in one role-awar
     }
     await method.selectOption("all");
     await row(id).waitFor();
-    await change("History","history");
+    if (role === "admin") {
+      const history = page.getByRole("navigation", { name:"Order views" }).getByRole("link", {name:"History"});
+      await history.click();
+      await page.waitForURL(url => url.hash.endsWith("/history"));
+      await page.locator('.w-hub-tabs [aria-current=page]', {hasText:"History"}).waitFor();
+    } else await change("History","history");
     await row(sampleId("3")).waitFor();
     await row(sampleId("1")).waitFor({state:"detached"});
     await page.reload();

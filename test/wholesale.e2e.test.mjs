@@ -135,7 +135,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       await openWholesaleAccountMenu(page); await page.locator('#admin-wholesale-link').click();
       await page.getByRole("heading", { name: "Orders & dispatch", exact: true }).waitFor();
       if (device === "phone") {
-        await page.locator('#tabBar [data-go="more"]').click();
+        await page.locator('#adminMenu[data-go="more"]').click();
         await page.locator('#main [data-go="settings"]').click();
         await page.getByRole("link", {name:"Sites & schedules",exact:true}).click();
         await page.locator('#main h1', { hasText: "Sites" }).waitFor();

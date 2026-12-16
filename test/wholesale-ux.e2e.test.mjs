@@ -21,12 +21,13 @@ async function screenshot(page, name) {
   await mkdir(process.env.WHOLESALE_SCREENSHOT_DIR, { recursive: true });
   await page.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/${name}.png` });
 }
-async function assertWorkStageLayout(page, { width, height }, searchLabel) {
+async function assertWorkStageLayout(page, { width, height }, searchLabel, admin = false) {
   await page.setViewportSize({ width, height });
   const stages = page.getByRole("group", { name: "Work stage", exact: true });
   const buttons = stages.getByRole("button");
   await buttons.last().waitFor();
-  assert.deepEqual(await buttons.allTextContents(), ["All work", "Packing", "Dispatch", "Attention", "History"]);
+  assert.deepEqual(await buttons.allTextContents(), ["All work", "Packing", "Dispatch", "Attention", ...(admin ? [] : ["History"])]);
+  if (admin) assert.equal(await page.getByRole("navigation", {name:"Order views"}).getByRole("link", {name:"History"}).count(), 1);
   await page.getByRole("searchbox", { name: searchLabel, exact: true }).waitFor();
   const layout = await buttons.evaluateAll(async (controls, searchLabel) => {
     const group = controls[0].parentElement;
@@ -65,10 +66,11 @@ async function assertWorkStageLayout(page, { width, height }, searchLabel) {
   assert.ok(frame.bottom <= search.top, "the whole stage group appears above search");
 
   assert.equal(viewport, width);
-  const rows = width <= 460 ? [layout.buttons.slice(0, 3), layout.buttons.slice(3)] : [layout.buttons];
+  const split = admin ? 2 : 3;
+  const rows = width <= 460 ? [layout.buttons.slice(0, split), layout.buttons.slice(split)] : [layout.buttons];
   if (rows.length === 2) {
     assert.ok(Math.max(...rows[0].map(({ box }) => box.bottom)) < Math.min(...rows[1].map(({ box }) => box.top)),
-      `${width}px: All work, Packing and Dispatch sit above Attention and History`);
+      `${width}px: both rows of work stages stay separate`);
   }
   for (const row of rows) {
     for (const [index, { box, text, fontSize }] of row.entries()) {
@@ -129,7 +131,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
           await staffOrders.goto(srv.base + "/orders#orders/all");
           for (const width of [320, viewport.width, 421, 460, 461]) {
             const dimensions = { width, height: viewport.height };
-            await assertWorkStageLayout(page, dimensions, "Search wholesale orders");
+            await assertWorkStageLayout(page, dimensions, "Search wholesale orders", true);
             await assertWorkStageLayout(staffOrders, dimensions, "Search wholesale orders by business, reference or location");
           }
         } finally {
@@ -138,9 +140,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
         }
       }
       assert.equal(await page.locator(`[data-act="wh-order"][data-id="${preview.id}"]`).count(), 0, "the active work queue only contains live orders");
-      const allStatuses = page.locator('#wOrderStatus');
-      if (await allStatuses.isVisible()) await allStatuses.selectOption('all');
-      else await page.locator('[data-act="wh-status"][data-id="all"]').click();
+      await page.locator('#wOrderStatus').selectOption('all');
       assert.match(await page.locator(`[data-act="wh-order"][data-id="${preview.id}"]`).textContent(), /Staff preview/);
       assert.equal(await page.locator(`[data-act="wh-next"][data-id="${preview.id}"]`).count(), 0, "staff tests cannot be advanced as customer packing work");
       assert.equal((await quick.textContent()).trim(), "Open packing list");

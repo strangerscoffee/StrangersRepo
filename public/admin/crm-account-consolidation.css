@@ -1,6 +1,6 @@
 /* Customer directory and account detail layouts, built on the existing Admin surfaces. */
 .crm-directory {
-  --directory-columns: minmax(0, 2.2fr) minmax(112px, .85fr) minmax(130px, 1fr) minmax(115px, .75fr);
+  --directory-columns: minmax(0, 2.2fr) minmax(112px, .85fr) minmax(130px, 1fr) minmax(115px, .75fr) 16px;
   background: var(--surface);
   border-color: var(--line);
 }
@@ -142,6 +142,7 @@
   flex: 1 1 115px;
   margin: 0;
   min-height: 0;
+  font-weight: 580;
 }
 
 .crm-directory-heading .crm-directory-reset {
@@ -184,12 +185,22 @@
 }
 
 .crm-directory .crm-directory-row {
-  min-height: 60px;
-  padding: 10px 12px;
-  border-radius: 7px;
+  min-height: 72px;
+  padding: 12px;
+  scroll-margin-block: 90px;
+  border-radius: 10px;
   color: var(--fg);
   text-decoration: none;
 }
+
+.crm-directory-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+.crm-directory-arrow svg { width: 16px; height: 16px; }
+.crm-directory-row:is(:hover,:focus-visible) .crm-directory-arrow { color: var(--accent); }
 
 .crm-directory-identity {
   display: flex;
@@ -205,6 +216,14 @@
 .crm-directory-identity .crm-avatar {
   display: grid;
   flex: none;
+  width:40px;
+  height:40px;
+  border-radius:10px;
+}
+
+.crm-directory-identity:has(+ .crm-directory-meta [data-tone='wholesale']) .crm-avatar {
+  background:var(--ok-bg);
+  color:var(--ok);
 }
 
 .crm-directory-identity strong {
@@ -250,6 +269,7 @@
 }
 
 .crm-directory-row:focus-visible {
+  background: var(--workspace-selected);
   outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
@@ -264,14 +284,22 @@
 }
 
 .crm-directory-tools summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  list-style: none;
   min-height: 44px;
-  padding: 11px;
+  padding: 8px 11px;
   color: var(--accent);
   cursor: pointer;
   font-size: .86rem;
   font-weight: 650;
   line-height: 1.45;
 }
+.crm-directory-tools summary::-webkit-details-marker { display:none; }
+.crm-directory-tools summary svg { width:16px; height:16px; transform:rotate(90deg); }
+.crm-directory-tools[open] summary svg { transform:rotate(-90deg); }
 
 .crm-directory-tools[open] {
   width: 100%;
@@ -286,6 +314,14 @@
   margin: 0 6px 4px;
   text-align: start;
   white-space: normal;
+  border-radius: var(--workspace-radius-control,10px);
+  padding:.65rem .8rem;
+  color:var(--accent);
+  background:var(--surface);
+  text-decoration:none;
+  font-size:.9rem;
+  font-weight:600;
+  align-items:center;
 }
 
 .crm-today-grid .crm-attention .crm-row-body > strong {
@@ -348,6 +384,28 @@
 
 .crm-account-page .ac-hero h1 {
   font-size: clamp(1.5rem, 3.2cqw, 2.55rem);
+  font-weight:730;
+  letter-spacing:-.04em;
+}
+
+.crm-account-page .ac-hero-main { min-width: 0; }
+.crm-account-page .ac-hero .ac-contact-email { color: inherit; }
+.crm-account-page .ac-contact-email { text-underline-offset: .2em; text-decoration-thickness: 1px; }
+.crm-account-page .ac-contact-email:hover { color: var(--fg); }
+
+.crm-account-page .ac-overview-ledger {
+  margin-top:10px;
+  color:var(--accent);
+  background:var(--tint);
+  border-color:transparent;
+}
+
+.crm-account-page .ac-overview-grid .ac-panel-head {
+  flex-wrap:wrap;
+}
+
+.crm-account-page .ac-overview-grid .ac-row-text {
+  overflow-wrap:anywhere;
 }
 
 .crm-account-page .ac-metrics > div {
@@ -355,16 +413,28 @@
 }
 
 .crm-account-page .ac-nav {
-  padding-bottom: 6px;
+  gap: 4px clamp(12px,1.8cqw,24px);
 }
 
 .crm-account-page .ac-nav button {
+  position:relative;
   overflow-wrap: anywhere;
+  padding-inline:1px;
+  font-size:.9rem;
+  border-bottom:0;
 }
 
 .crm-account-page .ac-nav button[aria-current='page'] {
   color: var(--accent);
-  background: var(--surface);
+  background: transparent;
+}
+.crm-account-page .ac-nav button[aria-current='page']::after {
+  content:"";
+  position:absolute;
+  inset:auto 0 0;
+  height:3px;
+  background:currentColor;
+  border-radius:4px 4px 0 0;
 }
 
 .crm-account-page .ac-stage,
@@ -893,10 +963,18 @@
   }
 
   .crm-directory .crm-directory-row {
+    position: relative;
     grid-template-columns: minmax(0, 1fr);
     gap: 5px;
     padding-inline: 4px;
   }
+
+  .crm-directory-arrow { position: absolute; inset-inline-end: 3px; top: 15px; }
+  .crm-directory-identity { align-items: start; }
+  .crm-directory-identity strong { padding-inline-end: 22px; }
+  .crm-directory-email { text-wrap: pretty; }
+  .crm-directory-list { border-top: 1px solid var(--line); }
+  .crm-directory-list:empty { border: none; }
 
   .crm-directory-identity .crm-avatar {
     width: 32px;
@@ -924,6 +1002,21 @@
     font-weight: 560;
   }
 
+  .crm-account-page .ac-workspace[data-overview='true'] .ac-hero .ac-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 16px;
+  }
+  .crm-account-page .ac-hero .ac-metrics > div { flex: 1 1 max-content; }
+  .crm-account-page .ac-hero .ac-metrics dd { font-size: 1rem; }
+  .crm-account-page .ac-overview-grid .ac-row:has(.ac-contact-email) {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    align-items: center;
+  }
+  .crm-account-page .ac-overview-grid .ac-row:has(.ac-contact-email) .ac-row-text { display: contents; }
+  .crm-account-page .ac-overview-grid .ac-row:has(.ac-contact-email) small { grid-column: 1/-1; grid-row: 2; }
+  .crm-account-page .ac-overview-grid .ac-row:has(.ac-contact-email) .ac-chip { justify-self: end; }
   .crm-account-page .ac-mobile-nav .ac-field {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
@@ -975,6 +1068,16 @@
     padding-inline: 14px;
   }
 
+  .crm-account-page .ac-hero-main {
+    display: grid;
+    grid-template-columns: auto minmax(0,1fr);
+    gap: 4px 10px;
+  }
+  .crm-account-page .ac-hero-main > :last-child { display: contents; }
+  .crm-account-page .ac-hero-main .ac-monogram { grid-row: 1 / 3; }
+  .crm-account-page .ac-hero-main .ac-eyebrow { margin: 0; }
+  .crm-account-page .ac-hero-main p { grid-column: 1 / -1; font-size: .84rem; }
+
   .crm-account-page .ac-metrics dd {
     font-size: 1rem;
   }
@@ -996,6 +1099,10 @@
 }
 
 @media (hover: hover) {
+  .crm-directory .crm-directory-row:hover,
+  .crm-directory-tools > a:hover {
+    background: var(--workspace-selected);
+  }
   .crm-directory .crm-directory-row:hover .crm-directory-identity strong {
     color: var(--accent);
   }
@@ -1148,7 +1255,3 @@
     grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   }
 }
-
-/* Add customer on Customers → Directory (16 Dec 2026). */
-.crm-directory-add{display:flex;justify-content:flex-end;min-width:0}
-.crm-directory-add .btn{min-height:44px}

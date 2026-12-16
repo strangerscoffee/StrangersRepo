@@ -237,7 +237,7 @@ test("declining still updates the open editor when the order leaves the filtered
   const pending = await holdDecline(p, id);
   try {
     await p.goto(srv.base + "/admin#wholesale/orders");
-    await p.locator('[data-act="wh-status"][data-id="New"]').click();
+    await p.locator('#wOrderStatus').selectOption("New");
     const entry = p.locator(`[data-act="wh-order"][data-id="${id}"]`);
     await openDesktopOrder(p, id);
     const sheet = p.locator("#sheet .w-order-sheet");

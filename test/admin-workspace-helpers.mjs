@@ -1,6 +1,7 @@
 // Exercise the actual navigation on each layout instead of changing the hash directly.
 export async function selectWholesaleSection(page, id) {
-  if (await page.locator('.admin-settings, #main .more-grid').count() && await page.locator('#tabBar [data-go="wholesale"]').isVisible()) {
+  const viaDock = await page.locator('.admin-settings, #main .more-grid').count() && await page.locator('#tabBar [data-go="wholesale"]').isVisible();
+  if (viaDock) {
     await page.locator('#tabBar [data-go="wholesale"]').click();
   }
   const picker = page.locator("#wSection");
@@ -18,8 +19,10 @@ export async function selectWholesaleSection(page, id) {
     await page.locator('#main[aria-busy="false"] .as-detail').waitFor();
     return;
   }
-  await page.waitForFunction(section => location.hash === "#wholesale/" + section &&
-    document.querySelector('#main[aria-busy="false"] .w-content'), id);
+  // The Orders dock entry opens Fulfilment directly. Reselecting it retains that stage.
+  const section = viaDock && id === "orders" ? "orders/all" : id;
+  await page.waitForFunction(expected => location.hash === "#wholesale/" + expected &&
+    document.querySelector('#main[aria-busy="false"] .w-content'), section);
 }
 
 export async function openWholesaleSetting(page, topic, action) {
@@ -39,8 +42,8 @@ export async function openPaymentHub(page) {
     return;
   }
   const desktop = page.locator('#sideNav [data-go="payment-hub"]');
-  const more = page.locator('#tabBar [data-go="more"]');
-  await page.locator('#sideNav [data-go="payment-hub"]:visible, #tabBar [data-go="more"]:visible').first().waitFor();
+  const more = page.locator('#adminMenu[data-go="more"]');
+  await page.locator('#sideNav [data-go="payment-hub"]:visible, #adminMenu[data-go="more"]:visible').first().waitFor();
   if (await desktop.isVisible()) await desktop.click();
   else {
     const link = page.locator('#main [data-go="payment-hub"]');

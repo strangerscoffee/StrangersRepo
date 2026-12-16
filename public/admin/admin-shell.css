@@ -1,0 +1,290 @@
+/* The Admin palettes are scoped to this application. Other staff tools keep their own theme. */
+@media screen {
+  :root.admin-v2[data-sc-staff] {
+    --admin-primary:#6348cb;
+    --admin-sky:#efedff;
+    --workspace-gap:8px;
+    --workspace-title-font:clamp(23px,2.05vw,32px);
+    --workspace-control-font:14px;
+    --workspace-section-font:16px;
+    --workspace-badge-font:12px;
+    --workspace-radius-control:10px;
+    --workspace-radius-panel:16px;
+  }
+  @supports (color: light-dark(white, black)) {
+    :root.admin-v2[data-sc-staff] {
+      --bg:light-dark(#f6f7fb,#1d1c24);
+      --surface:light-dark(white,#292831);
+      --sunk:light-dark(#f3f4fa,#34333f);
+      --line:light-dark(#e3e5ed,#41404c);
+      --fg:light-dark(#202134,#f5f4fe);
+      --muted:light-dark(#636a7f,#bdbccf);
+      --accent:light-dark(#6043c1,#c0b1ff);
+      --accent-ink:light-dark(white,#211945);
+      --admin-primary:light-dark(#6348cb,#7053cb);
+      --admin-sky:light-dark(#efedff,#302b47);
+      --tint:light-dark(#f0ecff,#3c3552);
+      --workspace-selected:var(--tint);
+      --workspace-highlight:var(--admin-primary);
+      --glass:var(--surface);
+      --glass-thick:var(--surface);
+      --glass-edge:var(--line);
+      --lift:0 1px 3px #201e3306;
+      --ok:light-dark(#12734f,#94e1bb);
+      --ok-bg:light-dark(#e5f7ee,#213e37);
+      --warn:light-dark(#915211,#ffcd81);
+      --warn-bg:light-dark(#fff3df,#483a2c);
+      --bad:light-dark(#b53832,#ffafa9);
+      --bad-bg:light-dark(#fff0ed,#492a30);
+    }
+  }
+  .admin-v2 .brandmark {background-color:currentColor}
+  .admin-v2 .topbar, .admin-v2 .workspace-context {background:var(--surface);border-bottom:1px solid var(--line)}
+  .admin-v2 :is(.admin-tool,.admin-new) {
+    display:inline-flex;align-items:center;justify-content:center;gap:6px;
+    min-height:44px;min-width:44px;padding:0;border:0;position:relative;cursor:pointer;
+    font:650 14px/1.3 var(--body);background:none;color:var(--muted);
+  }
+  .admin-v2 .admin-tool:hover,.admin-v2 .topbar .admin-find-trigger:hover {color:var(--accent);background:var(--tint)}
+  .admin-v2 .admin-new {padding-inline:15px;background:var(--admin-primary);color:#fff;box-shadow:0 1px 2px #30217314,inset 0 1px #ffffff18}
+  .admin-v2 .admin-new:hover {background:#5438b5}
+  .admin-v2 :is(.admin-new,.admin-tool) [data-icon] {display:grid;place-items:center}
+  .admin-v2 .admin-tool svg.i {width:21px;height:21px}
+  .admin-v2 .admin-new svg.i {width:18px;height:18px}
+  .admin-v2 .admin-unread,#menuCount .badge {
+    font-size:10px;line-height:16px;min-width:20px;height:20px;padding-inline:3px;position:absolute;top:1px;right:0;
+    border:2px solid var(--surface);background:var(--admin-primary);color:white;border-radius:12px;
+  }
+  #menuCount:empty {display:none}
+  #menuCount:not(:empty) {position:absolute;inset:0}
+  #menuCount .badge {background:#ad343c}
+  .admin-v2 .btn:not(.soft,.bad,.solidbad,.dismiss,.icononly,.link,.plain):where(.pagehead *, .admin-preferences *, .ps-actions *, .w-orders-actions *) {background:var(--admin-primary);color:#fff}
+  .admin-v2 .more-link {text-decoration:none;color:var(--fg)}
+  .admin-more-tools {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--workspace-gap)}
+  .admin-v2 .admin-preferences {display:grid;grid-template-columns:minmax(0,1fr);min-height:0;gap:0}
+  .admin-preferences label,.admin-preferences legend {font-size:14px;font-weight:650;min-width:0}
+  .admin-preferences select {display:block;width:100%;margin-top:6px;padding:10px 12px;border:1px solid var(--line);background:var(--surface);color:var(--fg);font:500 16px var(--body);min-height:44px}
+  .admin-preferences fieldset {padding:0;border:0;margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0}
+  .admin-preferences legend {margin-bottom:9px}
+  .admin-preferences fieldset label {display:flex;align-items:center;gap:9px;min-height:48px;background:var(--sunk);padding:10px;border-radius:10px;cursor:pointer;font-weight:550}
+  .admin-preferences fieldset label:last-child {grid-column:1/-1}
+  .admin-preferences fieldset input {margin:0;inline-size:19px;block-size:19px;accent-color:var(--admin-primary);flex:none}
+  .admin-preferences [role=alert] {color:var(--bad);margin-bottom:8px;font-size:14px}
+  .admin-notice-heading {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .admin-notices .admin-notice-copy {display:grid;gap:4px;min-width:0;flex:1}
+  .admin-notices small {color:var(--muted);font:450 13px/1.45 var(--body)}
+  .admin-notices i {width:8px;height:8px;background:var(--admin-primary);border-radius:50%;flex:none}
+  .admin-notices button {padding:13px 5px;text-align:left}
+  .admin-notices b {font-size:15px;line-height:1.3}
+}
+@media screen and (min-width:1024px) {
+  .admin-v2 .app:not(.sidebar-hidden) {grid-template-columns:clamp(218px,17.25vw,244px) minmax(0,1fr)}
+  .admin-v2 .col {--workspace-gutter:clamp(24px,2.6vw,48px)}
+  .admin-v2 .side {
+    --fg:#f6f6ff;--muted:#bab8d1;--accent:#d1c8ff;--surface:#201e33;--tint:#393550;
+    --sunk:#ffffff10;--line:#ffffff20;--workspace-selected:#3b3559;--bg:#201e33;
+    --glass:var(--surface);--glass-edge:var(--line);--focus-ink:#c6b6ff;
+    background:var(--surface);color:var(--fg);border:0;padding-inline:14px;
+    padding-top:max(18px,env(safe-area-inset-top));scrollbar-color:#57516c transparent;
+  }
+  .admin-v2 .side .brand {font-size:21px;letter-spacing:-.04em;line-height:1.14;padding:4px 9px 15px;gap:11px}
+  .admin-v2 .side .brand b {font-weight:750}
+  .side .brand small {display:block;color:var(--muted);font-size:13px;letter-spacing:0;font-weight:500;margin-top:3px}
+  .admin-v2 .side .brandmark {width:36px;flex:none}
+  .admin-v2 .side-scroll {scrollbar-width:thin;scrollbar-color:#57516c transparent}
+  .admin-v2 .sidenav {gap:16px}
+  .admin-v2 .side .nav {font-weight:550;gap:12px;text-align:left;color:#cecfe1;text-decoration:none}
+  .admin-v2 .side .nav:hover {color:white;background:var(--sunk)}
+  .admin-v2 .primary-hubs {gap:4px}
+  .admin-v2 .side .primary-hubs :is(.nav,.nav-wholesale-toggle) {min-height:44px;font-size:15px}
+  .admin-v2 .side .primary-hubs .nav svg.i {width:20px;height:20px}
+  .admin-v2 .side .primary-hubs .nav-wholesale-child {font-size:13px;min-height:36px}
+  .admin-v2 .side .nav-wholesale-toggle {background:transparent}
+  .admin-v2 .side .nav-wholesale-toggle:hover {background:var(--sunk)}
+  .admin-v2 .side .nav-wholesale-heading.is-current,
+  .admin-v2 .side .nav:is([aria-current="page"],[aria-current="location"]) {
+    color:white;background:#674ccc;box-shadow:inset 0 1px #ffffff15;font-weight:670;
+  }
+  .admin-v2 .side .nav-wholesale-heading.is-current :is(.nav,.nav-wholesale-toggle) {background:none;box-shadow:none;color:white}
+  .admin-v2 .side .nav-wholesale-child[aria-current=page] {background:var(--tint);color:var(--accent)}
+  .admin-v2 .side :is(.extra-tools,.side-shortcuts) {border-top:1px solid var(--line);padding-block-start:12px}
+  .admin-v2 .side :is(.extra-tools,.side-shortcuts) .nav {font-size:13.5px;min-height:37px}
+  .admin-v2 .side .side-label {color:#aeaac9;font-size:11.5px;font-weight:680;margin-bottom:4px}
+  .side-shortcuts .side-label {display:flex;align-items:center;justify-content:space-between;cursor:pointer;border:0;background:none;min-height:30px}
+  .side-shortcuts .side-label:hover {background:var(--sunk)}
+  .side-shortcuts svg.i {width:16px;height:16px}
+  .admin-v2 .side-foot {grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+  .admin-v2 .side-foot .side-label {grid-column:1/-1}
+  .admin-v2 .side-foot .app-link {flex-direction:column;justify-content:center;font-size:12px;gap:4px;min-height:48px;padding:4px 1px}
+  .admin-v2 .side-foot .staff-long {display:none}
+  .admin-v2 .side-foot .staff-short {display:inline}
+  .admin-v2 .side .who {border-width:1px 0 0;background:none;color:var(--fg);padding-inline:8px}
+  .admin-v2 .side .who:hover {background:var(--sunk)}
+  .admin-v2 .side .who .me {background:#e1dafe;color:#4b378f}
+  .admin-v2 .workspace-context {max-width:none;min-height:70px;gap:12px;color:var(--muted)}
+  .admin-v2 .workspace-context time,.admin-v2 .sidebar-hidden #desktopFindPage,.admin-v2 #meBtn {display:none}
+  .admin-v2 .workspace-location {gap:8px;font-size:15px;letter-spacing:-.015em}
+  .admin-v2 #workspaceSection {font-weight:670}
+  #desktopFindPage,.admin-v2 .sidebar-hidden #focusFindPage {
+    display:flex;align-items:center;gap:10px;width:clamp(242px,28vw,450px);min-height:44px;text-align:start;
+    background:var(--sunk);border:1px solid var(--line);font-size:14px;padding:0 12px;color:var(--muted);cursor:pointer;
+  }
+  #desktopFindPage kbd {margin-inline-start:auto;background:var(--surface);line-height:1.5}
+  #desktopFindPage:hover {border-color:var(--accent)}
+  #desktopFindPage svg.i {width:18px}
+  .admin-v2 #main {padding-block-start:24px}
+  .admin-v2 #main:has(>.w-invoicing) {padding:0}
+}
+@media screen and (max-width:1023px) {
+  .admin-v2 .col {--workspace-gutter:clamp(14px,3.75vw,26px)}
+  .admin-v2 #main {padding-block-start:16px}
+  .admin-v2 #main:has(>.w-invoicing) {padding:0}
+  .admin-v2 .topbar {padding-block:calc(7px + env(safe-area-inset-top)) 7px;gap:6px;justify-content:space-between}
+  .admin-v2 .topbar .topbar-section {display:none}
+  .admin-v2 .topbar-actions {margin:0;gap:5px}
+  .admin-v2 .topbar .admin-find-trigger {border:0;background:none;color:var(--muted);margin-inline:auto}
+  .admin-v2 #adminMenu {margin-inline-start:-6px}
+  .admin-v2 #adminMenu[aria-current=page] {background:var(--tint);color:var(--accent)}
+  .admin-v2 #meBtn {cursor:pointer;border:0}
+  .admin-v2 .tabbar {padding-block:5px calc(5px + env(safe-area-inset-bottom));gap:3px}
+  .admin-v2 .tabbar button {font-size:clamp(10px,3vw,12px);min-height:52px;gap:4px;padding:5px 1px;align-content:center}
+  .admin-v2 .tabbar .tab-label {letter-spacing:-.02em}
+  .admin-v2 .tabbar button svg.i {width:21px;height:21px}
+  .admin-v2 .tabbar button:after {display:none}
+  .admin-v2 .admin-new {padding-inline:12px}
+  .admin-v2 #main:has(>.w-invoicing) .ph-content {padding-bottom:calc(88px + env(safe-area-inset-bottom))}
+}
+@media screen and (max-width:360px) {
+  .admin-preferences fieldset {grid-template-columns:minmax(0,1fr)}
+  .admin-v2 .tabbar {gap:1px}
+}
+@media (prefers-contrast:more) {
+  :root.admin-v2[data-sc-staff] {--line:color-mix(in srgb,var(--fg) 52%,var(--surface));--muted:color-mix(in srgb,var(--fg) 90%,var(--surface))}
+}
+@media (forced-colors:active) {
+  .admin-v2 .side .nav[aria-current=page],.admin-v2 .tabbar button[aria-current=page]{outline:2px solid Highlight;outline-offset:-3px}
+}
+
+@media screen and (max-width:1023px) {
+  .admin-v2 .topbar #mobileFindPage {
+    display:flex;justify-content:flex-start;align-items:center;gap:9px;flex:1 1 auto;min-width:44px;
+    max-width:480px;padding-inline:12px;font:500 14px var(--body);border-radius:var(--workspace-radius-control);
+    background:var(--sunk);color:var(--muted);border:1px solid var(--line)
+  }
+  .admin-v2 .topbar #mobileFindPage svg.i {width:18px;height:18px}
+  .admin-v2 .topbar #mobileFindPage:hover {color:var(--accent);background:var(--tint)}
+  .admin-v2 .admin-more-heading {display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .admin-v2 .admin-more-heading h1 {font-size:var(--workspace-title-font);letter-spacing:-.035em}
+  .admin-v2 .more-work .more-link {font-size:14px;line-height:1.32}
+  .admin-v2 .admin-more-tools {margin-bottom:3px}
+  .admin-v2 .more-work .more-link>span {min-width:0}
+  .admin-v2 .more-work .more-link .ic {min-width:28px}
+  .admin-v2 .more-grid :is(button,a).more-link {outline-offset:-3px}
+}
+@media screen and (max-width:354px) {
+  .admin-v2 .topbar #mobileFindPage {gap:6px;padding-inline:8px}
+  .admin-v2 .more-work .more-link {font-size:13px;padding-inline:8px}
+}
+@media screen and (max-width:310px) {
+  .admin-v2 .topbar #mobileFindPage {justify-content:center;background:none;border:0}
+  .admin-mobile-query {display:none}
+}
+
+
+/* Keep workspace actions available while reading long lists. Payment Hub owns its masthead. */
+@media screen and (min-width:1024px) {
+  html.admin-v2 {--admin-header-height:64px;--admin-scroll-inset:calc(var(--admin-header-height) + 12px)}
+  html.admin-v2:not(:has(#main>.w-invoicing)) {scroll-padding-top:var(--admin-scroll-inset)}
+  .admin-v2 #workspaceContext {
+    position:sticky;top:0;z-index:20;min-height:var(--admin-header-height);
+    background:var(--surface);gap:8px
+  }
+  .admin-v2 .workspace-location {flex:1 1 auto}
+  .admin-v2 #workspaceSection {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .admin-v2 #main :is(.as-index,.w-order-preview,.activity-detail,.lp-preview) {top:var(--admin-scroll-inset)}
+  .admin-v2 #main :is(.as-index,.lp-preview) {max-height:calc(100dvh - var(--admin-scroll-inset) - 12px)}
+  .admin-v2 .side .side-shortcuts:has(>.nav:only-child) {padding-block:0;border:0}
+  .admin-v2 .side .side-shortcuts>.nav:only-child {color:#c4baff;min-height:36px}
+  .admin-v2 .side .side-shortcuts .side-label {min-height:36px}
+  .admin-v2 .side .side-label {letter-spacing:.06em}
+  .admin-v2 .side .nav:focus-visible {outline-offset:-3px}
+  .admin-v2 .sidenav {gap:10px}
+  .admin-v2 .side-scroll {overscroll-behavior-y:contain;scroll-padding-block:18px}
+  .admin-v2 .side-scroll.has-before {--edge-top:16px}
+  .admin-v2 .side-scroll.has-after {--edge-bottom:16px}
+  .admin-v2 .side-scroll:is(.has-before,.has-after) {
+    mask-image:linear-gradient(transparent,#000 var(--edge-top,0px),#000 calc(100% - var(--edge-bottom,0px)),transparent)
+  }
+  .admin-v2 .side .extra-tools {padding-block-start:8px}
+}
+@media screen and (min-width:1024px) and (max-height:915px) {
+  .admin-v2 .side {padding-block:10px;gap:5px}
+  .admin-v2 .side .brand {padding-block:1px 6px}
+  .admin-v2 .sidenav {gap:6px}
+  .admin-v2 .primary-hubs {gap:2px}
+  .admin-v2 .side .primary-hubs :is(.nav,.nav-wholesale-toggle) {min-height:40px}
+  .admin-v2 .side :is(.extra-tools,.side-shortcuts) .nav {min-height:34px;padding-block:5px}
+  .admin-v2 .side .side-label {margin-bottom:0;padding-block:1px}
+  .admin-v2 .side-foot {padding-top:5px}
+  .admin-v2 .side-foot .side-label {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .admin-v2 .side .who {min-height:48px;padding-block:4px}
+}
+
+
+/* Shared sheets keep their title, exit and confirmation controls within reach. */
+@media screen {
+  .admin-v2 .sheet:has(>.admin-panel-title) {
+    --panel-pad:var(--workspace-inset);
+    padding-block:0 max(var(--panel-pad),env(safe-area-inset-bottom,0px));
+    scroll-padding-block-start:calc(64px + var(--panel-pad));
+    background:var(--surface);gap:12px;
+  }
+  .admin-panel-title {
+    position:sticky;top:0;z-index:2;background:var(--surface);
+    padding-block:var(--panel-pad) 10px;border-bottom:1px solid var(--line)
+  }
+  .admin-v2 .admin-panel-title h2 {font-size:clamp(20px,4vw,23px);letter-spacing:-.035em}
+  .admin-v2 .sheet:has(>.admin-preferences) {grid-template-rows:auto minmax(0,1fr);max-height:94dvh;padding-bottom:0;overflow:hidden}
+  .admin-preferences-body {display:grid;gap:16px;overflow:auto;overscroll-behavior:contain;min-height:0;padding:5px 4px 16px;margin-inline:-4px;scroll-padding-block:6px}
+  .admin-preferences-hint {font-size:13px;line-height:1.4;margin-top:-8px}
+  .admin-preferences fieldset label:has(input:checked) {background:var(--tint);color:var(--accent)}
+  .admin-preferences-actions {padding-block:12px max(var(--panel-pad),env(safe-area-inset-bottom,0px));border-top:1px solid var(--line)}
+  .admin-v2 .admin-preferences-actions .row {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
+  .admin-v2 .admin-preferences-actions .btn {font-size:14px;padding-inline:9px;line-height:1.3;min-height:44px}
+  .admin-v2 .sheet .menu:is(.admin-create,.admin-notices,.admin-reports) {gap:0;margin-block-start:-7px}
+  .admin-v2 .sheet .menu:is(.admin-create,.admin-notices,.admin-reports)>:is(a,button) {
+    gap:11px;min-width:0;min-height:58px;padding-inline:5px;text-align:start;
+    border-radius:var(--workspace-radius-control);outline-offset:-2px;
+  }
+  .admin-v2 .menu:is(.admin-create,.admin-notices,.admin-reports)>*+* {box-shadow:0 -1px var(--line)}
+  .admin-v2 .menu:is(.admin-create,.admin-notices,.admin-reports)>*:is(:focus-visible,:hover) {background:var(--sunk)}
+  .admin-v2 .admin-create b {font-size:15px;font-weight:650;flex:1 1 auto}
+  .admin-v2 .admin-create small {font-size:13px;font-weight:500;color:var(--muted)}
+  .admin-v2 :is(.admin-create,.admin-notices)>:is(button,a)>svg.i:last-child {width:16px;height:16px;color:var(--muted)}
+  .admin-menu-icon {
+    width:34px;height:34px;display:grid;place-items:center;border-radius:10px;
+    background:var(--tint);color:var(--accent);flex:none
+  }
+  .admin-menu-icon svg.i {width:18px;height:18px}
+  .admin-menu-icon:is(.roasting,.warn) {background:var(--warn-bg);color:var(--warn)}
+  .admin-menu-icon:is(.crm,.ok) {background:var(--ok-bg);color:var(--ok)}
+  .admin-menu-icon.bad {background:var(--bad-bg);color:var(--bad)}
+  .admin-menu-icon.schedule {background:light-dark(#e9f1ff,#293955);color:light-dark(#375fa3,#abcaff)}
+  .admin-notice-heading {font-size:14px}
+  .admin-notice-heading .btn {min-height:44px}
+  .admin-v2 .admin-notices .admin-notice-state {font-size:12px;font-weight:700;color:var(--accent)}
+  .admin-v2 .admin-notices .admin-notice-state.warn {color:var(--warn)}
+  .admin-v2 .admin-notices .admin-notice-state.bad {color:var(--bad)}
+  .admin-v2 .admin-notices .admin-notice-state.ok {color:var(--ok)}
+  .admin-notice-filter {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:4px;background:var(--sunk);border-radius:12px}
+  .admin-notice-filter button {border:0;background:none;font-size:14px;font-weight:600;min-height:44px;cursor:pointer}
+  .admin-notice-filter button[aria-pressed=true] {background:var(--surface);color:var(--accent);box-shadow:var(--lift)}
+  .admin-total {color:var(--accent);background:var(--tint);font-size:13px;font-variant-numeric:tabular-nums;border-radius:6px;padding:1px 6px}
+  .admin-inbox-empty {display:flex;gap:10px;align-items:center;padding:12px 0}
+  .admin-inbox-empty .i {color:var(--ok)}
+}
+@media screen and (max-height:460px) {
+  .admin-v2 .sheet:has(>.admin-panel-title) {--panel-pad:8px;gap:6px;max-height:98dvh}
+  .admin-panel-title {padding-block:4px}
+  .admin-preferences-actions {padding-top:6px}
+}

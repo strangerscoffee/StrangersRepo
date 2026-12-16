@@ -9,7 +9,7 @@
   const pounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' });
   const numbers = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 });
   const percent = new Intl.NumberFormat('en-GB', { style: 'percent', maximumFractionDigits: 1 });
-  const formatMoney = pence => Number.isFinite(pence) ? pounds.format(pence / 100) : '—';
+  const formatMoney = pence => document.documentElement.hasAttribute('data-hide-figures') ? 'Hidden' : Number.isFinite(pence) ? pounds.format(pence / 100) : '—';
   const formatCount = value => Number.isFinite(value) ? numbers.format(value) : '—';
   const date = (value, dateTime = false) => Number.isFinite(value) && Number.isFinite(new Date(value).getTime())
     ? el('time', { datetime: new Date(value).toISOString() }, (dateTime ? dateTimes : dates).format(value)) : '—';
@@ -33,7 +33,7 @@
     ['today', 'Today', '#crm', 'overview'],
     ['customers', 'Directory', '#crm/customers', 'customers'],
     ['followups', 'Follow-ups', '#crm/followups', 'followups'],
-    ['intelligence', 'Customer intelligence', '#crm/intelligence', 'account.buying'],
+    ['intelligence', 'Insights', '#crm/intelligence', 'account.buying'],
     ['activity', 'Customer activity', '#crm/activity', 'activity'],
     ['segments', 'Segments', '#crm/segments', 'segments'],
     ['drafts', 'Drafts', '#crm/drafts', 'drafts'],
@@ -43,9 +43,9 @@
   ];
   const secondarySections = [
     ['Campaigns', ['segments', 'drafts', 'messages']],
-    ['Tools', ['intelligence', 'activity', 'health', 'settings']],
+    ['Tools', ['activity', 'health', 'settings']],
   ];
-  const menuIcons = { intelligence: 'pulse', segments: 'people', drafts: 'pen', messages: 'mail', activity: 'pulse', health: 'db', settings: 'tune' };
+  const menuIcons = { segments: 'people', drafts: 'pen', messages: 'mail', activity: 'pulse', health: 'db', settings: 'tune' };
   const ruleName = rule => rules.find(([value]) => value === rule)?.[1] || label(rule);
   const stateInfo = {
     waiting: ['Awaiting first sync', 'warn'], syncing: ['Syncing', ''], current: ['Current', 'ok'], stale: ['Out of date', 'warn'], error: ['Needs attention', 'bad'],
@@ -136,17 +136,26 @@
       if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) menu.close();
     });
     wide.addEventListener('change', () => { if (wide.matches && menu.open) menu.close(); }, { signal: controller.signal });
-    const title = route.customerId ? 'Customer account' : requested[1];
+    const title = route.customerId ? 'Customer account'
+      : ({customers:'Customers',today:'Customer worklist'})[requested[0]] || requested[1];
     const todayDate = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/London' });
+    const subtitle = {
+      today:todayDate.format(new Date()),
+      customers:'Accounts, contacts and order history.',
+      followups:'Upcoming orders, payment reminders and customer care.',
+      intelligence:'Wholesale performance across your customer base.',
+    }[requested[0]];
+    const tools = el('div',{class:'crm-heading-tools'},menuButton);
     host.replaceChildren(el('div', { class: 'admin-crm' },
       settingsOnly ? null : el('header', { class: 'crm-heading' }, el('div', {}, el('h1', {}, title),
-        requested[0] === 'today' ? el('p', {}, todayDate.format(new Date())) : null), menuButton),
+        !route.customerId && subtitle ? el('p', {}, subtitle) : null), tools),
       settingsOnly ? null : compactNav, content, settingsOnly ? null : menu));
 
     function renderTabs() {
       if (settingsOnly) return;
       const allowed = sections.filter(visible);
       const daily = allowed.filter(([id]) => !Object.hasOwn(menuIcons, id));
+      if (enabled('workspace') && enabled('account.billing')) daily.push(['payments','Payments','#payment-hub/payments']);
       const groups = secondarySections.map(([name, ids]) => [name, ids.map(id => allowed.find(([key]) => key === id)).filter(Boolean)])
         .filter(([, entries]) => entries.length);
       const navLink = ([id, name, href], className, withIcon = false) =>
@@ -154,7 +163,13 @@
           withIcon ? icon(menuIcons[id]) : null, name, withIcon ? arrow() : null);
       compactNav.replaceChildren(...daily.map(entry => navLink(entry, 'crm-direct')));
       compactNav.hidden = !daily.length;
+      const selected = compactNav.querySelector('[aria-current]');
+      if (selected) compactNav.scrollLeft = Math.max(0, selected.offsetLeft + selected.offsetWidth + 16 - compactNav.clientWidth);
       menuButton.hidden = !groups.length;
+      tools.replaceChildren(menuButton);
+      if (section === 'customers' && !route.customerId && enabled('account.access')) {
+        tools.append(el('a',{class:'btn','data-crm-add-customer':'',href:'#wholesale/customers/new'},icon('plus'),'Add customer'));
+      }
       menu.replaceChildren(el('header', { class: 'crm-menu-head' }, el('h2', {id:'customerMenuTitle'}, 'Customer menu'),
         button(icon('x'), () => menu.close(), {'aria-label':'Close customer menu', autofocus:true})),
         ...groups.map(([name, entries]) => el('section', {class:'crm-menu-group'},
@@ -493,13 +508,11 @@
       const labels=el('div',{class:'crm-directory-columns','aria-hidden':'true'},
         ...['Account','Source','Latest activity','Status'].map(name=>el('span',{},name)));
       const supportNotice=message();
-      const tools=el('details',{class:'crm-directory-tools'},el('summary',{},'Directory tools'),
+      const tools=el('details',{class:'crm-directory-tools'},el('summary',{},'Directory tools',icon('chev')),
         enabled('account.access')?link('Wholesale customer tools','#wholesale/customers/tools'):null,
         enabled('sources.consumer')?link('Find a saved consumer phone number','#consumer/contacts'):null);
       const directory = card(form, el('div',{class:'crm-directory-heading'},feedback,reset,
         access || enabled('sources.consumer') ? tools : null), labels,results,supportNotice,actions(next,again));
-      // Add customer (the owner's request, 16 Dec 2026): the wholesale customer form, with Find in QuickBooks.
-      if(access) directory.prepend(el('div',{class:'crm-directory-add'},el('a',{class:'btn','data-crm-add-customer':'',href:'#wholesale/customers/new'},'Add customer')));
       directory.classList.add('crm-directory');
       content.replaceChildren(directory);
       let nextCursor = null;
@@ -517,7 +530,7 @@
 
       function customerRow(item) {
         const rowStatus=item.overdue?'Invoice overdue':window.AdminCrmAccountDirectory.statusLabel(item);
-        const tone=item.overdue?'bad':item.accessStatus==='pending'?'warn':item.accessStatus==='active'?'ok':'';
+        const tone=item.overdue?'bad':item.accessStatus==='pending'?'warn':(item.accessStatus||item.status)==='active'?'ok':'';
         const destination=profileUrl(item.id,{source:sourceValue!=='all'?sourceValue:null,status:status.value!=='all'?status.value:null,
           tab:item.accessStatus==='pending'?'people':null});
         const open = event => {
@@ -527,13 +540,16 @@
         };
         const activity = item.lastOrderAt ? el('span',{},'Last order ',date(item.lastOrderAt)) :
           item.accessStatus === 'pending' ? 'Wholesale application' : item.synced === false ? 'Awaiting order sync' : 'No recorded orders';
+        const at = item.email?.indexOf('@');
+        const address = at>0 ? [item.email.slice(0,at),el('wbr'),item.email.slice(at)] : item.email;
         return el('a',{href:destination,class:'crm-directory-row',onclick:open},
           el('div',{class:'crm-directory-identity'},avatar(item.name),
-            rowBody(item.name,item.email ? el('span',{class:'crm-directory-email'},item.email) : null)),
+            rowBody(item.name,item.email ? el('span',{class:'crm-directory-email'},address) : null)),
           el('div',{class:'crm-directory-meta'},
             el('span',{class:'crm-directory-source'},sourceBadge(item.source,item.mode)),
             el('span',{class:'crm-directory-activity'},activity),
-            el('span',{class:'crm-directory-status'},badge(accountLabel(rowStatus),tone))));
+            el('span',{class:'crm-directory-status'},badge(item.accessStatus ? rowStatus : accountLabel(rowStatus),tone))),
+          el('span',{class:'crm-directory-arrow','aria-hidden':'true'},icon('chev')));
       }
 
       async function lookupEnquiries(entries,signal) {
@@ -652,6 +668,21 @@
       }
       form.addEventListener('submit', event => { event.preventDefault(); read(); });
       input.addEventListener('input', () => read({debounce:true}));
+      // Arrow navigation supplements the native links, leaving Tab and Enter intact.
+      input.addEventListener('keydown', event => {
+        if (event.key !== 'ArrowDown' || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+        const first = results.querySelector('.crm-directory-row');
+        if (first) { event.preventDefault(); first.focus(); }
+      });
+      results.addEventListener('keydown', event => {
+        if (!event.target.matches('.crm-directory-row') || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+        const item = event.target.parentElement;
+        let destination;
+        if (event.key === 'ArrowUp') destination = item.previousElementSibling?.firstElementChild || input;
+        if (event.key === 'ArrowDown') destination = item.nextElementSibling?.firstElementChild || (!next.hidden && next);
+        if (event.key === 'Escape') destination = input;
+        if (destination) { event.preventDefault(); destination.focus(); }
+      });
       read({restore:true});
     }
 
@@ -2140,7 +2171,7 @@
       try {
         await window.SCAdminAssets.load('crm-intelligence');
         if (!current()) return;
-        window.AdminCrmIntelligence({content,fetchData,current,enabled,refreshFeatureAfterError,icon,
+        window.AdminCrmIntelligence({content,tools,fetchData,current,enabled,refreshFeatureAfterError,icon,
           profileUrl,link,button,formatMoney,formatCount,sub,card,date,badge,arrow,normalLinkClick,
           previous:intelligenceReturn, remember: state => { intelligenceReturn=state; }});
         intelligenceReturn = undefined;

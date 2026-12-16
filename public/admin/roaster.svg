@@ -1,0 +1,78 @@
+<svg viewBox="28 0 364 270" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" class="roaster" fill="none" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+<pattern id="slant" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 4 4 0" stroke="#332656" stroke-width=".8"/></pattern>
+<pattern id="grate" width="4.5" height="4.5" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".95" fill="#32284e"/></pattern>
+<pattern id="beans" width="17" height="14" patternUnits="userSpaceOnUse"><g fill="#bb7f54" stroke="#302140" stroke-width="1"><ellipse transform="translate(4 4) rotate(-35)" rx="4" ry="2.6"/><ellipse transform="translate(12 10) rotate(22)" rx="3" ry="2.3"/></g><path d="m3 5 2-2m6 6 2 2" stroke="#45304c" stroke-width=".9"/></pattern>
+<g id="nut"><circle r="2.4" fill="#ded4ff"/><path d="m-1 .5 2-1" stroke-width="1"/></g>
+<g id="coffee"><ellipse rx="6.8" ry="4.6" fill="#ad7141"/><path d="M-5 0C-3 3 2-3 5 0" stroke-width="1.3"/></g>
+</defs>
+<path fill="#beaee9" opacity=".65" d="M52 218q79-20 228-15 97 4 101 20-15 15-154 24-91 9-171-8-38-7-4-21Z"/>
+<g stroke="#302747" stroke-width="2.2">
+<!-- Cyclone separator and duct -->
+<path fill="#7e70a7" d="M259 135V86q0-17 17-17h40v14h-33q-10 0-10 11v44Z"/>
+<path stroke="#ece5ff" stroke-width="3" d="M265 102V87q0-11 13-11h27"/>
+<path fill="#514478" d="M314 98V43q0-16 17-16h18v15h-11q-9 0-9 11v45Z"/>
+<path d="M318 83V46q0-15 14-15h14" stroke="#b6a9da" stroke-width="3"/>
+<path fill="#e2d9f9" d="M346 24h5v21h-5zM311 58h21v6h-21z"/>
+<path fill="#74649c" d="M300 83q22-7 43 0v48l-16 43v30h-12v-31l-15-42Z"/>
+<path stroke="none" fill="#474062" d="M328 82h13v49l-16 42v30h-5v-30l8-42Z"/>
+<path d="M306 89v39l12 38" stroke="#ddd5fb" stroke-width="3"/>
+<path d="M298 83q22-8 47 0v5q-16-4-47 0ZM298 128h46v6h-46Z" fill="#c6b8f4"/>
+<path fill="#4d426d" d="M306 187h29v27q-10 5-29 0Z"/><path d="M310 192v18m3-20v20m12-118v33" stroke="#9689ba" stroke-width="1.4"/>
+<!-- rear chassis -->
+<path d="M190 164 281 148l26 17v43l-99 18-58-16Z" fill="#362f4d"/>
+<path fill="#1b1a31" d="M212 218h11v14h-11zm66-8h10v11h-10zM149 206h11v12h-11z"/>
+<path fill="#504774" d="m184 162 95-13v61l-97 16Z"/>
+<path fill="#8174aa" d="m225 168 49-8v43l-49 9z"/>
+<path d="m231 173 37-6m-37 11 37-6m-37 12 37-6m-37 12 37-6m-37 12 37-6m-37 12 37-6" stroke-width="2.4"/>
+<path fill="#38304f" d="m276 116 19 1q10 15 3 34l-20 5Z"/><path d="M288 121q7 15 2 30" stroke="#b5a7d6"/>
+<!-- hopper -->
+<path fill="#f7f2ff" d="M121 29q46-19 94-2l-37 51v16h-21V76Z"/>
+<path fill="#8979b1" stroke="none" d="m194 32 19-3-36 49v14h-12V75Z"/>
+<path fill="url(#slant)" stroke="none" d="m204 34-27 42v15h-5V74Z"/>
+<path fill="#c0b1e2" d="M118 26q49-17 99-3v6q-52 11-99 2Z"/>
+<ellipse cx="167.5" cy="25.4" rx="49.5" ry="7.4" fill="#f8f3ff"/>
+<ellipse cx="167.5" cy="26" rx="43" ry="4.8" fill="#514565"/>
+<path d="m134 38 19 26m-12-25 8 11" stroke-width="1.3"/>
+<path d="M152 73h31v6h-31zm22 9h23v4h-23z" fill="#e6a957"/>
+<rect x="191" y="79" width="21" height="9" rx="4" fill="#ae7350"/>
+<!-- drum -->
+<path d="M161 91q54-14 83-11c45 4 58 76 11 91l-87 16Z" fill="#393153"/>
+<path d="M169 96q55-11 77-11c25 2 35 31 33 46" stroke="#736498" stroke-width="5"/>
+<path d="M207 97q28 29 9 77m44-85q33 37 4 76" stroke="#8372ac" stroke-width="2"/>
+<path d="M245 105l16 10-7 21-16 2-7-20Z" fill="#f1ebff" stroke="none"/>
+<text x="246.5" y="129" fill="#393153" font-size="21" font-style="italic" font-weight="bold" stroke="none" text-anchor="middle" font-family="Georgia,serif">S</text>
+<path d="M123 135q0-48 44-49c29-2 50 25 49 54v69l-9 12-84-17Z" fill="#ede8fc"/>
+<path d="M194 104q17 15 16 38v65l-6 9-8-2V117Z" fill="#a497c5" stroke="none"/>
+<path d="m143 96 51 6 10 25v65h-75v-68Z" fill="url(#grate)" stroke="none"/>
+<ellipse cx="165" cy="137" rx="48" ry="50" fill="#fdfaff"/>
+<ellipse cx="165" cy="137" rx="42.5" ry="44" fill="#b4a8d2"/>
+<ellipse cx="165" cy="137" rx="36" ry="37" fill="#514571"/>
+<path d="M137 141q-4-28 27-33" stroke="#998ac4" stroke-width="3"/>
+<g stroke-width="1.4"><use href="#nut" x="165" y="96"/><use href="#nut" x="165" y="178"/><use href="#nut" x="126" y="137"/><use href="#nut" x="204" y="137"/><use href="#nut" x="137" y="108"/><use href="#nut" x="193" y="108"/><use href="#nut" x="137" y="165"/><use href="#nut" x="193" y="165"/></g>
+<path d="M139 147q26-9 51 0v20q-25 18-51 0Z" fill="#e5ddf7"/>
+<path d="m132 163 55 3-19 18-52-3z" fill="#a894cb"/>
+<path d="m140 165 39 2-13 13-39-3Z" fill="#453653"/>
+<circle cx="164" cy="136" r="12" fill="#e2ac62"/><circle cx="164" cy="136" r="6" fill="#fff6da"/>
+<path d="m162 132-43-16-3 5 45 18Z" fill="#c7bded"/><rect x="94" y="108" width="34" height="13" rx="6" transform="rotate(20 111 114)" fill="#b47046"/>
+<circle cx="183" cy="120" r="8" fill="#fff"/><path d="m183 120 2-4" stroke-width="1.5"/>
+<path d="M201 163h7v26h-7z" fill="#f2b767"/><path d="M207 166l15-19"/><circle cx="223" cy="145" r="4.5" fill="#cc8356"/>
+<!-- cooling tray -->
+<path d="M70 201h10v34H70zm100 6h11v30h-11z" fill="#433c61"/>
+<path d="M59 191h138v21c0 23-138 22-138 0Z" fill="#655883"/>
+<path d="M62 199h46v25q-32-1-46-11Z" fill="#998abb" stroke="none"/>
+<path d="M60 207c13 20 123 18 136-1M60 211c13 20 123 18 136-1" stroke-width="1.2"/>
+<ellipse cx="128" cy="191" rx="70" ry="17.8" fill="#fdfbff"/>
+<ellipse cx="128" cy="191" rx="62.3" ry="13.9" fill="#624459"/>
+<ellipse cx="128" cy="191" rx="61" ry="13" fill="url(#beans)" stroke="none"/>
+<path d="m96 201 31-13 43-5m-75-1 32 6 41 13" stroke-width="5"/><path d="m96 201 31-13 43-5m-75-1 32 6 41 13" stroke="#c6badb" stroke-width="2"/>
+<rect x="121" y="177" width="12" height="16" rx="3" fill="#d0c4ed"/><ellipse cx="127" cy="177" rx="7" ry="3" fill="#fff"/>
+<path d="m107 210 35 1v16h-36z" fill="#9386ba"/><path d="m106 224 35 1-10 15-38-2Z" fill="#e1d9f0"/><path d="m112 227 23 1-6 8-24-1Z" fill="#443656"/>
+<!-- sacks -->
+<path d="M298 159q6-7 16 0l15-5 15 5 10-4-5 17q21 24 12 43l6 8q-30 11-72 2c-9-21-3-39 9-51Z" fill="#e8d1a7"/>
+<path d="M299 222q34 5 45-5 13-8 3-40l6 6q12 21 6 32l5 7q-37 10-65 1Z" stroke="none" fill="#c4a076"/>
+<path d="M306 168q20 8 42-1m-44 6q22 7 45-1m-29 2-8 8m26-9 5 7m7 36 10-3m-57-9 4 8m43-50-3 4m-36-5 2 6" stroke-width="1.5"/>
+<path d="M309 190q19 3 36-2m-37 20q19 6 38-1" stroke-width="1.3"/>
+<use href="#coffee" transform="translate(327 200) rotate(-35)"/>
+<g stroke-width="1.6"><use href="#coffee" transform="translate(255 238) rotate(-26)"/><use href="#coffee" transform="translate(280 233) rotate(20)"/><use href="#coffee" transform="translate(274 246) rotate(-10)"/><use href="#coffee" transform="translate(302 242) rotate(35)"/></g>
+</g></svg>
