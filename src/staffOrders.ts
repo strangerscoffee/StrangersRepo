@@ -1,4 +1,5 @@
 import { orderOperation } from "./orderCommand";
+import { withDispatchedBy } from "./wholesaleDispatchedBy";
 import { startAutoInvoice } from "./autoInvoice";
 // The staff orders page (diary host) for accounts an admin has given wholesale orders access. Separate from Admin's
 // order payload: no money, invoice documents or employee attribution. Granted staff may read and edit an order's
@@ -98,6 +99,8 @@ function staffView(o:any,account?:PaymentFlags,deliveryProgress?:{ delivered: nu
     // Changes to the bags and skipped deliveries: whether the customer did it themselves, never which staff member.
     changed:o.amendedAt?{at:o.amendedAt,byCustomer:!!o.amendedByCustomer,thisDeliveryOnly:!!o.repeatLines}:null,
     skipped:o.skipped?{at:o.skipped.at,byCustomer:!!o.skipped.customer}:null,
+    // Who dispatched it and when (the owner's decision, 16 Dec 2026: staff see this one name).
+    ...(o.status==='Dispatched'&&o.dispatchedBy?{dispatchedBy:o.dispatchedBy,dispatchedAt:o.dispatchedAt||null}:{}),
   };
 }
 /** A customer's contact and delivery details, read-only for staff with orders access. */
@@ -170,8 +173,9 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   const orderMatch=/^orders\/((?:PREVIEW|WS)-[A-F0-9]{32})$/.exec(route);
   if(orderMatch){
     if (req.method === "GET") {
-      const order = orderMatch[1].startsWith("WS-") ? await readStaffOrder(env, orderMatch[1]) : null;
-      if (!order) throw new ApiError(404, "not_found", "Order not found.");
+      const stored = orderMatch[1].startsWith("WS-") ? await readStaffOrder(env, orderMatch[1]) : null;
+      if (!stored) throw new ApiError(404, "not_found", "Order not found.");
+      const [order] = await withDispatchedBy(env, [stored]);
       const [flags, progress, courierNotice, courierReplies] = await Promise.all([
         paymentFlags(env, order.customerId ? [order.customerId] : []), wholesaleDeliveryProgress(env, [order]), bikeCourierOrderNotice(env, order),
         order.delivery === LOCAL_BIKE_DELIVERY ? bikeCourierReplies(env, order.id) : [],
@@ -289,11 +293,14 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     count,
   ]);
   const page = rows.results as { id: string; version: number; payload: string; sort_key: string | number }[];
-  const records = page.slice(0, 100).map(row => ({ ...row, order: JSON.parse(row.payload) }));
+  const parsed = page.slice(0, 100).map(row => ({ ...row, order: JSON.parse(row.payload) }));
+  // Older dispatched orders take who dispatched them from the Activity log (not in the queue's summary rows).
+  const named = queue ? null : await withDispatchedBy(env, parsed.map(row => ({ ...row.order, id: row.id })));
+  const records = named ? parsed.map((row, i) => ({ ...row, order: named[i] })) : parsed;
   const selected = detail && records.length ? records.find(row => row.id === detail) || records[0] : null;
   const [flags, full, progress, steps, courierReplies] = await Promise.all([
     paymentFlags(env, records.map(row => row.order.customerId).filter(id => typeof id === 'string' && id)),
-    selected ? readStaffOrder(env, selected.id) : null,
+    selected ? readStaffOrder(env, selected.id).then(o => o ? withDispatchedBy(env, [o]).then(([one]) => one) : o) : null,
     wholesaleDeliveryProgress(env, records.map(({ id, version, order }) => ({ id, version, status: order.status }))),
     attention ?? (queue && query.get('fulfilment')==='1' ? visibleWorkSteps(env,'staff',records.map(({id,version,order})=>({id,version,status:order.status,delivery:order.delivery}))) : null),
     // The courier's WhatsApp replies on bike orders shown in full here (the owner's request, 9 Dec 2026).

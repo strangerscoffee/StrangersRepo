@@ -17,6 +17,7 @@ import { adminOrderReferences, adminStandingIssues, adminStandingRequests, admin
 import { packingTotals } from "./wholesalePacking";
 import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson, SQL_NOW_MS } from "./http";
+import { dispatcherLabel, withDispatchedBy } from "./wholesaleDispatchedBy";
 import { orderOperation, matchesOrderCommand, recordOrderCommand, orderAudit, type OrderOperation } from "./orderCommand";
 import { dispatchInvoiceIntent, wakeAutoInvoice, handleAutoInvoiceAdmin, startAutoInvoice } from "./autoInvoice";
 import { manageWholesaleAccount, publicCustomer, wholesaleAccounts, wholesaleCustomer, paymentTermsFor, PAYMENT_TERMS, WHOLESALE_SESSION_SQL, wholesaleSessionHash, type Customer, type OrderingUser } from "./wholesaleAccounts";
@@ -98,6 +99,7 @@ interface Order {
   dispatchEmailedAt?: number;
   /** When it was last marked Dispatched (cleared if it's moved back): sorts the Dispatched list newest first. */
   dispatchedAt?: number;
+  dispatchedBy?: string;
   dispatchSource?: "royal_mail_scan";
   manualDispatch?: { by: string; at: number; collectionToken?: string; collectionVersion?: number; staffHandover?: CollectionDispatch["request"] };
   /** The latest consumed physical observation survives an explicit order reopening. */
@@ -142,7 +144,7 @@ export async function tellCustomerStandingChange(env: Env, ctx: ExecutionContext
 }
 const denied = () => new ApiError(403, "permission_denied", "Only admins can manage wholesale ordering.");
 export function visibleOrder(order: Order & Versioned, admin = false) {
-  const { requestKey, note, tab, tabClearedId, amendedBy, packedLines, lastCarrierDispatchAt, manualDispatch, trackingNumbers, courierChanged, ...fields } = order;
+  const { requestKey, note, tab, tabClearedId, amendedBy, packedLines, lastCarrierDispatchAt, manualDispatch, trackingNumbers, courierChanged, dispatchedBy, ...fields } = order;
   const visible = { ...fields, totalPence: wholesaleOrderTotal(order) };
   // Customers receive only references from the links shared with them for this dispatch.
   // Stored references can include withdrawn or held boxes that remain visible to staff.
@@ -150,7 +152,7 @@ export function visibleOrder(order: Order & Versioned, admin = false) {
     order.preview === false && order.status === "Dispatched" && !order.skipped && isPostalDelivery(order.delivery)
       ? orderTrackingNumbers({ trackingUrl: order.trackingUrl }) : [];
   const tracking = refs.length ? { trackingNumbers: refs } : {};
-  if (admin) return { ...visible, ...tracking, ...(packedLines ? { packedLines } : {}), trackingUrl: order.trackingUrl || "", note, ...(tab ? { tab } : {}), ...(tabClearedId ? { tabClearedId } : {}), ...(amendedBy ? { amendedBy } : {}), ...(manualDispatch ? { manualDispatch } : {}), ...(courierChanged ? { courierChanged } : {}) };
+  if (admin) return { ...visible, ...tracking, ...(packedLines ? { packedLines } : {}), trackingUrl: order.trackingUrl || "", note, ...(tab ? { tab } : {}), ...(tabClearedId ? { tabClearedId } : {}), ...(amendedBy ? { amendedBy } : {}), ...(dispatchedBy ? { dispatchedBy } : {}), ...(manualDispatch ? { manualDispatch } : {}), ...(courierChanged ? { courierChanged } : {}) };
   // Customers never see which member of staff took, changed or skipped an order: only whether they did it themselves.
   const { createdBy, createdName, skipped, standingRequest, invoice: _storedInvoice, ...rest } = visible as typeof visible & {
     createdBy?: string; createdName?: string; skipped?: { customer?: boolean; at?: number }; invoice?: unknown;
@@ -670,13 +672,15 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
   }
   if (data.status === "New" || data.status === "Cancelled") delete data.packedLines;
   if (data.status === "Dispatched") { if (order.status !== "Dispatched" || !data.dispatchedAt) data.dispatchedAt = handover?.custodyAt ?? Date.now();
+    // Who dispatched it (the owner's request, 16 Dec 2026), kept on later saves while it stays Dispatched.
+    if (order.status !== "Dispatched" || !data.dispatchedBy) data.dispatchedBy = dispatcherLabel(actor);
     if (handover?.custodyAt) { data.dispatchSource = "royal_mail_scan"; data.lastCarrierDispatchAt = handover.custodyAt; }
     if (manualHandover) {
       delete data.dispatchSource;
       data.manualDispatch = { by: actor, at: Date.now(), ...(collection
         ? { collectionToken: collection.selection.token, collectionVersion: expected, staffHandover: collection.request } : {}) };
     }
-  } else { delete data.dispatchedAt; delete data.dispatchSource; delete data.manualDispatch; }
+  } else { delete data.dispatchedAt; delete data.dispatchedBy; delete data.dispatchSource; delete data.manualDispatch; }
   for (const key of ["dispatchDate", "standing"] as const) if (data[key] === undefined) delete data[key];
   // A customer's request for a standing order: setting the order up as standing approves it; Decline says no.
   let requestDecision: "approved" | "declined" | null = null;
@@ -747,7 +751,8 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
   return final;
 }
 
-async function adminOrderViews(env: Env, orders: (Order & Versioned)[]) {
+async function adminOrderViews(env: Env, listed: (Order & Versioned)[]) {
+  const orders = await withDispatchedBy(env, listed);
   const customers = orders.filter(order => order.preview === false && order.customerId).map(({ id, customerId }) => ({ id, customerId }));
   const [progress, documents] = await Promise.all([
     wholesaleDeliveryProgress(env, orders),
