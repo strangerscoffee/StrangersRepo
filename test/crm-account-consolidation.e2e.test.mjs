@@ -168,10 +168,25 @@ test('Customers layout keeps source, branch, and parcel context through phone an
         assert.ok(Math.abs(directoryLayout.sourceLeft - directoryLayout.sourceHeadingLeft) < 1, 'source shares a track with its heading');
       }
 
-      await page.locator('.crm-directory-tools summary').click();
-      await page.getByRole('link', { name: 'Wholesale customer tools' }).waitFor();
+      const tools = page.locator('.crm-directory-tools summary');
+      const toolsLink = page.getByRole('link', { name: 'Wholesale customer tools' });
+      assert.equal(await toolsLink.isVisible(), false);
+      await tools.scrollIntoViewIfNeeded();
+      const layout = () => page.locator('.crm-directory-tools summary, .crm-directory-row').evaluateAll(nodes =>
+        nodes.map(node => [node.offsetLeft, node.offsetTop, node.offsetWidth, node.offsetHeight]));
+      const closed = await layout();
+      await tools.click();
+      await toolsLink.waitFor();
       await fit(page, `${width}px directory tools`);
-      await page.locator('.crm-directory-tools summary').click();
+      if (snapshots) await page.screenshot({ path: `${snapshots}/${width}-tools.png`, animations:'disabled' });
+      assert.deepEqual(await layout(), closed, 'opening directory tools leaves the button and customers in place');
+      await toolsLink.press('Escape');
+      assert.equal(await toolsLink.isVisible(), false);
+      assert.ok(await tools.evaluate(node => node === document.activeElement));
+      await tools.press('Enter');
+      await toolsLink.waitFor();
+      await page.locator('.crm-directory-heading p').first().click();
+      assert.equal(await toolsLink.isVisible(), false);
       const searchBox = page.getByRole('searchbox', { name:'Search customers' });
       await searchBox.press('ArrowDown');
       assert.ok(await commercial.evaluate(node => node === document.activeElement));

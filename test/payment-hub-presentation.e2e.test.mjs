@@ -38,6 +38,18 @@ test('Payment Hub can open Admin search at narrow widths without replacing an in
     await page.setViewportSize({width,height:844});
     const trigger = page.getByRole('button',{name:'Search Admin',exact:true});
     assert.equal(await trigger.count(),1);
+    assert.ok(await trigger.evaluate(button => !!button.closest('.topbar,.workspace-context')),
+      'the shared Admin header stays available on the Payment Hub');
+    const filters = page.getByRole('group', { name:'Receipt queues' }).getByRole('button');
+    await filters.first().waitFor();
+    const geometry = await filters.evaluateAll(buttons => buttons.map(button => {
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      return { lines:range.getClientRects().length, height:button.offsetHeight, clipped:button.scrollWidth > button.clientWidth + 1 };
+    }));
+    assert.equal(geometry.length, 4);
+    assert.ok(geometry.every(button => button.lines === 1 && button.height >= 44 && !button.clipped),
+      `Receipt queue controls at ${width}px: ${JSON.stringify(geometry)}`);
     const boxes = await mast.locator('h1, button:visible').evaluateAll(controls => controls.map(node => {
       const {left,right} = node.getBoundingClientRect();
       return [left,right,node.scrollWidth,node.clientWidth];

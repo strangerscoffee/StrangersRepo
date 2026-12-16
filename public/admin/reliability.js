@@ -9,6 +9,45 @@ window.AdminReliability = function ({ html, svg, head, cards, states, time }, da
   const pill = (text, tone = "mut") => html`<span class="pill ${tone}">${text}</span>`;
   const block = (title, body, badge) => html`<section class="group glass rel-block"><header><h2>${title}</h2>${badge}</header>${body}</section>`;
   const row = (name, value) => html`<div class="rel-line"><span>${name}</span>${value}</div>`;
+  function browserTimes() {
+    const tab = SC.tabTimings();
+    const toggle = html`<div class="rel-actions"><button type="button" class="btn soft" data-act="rel-timing" data-id="${tab ? "stop" : "start"}">
+      ${tab ? "Stop and clear timings" : "Start timing"}</button></div>`;
+    const title = "Speed in this tab";
+    if (tab == null) return block(title, html`<p>Browser privacy settings prevent timing checks.</p>`, pill("Off"));
+    if (!tab) return block(title, html`<p>Measure page changes and API response times as you work. These readings stay in this tab until you stop, reload or sign out.</p>${toggle}`, pill("Off"));
+
+    // Keep comparison windows disjoint. One unusually slow request should not
+    // be presented as a trend before a window fills.
+    const percentile = (values, fraction) => values.slice().sort((a,b) => a-b)[Math.ceil(values.length * fraction)-1];
+    const ms = n => n.toLocaleString("en-GB") + " ms";
+    const slowLoad = tab.load > 2500;
+    let warnings = slowLoad ? 1 : 0;
+    const group = (label, values, target, action) => {
+      if (!values.length) return row(label, pill("No samples"));
+      const latest = values.slice(-20), median = percentile(latest, .5);
+      if (latest.length < 20) return row(html`<span class="rel-name">${label}<small>${latest.length} of 20 samples</small></span>`, pill("p50 " + ms(median)));
+      const high = percentile(latest, .95), previous = values.length === 40 ? percentile(values.slice(0,20), .95) : null;
+      const slower = previous !== null && high > previous * 1.1 && high > target;
+      if (high > target) warnings++;
+      return html`<details data-preserve-open="rel-${label}"><summary>
+        <span class="rel-name">${label}<small>p50 ${ms(median)} · 20 samples</small></span>
+        ${pill("p95 " + ms(high), high > target ? "warn" : "ok")}${svg("chev")}</summary>
+        <div class="rel-detail"><p>Target ${ms(target)} or less.${previous !== null ? " Previous 20 at p95 " + ms(previous) + "." : ""}</p>
+          ${slower && html`<strong>Over 10% slower than the previous 20.</strong>`}
+          ${high > target && html`<p>${action}</p>`}</div></details>`;
+    };
+    const readings = html`
+      ${tab.load > 0 && row("Document load", pill(ms(tab.load), slowLoad ? "warn" : "mut"))}
+      ${slowLoad && html`<p>Load exceeded 2.5 seconds. Check the connection and compare another device.</p>`}
+      ${group("Page changes", tab.page, 100, "Revisit the same page. If API reads are fast, check browser load and page rendering.")}
+      ${group("API reads", tab.read, 250, "Compare a second connection. If both are slow, review service health and recent incidents.")}
+      ${group("API writes", tab.write, 400, "Check service health and scheduled jobs. Verify the last save before retrying.")}`;
+    return block(title, html`${readings}
+      <p>Successful foreground checks in this tab. API times end at response headers. p50 is the median. p95 covers 95% of the last 20 samples.</p>
+      <p>Use Run checks to update timings.</p>${toggle}`, pill(warnings ? warnings + " above target" : "Timing", warnings ? "warn" : "mut"));
+  }
+
   const priority = { attention: 0, unavailable: 1, stale: 2, unknown: 3, limited: 4, current: 5 };
   const ordered = [...cards].sort(([a], [b]) => priority[checks[a].state] - priority[checks[b].state]);
   const review = ordered.filter(([id]) => priority[checks[id].state] < 3).length;
@@ -101,7 +140,7 @@ window.AdminReliability = function ({ html, svg, head, cards, states, time }, da
     <div class="rel-stats">${metric("Service alerts", review, "services")}${metric("Late or failed jobs", pending, "services", true)}${metric("Incidents · 24h", incidents?.total, "incidents")}</div>
     <div role="group" aria-label="Reliability views" class="rel-tabs">${Object.keys(tabs).map(tab)}</div>
     <div class="rel-layout"><div class="rel-content">
-      ${panel("services", services, runs)}
+      ${panel("services", services, browserTimes(), runs)}
       ${panel("releases", assets, versions)}
       ${panel("incidents", reports)}
     </div><aside class="rel-proof">${deployment}</aside><aside class="rel-tools">${controls}</aside></div>

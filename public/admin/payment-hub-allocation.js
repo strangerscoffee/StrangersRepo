@@ -32,13 +32,16 @@ window.PaymentHubAllocation = function ({ api, html, raw, svg, put, busy, toast,
     document.querySelectorAll("#phSplitConfirm button[type=submit]").forEach(button => {
       button.disabled = hidden() || button.form.hasAttribute("data-wi-busy");
     });
-    document.querySelectorAll("[data-act='wh-invoice-payment-hold-evidence'], [data-act='wh-invoice-payment-restore-review']").forEach(button => {
+    document.querySelectorAll("[data-act='wh-invoice-payment-hold-evidence'], [data-act='wh-invoice-payment-restore-review'], [data-act='wh-invoice-payment-remittance-preview']").forEach(button => {
       button.disabled = hidden() || button.hasAttribute("aria-busy");
     });
   }).observe(document.documentElement, { attributeFilter: ["data-hide-figures"] });
 
   const suggestionReasons = {
-    "reference-unverified": "The receipt reference does not identify a verified invoice for this customer.",
+    "remittance-over-funds": "The total exceeds the funds available on this receipt.",
+    "remittance-over-balance": "One or more payments exceed the open invoice balance.",
+    "remittance-conflict": "The invoice numbers differ from the receipt reference. Check the customer’s instructions.",
+    "reference-unverified": "An invoice reference could not be verified for this customer.",
     "duplicate-reference": "The reference identifies more than one invoice record. Check the original invoice numbers.",
     "balance-unverified": "QuickBooks evidence is incomplete for one or more invoice balances.",
     "invoice-held": "An invoice in the match has a reservation or allocation under review.",
@@ -49,34 +52,132 @@ window.PaymentHubAllocation = function ({ api, html, raw, svg, put, busy, toast,
     "already-allocated": "Some of this receipt has already been allocated. Check the remittance for the remaining funds.",
   };
 
-  function suggestionPanel(data) {
-    const suggestion = data.receipt.allocationSuggestion;
+  function suggestionPanel(data, remittance) {
+    const suggestion = remittance || data.receipt.allocationSuggestion;
     if (!suggestion) return "";
-    if (suggestion.status === "review") return html`<section class="wi-workflow-note ph-split-proof" aria-label="Allocation suggestion">
-      <h4>Allocation needs review</h4><p>${suggestionReasons[suggestion.reason]}</p>
+    const byReference = suggestion.method === "reference", draft = !!remittance;
+    const title = draft ? "Remittance draft" : "Allocation suggestion";
+    if (suggestion.status === "review") return html`<section class="wi-workflow-note ph-warning" aria-label="${title}">
+      <h4>${draft ? "Remittance needs review" : "Allocation needs review"}</h4><p>${suggestionReasons[suggestion.reason]}</p>
     </section>`;
-    const byReference = suggestion.method === "reference";
     const checkedAt = new Intl.DateTimeFormat("en-GB", { dateStyle:"medium", timeStyle:"short", timeZone:"Europe/London" })
       .format(Math.min(...suggestion.lines.map(line => line.checkedAt)));
-    return html`<section class="ph-related" aria-label="Allocation suggestion">
-      <h4>Allocation suggestion</h4>
-      <p class="hint">${byReference ? "Exact invoice references for the verified QuickBooks customer."
+    return html`<section class="ph-related" aria-label="${title}">
+      <h4>${title}</h4>
+      <p class="hint">${draft ? "Matched to this customer’s open invoices." : byReference ? "Exact invoice references for the verified QuickBooks customer."
         : "No invoice reference. These open invoices are the only exact balance match in the checked records."}
         Balances checked ${checkedAt} UK time.</p>
       ${suggestion.lines.map(line => html`<div class="ph-related-line"><div>
         ${data.company.environment === "sandbox" ? html`<span>Invoice ${ui.privateValue(line.number)} · QuickBooks Sandbox</span>`
           : html`<a href="${ui.link("invoices", { invoice:line.invoiceId })}">Invoice ${ui.privateValue(line.number)}</a>`}
-        <small class="hint">Open balance ${figure(data, line.outstandingPence)}</small></div>
+        <small class="hint">Open balance ${figure(data, line.outstandingPence)}${line.applyPence < line.outstandingPence
+          ? html` · ${figure(data, line.outstandingPence - line.applyPence)} still due` : ""}</small></div>
         <strong>${figure(data, line.applyPence)}</strong>
       </div>`)}
+      ${draft ? html`<div class="ph-related-line"><span>Proposed total</span><strong>${figure(data, suggestion.availablePence - suggestion.remainingPence)}</strong></div>` : ""}
       <div class="ph-related-line"><span>Available credit left</span><strong>${figure(data, suggestion.remainingPence)}</strong></div>
-      <p class="hint">${byReference ? "For review only. Check the invoice and customer remittance before using your usual payment workflow."
+      <p class="hint">${byReference || draft ? "For review only. Check the invoice and customer remittance before using your usual payment workflow."
         : "For review only. This could be a prepayment or relate to another invoice. Confirm the customer’s remittance before applying funds."}</p>
     </section>`;
   }
 
+  function remittancePanel({ receipt, sync }) {
+    if (!receipt.allocationSuggestion || !receipt.accountId || !receipt.availablePence || receipt.evidenceHold ||
+        receipt.splitStatus || receipt.unappliedPence !== receipt.totalPence || sync?.pending || sync?.activity === "attention") return "";
+    return html`<details class="ph-related-record ph-private-value" data-remittance>
+      <summary><strong>Check a remittance</strong>${svg("chev")}</summary>
+      <div class="ph-related-evidence ph-split">
+        <label class="field"><span class="fl">Invoice number and amount in GBP</span>
+          <textarea rows="3" data-remittance-lines spellcheck="false" autocomplete="off" placeholder="10418, £50.00&#10;10421, £25.50"></textarea>
+        </label>
+        <p class="hint">Paste up to 8 lines or import a two-column CSV. Use one invoice per line. You can enter part payments.</p>
+        <input type="file" hidden accept=".csv,.tsv,.txt" data-remittance-file>
+        <div class="ph-record-actions">
+          <button type="button" class="btn soft" data-remittance-import>Import CSV</button>
+          <button type="button" class="btn" data-act="wh-invoice-payment-remittance-preview">Check amounts</button>
+        </div>
+        <p class="hint">Draft only. No payments will be applied.</p>
+        <div role="status" data-remittance-result></div>
+      </div>
+    </details>`;
+  }
+
+  // Accept only two explicit fields. Never infer a split, skip bad rows or
+  // round fractional pennies. Commas in a CSV amount must be quoted.
+  function parseRemittance(text) {
+    if (text.length > 4096) throw new Error("Use a remittance of up to 4 KB.");
+    const rows = text.trim().split(/\r\n?|\n/);
+    const header = /^"?invoice(?: number)?"?\s*[,;\t]\s*"?amount(?: \(GBP\))?"?$/i.test(rows[0]);
+    if (header) rows.shift();
+    if (!rows.length || !text.trim() || rows.length > 8) throw new Error("Enter between 1 and 8 invoices.");
+    const seen = new Set();
+    return rows.map((row, index) => {
+      const at = `Line ${index + (header ? 2 : 1)}`;
+      const fields = /^(?:"([^"]+)"|([^,;\s"]+))(?: *([,;\t]) *| +)(?:"([^"]+)"|(\S[^"]*))$/.exec(row.trim().replace(/^invoice +/i, ""));
+      const rawNumber = (fields?.[1] || fields?.[2] || "").trim().replace(/^invoice\s+/i, "").replace(/^#/, "");
+      const number = rawNumber.toUpperCase();
+      const value = (fields?.[4] || fields?.[5] || "").trim();
+      const amount = /^(?:£|GBP)?\s*(\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d{1,2}))?$/i.exec(value);
+      if (!/^[A-Z0-9][A-Z0-9._-]{0,20}$/i.test(rawNumber) || number === "INVOICE" || !amount ||
+          (fields[3] === "," && fields[5]?.includes(","))) {
+        throw new Error(`${at} needs an invoice number and a GBP amount, for example 10418, 50.00.`);
+      }
+      if (seen.has(number)) throw new Error(`${at} repeats an invoice. Enter each invoice once.`);
+      seen.add(number);
+      const applyPence = Number(amount[1].replaceAll(",", "") + (amount[2] || "").padEnd(2, "0"));
+      if (!Number.isSafeInteger(applyPence) || !applyPence) throw new Error(`${at} needs a positive amount.`);
+      return { number, applyPence };
+    });
+  }
+
+  document.addEventListener("click", event => {
+    const button = event.target.closest?.("[data-remittance-import]");
+    if (button && !hidden()) button.closest("[data-remittance]").querySelector("[data-remittance-file]").click();
+  });
+  document.addEventListener("input", event => {
+    if (event.target.matches?.("[data-remittance-lines]")) event.target.closest("[data-remittance]").querySelector("[data-remittance-result]").replaceChildren();
+  });
+  document.addEventListener("change", async event => {
+    const input = event.target;
+    if (!input.matches?.("[data-remittance-file]") || !input.files.length || hidden()) return;
+    const box = input.closest("[data-remittance]");
+    const editor = box.querySelector("[data-remittance-lines]");
+    const result = box.querySelector("[data-remittance-result]");
+    const file = input.files[0];
+    result.replaceChildren();
+    editor.value = "";
+    try {
+      if (file.size > 4096) throw new Error("Use a remittance of up to 4 KB.");
+      const text = await file.text();
+      if (!box.isConnected || hidden() || editor.value || input.files[0] !== file) return;
+      parseRemittance(text);
+      editor.value = text;
+      editor.focus();
+    } catch (problem) {
+      result.textContent = problem.message;
+    } finally {
+      if (input.files[0] === file) input.value = "";
+    }
+  });
+
+  async function checkRemittance(data, trigger) {
+    const box = trigger.closest("[data-remittance]");
+    const editor = box.querySelector("[data-remittance-lines]");
+    const result = box.querySelector("[data-remittance-result]");
+    const text = editor.value;
+    const { accountId, availablePence } = data.receipt;
+    try {
+      const lines = parseRemittance(text);
+      result.textContent = "Checking invoice balances…";
+      const draft = await post(data, "remittance-preview", { lines, accountId, availablePence });
+      if (box.isConnected && text === editor.value) put(result, suggestionPanel(data, draft));
+    } catch (problem) {
+      if (text === editor.value) result.textContent = problem.message;
+    }
+  }
+
   function body(data) {
-    return html`${suggestionPanel(data)}${splitBody(data)}`;
+    return html`${suggestionPanel(data)}${remittancePanel(data)}${splitBody(data)}`;
   }
 
   function splitBody(data) {
@@ -181,14 +282,16 @@ window.PaymentHubAllocation = function ({ api, html, raw, svg, put, busy, toast,
   }
 
   async function act(action, data, reload, trigger) {
-    if (!["payment-split-preview", "payment-split-recheck", "payment-hold-evidence", "payment-restore-review"].includes(action)) return false;
+    if (!["payment-remittance-preview", "payment-split-preview", "payment-split-recheck", "payment-hold-evidence", "payment-restore-review"].includes(action)) return false;
     if (!data?.receipt || !trigger?.isConnected || trigger.disabled || hidden() && action !== "payment-split-recheck") return true;
     const verb = action.slice("payment-".length);
     const { receipt } = data;
     trigger.disabled = true;
     trigger.setAttribute("aria-busy", "true");
     try {
-      if (verb === "split-preview") {
+      if (verb === "remittance-preview") {
+        await checkRemittance(data, trigger);
+      } else if (verb === "split-preview") {
         const { chosen } = figures(trigger.closest("[data-receipt-split]"));
         const result = await post(data, verb, { invoiceIds: chosen });
         if (result.status === "uncertain") {

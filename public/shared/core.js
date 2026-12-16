@@ -37,6 +37,37 @@
   function privateBrowsingSignal() {
     return navigator.globalPrivacyControl === true || /^(1|yes)$/i.test(navigator.doNotTrack || "");
   }
+  // The Reliability view only gets anonymous elapsed times from this tab.
+  // Follow the signed-in metrics opt-in unless an admin starts/stops a local check.
+  let localTiming, samples;
+  function tabSeries() {
+    if (sessionInvalid || sessionIdentity?.role !== "admin" || privateBrowsingSignal()) {
+      localTiming = false;
+      return samples = null;
+    }
+    if (!(localTiming ?? metrics)) return samples = false;
+    return samples ||= { page: [], read: [], write: [] };
+  }
+  function tabTimings(enabled) {
+    if (typeof enabled === "boolean") localTiming = enabled;
+    const tab = tabSeries();
+    if (!tab) return tab;
+    const load = performance.getEntriesByType?.("navigation")[0]?.loadEventEnd;
+    return { load: Math.round(load || 0), page: tab.page.slice(), read: tab.read.slice(), write: tab.write.slice() };
+  }
+  function timer(key) {
+    const tab = tabSeries();
+    if (!tab || document.hidden) return;
+    const start = performance.now(), generation = sessionGeneration;
+    return () => {
+      if (generation !== sessionGeneration || document.hidden || tabSeries() !== tab) return;
+      const times = tab[key];
+      if (times.length === 40) times.shift();
+      times.push(Math.round(performance.now() - start));
+    };
+  }
+  addEventListener("sc:session-invalid", () => { samples = null; localTiming = undefined; });
+
   function workspaceMetrics() {
     let observer, navigationSent = false, next = performance.now() + 1000;
     let interaction = 0, slowest = 0, calls = 0, failed = 0, errors = 0;
@@ -114,6 +145,7 @@
     const sessionRead = path === "/api/auth/me" || path === "/api/wholesale/session";
     const signal = requestSignal(input, init);
     const observed = protectedCall && metrics, started = observed && performance.now();
+    const finish = protectedCall && samples ? timer(/^(GET|HEAD)$/i.test(init?.method || input?.method || "GET") ? "read" : "write") : null;
     let res;
     try {
       res = await (sessionRead ? readSession(input, init, send) : send(input, init));
@@ -121,6 +153,7 @@
       if (observed && !signal?.aborted && error?.name !== "AbortError") observed.api(performance.now() - started, true);
       throw error;
     }
+    if (!signal?.aborted && (res.ok || res.status === 304)) finish?.();
     if (observed && !signal?.aborted) observed.api(performance.now() - started, res.status >= 400);
     // A response can arrive after its caller aborts. Check before applying session effects.
     signal?.throwIfAborted();
@@ -948,7 +981,7 @@
   }
 
   window.SC = Object.freeze({
-    $, el, kids, svgi, initials, makeToast,
+    $, el, kids, svgi, initials, makeToast, tabTimings, pageTimer: () => timer("page"),
     dOf, isoOf, addDays, dow, monday, londonToday, londonNow,
     goSignIn, signOut, switchStaffAccount, recheckOnPageshow, bindSession, startSession, loadingView, skeleton, reveal, ensureSession, sessionHeaders, notifyAuthChange, readChanges, watchChanges, live, clockOffset,
   });

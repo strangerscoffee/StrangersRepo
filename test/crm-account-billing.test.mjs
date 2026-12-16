@@ -162,6 +162,73 @@ test("CRM billing uses owned invoices, exact Live balances and branch allocation
   const unavailable = await call("/invoices/" + second + "/reminders/preview?branch=" + branch, "POST", {});
   assert.equal(unavailable.status, 409);
   assert.equal((await unavailable.json()).code, "reminder_held");
+  const followUp = "/invoices/" + second + "/reminders/follow-up";
+  const scopedFollowUp = followUp + "?branch=" + branch;
+  const finance = (suffix, method = "GET", body) => f.request(admin, "/api/admin/wholesale" + suffix, method, body, f.cookie);
+  const options = await successful(await call(scopedFollowUp));
+  assert.equal(options.balancePence, 285);
+  assert.ok(options.owners.some(user => user.id === options.currentUserId));
+  const promise = { ifVersion: held.hold.version, kind: "promise", amountPence: 285, note: "Part payment agreed",
+    ownerId: options.currentUserId, reviewOn: localDate(0) };
+  assert.equal((await call(followUp + "?branch=primary", "PUT", promise)).status, 404);
+  assert.equal((await call(scopedFollowUp, "PUT", { ...promise, ownerId: "unknown" })).status, 409);
+  assert.equal((await call(scopedFollowUp, "PUT", { ...promise, reviewOn: localDate(-1) })).status, 400);
+  assert.equal((await call(scopedFollowUp, "PUT", { ...promise, reviewOn: "2099-02-30" })).status, 400);
+  assert.equal((await call(scopedFollowUp, "PUT", { ...promise, amountPence: 286 })).status, 409);
+  assert.equal((await call(scopedFollowUp, "PUT", { ...promise, amountPence: null })).status, 400);
+  assert.equal((await call(scopedFollowUp.replace("/" + second + "/", "/" + unconfirmed + "/"), "PUT",
+    { ...promise, ifVersion: 0 })).status, 409, "no promise against unconfirmed balance");
+  const saved = await successful(await call(scopedFollowUp, "PUT", promise));
+  assert.equal(saved.followUp.kind, "promise");
+  assert.equal(saved.followUp.previousHold.reason, held.hold.reason);
+  assert.equal((await finance(followUp, "PUT", promise)).status, 409, "stale writes rejected between hubs");
+  const dueList = await successful(await finance("/invoices/follow-ups?mine=1"));
+  assert.deepEqual(dueList.items.map(row => row.id), [second]);
+  assert.equal(dueList.items[0].balancePence, 285);
+  assert.equal(dueList.items[0].note, undefined, "the queue omits internal notes");
+  assert.equal((await successful(await call("?branch=" + branch + "&summary=1"))).followUps[0].id, second);
+  assert.equal((await successful(await call("?branch=primary&summary=1"))).followUps, undefined);
+  assert.deepEqual((await successful(await call("?status=follow-ups"))).invoices.map(row => row.id), [second]);
+  const missed = localDate(-3);
+  await db.prepare(`UPDATE wholesale_invoice_reminder_holds SET collection_case=json_set(collection_case,
+    '$.reviewOn',?,'$.ownerId','previous-admin','$.owner','Former Admin') WHERE invoice_id=?`).bind(missed, second).run();
+  const reassignment = { ...promise, reviewOn: missed, ifVersion: saved.hold.version, note: "Check missed promise" };
+  assert.equal((await call(scopedFollowUp, "PUT", { ...reassignment, reviewOn: localDate(-2) })).status, 400);
+  assert.equal((await call(scopedFollowUp, "PUT", { ...reassignment, kind: "dispute" })).status, 400);
+  const reassigned = await successful(await call(scopedFollowUp, "PUT", reassignment));
+  assert.equal(reassigned.followUp.reviewOn, missed, "reassigning a promise keeps the overdue date");
+  assert.equal(reassigned.followUp.ownerId, options.currentUserId);
+  assert.equal((await successful(await finance("/invoices/follow-ups?mine=1"))).items[0].reviewOn, missed);
+  // An invoice can still show a positive amount when fresh QuickBooks evidence needs review.
+  for (const [issue, reason] of [["Invoice lines differ", ""], ["", "Payment evidence differs"]]) {
+    await db.prepare("UPDATE quickbooks_observations SET status='unpaid',outstanding_pence=285,invoice_issue=?,reason=? WHERE export_id=?")
+      .bind(issue, reason, live).run();
+    assert.equal((await successful(await call(scopedFollowUp))).balancePence, null);
+    assert.equal((await successful(await finance("/invoices/follow-ups"))).items[0].balancePence, null);
+    assert.equal((await call(scopedFollowUp, "PUT", { ...promise, ifVersion: reassigned.hold.version })).status, 409,
+      "a stale form cannot create or renew a promise while the balance needs review");
+  }
+  const incoming = await successful(await call(scopedFollowUp, "PUT", { ...promise, kind: "reported", ifVersion: reassigned.hold.version }));
+  assert.equal(incoming.followUp.kind, "reported");
+  const changed = await successful(await finance(followUp, "PUT", { ...promise, kind: "dispute", ifVersion: incoming.hold.version }));
+  assert.equal(changed.followUp.amountPence, null);
+  assert.equal((await call("/invoices/" + second + "/reminders/hold", "PUT",
+    { ifVersion: changed.hold.version, held: false })).status, 409, "cannot resume around an open dispute");
+  const blocked = await finance("/invoices/" + second + "/reminders/preview", "POST", {});
+  assert.equal((await blocked.json()).code, "reminder_held");
+  const resolved = await successful(await call(scopedFollowUp, "PUT", { ifVersion: changed.hold.version, resolve: true }));
+  assert.equal(resolved.followUp, undefined);
+  assert.equal(resolved.hold.reason, held.hold.reason, "resolving preserves a pre-existing hold");
+  await db.prepare("UPDATE quickbooks_observations SET status='part-paid',invoice_issue='',reason='' WHERE export_id=?").bind(live).run();
+  const firstTask = followUp.replace("/" + second + "/", "/" + first + "/");
+  const reported = await successful(await finance(firstTask, "PUT", { ...promise, ifVersion: 0, kind: "reported" }));
+  assert.equal(reported.followUp.kind, "reported");
+  const closed = await successful(await finance(firstTask, "PUT", { ifVersion: reported.hold.version, resolve: true }));
+  assert.equal(closed.hold.reason, "");
+  assert.deepEqual((await successful(await finance("/invoices/follow-ups"))).items, []);
+  assert.equal((await successful(await call())).balance.balancePence, 1285, "payment follow-ups never change the ledger");
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM wholesale_invoice_reminders").first("n"), 0);
+
   const schedule = { cadence: "monthly", ifVersion: 0 };
   assert.equal((await call("/schedule?branch=" + branch, "PUT", schedule)).status, 400);
   assert.deepEqual(await successful(await call("/schedule?branch=all", "PUT", schedule)), { cadence: "monthly", version: 1 });

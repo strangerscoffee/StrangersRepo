@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { build } from 'esbuild';
 
 const bundle = await build({ entryPoints:['src/quickbooks/paymentAllocationSuggestions.ts'], bundle:true, platform:'node', format:'esm', write:false });
-const { suggestAllocation } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const { readRemittance, suggestAllocation } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 
 const asInvoice = ([number, outstandingPence, state = 'open'], index) => ({
   number, outstandingPence, state, invoiceId:index + 1, remoteId:String(index + 800), checkedAt:1,
@@ -72,4 +72,52 @@ test('offline replay ignores post-payment snapshots and reports amount-only miss
   assert.deepEqual(outcomes[3], {example:4,outcome:'abstained',reason:'multiple-matches'});
   assert.deepEqual(outcomes[9], {example:10,outcome:'abstained',reason:'insufficient-evidence'});
   assert.deepEqual(outcomes[11], {example:12,outcome:'mismatch',method:'amount'});
+});
+
+test('remittance drafts use explicit pence, only on verified, uniquely identified open invoices', () => {
+  const lines = [{ number:'10421', applyPence:9999 }, { number:'10418', applyPence:5001 }];
+  const suggest = (reference = '', evidence = invoices, options = {}) =>
+    suggestAllocation(reference, 16000, evidence, {remittance:readRemittance(lines), ...options});
+  for (const reference of ['', '10418 / 10421', 'BANK-ADVICE']) {
+    const draft = suggest(reference);
+    assert.equal(draft.method, 'remittance');
+    assert.equal(draft.remainingPence, 1000);
+    assert.deepEqual(draft.lines.map(({number,applyPence}) => ({number,applyPence})), lines);
+    assert.deepEqual(draft.lines.map(line => line.outstandingPence - line.applyPence), [5145,5799]);
+  }
+  assert.equal(suggest('10418 / 10422').reason, 'remittance-conflict');
+  assert.equal(suggest('10422').reason, 'remittance-conflict');
+  assert.equal(suggest('10418 / 10418').reason, 'duplicate-reference');
+  assert.equal(suggest('', extra('10421',0,'closed')).reason, 'duplicate-reference');
+  assert.equal(suggest('', invoices.slice(1)).reason, 'reference-unverified');
+  assert.equal(suggest('', invoices, {alreadyAllocated:true}).reason, 'already-allocated');
+  assert.equal(suggest('', invoices, {complete:false}).reason, 'too-many-invoices');
+  assert.equal(suggest('', invoices, {remittance:[lines[0], lines[0]]}).reason, 'duplicate-reference');
+  for (const state of ['held', 'unconfirmed', 'history', 'closed']) {
+    const evidence = [{...invoices[0], state}, ...invoices.slice(1)];
+    assert.equal(suggest('', evidence).reason, state === 'held' ? 'invoice-held' : 'balance-unverified');
+  }
+  for (const [applyPence, reason] of [[10801,'remittance-over-balance'], [6002,'remittance-over-funds']]) {
+    assert.equal(suggest('', invoices, {remittance:[lines[0], {...lines[1], applyPence}]}).reason, reason);
+  }
+});
+
+test('an absent invoice reference cannot be replaced by a remittance for another open invoice', () => {
+  const evidence = invoices.slice(0, 1);
+  const draft = reference => suggestAllocation(reference, 5000, evidence,
+    {remittance:readRemittance([{number:'10418', applyPence:5000}])});
+  for (const reference of ['10422', 'INV-10422', 'INVOICE-10422', 'inv10422', 'Invoice.10422', 'INV_10422']) {
+    assert.deepEqual(draft(reference), {status:'review', reason:'remittance-conflict'}, reference);
+  }
+  assert.equal(draft('BANK-ADVICE').status, 'suggested');
+});
+
+test('remittance input requires bounded, positive pence and exact invoice numbers', () => {
+  const valid = {number:'INV.123-4', applyPence:1};
+  for (const lines of [null, {}, [], [null], Array(9).fill(valid), ...[0,-1,NaN,Infinity,1.5,'100',Number.MAX_SAFE_INTEGER+1]
+    .map(applyPence => [{...valid,applyPence}]), ...['', 'X'.repeat(22), '12,123', 'abc123', '😀', []].map(number => [{...valid,number}])]) {
+    assert.throws(() => readRemittance(lines), error => error.status === 400);
+    assert.equal(suggestAllocation('', 10800, invoices, {remittance:lines}).status, 'review');
+  }
+  assert.deepEqual(readRemittance([{...valid,invoiceId:42,outstandingPence:1000}]), [valid]);
 });

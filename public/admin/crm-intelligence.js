@@ -6,7 +6,7 @@ window.AdminCrmIntelligence = function ({
 }) {
   const { el, skeleton } = window.SC;
   const labels = { all: "All accounts", risk: "At risk", growing: "Growing", steady: "Steady",
-    tasks: "With tasks", baseline: "No baseline", inactive: "No orders", incomplete: "Incomplete" };
+    reorder: "Late reorders", tasks: "With tasks", baseline: "No baseline", inactive: "No orders", incomplete: "Incomplete" };
   const tones = { risk: "warn", growing: "ok", steady: "retail", incomplete: "warn" };
   const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
   const stamp = value => Date.parse(value + "T00:00:00Z");
@@ -20,6 +20,8 @@ window.AdminCrmIntelligence = function ({
   const rule = el("details", {class:"ci-guide"}, el("summary", {}, "How trends work", arrow()),
     sub("Dispatched wholesale orders are grouped by the date placed. Each week contains seven complete UK days. Values include delivery where recorded and don’t measure payments received."),
     sub("At risk means order value fell by at least 20%. Growing means it rose by at least 15%. Other comparable accounts are steady."),
+    sub("Late reorders are estimates for active accounts. We use the average gap between the last four distinct order days, allowing at least two days or a quarter of the usual gap before flagging a delay."),
+    sub("We skip irregular patterns, open orders and recurring runs. Check each location and any contact holds before following up."),
     sub("Accounts without an earlier positive total, with no orders or with missing prices are shown separately. A trend alone doesn’t confirm a lost customer."));
   const input = el("input", {type:"search", "aria-label":"Search wholesale accounts", maxlength:100,
     placeholder:"Search accounts", value:previous?.q || "", autocomplete:"off"});
@@ -42,7 +44,10 @@ window.AdminCrmIntelligence = function ({
   const csv = button([icon("dl"),"Export CSV"], exportSales, {hidden:true,class:"btn soft ci-export"});
   tools.querySelector(".ci-export")?.remove();
   tools.append(csv);
-  root.append(summary, sales, el("header",{}, el("div",{},pageTitle,period),refresh), shell);
+  const history = enabled("account.ledger") ? historyPanel() : null;
+  root.append(summary);
+  if (history) root.append(history);
+  root.append(sales, el("header",{}, el("div",{},pageTitle,period),refresh), shell);
   content.replaceChildren(root);
   let state = { page:previous?.page || 1, segment:previous?.segment || "all", q:input.value };
   let span = previous?.span || 12, displayed = [];
@@ -196,12 +201,250 @@ window.AdminCrmIntelligence = function ({
     return svg;
   }
 
+  // No product costs are stored in order totals. Calculate a scenario only when
+  // every cost is explicit, including zero. Keep inputs out of requests and storage.
+  function contributionCalculator(netPence) {
+    const fields = ["Product", "Packing", "Delivery"].map(name => {
+      const input = el("input",{type:"text",inputmode:"decimal",autocomplete:"off",maxlength:13,placeholder:"£"});
+      input.addEventListener("input",calculate);
+      return el("label",{},name+" (£)", input);
+    });
+    const result = el("div",{class:"ci-estimate",role:"status"});
+    function calculate() {
+      const costs = fields.map(field => {
+        const input = field.querySelector("input");
+        const value = input.value.trim();
+        const valid = /^\d{1,10}(?:\.\d{1,2})?$/.test(value);
+        input.setAttribute("aria-invalid",String(!!value && !valid));
+        if (!valid) return null;
+        const [whole, fraction = ""] = value.split(".");
+        return Number(whole)*100 + Number(fraction.padEnd(2,"0"));
+      });
+      if (costs.includes(null)) {
+        return result.replaceChildren(sub(fields.some(field=>field.querySelector("[aria-invalid=true]"))
+          ? "Use positive amounts or zero with up to two decimal places."
+          : "Enter all three costs, including any zeros, to estimate contribution."));
+      }
+      const contribution = netPence - costs.reduce((a,b)=>a+b,0);
+      result.replaceChildren(el("span",{},"Estimated contribution"),el("strong",{},fmt(contribution)),
+        badge(formatCount(100*contribution/netPence)+"%",contribution<0?"warn":"ok"));
+    }
+    calculate();
+    return el("div",{class:"ci-costs"},sub("Enter total direct costs for these invoices, excluding VAT. Estimates are before overheads. Entries stay on this device and clear when you close this estimate."),
+      el("div",{class:"ci-inputs"},fields),result);
+  }
+
+  // The cash register, reviewed sales documents and site orders can describe
+  // the same transaction. Each chart owns its source, period and coverage.
+  const historyDay = value => date(stamp(value));
+  const kg = new Intl.NumberFormat("en-GB",{ maximumFractionDigits:3 });
+  const weight = grams => kg.format(grams / 1000) + " kg";
+  const quantity = (n, name) => formatCount(n) + " " + name + (n === 1 ? "" : "s");
+  const fact = (label, value) => el("div",{},el("dt",{},label),el("dd",{},value));
+  function rankedRow(label, detail, value, ratio) {
+    const fill = el("span");
+    fill.style.width = Math.min(100, 100 * ratio) + "%";
+    return el("li",{},el("div",{},el("strong",{},label),el("b",{class:"num"},value)),
+      el("small",{},detail),el("div",{class:"ci-track","aria-hidden":"true"},fill));
+  }
+  function ranking(rows, title) {
+    const list = items => el("ol",{class:"ci-ranking","aria-label":title},items);
+    return el("div",{},list(rows.slice(0,5)),rows.length > 5 ?
+      el("details",{class:"ci-show-more"},el("summary",{},"Show "+(rows.length-5)+" more",arrow()),list(rows.slice(5))) : null);
+  }
+  function cashSummary(data, account) {
+    const receiptLink = link("Receipt sync","#payment-hub/payments?tool=receipt-sync");
+    if (!data) return el("div",{class:"ci-empty"},sub("Live QuickBooks payments are unavailable."),receiptLink);
+    if (data.status === "unconfirmed") return sub("A verified QuickBooks customer link is needed to show payments for this account.");
+    const partial = data.status !== "complete";
+    const showGap = data.medianGapDays !== null && data.gapCount >= 2;
+    const result = el("div",{class:"ci-history-result"});
+    if (partial) {
+      result.append(el("div",{class:"ci-coverage"},el("strong",{}, data.status === "stale" ? "Refresh needed" : "Partial history"),
+        sub(data.syncPending ? "Receipt sync is incomplete or out of date. Only verified receipts are included." :
+          "Only confirmed cash is included.",data.reviewCount ? " "+quantity(data.reviewCount,"receipt")+" in review." : "")));
+    }
+    if (!Number.isSafeInteger(data.receivedPence)) {
+      result.append(sub("No verified total is available."),receiptLink);
+      return result;
+    }
+    result.append(el("div",{class:"ci-history-total"},el("strong",{class:"num"},fmt(data.receivedPence)),
+      sub(quantity(data.count,"receipt"),data.from ? [" · ",historyDay(data.from)," – ",historyDay(data.to)] : "")));
+    if (data.count) {
+      result.append(el("dl",{class:"ci-history-stats"},fact("Average receipt",fmt(Math.round(data.receivedPence/data.count))),
+        showGap ? fact("Typical gap",quantity(data.medianGapDays,"day")) : fact("Last receipt",historyDay(data.lastDay))));
+      const max = Math.max(...data.years.map(y=>y.receivedPence));
+      result.append(ranking([...data.years].sort((a,b)=>b.year-a.year).map(y =>
+        rankedRow(String(y.year),quantity(y.count,"receipt"),fmt(y.receivedPence),y.receivedPence/max)),"Cash by calendar year"));
+    }
+    const info = el("details",{class:"ci-source-note"},el("summary",{},"About these payments",arrow()),
+      sub(account ? "Payments from verified QuickBooks customers linked to this account." :
+        "All external QuickBooks payments, including customers without a wholesale account. Directory filters do not apply."),
+      sub("Each QuickBooks payment counts once, including unapplied money. Sales receipts, internal shops, non-cash entries and voids are excluded."),
+      showGap ? sub("Typical gap is the median interval between payment dates for the same QuickBooks customer, across ",
+        quantity(data.gapCount,"interval"),". It does not measure how long invoices took to settle.") : null,
+      data.asOf ? sub("Last check ",date(data.asOf,true)) : null,receiptLink);
+    result.append(info);
+    return result;
+  }
+  function annualCoffee(data, books) {
+    const peak = Math.max(...data.years.map(y=>y.grams));
+    const rows = [...data.years].sort((a,b)=>b.year-a.year).map(y => {
+      if (!y.mappedDocuments) return rankedRow(String(y.year),"No mapped coffee lines","Unknown",0);
+      const detail = [quantity(y.bags,"bag")];
+      if (books) detail.push(fmt(y.netPence)+" ex VAT");
+      if (y.unmappedDocuments) detail.push("Partial mix");
+      return rankedRow(String(y.year),detail.join(" · "),weight(y.grams),y.grams/peak);
+    });
+    return el("details",{class:"ci-source-note"},el("summary",{},"Coffee by year",arrow()),
+      ranking(rows,"Coffee weight by calendar year"));
+  }
+  function coffeeSummary(data, books) {
+    if (!data) return el("div",{class:"ci-empty"},sub(books ?
+      "No reviewed QuickBooks sales history is available for this period. Choose website orders or check the history settings." :
+      "Website orders are unavailable."),books ? link("Review sales history","#payment-hub/reconciliation?tool=accounting") : null);
+    const doc = books ? "sales document" : "order";
+    const result = el("div",{class:"ci-history-result"});
+    if (data.unmappedDocuments || data.undatedDocuments) {
+      result.append(el("div",{class:"ci-coverage"},el("strong",{},"Partial coffee mix"),
+        data.unmappedDocuments ? sub(quantity(data.unmappedDocuments,doc)," with unrecognised or missing lines. Only mapped coffee counts.") : null,
+        data.undatedDocuments ? sub(quantity(data.undatedDocuments,"order")," without a usable date excluded.") : null));
+    }
+    if (data.mappedDocuments) {
+      result.append(el("div",{class:"ci-history-total"},el("strong",{class:"num"},weight(data.grams)),
+        sub(quantity(data.bags,"bag")," · ",quantity(data.productCount,"coffee")),
+        sub(books ? "Reviewed " : "Ordered ",historyDay(data.from)," – ",historyDay(data.to))),
+        el("dl",{class:"ci-history-stats"},fact(books ? "Mapped documents" : "Coffee orders",formatCount(data.mappedDocuments)),
+          fact(books ? "Coffee value ex VAT" : "Average per order",books ? fmt(data.netPence) : weight(data.grams/data.mappedDocuments))),
+        ranking(data.products.map(p => rankedRow(p.name,
+          [formatCount(100*p.grams/data.grams)+"% · "+quantity(p.bags,"bag")+" · Last ",historyDay(p.lastDay)],
+          weight(p.grams), p.grams/data.grams)),"Coffee mix by weight"));
+      if (data.productCount > data.products.length) result.append(sub("Showing the top "+data.products.length+" coffees by weight. Totals include all mapped coffees."));
+      if (data.years.length > 1) result.append(annualCoffee(data,books));
+    } else {
+      result.append(sub(data.documents ? "No recognised coffee lines in this period." : "No qualifying purchases in this period."));
+    }
+    result.append(el("details",{class:"ci-source-note"},el("summary",{},"About this coffee mix",arrow()),
+      books ? sub("Positive lines from verified invoices and sales receipts with exact coffee and pack links. Line values exclude VAT and are before invoice discounts. ",
+        data.adjustments === 1 ? "One credit or refund excluded." : formatCount(data.adjustments)+" credits and refunds excluded.") :
+        sub("Dispatched external wholesale orders, grouped by the date placed. We use the quantities and weights recorded on each order."),
+      sub("The same purchase can appear in both sources. Their weights are shown separately."),
+      data.publishedAt ? sub("History published ",date(data.publishedAt)) : null));
+    return result;
+  }
+
+  function historyPanel(account, name) {
+    const body = el("div",{class:"ci-history-grid"});
+    const panel = el("details",{class:"ci-history"+(account ? " ci-account-history" : " crm-card")},
+      el("summary",{},el("span",{},el("strong",{},"Payment & coffee history"),el("small",{},name || "All external customers"," · All years")),arrow()),body);
+    let version = 0;
+    const hidden = () => document.documentElement.hasAttribute("data-hide-figures");
+    function reset() {
+      version++;
+      body.replaceChildren();
+    }
+    panel.addEventListener("toggle", () => {
+      reset();
+      if (!panel.open || hidden()) return;
+      const run = version;
+      function valid() {
+        if (run!==version || !current() || !panel.open || !panel.isConnected) return false;
+        if (!hidden()) return true;
+        panel.open = false;
+        return false;
+      }
+      function section(label) {
+        const heading = el("h3",{},label);
+        const controls = el("div",{class:"ci-history-controls"});
+        const output = el("div",{class:"ci-history-output","aria-live":"polite"});
+        const wrap = el("section",{class:"ci-history-section","aria-label":label},heading,controls,output);
+        body.append(wrap);
+        let sequence = 0;
+        async function read(source, render, year) {
+          const serial = ++sequence;
+          const params = new URLSearchParams({history:source});
+          if (account) params.set("account",account);
+          if (year) params.set("year",year);
+          output.setAttribute("aria-busy","true");
+          output.replaceChildren(sub("Checking records…"));
+          try {
+            const {history} = await fetchData("/intelligence?"+params);
+            if (serial===sequence && valid()) output.replaceChildren(render(history));
+          } catch (error) {
+            if (serial===sequence && valid() && !refreshFeatureAfterError(error)) {
+              output.replaceChildren(sub("Couldn’t load these records."),button("Retry",()=>read(source,render,year)));
+            }
+          } finally {
+            if (serial===sequence) output.removeAttribute("aria-busy");
+          }
+        }
+        return {controls,read};
+      }
+      const cash = section("QuickBooks cash received");
+      cash.read("payments",data=>cashSummary(data,account));
+      const coffee = section("Coffee purchased");
+      const source = el("select",{"aria-label":"Coffee source"},el("option",{value:"coffee"},"QuickBooks sales"),
+        el("option",{value:"orders"},"Website orders"));
+      const year = el("select",{"aria-label":"Coffee year"});
+      function loadCoffee() {
+        const books = source.value === "coffee";
+        const selected = year.value;
+        coffee.read(source.value, data => {
+          if (!selected) {
+            const years = (data?.years || []).map(row=>row.year).sort((a,b)=>b-a);
+            year.replaceChildren(el("option",{value:""},"All years"),...years.map(y=>el("option",{value:y},y)));
+            year.disabled = !years.length;
+          }
+          return coffeeSummary(data,books);
+        },selected);
+      }
+      function changeSource() {
+        year.replaceChildren(el("option",{value:""},"All years"));
+        year.disabled = true;
+        loadCoffee();
+      }
+      source.addEventListener("change",changeSource);
+      year.addEventListener("change",loadCoffee);
+      coffee.controls.append(source,year);
+      changeSource();
+    });
+    return panel;
+  }
+
+  function contributionPanel(id) {
+    const body = el("div",{class:"ci-base"});
+    const panel = el("details",{class:"ci-contribution"},el("summary",{},"Estimate contribution",arrow()),body);
+    let request = 0;
+    panel.addEventListener("toggle", async () => {
+      const active = ++request;
+      if (!panel.open || document.documentElement.hasAttribute("data-hide-figures")) return body.replaceChildren();
+      const valid = () => active===request && panel.open && panel.isConnected && current();
+      body.replaceChildren(sub("Checking invoices…"));
+      try {
+        const base = await fetchData("/intelligence?"+new URLSearchParams({contribution:id}));
+        if (!valid()) return;
+        const { from, until, invoices, netPence, external } = base;
+        body.replaceChildren(sub("Invoices issued "+range(from,until)));
+        if (external) return body.append(sub("External invoices have no verified net value. Estimate unavailable."));
+        if (!invoices) return body.append(sub("No invoices issued in this period."));
+        if (!Number.isSafeInteger(netPence)) return body.append(sub("Check invoices with missing totals or outstanding reviews before estimating contribution."));
+        if (netPence<=0) return body.append(sub("A positive invoice value is needed to estimate a margin."));
+        body.append(el("div",{class:"ci-net"},el("span",{},formatCount(invoices)+(invoices===1?" invoice":" invoices")+" · ex VAT"),
+          el("strong",{},fmt(netPence))), contributionCalculator(netPence));
+      } catch (error) {
+        if (valid() && !refreshFeatureAfterError(error)) body.replaceChildren(sub("Couldn’t check invoices. Close and reopen to try again."));
+      }
+    });
+    return panel;
+  }
+
   function accountRow(account, data, restore) {
-    const { id, name, status, segment, tasks, nextDue, recent, previous:prior, orders, latest } = account;
+    const { id, name, status, segment, tasks, nextDue, recent, previous:prior, orders, recentOrders, latest, timing } = account;
     const percent = change(prior, recent);
     const summary = el("summary", {},
       el("span",{class:"ci-name"},el("strong",{},name),el("small",{},orders === 1 ? "1 order" : formatCount(orders)+" orders",
-        tasks ? " · "+tasks+(tasks === 1 ? " task" : " tasks") : null)),
+        tasks ? " · "+tasks+(tasks === 1 ? " task" : " tasks") : null),
+        timing?.review ? el("small",{class:"ci-late"},formatCount(timing.lateDays)+" days past estimate") : null),
       el("span",{class:"ci-prior num"},el("span",{class:"ci-accessible"},"Previous six weeks "),fmt(prior)),
       chart(account, data.days),
       el("span",{class:"ci-value"},el("strong",{class:"num"},el("span",{class:"ci-accessible"},"Latest six weeks "),fmt(recent)),
@@ -222,11 +465,18 @@ window.AdminCrmIntelligence = function ({
     const days = data.days;
     const weekly = el("details",{class:"ci-weeks"},el("summary",{},"Weekly breakdown",arrow()),
       el("dl",{},account.weeks.map((amount,i)=>detail(range(days[i],days[i+1]),fmt(amount)))));
+    const estimate = timing ? el("div",{class:"ci-timing"},
+      el("strong",{},"Next order estimated "+day.format(stamp(timing.expected))),
+      sub("Usually every "+timing.intervalDays+" days across the account. "+
+        (timing.review ? "Review recent contact and planned breaks before following up." : "Based on four recent order days."))) : null;
     const detailBody = el("div",{class:"ci-body"},
       el("dl",{},detail(range(days[0],days[6]),fmt(prior)),detail(range(days[6],days[12]),fmt(recent)),
+        Number.isInteger(recentOrders) ? detail("Orders · previous → latest",formatCount(orders-recentOrders)+" → "+formatCount(recentOrders)) : null,
         detail("Last order in period",latest ? date(latest) : "None"),detail("Account",status),
         tasks ? detail("Next task due",nextDue ? date(stamp(nextDue)) : "Unscheduled") : null),
-      sub(explanation),weekly,
+      estimate || sub(explanation),weekly,
+      enabled("account.ledger") ? historyPanel(id, name) : null,
+      enabled("account.ledger") ? contributionPanel(id) : null,
       el("div",{class:"ci-actions"},destination("Open account"),destination("Coffee & orders",{tab:"coffee"}),
         tasks !== null && enabled("account.tasks") ? destination("Add task",{task:"new"}) : null));
     return el("details",{class:"ci-row",name:"account-trend",open:restore},summary,detailBody);
@@ -251,13 +501,14 @@ window.AdminCrmIntelligence = function ({
       if (sales.hidden) period.append(warning);
       else sales.prepend(warning);
     }
+    if (counts.reorder === null) period.append(sub("Refresh customer data to restore reorder estimates."));
     const focused = summary.contains(document.activeElement) && document.activeElement.dataset.signal;
-    summary.replaceChildren(...["all","risk","growing","tasks"].filter(k=>counts[k] !== null).map(k =>
+    summary.replaceChildren(...["all","risk","growing",counts.reorder==null?"tasks":"reorder"].filter(k=>counts[k] != null).map(k =>
       button([el("span",{},labels[k]),el("strong",{},formatCount(counts[k]))],()=>search(k),
         {class:"ci-metric","aria-pressed":String(k===segment),"data-signal":k})));
     if (focused) [...summary.children].find(control=>control.dataset.signal===focused)?.focus({preventScroll:true});
-    filter.replaceChildren(...Object.entries(labels).filter(([k])=>counts[k] !== null).map(([value,text])=>
-      el("option",{value},text+" ("+formatCount(counts[value])+")")));
+    filter.replaceChildren(...Object.entries(labels).filter(([k])=>counts[k] != null || k===segment).map(([value,text])=>
+      el("option",{value},counts[value]==null?text+" (paused)":text+" ("+formatCount(counts[value])+")")));
     filter.value = segment;
     filter.disabled = false;
     const count = el("span",{tabindex:-1,role:"status"},formatCount(filtered)+(filtered===1 ? " account" : " accounts")+
@@ -266,7 +517,8 @@ window.AdminCrmIntelligence = function ({
     if (segment !== "all" || q) notice.append(clear);
     results.replaceChildren();
     const restoreId = restore ? previous?.id : null;
-    if (!accounts.length) results.append(sub(filtered ? "No more accounts on this page." : "No accounts match these filters."));
+    if (segment==="reorder" && counts.reorder===null) results.append(sub("Reorder estimates are paused until the directory refreshes."));
+    else if (!accounts.length) results.append(sub(filtered ? "No more accounts on this page." : "No accounts match these filters."));
     else results.append(cols,...accounts.map(account => accountRow(account,data,restoreId===account.id)));
     if (page>1 || filtered > pageSize) {
       const go = offset => load({...state,page:page+offset},false,true);
@@ -285,6 +537,7 @@ window.AdminCrmIntelligence = function ({
   async function load(query, restore = false, jump = false) {
     const mine = ++sequence;
     root.setAttribute("aria-busy","true");
+    if (history) history.open = false;
     refresh.disabled = csv.disabled = true;
     if (!filter.options.length) filter.disabled = true;
     try {

@@ -113,7 +113,12 @@ test('receipt detail reviews allocations on phone and desktop without writing', 
 
     await page.goto(`${route}?payment=74&${scope}`);
     await suggestion.getByText('Exact invoice references for the verified QuickBooks customer.', {exact:false}).waitFor();
-    await page.getByRole('button', {name:'Preview split'}).waitFor();
+    const splitButton = page.getByRole('button', {name:'Preview split'});
+    await splitButton.waitFor();
+    await page.getByText('Check a remittance').click();
+    assert.equal(await splitButton.isVisible(), false);
+    await page.getByText('Check a remittance').click();
+    await splitButton.waitFor();
     assert.deepEqual(errors, []);
     assert.deepEqual(writes, []);
   }
@@ -157,4 +162,75 @@ test('receipt detail reviews allocations on phone and desktop without writing', 
   await db.prepare("UPDATE qb_history_docs SET balance=0 WHERE run_id='fixture-history' AND remote_id='555'").run();
   assert.equal((await get('78')).allocationSuggestion.method,'amount');
   assert.deepEqual((await get('79')).allocationSuggestion,{status:'review',reason:'duplicate-reference'});
+});
+
+test('remittance preview checks the current receipt and fresh invoice evidence without applying or uploading files', {timeout:60_000}, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await fixture.runtime.getD1Database('DB');
+  const { first, now } = await seed(db);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, { width:360, height:800 }, true, {hasTouch:true});
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  const requests = [], errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().includes(endpoint)) requests.push(request);
+  });
+  await page.goto(`${route}?payment=72&${scope}`);
+  await page.getByText('Check a remittance').click();
+  const panel = page.locator('[data-remittance]');
+  const editor = panel.locator('textarea');
+  const button = panel.getByRole('button', {name:'Check amounts'});
+  const result = panel.locator('[data-remittance-result]');
+  for (const malformed of ['10418, £10.001', '10418, -50', '10418, €50', '10418, £10.00\n10418, £5.00', '10418,20,001', '10418, £20\nnoise']) {
+    await editor.fill(malformed);
+    await button.click();
+    await result.getByText(/Line [12]/).waitFor();
+  }
+  assert.equal(requests.length, 0);
+  await editor.fill('Invoice #10418 £10.01\n10421\tGBP 35.50');
+  await button.click();
+  await result.getByText('Remittance draft').waitFor();
+  assert.match(await result.innerText(), /£97.99 still due/);
+  assert.match(await result.innerText(), /£377.49/);
+  assert.equal(await result.getByRole('button').count(), 0);
+  assert.equal(requests.length, 1);
+  const request = requests[0];
+  assert.equal(new URL(request.url()).pathname, `${endpoint}/72/remittance-preview`);
+  const body = request.postDataJSON();
+  assert.deepEqual(body, {version:body.version, accountId:account, availablePence:42300,
+    lines:[{number:'10418',applyPence:1001},{number:'10421',applyPence:3550}]});
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.evaluate(() => document.documentElement.setAttribute('data-hide-figures', ''));
+  assert.equal(await panel.isVisible(), false);
+  await page.evaluate(() => document.documentElement.removeAttribute('data-hide-figures'));
+  await editor.fill('10418,50.00');
+  assert.equal(await result.innerText(), '');
+  await panel.locator('[data-remittance-file]').setInputFiles({
+    name:'test.csv', mimeType:'text/csv', buffer:Buffer.from('Invoice,Amount\r\n"10418","100.02"\r\n10421,40.05'),
+  });
+  await page.waitForFunction(() => document.querySelector('[data-remittance-lines]').value.includes('40.05'));
+  await button.click();
+  await result.getByText('£140.07').waitFor();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].postDataJSON().lines[1].applyPence, 4005);
+  assert.deepEqual(errors, []);
+
+  const preview = (changes = {}, payment = 72) => fixture.request(admin, `${endpoint}/${payment}/remittance-preview?${scope}`, 'POST', {...body, ...changes}, fixture.cookie);
+  assert.equal((await preview({lines:[]})).status, 400);
+  assert.equal((await preview({version:body.version + 1})).status, 409);
+  assert.equal((await preview({accountId:'someone-else'})).status, 409);
+  assert.equal((await preview({availablePence:50000})).status, 409);
+  assert.equal((await preview({availablePence:10800}, 76)).status, 409);
+  const held = await preview({availablePence:14144,lines:[{number:'10421',applyPence:15144}]}, 77);
+  assert.deepEqual(await held.json(), {status:'review',reason:'remittance-over-funds'});
+  await db.prepare('UPDATE quickbooks_observations SET observed_at=? WHERE export_id=?').bind(now - 2 * 86400000, first.exportId).run();
+  assert.deepEqual(await (await preview()).json(), {status:'review',reason:'balance-unverified'});
+  await db.prepare('UPDATE qb_payment_sync SET covered_through=?').bind(now - 5 * 86400000).run();
+  assert.equal((await preview()).status, 409);
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM qb_payment_allocations').first('n'), 0);
 });

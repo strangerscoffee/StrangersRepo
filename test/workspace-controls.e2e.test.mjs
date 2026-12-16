@@ -8,7 +8,7 @@ import { admin, openLocalBrowser, startEditorFixture } from "./editor-integratio
 const { chromium } = createRequire(import.meta.url)("playwright");
 const closeEnough = (first, second) => Math.abs(first - second) <= 1;
 
-async function matchingActions(group) {
+async function matchingActions(group, spacing = 8) {
   const { gap, actions } = await group.evaluate(container => ({
     gap: getComputedStyle(container).gap,
     actions: [...container.children].map(node => node.matches("details") ? node.querySelector(":scope > summary") : node)
@@ -18,16 +18,26 @@ async function matchingActions(group) {
     }),
   }));
   assert.ok(actions.length > 1, "a displayed action group has neighbouring actions");
-  assert.equal(gap, "8px");
+  assert.equal(gap, spacing + "px");
   for (const [i, action] of actions.entries()) {
     assert.equal(action.corner, "10px");
     assert.ok(action.width >= 44 && action.height >= 44);
     assert.ok(closeEnough(action.width, actions[0].width) && closeEnough(action.height, actions[0].height), JSON.stringify(actions));
     if (i === 0) continue;
     const previous = actions[i - 1];
-    if (closeEnough(action.y, previous.y)) assert.ok(closeEnough(action.x - previous.x - previous.width, 8));
-    else assert.ok(closeEnough(action.y - previous.y - previous.height, 8));
+    if (closeEnough(action.y, previous.y)) assert.ok(closeEnough(action.x - previous.x - previous.width, spacing));
+    else assert.ok(closeEnough(action.y - previous.y - previous.height, spacing));
   }
+}
+
+// Queue selectors have one shared track like the Customer directory.
+// Ordinary action groups retain the full 8px button spacing.
+async function matchingSelector(group) {
+  await matchingActions(group, 2);
+  const selected = group.locator("button[aria-pressed=true]");
+  assert.equal(await selected.count(), 1);
+  const surface = node => getComputedStyle(node).backgroundColor;
+  assert.notEqual(await selected.evaluate(surface), await group.evaluate(surface));
 }
 
 test("Admin and Payment Hub use matching boxed actions and window spacing on phone and desktop", { timeout: 60_000 }, async t => {
@@ -75,14 +85,14 @@ test("Admin and Payment Hub use matching boxed actions and window spacing on pho
       await page.goto(admin + "/#payment-hub/payments");
       const queues = page.getByRole("group", { name: "Receipt queues" });
       await queues.waitFor();
-      await matchingActions(queues);
+      await matchingSelector(queues);
       if (width <= 390) {
         const rows = await queues.getByRole("button").evaluateAll(buttons => {
           const rowCounts = new Map();
           for (const button of buttons) rowCounts.set(button.offsetTop, (rowCounts.get(button.offsetTop) || 0) + 1);
           return [...rowCounts.values()];
         });
-        assert.deepEqual(rows, [2, 2]);
+        assert.deepEqual(rows, width === 320 ? [2, 2] : [4]);
       }
       const totals = await page.getByRole("button", { name: "Totals", exact: true }).evaluate(button => {
         const text = [...button.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
@@ -107,7 +117,7 @@ test("Admin and Payment Hub use matching boxed actions and window spacing on pho
       await page.goto(admin + "/#payment-hub/invoices");
       const invoiceQueues = page.getByRole("group", { name: "Invoice queues" });
       await invoiceQueues.waitFor();
-      await matchingActions(invoiceQueues);
+      await matchingSelector(invoiceQueues);
       await matchingActions(page.getByRole("navigation", { name: "Invoice account tools" }));
       await capture("invoices");
     } finally { await context.close(); }

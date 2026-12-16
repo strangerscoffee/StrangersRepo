@@ -1,4 +1,4 @@
-import type { Env } from '../http';
+import { invalid, type Env } from '../http';
 import type { Connection } from './connection';
 import { heldReservationAmount } from './paymentAllocationEvidence';
 import { HISTORY_FROZEN_CUSTOMER_REF, historySourceChanged, historyUnverifiedMerge } from './historyRouting';
@@ -20,8 +20,10 @@ export interface AllocationEvidence {
   checkedAt: number | null; state: 'open' | 'closed' | 'held' | 'history' | 'unconfirmed';
 }
 type ReviewReason = 'reference-unverified' | 'duplicate-reference' | 'balance-unverified' | 'invoice-held' |
+  'remittance-conflict' | 'remittance-over-balance' | 'remittance-over-funds' |
   'multiple-matches' | 'no-exact-match' | 'too-many-invoices' | 'split-underdetermined' | 'already-allocated';
-type Method = 'reference' | 'amount';
+type Method = 'reference' | 'amount' | 'remittance';
+type RemittanceLine = { number: string; applyPence: number };
 type Suggestion =
   | { status: 'review'; reason: ReviewReason }
   | { status: 'suggested'; method: Method; availablePence: number; remainingPence: number;
@@ -29,6 +31,18 @@ type Suggestion =
 
 const review = (reason: ReviewReason): Suggestion => ({ status: 'review', reason });
 const positiveInteger = (value: number | null): value is number => value !== null && Number.isSafeInteger(value) && value > 0;
+
+// Only the invoice numbers and integer GBP amounts leave the browser. Never accept
+// invoice IDs, balances or ownership evidence from a remittance.
+function validRemittance(lines: unknown): lines is RemittanceLine[] {
+  return Array.isArray(lines) && lines.length > 0 && lines.length <= maxSplitTargets && lines.every(line =>
+    typeof line?.number === 'string' && invoiceNumber.test(line.number) && positiveInteger(line.applyPence));
+}
+
+export function readRemittance(lines: unknown): RemittanceLine[] {
+  if (!validRemittance(lines)) throw invalid(`Check up to ${maxSplitTargets} invoices with exact numbers and positive amounts in pence.`);
+  return lines.map(({number, applyPence}) => ({number, applyPence}));
+}
 
 function parseReference(reference: string) {
   if (!reference.trim()) return [];
@@ -60,15 +74,27 @@ function amountMatches(invoices: InvoiceBalance[], amount: number) {
 }
 
 export function suggestAllocation(reference: string, availablePence: number, invoices: AllocationEvidence[],
-  { complete = true, alreadyAllocated = false } = {}): Suggestion | null {
+  { complete = true, alreadyAllocated = false, remittance }:
+  { complete?: boolean; alreadyAllocated?: boolean; remittance?: RemittanceLine[] } = {}): Suggestion | null {
   if (!positiveInteger(availablePence)) return null;
-  const references = parseReference(reference);
-  if (!references) return review('reference-unverified');
-  if (new Set(references).size !== references.length) return review('duplicate-reference');
+  const original = parseReference(reference);
+  if (!original || (remittance !== undefined && !validRemittance(remittance))) return review('reference-unverified');
+  const references = remittance?.map(line => line.number) ?? original;
+  if (new Set(original).size !== original.length || new Set(references).size !== references.length) return review('duplicate-reference');
   if (!complete) return review('too-many-invoices');
-  const method = references.length ? 'reference' : 'amount';
+  if (remittance) {
+    if (alreadyAllocated) return review('already-allocated');
+    // An explicit invoice reference must agree even when it is missing from
+    // this customer's evidence. A bank memo like BANK-ADVICE can still be used.
+    const explicit = original.length > 1 || /^(?:inv(?:oice)?(?:[\s\d._-]|$)|#|\d+$)/i.test(reference.trim())
+      || invoices.some(invoice => original.includes(invoice.number.toUpperCase()));
+    if (explicit && (original.length !== references.length || original.some(ref => !references.includes(ref)))) {
+      return review('remittance-conflict');
+    }
+  }
+  const method = remittance ? 'remittance' : references.length ? 'reference' : 'amount';
   let targets: AllocationEvidence[] = [];
-  if (method === 'reference') {
+  if (references.length) {
     for (const ref of references) {
       const matches = invoices.filter(invoice => invoice.number.toUpperCase() === ref);
       if (matches.length > 1) return review('duplicate-reference');
@@ -103,8 +129,10 @@ export function suggestAllocation(reference: string, availablePence: number, inv
   const lines: Extract<Suggestion, { status: 'suggested' }>['lines'] = [];
   for (const target of targets) {
     const outstandingPence = target.outstandingPence!;
-    if (targets.length > 1 && outstandingPence > remainingPence) return review('split-underdetermined');
-    const applyPence = Math.min(remainingPence, outstandingPence);
+    if (!remittance && targets.length > 1 && outstandingPence > remainingPence) return review('split-underdetermined');
+    const applyPence = remittance ? remittance[lines.length]!.applyPence : Math.min(remainingPence, outstandingPence);
+    if (applyPence > outstandingPence) return review('remittance-over-balance');
+    if (applyPence > remainingPence) return review('remittance-over-funds');
     remainingPence -= applyPence;
     lines.push({ invoiceId: target.invoiceId!, number: target.number, outstandingPence, applyPence, checkedAt: target.checkedAt! });
   }
@@ -128,13 +156,16 @@ const invoiceChanged = (remoteId: string, checkedAt: string, day: string) => `EX
   OR ${historySourceChanged("'Invoice'", remoteId, 'p.customer_id')}
   OR ${historyUnverifiedMerge("'Invoice'", remoteId, 'p.customer_id', day)}`;
 
-export async function receiptAllocationSuggestion(env: Env, company: Connection, receipt: DisplayReceipt, stale: boolean) {
+export async function receiptAllocationSuggestion(env: Env, company: Connection, receipt: DisplayReceipt, stale: boolean,
+  remittance?: RemittanceLine[]) {
   if (stale || company.status !== 'connected' || company.country !== 'GB' || company.currency !== 'GBP' || receipt.internal_shop ||
     !receipt.account_id || !positiveInteger(receipt.available_pence) ||
     (receipt.review_issue && receipt.review_issue !== 'suggested')) return null;
   const references = parseReference(receipt.reference);
   if (!references) return review('reference-unverified');
   if (new Set(references).size !== references.length) return review('duplicate-reference');
+
+  if (remittance) references.push(...remittance.map(line => line.number));
 
   // Read the receipt fence and all candidates in one statement. Published history may
   // disqualify a match, but only a verified linked invoice can form a suggestion.
@@ -199,6 +230,6 @@ export async function receiptAllocationSuggestion(env: Env, company: Connection,
   const first = results[0];
   if (!first || first.available !== receipt.available_pence) return null;
   return suggestAllocation(receipt.reference, first.available, results.filter(row => row.state !== null), {
-    complete: results.length <= maximumEvidenceRows, alreadyAllocated: Boolean(first.alreadyAllocated),
+    complete: results.length <= maximumEvidenceRows, alreadyAllocated: Boolean(first.alreadyAllocated), remittance,
   });
 }

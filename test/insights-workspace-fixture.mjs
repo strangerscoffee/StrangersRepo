@@ -40,3 +40,15 @@ export async function seedIntelligence(fixture) {
   ]);
   return { db, ids, profile, order };
 }
+
+export async function seedIntelligenceInvoices(fixture, seed) {
+  for (const key of ["account.billing","account.ledger"]) {
+    const res = await fixture.request(admin,"/api/admin/crm/features/"+key,"PUT",{enabled:true},fixture.cookie);
+    assert.ok(res.ok,await res.text());
+  }
+  const invoice = (customer, ref, age, totals = {netPence:10000,vatPence:2000,grossPence:12000}) =>
+    seed.db.prepare(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+      VALUES (?,?,?,?,?,?,'Fixture')`).bind(ref,"WS-"+ref,seed.ids[customer],ref,JSON.stringify({totals}),Date.now()-age*86400000);
+  await seed.db.batch([invoice(0,"11111",5), invoice(0,"11112",42), invoice(0,"11113",90), invoice(0,"11114",0), invoice(1,"11115",1)]);
+  return invoice;
+}

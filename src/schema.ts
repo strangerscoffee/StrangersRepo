@@ -1177,6 +1177,17 @@ const MIGRATIONS: Migration[] = [
     const { migrateRoasting } = await import("./roastingLedger");
     await migrateRoasting(env.DB);
   } },
+  { id: 124, name: "Assigned invoice payment follow-ups", run: async env => {
+    const table = "wholesale_invoice_reminder_holds";
+    if (!(await columns(env, table)).has("collection_case")) {
+      try { await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN collection_case TEXT CHECK(collection_case IS NULL OR json_valid(collection_case))`).run(); }
+      catch (error) {
+        if (!/duplicate column name:\s*collection_case/i.test(String(error)) || !(await columns(env, table)).has("collection_case")) throw error;
+      }
+    }
+    await env.DB.prepare(`CREATE INDEX IF NOT EXISTS wholesale_invoice_followups_due
+      ON ${table}(json_extract(collection_case,'$.reviewOn'),invoice_id) WHERE collection_case IS NOT NULL`).run();
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

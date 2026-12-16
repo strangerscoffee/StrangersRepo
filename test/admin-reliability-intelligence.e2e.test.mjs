@@ -3,7 +3,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { chromium } from "playwright";
 import { admin, startEditorFixture, openLocalBrowser } from "./editor-integration-fixture.mjs";
-import { seedIntelligence } from "./insights-workspace-fixture.mjs";
+import { seedIntelligence, seedIntelligenceInvoices } from "./insights-workspace-fixture.mjs";
 
 const screenshots = process.env.INTELLIGENCE_SHOTS;
 const packageDir = process.env.INTELLIGENCE_PACKAGE;
@@ -21,7 +21,9 @@ async function snapshot(page, name) {
 test("Admin moves between checks, releases, incidents and wholesale trends", async t => {
   const fixture = await startEditorFixture({assetsDirectory:packageDir});
   t.after(() => fixture.stop());
-  const { db } = await seedIntelligence(fixture);
+  const seed = await seedIntelligence(fixture);
+  const { db } = seed;
+  await seedIntelligenceInvoices(fixture,seed);
   const now = Date.now();
   const backup = await fixture.runtime.getKVNamespace("FILES");
   await backup.put("backup:local", "test fixture", {metadata:{id:"local",at:now-3600000,by:"Operator",docs:12,bytes:400}});
@@ -128,6 +130,26 @@ test("Admin moves between checks, releases, incidents and wholesale trends", asy
         await account.locator(".ci-weeks summary").click();
         assert.equal(await account.locator(".ci-weeks dd").count(),12);
         await snapshot(page,"account-trend");
+        const panel = account.locator(".ci-contribution");
+        await panel.locator("summary").click();
+        await panel.getByText("£200.00",{exact:true}).waitFor();
+        await panel.getByLabel("Product (£)").fill("90.50");
+        await panel.getByLabel("Packing (£)").fill("9.50");
+        assert.match(await panel.locator(".ci-estimate").innerText(),/Enter all three/);
+        await panel.getByLabel("Delivery (£)").fill("0");
+        await panel.getByText("£100.00",{exact:true}).waitFor();
+        assert.match(await panel.locator(".ci-estimate").innerText(),/50%/);
+        await panel.getByLabel("Delivery (£)").fill("120");
+        await panel.getByText("-£20.00",{exact:true}).waitFor();
+        await panel.scrollIntoViewIfNeeded();
+        await snapshot(page,"contribution");
+        await panel.getByLabel("Delivery (£)").fill("2.005");
+        assert.match(await panel.locator(".ci-estimate").innerText(),/decimal places/);
+        await page.evaluate(()=>document.documentElement.setAttribute("data-hide-figures",""));
+        assert.equal(await panel.isVisible(),false);
+        await page.evaluate(()=>document.documentElement.removeAttribute("data-hide-figures"));
+        await panel.locator("summary").click();
+        await panel.locator(".ci-costs").waitFor({state:"detached"});
         await account.getByRole("link",{name:"Add task"}).click();
         const dialog = page.locator("dialog.ac-dialog[open]");
         await dialog.waitFor();

@@ -1,22 +1,11 @@
 import type { SearchHit, SearchOptions, SearchSource } from "./adminSearch";
 import { allSearchWordsSql, searchWords } from "./adminSearchQuery";
 import type { Env } from "./http";
-import { HISTORY_FROZEN_CUSTOMER_REF } from "./quickbooks/historyRouting";
+import { confirmedLinks, currentIdentity, identityDirectory, liveCompany, liveReceipts, verifiedAliases } from "./quickbooks/customerSearch";
 import { pendingPaymentEvidence } from "./quickbooks/paymentReceipts";
 import { RECEIPT_STALE_AFTER } from "./quickbooks/paymentReceiptSync";
 
 const limit = 12;
-const liveCompany = `live AS MATERIALIZED (
-  SELECT realm_id AS realm,generation,version FROM quickbooks_connections
-  WHERE environment='production' AND status='connected' AND country='GB' AND currency='GBP'
-    AND realm_id<>'' AND generation<>''
-)`;
-const identityDirectory = `directory AS MATERIALIZED (
-  SELECT r.id,d.captured_at FROM live l JOIN qb_history_runs r ON r.realm=l.realm
-    AND r.generation=l.generation AND r.connection_version=l.version
-  JOIN qb_history_directory d ON d.run_id=r.id AND d.complete=1
-  ORDER BY d.captured_at DESC,r.id DESC LIMIT 1
-)`;
 const nameScore = (field: string, words = "?5") => `CASE WHEN ${field}=?1 COLLATE NOCASE THEN 90
   WHEN ${field} LIKE ?2 ESCAPE '\\' THEN 70 WHEN instr(lower(${field}),lower(?1))>0 THEN 50
   WHEN json_array_length(${words})>1 AND ${allSearchWordsSql(field, words)} THEN 45 ELSE 0 END`;
@@ -28,13 +17,6 @@ const checked = (at: number | null) => at && Number.isFinite(new Date(at).getTim
 const registerLink = (view: string, data: Record<string, string>) =>
   `#payment-hub/${view}?${new URLSearchParams(data)}`;
 
-const verifiedAliases = `verified_aliases AS MATERIALIZED (
-  SELECT a.local_id,a.remote_id,a.display_name
-  FROM live l JOIN qb_history_aliases a ON a.realm=l.realm AND a.generation=l.generation
-  WHERE a.enabled=1 AND NOT EXISTS(
-    SELECT 1 FROM wholesale_accounts wa WHERE wa.customer_id=a.local_id AND wa.approval_status<>'approved'
-  )
-)`;
 const matchingBusinesses = `business_matches AS MATERIALIZED (
   SELECT c.id,c.data->>'$.business' AS name,
     MAX(${nameScore("c.data->>'$.business'")},${nameScore("c.data->>'$.quickbooksName'")},COALESCE(a.alias_score,0)) AS score,
@@ -66,7 +48,7 @@ async function searchInvoices(env: Env, q: string, hidden: boolean, _site?: stri
       SELECT seq,100 AS score,'Invoice total' AS reason FROM wholesale_invoices
       WHERE (${invoiceGross})=?1
       ORDER BY seq DESC LIMIT ${limit}
-    )` : `${byReference ? "" : `${liveCompany}, ${verifiedAliases}, ${matchingBusinesses},`}
+    )` : `${byReference ? "" : `${liveCompany}, ${confirmedLinks}, ${verifiedAliases}, ${matchingBusinesses},`}
     invoice_matches AS MATERIALIZED (
       SELECT seq,100 AS score,'Invoice number' AS reason FROM wholesale_invoices WHERE invoice_number=?3 COLLATE NOCASE
       UNION ALL SELECT seq,70,'Invoice number starts with search' FROM (
@@ -97,27 +79,6 @@ async function searchInvoices(env: Env, q: string, hidden: boolean, _site?: stri
   }));
 }
 
-const liveReceipts = `p.environment='production' AND p.realm_id=l.realm
-  AND p.connection_generation=l.generation AND p.connection_version=l.version AND p.currency='GBP'`;
-const confirmedLinks = `confirmed_links AS MATERIALIZED (
-  SELECT a.local_id,a.remote_id FROM verified_aliases a
-  UNION SELECT h.local_id,h.remote_id FROM live l JOIN qb_history_links h ON h.realm=l.realm AND h.generation=l.generation
-    WHERE NOT EXISTS(SELECT 1 FROM qb_history_aliases a WHERE a.realm=l.realm AND a.generation=l.generation AND a.remote_id=h.remote_id)
-  UNION SELECT j.key,j.value FROM live l JOIN quickbooks_environment_mappings m ON m.environment='production' AND m.realm_id=l.realm
-    JOIN json_each(m.data,'$.customerLinks') j WHERE j.type='text' AND NOT EXISTS(
-      SELECT 1 FROM qb_history_aliases a WHERE a.realm=l.realm AND a.generation=l.generation
-        AND a.remote_id=j.value AND (a.enabled=0 OR a.local_id<>j.key))
-), unambiguous_links AS MATERIALIZED (
-  SELECT v.local_id,v.remote_id FROM confirmed_links v CROSS JOIN live l
-  JOIN wholesale_preview c ON c.kind='customer' AND c.id=v.local_id
-  WHERE NOT EXISTS(SELECT 1 FROM confirmed_links x WHERE x.remote_id=v.remote_id AND x.local_id<>v.local_id)
-    AND NOT EXISTS(SELECT 1 FROM wholesale_accounts wa WHERE wa.customer_id=v.local_id AND wa.approval_status<>'approved')
-    AND NOT EXISTS(SELECT 1 FROM wholesale_invoiced_elsewhere x WHERE x.environment='production' AND x.realm_id=l.realm
-      AND x.remote_customer_id<>'' AND x.remote_customer_id=v.remote_id AND x.customer_id<>v.local_id)
-    AND NOT EXISTS(SELECT 1 FROM quickbooks_exports e JOIN wholesale_invoices i ON i.seq=e.invoice_id
-      WHERE e.environment='production' AND e.realm_id=l.realm AND e.state='linked' AND e.remote_id<>''
-        AND ${HISTORY_FROZEN_CUSTOMER_REF}=v.remote_id AND i.customer_id<>v.local_id)
-)`;
 type ReceiptRow = {
   payment_id: string; realm: string; customer_name: string; reference: string; txn_date: string;
   score: number; reason: string; status: string; amount: number | null; refreshed: number | null;
@@ -140,7 +101,7 @@ async function searchReceipts(env: Env, q: string, hidden: boolean, _site?: stri
       JOIN ${receiptSyncJoin}
       WHERE ${liveReceipts} AND p.total_pence=?3 AND ${visibleReceiptAmount}
       ORDER BY p.txn_date DESC,p.payment_id DESC LIMIT ${limit}
-    )` : `${byReference ? "" : `${verifiedAliases},${confirmedLinks},${matchingBusinesses},`}
+    )` : `${byReference ? "" : `${confirmedLinks},${verifiedAliases},${matchingBusinesses},`}
     receipt_keys AS MATERIALIZED (
       SELECT p.payment_id,100 AS score,'QuickBooks payment ID' AS reason FROM live l CROSS JOIN qb_payment_receipts p
         WHERE ${liveReceipts} AND p.payment_id=?3
@@ -187,22 +148,15 @@ async function searchQuickBooks(env: Env, q: string, _hidden: boolean, _site?: s
   if (options?.intent === "amount" || options?.amountPence !== undefined) return [];
   const reference = options ? q : q.replace(/^quickbooks(?: customer)?\s+/i, "");
   const words = searchWords(reference);
-  const { results } = await env.DB.prepare(`WITH ${liveCompany},${identityDirectory},${verifiedAliases},${confirmedLinks},
+  const { results } = await env.DB.prepare(`WITH ${liveCompany},${identityDirectory},${confirmedLinks},${verifiedAliases},
     candidates AS MATERIALIZED (
       SELECT i.remote_id,i.display_name,i.qualified_name,i.company_name,l.realm,d.captured_at,u.local_id,a.display_name AS alias,
         CASE WHEN i.remote_id=?3 THEN 100 ELSE MAX(${nameScore("i.display_name", "?4")},${nameScore("i.qualified_name", "?4")},
           ${nameScore("i.company_name", "?4")},${nameScore("a.display_name", "?4")}) END AS score
-      FROM directory d CROSS JOIN qb_history_identities i ON i.run_id=d.id CROSS JOIN live l
+      FROM qb_directory d CROSS JOIN qb_history_identities i ON i.run_id=d.id CROSS JOIN live l
       LEFT JOIN unambiguous_links u ON u.remote_id=i.remote_id
-      LEFT JOIN verified_aliases a ON a.remote_id=i.remote_id
-      WHERE i.eligible=1 AND score>0
-        AND NOT EXISTS(SELECT 1 FROM qb_history_feed_events f WHERE f.realm=l.realm AND f.generation=l.generation
-          AND f.entity='Customer' AND (f.entity_id=i.remote_id OR f.merged_id=i.remote_id)
-          AND (f.state IN ('queued','capture') OR MAX(f.event_at,f.created_at)>d.captured_at))
-        AND NOT EXISTS(SELECT 1 FROM qb_history_delta_mirror m WHERE m.realm=l.realm AND m.generation=l.generation
-          AND m.entity='Customer' AND m.remote_id=i.remote_id AND (m.pending=1 OR m.provider_at>d.captured_at))
-        AND NOT EXISTS(SELECT 1 FROM qb_history_delta_holds h WHERE h.realm=l.realm AND h.generation=l.generation
-          AND h.entity='Customer' AND h.remote_id=i.remote_id)
+      LEFT JOIN verified_aliases a ON a.remote_id=i.remote_id AND a.local_id=u.local_id
+      WHERE ${currentIdentity} AND score>0
       ORDER BY score DESC,i.remote_id LIMIT ${limit}
     )
     SELECT * FROM candidates ORDER BY score DESC,remote_id`)

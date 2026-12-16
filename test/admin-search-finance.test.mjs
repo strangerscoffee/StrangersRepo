@@ -7,11 +7,11 @@ import { remoteDatabase } from "../scripts/migrate-d1.mjs";
 const { outputFiles } = await build({
   stdin: {
     resolveDir: process.cwd(),
-    contents: "export { financeSearchSources } from './src/adminSearchFinance'; export { applySchema } from './src/schema';",
+    contents: "export { crmAccountDirectory } from './src/crmAccountDirectory'; export { financeSearchSources } from './src/adminSearchFinance'; export { applySchema } from './src/schema';",
   },
   bundle: true, platform: "node", format: "esm", write: false,
 });
-const { applySchema, financeSearchSources } = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
+const { applySchema, crmAccountDirectory, financeSearchSources } = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
 const now = Date.parse("2026-12-12T12:00:00Z");
 
 async function fixture(t) {
@@ -64,7 +64,7 @@ async function fixture(t) {
   entry.run("production","101","63812","live",1,"21","ABC/123","2026-11-01");
   entry.run("sandbox","101","63813","live",2,"21","ABC/123","2026-11-01");
   entry.run("production","103","63814","old",2,"21","ABC/123","2026-11-01");
-  return { sqlite, entry, statements, applyMigrations: () => applySchema({ DB }), search: (source, q, hidden = false, options) => financeSearchSources.find(item => item.name === source).search({ DB }, q, hidden, undefined, options) };
+  return { sqlite, entry, statements, directory: query => crmAccountDirectory({DB}, new URLSearchParams(query)), applyMigrations: () => applySchema({ DB }), search: (source, q, hidden = false, options) => financeSearchSources.find(item => item.name === source).search({ DB }, q, hidden, undefined, options) };
 }
 
 test("a verified alias finds linked money and leaves same-name QuickBooks-only customers distinct", async t => {
@@ -85,6 +85,45 @@ test("a verified alias finds linked money and leaves same-name QuickBooks-only c
   assert.notEqual(qb[0].route, qb[1].route);
   assert.equal(qb[2].title, "Wren Coffee: Branch");
   assert.equal((await search("QuickBooks customers", "branch wren"))[0].id, "41");
+});
+
+test("conflicting customer links or invoice ownership suppress alias matches across finance search", async t => {
+  const { sqlite, search } = await fixture(t);
+  sqlite.exec("UPDATE qb_history_aliases SET display_name='Orchard Trading' WHERE remote_id='21'");
+  const sources = ["Invoices","Payments","QuickBooks customers"];
+  for (const source of sources) assert.equal((await search(source,"Orchard Trading")).length,1);
+  sqlite.exec("INSERT INTO qb_history_links VALUES('101','live','another','21',1)");
+  for (const source of sources) assert.deepEqual(await search(source,"Orchard Trading"),[],source);
+  sqlite.exec(`DELETE FROM qb_history_links;
+    INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,
+      txn_date,total_pence,order_total_pence,actor,created_at,remote_customer_id)
+    VALUES ('other-order','another','production','101','888','777','2026-11-01',500,500,'fixture',1,'21')`);
+  for (const source of sources) assert.deepEqual(await search(source,"Orchard Trading"),[],source);
+  const direct = await search("QuickBooks customers","Wren Foods Ltd");
+  assert.deepEqual(direct.map(item => [item.id,item.status]), [["21","QuickBooks-only customer"]]);
+});
+
+test("QuickBooks lookup checks the retained customer feed once and excludes both sides of a pending merge", async t => {
+  const { sqlite, search, statements } = await fixture(t);
+  sqlite.exec(`WITH RECURSIVE retained(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM retained WHERE n<2500)
+    INSERT INTO qb_history_feed_events(realm,generation,event_key,entity,entity_id,operation,event_at,source,state,created_at)
+    SELECT '101','live','retained-'||n,'Customer','21','update',1,'webhook','done',1 FROM retained;
+    INSERT INTO qb_history_feed_events(realm,generation,event_key,entity,entity_id,operation,event_at,merged_id,source,state,created_at)
+    VALUES ('101','live','merge','Customer','31','merge',1,'41','webhook','queued',1),
+      ('101','other','old','Customer','21','update',1,'','webhook','queued',1),
+      ('101','live','other-kind','Invoice','21','update',1,'','webhook','queued',1)`);
+  const ids = async () => (await search("QuickBooks customers","Wren Coffee")).map(hit => hit.id);
+  assert.deepEqual(await ids(),["21"]);
+  const {sql,params} = statements.at(-1);
+  const plan = sqlite.prepare("EXPLAIN QUERY PLAN " + sql).all(...params);
+  assert.equal(plan.filter(row => row.detail === "MATERIALIZE changed_customers").length,1);
+  assert.equal(plan.filter(row => /^(SEARCH|SCAN) f\b/.test(row.detail)).length,1);
+  sqlite.exec("UPDATE qb_history_feed_events SET state='capture' WHERE event_key='merge'");
+  assert.deepEqual(await ids(),["21"]);
+  sqlite.exec(`UPDATE qb_history_feed_events SET state='done',created_at=${now+1} WHERE event_key='merge'`);
+  assert.deepEqual(await ids(),["21"]);
+  sqlite.exec(`UPDATE qb_history_directory SET captured_at=${now+2} WHERE run_id='active'`);
+  assert.deepEqual(await ids(),["21","31","41"]);
 });
 
 test("exact receipt reference stays scoped and stale or hidden figures are absent", async t => {
@@ -176,4 +215,52 @@ test("exact pence searches use invoice and Live receipt amount indexes and skip 
   sqlite.exec(`UPDATE qb_payment_sync SET covered_through=${now}; UPDATE quickbooks_connections SET status='disconnected' WHERE environment='production'`);
   assert.deepEqual(await findAmount("Payments"), []);
   assert.deepEqual((await findAmount("Invoices")).map(hit => hit.id), ["1"]);
+});
+
+test("Customers finds linked trading names and distinct read-only QuickBooks records in one search", async t => {
+  const { sqlite, entry, directory } = await fixture(t);
+  for (const feature of ["workspace", "customers", "account.billing", "sources.wholesale", "account.people", "account.access"]) {
+    sqlite.prepare("INSERT OR REPLACE INTO crm_features(id,enabled,changed_at,revision) VALUES(?,1,1,1)").run(feature);
+  }
+  sqlite.exec(`UPDATE wholesale_preview SET data=json_set(data,'$.quickbooksName','Norfolk Retail Ltd') WHERE id='local';
+    UPDATE qb_history_identities SET company_name='Bank Street Limited' WHERE remote_id='31';`);
+  entry.run("production","101","615","live",2,"31","Paid","2026-12-01");
+  entry.run("production","101","616","live",1,"31","Old company","2026-12-02");
+  const find = async (q, filter = {}) => (await directory({includeQuickBooks:"1",q,...filter})).customers;
+  const records = await find("coffee wren");
+  const customer = records.find(item => item.source === "wholesale");
+  assert.equal(customer.id, "wholesale:local");
+  assert.equal(customer.matchedName, "Wren Coffee");
+  const accounting = records.filter(item => item.source === "quickbooks");
+  assert.deepEqual(accounting.map(item => item.customerId), ["31","41"]);
+  assert.equal(accounting[1].name, "Wren Coffee: Branch");
+  assert.deepEqual(accounting[0].latestReceipt, {payment:"615",realmId:"101",env:"production"});
+  assert.equal(accounting[1].latestReceipt,null);
+  assert.deepEqual(await find("street bank"), [accounting[0]]);
+  assert.deepEqual(await find("31"), [accounting[0]]);
+  assert.deepEqual(await find("#31"), [accounting[0]]);
+  assert.deepEqual((await find("norfolk retail")).map(item => item.id), ["wholesale:local"]);
+  assert.deepEqual(await find("Wren Coffee",{source:"wholesale"}),[customer]);
+  assert.deepEqual(await find("Wren Coffee",{source:"consumer"}),[]);
+  assert.deepEqual(await find("Wren Coffee",{status:"pending"}),[]);
+  assert.deepEqual(await find("Withdrawn Alias"),[]);
+  assert.deepEqual(await find("Wren Coffee",{includeQuickBooks:"0"}),[]);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM wholesale_preview WHERE kind='customer'").get().n,1);
+  sqlite.exec("INSERT INTO qb_history_links VALUES('101','live','another','21',1)");
+  assert.deepEqual(await find("Wren Coffee"),accounting, "a conflicting alias cannot select a wholesale profile");
+  sqlite.exec("DELETE FROM qb_history_links");
+  const add = sqlite.prepare(`INSERT INTO qb_history_identities(run_id,remote_id,display_name,company_name,qualified_name,email,child,eligible)
+    VALUES ('active',?,'Same Trading Name','','Same Trading Name','',0,1)`);
+  for (let id = 100; id < 132; id++) add.run(String(id));
+  const first = await directory({q:"same trading",includeQuickBooks:"1"});
+  assert.equal(first.customers.length,30);
+  const second = await find("same trading",{cursor:first.nextCursor});
+  assert.equal(second.length,2);
+  assert.equal(new Set([...first.customers,...second].map(item => item.id)).size,32);
+  sqlite.exec("UPDATE crm_features SET enabled=0 WHERE id='account.billing'");
+  assert.deepEqual(await find("Wren Coffee"),[]);
+  assert.deepEqual(await find("norfolk retail"),[]);
+  sqlite.exec("UPDATE crm_features SET enabled=1; UPDATE quickbooks_connections SET version=version+1");
+  assert.deepEqual(await find("street bank"),[]);
+  assert.deepEqual(await find("Wren Coffee"),[]);
 });

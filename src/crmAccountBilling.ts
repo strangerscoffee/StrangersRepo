@@ -82,6 +82,7 @@ const statusFilters = {
   outstanding: "visibility IN ('account','branch') AND balancePence>0",
   overdue: "visibility IN ('account','branch') AND balancePence>0 AND dueDate<?",
   review: "visibility IN ('account','branch') AND balancePence IS NULL",
+  "follow-ups": "visibility IN ('account','branch') AND id IN (SELECT invoice_id FROM wholesale_invoice_reminder_holds WHERE collection_case IS NOT NULL)",
 } as const;
 type LedgerStatus = keyof typeof statusFilters;
 
@@ -99,10 +100,11 @@ async function ledger(env: Env, scope: BillingScope, url: URL) {
   const { query, args } = invoices(scope);
   const due = day();
   const policy = billingPolicy(scope.customer);
+  if (policy !== "invoice" && status === "follow-ups") throw missing();
   const summaryOnly = params.get("summary") === "1";
   const unbilledScope = UNBILLED_ORDERS + " AND c.id=?" + (scope.location ? ` AND ${orderLocation("o")}=?` : "");
   const unbilledArgs = scope.location ? [scope.customer.id, scope.location.id] : [scope.customer.id];
-  const [totals, page, unbilled, count, account] = await Promise.all([
+  const [totals, page, unbilled, count, account, followUps] = await Promise.all([
     env.DB.prepare(`${query} SELECT COALESCE(SUM(balancePence) FILTER (WHERE visibility IN ('account','branch')),0) AS balancePence,
       COALESCE(SUM(balancePence) FILTER (WHERE visibility IN ('account','branch') AND dueDate<?),0) AS overduePence,
       COUNT(*) FILTER (WHERE visibility IN ('account','branch')) AS invoiceCount,
@@ -116,6 +118,12 @@ async function ledger(env: Env, scope: BillingScope, url: URL) {
       ${unbilledScope} ORDER BY dispatchedAt DESC,o.id LIMIT 15`).bind(...unbilledArgs).all<Unbilled>(),
     summaryOnly ? null : env.DB.prepare("SELECT COUNT(*) AS n " + unbilledScope).bind(...unbilledArgs).first<{ n: number }>(),
     policy === "invoice" ? accountDetails(env, scope.customer.id) : null,
+    policy !== "invoice" ? { results: [] } : env.DB.prepare(`${query}
+      SELECT id,number,json_extract(h.collection_case,'$.kind') AS kind,json_extract(h.collection_case,'$.reviewOn') AS reviewOn,
+        json_extract(h.collection_case,'$.owner') AS owner
+      FROM scoped JOIN wholesale_invoice_reminder_holds h ON h.invoice_id=scoped.id
+      WHERE visibility IN ('account','branch') AND h.collection_case IS NOT NULL ORDER BY reviewOn,id LIMIT 4`)
+      .bind(...args).all(),
   ]);
   const rows = page.results.slice(0, PAGE);
   const diary = appLinks(url, env.ROTA_HOST, env.ADMIN_HOST, env.PREVIEW_HOST, env.LEGACY_PREVIEW_HOST).diary;
@@ -124,6 +132,7 @@ async function ledger(env: Env, scope: BillingScope, url: URL) {
     policy,
     billing: account && { schedule: account.schedule, recipient: account.recipient, recipientKind: account.recipientKind },
     balance: totals,
+    ...(followUps.results.length ? { followUps: followUps.results.slice(0, 3), moreFollowUps: followUps.results.length > 3 } : {}),
     invoices: rows.map(item => ({
       ...item,
       overdue: !!item.dueDate && item.dueDate < due && (item.balancePence || 0) > 0,
@@ -195,7 +204,7 @@ export async function handleAccountBilling(req: Request, env: Env, account: Acco
     if (scope.location) throw invalid("Switch to Whole account to change the billing schedule.");
     return billingAccount(req, env, scope, path, user);
   }
-  const invoice = /^invoices\/(\d+)\/(pdf|reminders(?:\/(?:preview|send|hold|confirm))?)$/.exec(path);
+  const invoice = /^invoices\/(\d+)\/(pdf|reminders(?:\/(?:preview|send|hold|confirm|follow-up))?)$/.exec(path);
   if (invoice) {
     const id = positiveId(invoice[1]);
     const { query, args } = invoices(scope, id);

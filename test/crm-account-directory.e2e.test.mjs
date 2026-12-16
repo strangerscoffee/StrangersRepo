@@ -125,3 +125,51 @@ test('Review a wholesale application from Today, then reset its shared sign-in o
   assert.equal(await application.count(), 0);
   assert.deepEqual(errors, []);
 });
+
+test('Directory shows separate QuickBooks records, with keyboard access and mobile layout', async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  for (const id of ['workspace','customers','sources.wholesale','account.billing']) {
+    const response = await fixture.request(admin, '/api/admin/crm/features/' + id, 'PUT', {enabled:true}, fixture.cookie);
+    assert.ok(response.ok, await response.text());
+  }
+  const db = await fixture.runtime.getD1Database('DB');
+  await db.batch([
+    db.prepare("UPDATE quickbooks_connections SET realm_id='101',generation='live',version=2,status='connected',country='GB',currency='GBP' WHERE environment='production'"),
+    db.prepare(`INSERT INTO qb_history_runs(id,realm,generation,connection_version,mapping_version,from_day,to_day,created_at,state)
+      VALUES ('directory','101','live',2,0,'2026-11-01','2026-11-30',1,'published')`),
+    db.prepare("INSERT INTO qb_history_directory(run_id,complete,captured_at) VALUES ('directory',1,?)").bind(Date.now()),
+    db.prepare(`INSERT INTO qb_history_identities(run_id,remote_id,display_name,company_name,qualified_name,email,child,eligible)
+      VALUES ('directory','329','Warwick Street Kitchen','Bakers Ltd','Warwick Street Kitchen – Bakery','',0,1)`),
+  ]);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, {width:320,height:740}, true);
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  await page.goto(admin + '/#crm/customers');
+  const search = page.getByRole('searchbox',{name:'Search customers'});
+  await search.fill('Bakers');
+  const row = page.getByRole('button',{name:/Warwick Street Kitchen/});
+  await row.waitFor();
+  await search.press('ArrowDown');
+  assert.ok(await row.evaluate(el => document.activeElement === el));
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog',{name:'QuickBooks customer #329'});
+  await dialog.waitFor();
+  assert.match(await dialog.innerText(), /No verified wholesale link/);
+  assert.equal(await dialog.getByRole('link').count(),0);
+  for (const width of [320,1280]) {
+    await page.setViewportSize({width,height:740});
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth));
+  }
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  assert.ok(await row.evaluate(el => document.activeElement === el));
+  await page.getByRole('button',{name:'Wholesale',exact:true}).click();
+  await row.waitFor({state:'hidden'});
+  await page.getByText(/No matching customers/).waitFor();
+  assert.equal(new URL(page.url()).hash.includes('Bakers'),false);
+});

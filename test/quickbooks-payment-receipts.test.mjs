@@ -2138,3 +2138,24 @@ test('a zero-value response without previously recorded links retains the links 
   assert.equal(changed.allocations[0].amountPence,13200,'a zero line cannot overwrite a prior substantive allocation');
   assert.equal(changed.allocations[0].status,'Last recorded in QuickBooks');
 });
+
+test('register searches legal and saved trading names without changing allocations or ownership', async t => {
+  const {read,sqlite,live,env}=await norfolkFixture(t);
+  await app.projectPayment(env,live,'88',cash(),Date.now());
+  sqlite.exec(`UPDATE qb_history_identities SET company_name='County Sports Ltd' WHERE remote_id='253';
+    UPDATE wholesale_preview SET data=json_set(data,'$.quickbooksName','Riverbank Bakery') WHERE id='maple';`);
+  const search=async q=>(await (await read('?q='+encodeURIComponent(q))).json()).receipts;
+  const before=await search('2530');
+  assert.equal(before.length,1);
+  assert.deepEqual(await search('County Sports'),before);
+  assert.deepEqual((await search('Riverbank Bakery')).map(row=>row.accountId),['maple']);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM qb_history_links").get().n,0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM qb_history_aliases").get().n,0);
+  sqlite.prepare("INSERT INTO qb_history_aliases VALUES(?,?,'23','maple',1,'reviewed','Mill House','','1','fixture')")
+    .run(realm,live.generation);
+  assert.deepEqual((await search('Mill House')).map(row=>row.accountId),['maple']);
+  sqlite.exec("UPDATE qb_history_aliases SET enabled=0 WHERE remote_id='23'");
+  assert.deepEqual(await search('Mill House'),[]);
+  sqlite.exec('UPDATE qb_history_directory SET complete=0');
+  assert.deepEqual(await search('County Sports'),[]);
+});

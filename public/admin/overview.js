@@ -437,17 +437,29 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
       <details class="ov-system ov-surface glass" id="overview-system" data-preserve-open="overview-system">
         <summary><span>System &amp; accounts</span><span class="ov-summary-asof">As of ${time(x.asOf)}</span>${arrow()}</summary>
         <div class="ov-system-content">
-          <section><h2>Backups &amp; accounts</h2>
+          <section class="ov-system-group" aria-labelledby="ov-backups">
+            <h2 id="ov-backups">${svg("db")}Backups</h2>
             <p>${d.stats.backup ? `Last backup ${date(d.stats.backup.at, { day: "numeric", month: "short" })}, ${time(d.stats.backup.at)}` : "No backups yet"}</p>
-            <p>${count(d.stats.people.active, "active account")} · ${d.stats.people.notSignedIn} ${d.stats.people.notSignedIn === 1 ? "hasn't" : "haven't"} signed in.</p>
-            <div class="ov-background-actions"><a class="link" href="#system-health">System health</a><button class="link" type="button" data-go="data">Backups &amp; exports</button><button class="link" type="button" data-go="people">People</button><button class="link" type="button" data-go="sites">Site setup</button></div>
+            <div class="ov-background-actions">
+              <a class="btn soft" href="#system-health">System health</a>
+              <button class="btn soft" type="button" data-go="data">Backups &amp; exports</button>
+            </div>
           </section>
-          <section aria-labelledby="rem"><h2 id="rem">Rota emails</h2>
-            <p>${d.emails.ready ? `${d.emails.sentToday} accepted by Resend in the last day.` : "Email delivery is not configured."}</p>
-            <p>${count(d.emails.withAddress, "email address", "email addresses")} on file across ${count(d.emails.active, "active account")}.</p>
-            <div class="ov-background-actions"><a class="link" href="#settings/notifications">Staff notification settings</a></div>
+          <section class="ov-system-group" aria-labelledby="ov-accounts">
+            <h2 id="ov-accounts">${svg("people")}Accounts</h2>
+            <p>${count(d.stats.people.active, "active account")} · ${d.stats.people.notSignedIn} yet to sign in</p>
+            <div class="ov-background-actions">
+              <button class="btn soft" type="button" data-go="people">People</button>
+              <button class="btn soft" type="button" data-go="sites">Site setup</button>
+            </div>
           </section>
-          ${backgroundNotices.length ? html`<section class="ov-background-notices" aria-labelledby="ov-notices"><h2 id="ov-notices">Notices</h2>
+          <section class="ov-system-group" aria-labelledby="rem">
+            <h2 id="rem">${svg("mail")}Rota emails</h2>
+            <p>${d.emails.ready ? `${d.emails.sentToday} accepted by Resend in the last day.` : "Email delivery is not configured."}
+              ${count(d.emails.withAddress, "email address", "email addresses")} on file across ${count(d.emails.active, "active account")}.</p>
+            <div class="ov-background-actions"><a class="btn soft" href="#settings/notifications">Staff notification settings</a></div>
+          </section>
+          ${backgroundNotices.length ? html`<section class="ov-background-notices" aria-labelledby="ov-notices"><h2 id="ov-notices">${svg("bell")}Notices</h2>
             ${backgroundNotices.map(notice => html`<div class="item has-action">
               <span class="ov-row-icon ${notice.tone}" aria-hidden="true">${svg(notice.icon)}</span>
               <span class="tx"><b>${notice.title}</b><span>${notice.detail}</span></span>

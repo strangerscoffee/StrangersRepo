@@ -20,6 +20,47 @@
     return select;
   }
 
+  function quickBooksRow(item, {el, avatar, rowBody, badge, date, icon, signal}) {
+    const detail = item.company && item.company !== item.name ? item.company : null;
+    const row = el('button', {type: 'button', class: 'crm-directory-row', 'aria-haspopup': 'dialog', onclick: showDetails},
+      el('div', {class: 'crm-directory-identity'}, avatar(item.name),
+        rowBody(item.name, el('span', {class: 'crm-directory-email'}, detail ? detail + ' · ' : null, '#' + item.customerId))),
+      el('div', {class: 'crm-directory-meta'},
+        el('span', {class: 'crm-directory-source'}, badge('QuickBooks', '')),
+        el('span', {class: 'crm-directory-activity'}, 'Updated ', date(item.refreshedAt)),
+        el('span', {class: 'crm-directory-status'}, badge('Unlinked', ''))),
+      el('span', {class: 'crm-directory-arrow', 'aria-hidden': 'true'}, icon('chev')));
+
+    function showDetails() {
+      const note = (...text) => el('p', {class: 'crm-sub'}, ...text);
+      const title = 'QuickBooks customer #' + item.customerId;
+      const receipt = item.latestReceipt;
+      const dialog = el('dialog', {class: 'crm-menu-dialog crm-quickbooks-dialog', 'aria-label': title},
+        el('form', {method: 'dialog'},
+          el('header', {}, el('p', {class: 'crm-sub'}, title), el('h2', {}, item.name)),
+          detail ? note('Company · ', detail) : null,
+          item.displayName && ![detail, item.name].includes(item.displayName) ? note('Display name · ', item.displayName) : null,
+          note('Directory updated ', date(item.refreshedAt)),
+          el('p', {class: 'crm-quickbooks-state'}, 'No verified wholesale link. This record is read-only.'),
+          receipt ? null : note('No current receipts for this QuickBooks customer.'),
+          el('footer', {}, el('button', {class: 'btn soft', type: 'submit'}, 'Close'),
+            receipt ? el('a', {class: 'btn', href: '#payment-hub/payments?' + new URLSearchParams(receipt)},
+              'Latest receipt') : null)));
+      const dispose = () => {
+        signal.removeEventListener('abort', dispose);
+        dialog.remove();
+      };
+      signal.addEventListener('abort', dispose, {once: true});
+      dialog.addEventListener('close', () => {
+        dispose();
+        if (row.isConnected && !signal.aborted) row.focus({preventScroll: true});
+      }, {once: true});
+      document.body.append(dialog);
+      dialog.showModal();
+    }
+    return row;
+  }
+
   function access(ui) {
     const {customer, has, signal, accountRequest, el, block, row, rows, note, badge, action, dayLabel, editor} = ui;
     if (customer.source !== 'wholesale' || !has('access')) return null;
@@ -152,5 +193,5 @@
     return panel;
   }
 
-  window.AdminCrmAccountDirectory = Object.freeze({access, modeLabel, statusLabel, statusFilter});
+  window.AdminCrmAccountDirectory = Object.freeze({access, modeLabel, statusLabel, statusFilter, quickBooksRow});
 })();

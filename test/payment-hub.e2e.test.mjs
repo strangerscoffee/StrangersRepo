@@ -910,18 +910,26 @@ test('invoice actions fit together on phone and scroll independently of a long d
 
   const accountTools = mobile.getByRole('navigation',{name:'Invoice account tools'});
   await mobileDetail.getByRole('button', { name:'Back to invoices' }).click();
-  await accountTools.getByText('More', { exact:true }).click();
+  const toolsButton = accountTools.getByText('More', { exact:true });
+  await toolsButton.scrollIntoViewIfNeeded();
+  const initialHeight = (await accountTools.boundingBox()).height;
+  await toolsButton.click();
   await accountTools.getByRole('link',{name:'Customer tabs'}).waitFor();
+  assert.equal((await accountTools.boundingBox()).height, initialHeight);
   const billing = accountTools.getByRole('link',{name:'Billing accounts',exact:true});
   const billingImport = accountTools.getByRole('link',{name:'Import account emails',exact:true});
   assert.equal(await billingImport.getAttribute('href'), '#payment-hub/invoices?tool=account-emails');
   assert.ok(await billingImport.evaluate(node => node.getBoundingClientRect().height>=40));
-  for (const control of [billing,billingImport]) {
-    await control.focus();
-    assert.equal(await targetBoxIsClear(control),true, `${await control.innerText()} at ${JSON.stringify(await control.boundingBox())}`);
-  }
+  await billing.focus();
+  assert.equal(await targetBoxIsClear(billing),true);
+  assert.equal(await billingImport.isVisible(),false, 'moving focus out of a menu closes it');
+  await toolsButton.click();
+  await billingImport.focus();
+  assert.equal(await targetBoxIsClear(billingImport),true, JSON.stringify(await billingImport.boundingBox()));
   await confirmNoOverflow(mobile);
   await mobile.keyboard.press('Escape');
+  assert.equal(await billingImport.isVisible(),false);
+  assert.equal(await toolsButton.evaluate(node => document.activeElement === node),true);
   await mobile.locator('[data-act="wh-invoice-open"][data-selected="true"]').click();
   await mobile.getByRole('button',{name:'Hide figures',exact:true}).click();
   assert.equal(await reference.count(),0);

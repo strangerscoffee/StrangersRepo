@@ -5,11 +5,36 @@ import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkPreviewHosts, liveWorkerForStaff, previewStorage, reviewOrigin, verifyReviewOrigin } from '../scripts/worker-branch-preview.mjs';
+import { checkPreviewHosts, diagnoseBuild, liveWorkerForStaff, previewStorage, readDeployment, reviewOrigin, verifyReviewOrigin } from '../scripts/worker-branch-preview.mjs';
 import { ROOT, SETUP_CODE, startServer } from './harness.mjs';
 
 const live = [{ type: 'd1', id: 'live-db' }, { type: 'kv_namespace', namespace_id: 'live-files' }];
 const base = { DB: { type: 'd1', database_id: 'test-db' }, FILES: { type: 'kv_namespace', namespace_id: 'test-files' } };
+
+test('build diagnostics only read the selected log and never print private log contents', async () => {
+  const id = randomUUID();
+  const env = { CLOUDFLARE_ACCOUNT_ID: '1'.repeat(32), CLOUDFLARE_BUILDS_READ_TOKEN: 'fixture' };
+  const logs = [
+    { lines: [[1, 'Private build details']], cursor: '/next', truncated: true },
+    { lines: [[2, 'private text: Set the Workers Builds Preview command to npm run preview:worker.']] },
+  ];
+  const urls = [];
+  const hint = await diagnoseBuild(id, env, async (url, options) => {
+    assert.equal(options.method ?? 'GET', 'GET');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.authorization, 'Bearer fixture');
+    urls.push(url);
+    return Response.json({ success: true, result: logs.shift() });
+  });
+  const endpoint = `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/builds/builds/${id}/logs`;
+  assert.deepEqual(urls, [endpoint, endpoint + '?cursor=%2Fnext']);
+  assert.match(hint, /npm run preview:worker/);
+  assert.doesNotMatch(hint, /private|fixture/i);
+  await assert.rejects(diagnoseBuild('../wrong', env), /build UUID/);
+  await assert.rejects(diagnoseBuild(id, {}), /user-owned/);
+  await assert.rejects(diagnoseBuild(id, env, async () => new Response('private', { status: 403 })), /HTTP 403/);
+  await assert.rejects(diagnoseBuild(id, env, async () => { throw new Error('private'); }), /^Error: Could not contact Cloudflare for the build logs\.$/);
+});
 
 test('an unconfigured branch build cannot publish a version with live bindings or claim a working preview', () => {
   const result = spawnSync(process.execPath, ['scripts/build-assets.mjs', '--workers-ci'], {
@@ -40,7 +65,7 @@ function runPreflight(responses, { args = ['--check'], vars = {} } = {}) {
       assert.equal(options.headers.authorization, 'Bearer fixture-token');
       const path = url.slice(${prefix.length});
       assert.ok(Object.hasOwn(responses, path), 'Unexpected Cloudflare request: ' + path);
-      const { status = 200, result, errors } = responses[path];
+      const { status = 200, result, errors } = Array.isArray(responses[path]) ? responses[path].shift() : responses[path];
       return Response.json({ success: status === 200, result, errors }, { status });
     };
   `));
@@ -68,6 +93,34 @@ test('the branch command checks the named review Worker and the live bindings wi
   const result = runPreflight(reviewSettings);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /separate review storage and an enabled review host for review-worker/);
+});
+
+test('only transient account reads retry, and denied access cannot look like an absent deployment', () => {
+  const recovered = runPreflight({ ...reviewSettings, 'workers/review-worker': [
+    { status: 503 }, reviewSettings['workers/review-worker'],
+  ] });
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.match(recovered.stderr, /Retrying/);
+  const denied = runPreflight({ ...reviewSettings, 'workers/review-worker/previews/review%2Fexample/deployments/latest': {
+    status: 403, errors: [{ code: 10222 }],
+  } });
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /previous branch deployment \(HTTP 403/);
+  assert.doesNotMatch(denied.stderr, /Retrying/);
+});
+
+test('a preview waits for the previous deployment to clear but rejects a competing push', async () => {
+  const reported = { urls: ['https://review.example.workers.dev'] };
+  const previous = { id: 'a', annotations: { 'workers/tag': 'old' }, ...reported };
+  const deployment = { id: 'b', annotations: { 'workers/tag': 'current' }, ...reported };
+  const deployments = [null, previous, deployment];
+  const waits = [];
+  const result = await readDeployment(async path => path === 'preview' ? reported : deployments.shift(),
+    'preview', previous, 'current', ms => waits.push(ms));
+  assert.deepEqual(result, { reported, deployment });
+  assert.deepEqual(waits, [1000, 2000]);
+  await assert.rejects(readDeployment(async () => deployment, 'preview', previous, 'other'), /does not match/);
+  await assert.rejects(readDeployment(async () => previous, 'preview', previous, 'current', () => {}), /did not report/);
 });
 
 test('the branch command reports the failing account check without printing the Cloudflare response', () => {
@@ -135,6 +188,28 @@ test('a private preview reports its actual Cloudflare Access challenge without f
   };
   assert.match(await verifyReviewOrigin('https://example.workers.dev', {}, challenge), /Access requires sign-in/);
   await assert.rejects(verifyReviewOrigin('https://example.workers.dev', { fixture: { username: 'test', password: 'fixture-only' } }, challenge), /requires a service token/);
+});
+
+test('a new host can warm up, each check has a fresh timeout and a failed login is never repeated', async () => {
+  const steps = [404, 200, 401, 503];
+  const calls = [], signals = new Set();
+  const request = async (url, options) => {
+    calls.push(options.method || 'GET');
+    signals.add(options.signal);
+    assert.equal(options.redirect, 'manual');
+    return Response.json({ user: null, setupNeeded: false }, { status: steps.shift() });
+  };
+  await assert.rejects(verifyReviewOrigin('https://example.workers.dev', {
+    fixture: { username: 'preview', password: 'review-only' },
+  }, request), /sign in \(HTTP 503\)/);
+  assert.deepEqual(calls, ['GET', 'GET', 'GET', 'POST']);
+  assert.equal(signals.size, 4);
+  let attempts = 0;
+  await assert.rejects(verifyReviewOrigin('https://example.workers.dev', {}, async () => {
+    attempts++;
+    return new Response('', { status: 429, headers: { 'Retry-After': '60' } });
+  }), /HTTP 429/);
+  assert.equal(attempts, 1);
 });
 
 test('the real Worker serves protected Admin and Rota to a review-only fixture', async t => {

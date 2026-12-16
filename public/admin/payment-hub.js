@@ -9,11 +9,7 @@ window.AdminPaymentHub = function ({ trade, isActive, navigationPath, onPendingA
     const syncLabel = html`<span class="ph-sync-dot" aria-hidden="true"></span><span class="ph-sync-label" data-sync-heading>Receipt sync</span><span class="ph-sync-icon" aria-hidden="true">${svg("refresh")}</span>`;
     return html`<div class="ph-shell-head">
       <header class="ph-mast">
-        <div class="ph-brand"><span class="ph-mark ph-mark-wide" aria-hidden="true">S</span>
-          <button type="button" class="ph-admin-nav ph-admin-desktop" aria-label="Admin navigation" aria-expanded="false" aria-controls="sideNav"><span class="ph-mark" aria-hidden="true">S</span></button>
-          <button type="button" class="ph-admin-nav ph-admin-mobile" aria-label="Admin navigation" data-go="more"><span class="ph-mark" aria-hidden="true">S</span></button>
-          <h1>Payment Hub</h1></div>
-        <button id="phFindPage" type="button" class="ph-mast-search" data-act="find-page" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search Admin">${svg("search")}</button>
+        <div class="ph-brand"><h1>Payment Hub</h1></div>
         ${view === "payments" ? html`<button id="phPaymentSyncToggle" type="button" class="ph-sync-toggle" data-act="wh-invoice-payment-sync-open" aria-controls="phPaymentCoverage" aria-expanded="false">${syncLabel}</button>`
           : html`<details class="ph-mast-sync" data-preserve-open="ph-mast-sync"><summary class="ph-sync-toggle">${syncLabel}</summary>
             <div class="ph-sync-strip"><div data-ph-mast-status aria-live="polite">Checking QuickBooks receipt coverage…</div><a href="${receiptSyncHref}">View receipt sync</a></div>
@@ -22,32 +18,6 @@ window.AdminPaymentHub = function ({ trade, isActive, navigationPath, onPendingA
       </header>
       ${trade.invoices.navigation(view)}
     </div>`;
-  }
-
-  function mountHubAdminNavigation(host) {
-    const trigger = host.querySelector(".ph-admin-desktop"), sidebar = document.querySelector(".app>.side");
-    if (!trigger || !sidebar) return;
-    const controller = new AbortController(), options = {signal:controller.signal};
-    const open = () => trigger.getAttribute("aria-expanded") === "true";
-    const close = (restore = false) => {
-      trigger.setAttribute("aria-expanded", "false");
-      if (restore) trigger.focus({preventScroll:true});
-    };
-    trigger.addEventListener("click", () => {
-      if (open()) { close(); return; }
-      trigger.setAttribute("aria-expanded", "true");
-      sidebar.querySelector('[aria-current="page"],button')?.focus({preventScroll:true});
-    }, options);
-    document.addEventListener("click", event => {
-      if (open() && !sidebar.contains(event.target) && !trigger.contains(event.target)) close();
-    }, options);
-    document.addEventListener("focusin", event => {
-      if (open() && !sidebar.contains(event.target) && !trigger.contains(event.target)) close();
-    }, options);
-    document.addEventListener("keydown", event => {
-      if (open() && event.key === "Escape") close(true);
-    }, options);
-    return () => controller.abort();
   }
 
   function mountHubSync(host) {
@@ -416,7 +386,6 @@ window.AdminPaymentHub = function ({ trade, isActive, navigationPath, onPendingA
     paymentHub,
     mountPaymentHubReceiptSync(host) {
       mountAccountsEmails(host);
-      const disposeNavigation = mountHubAdminNavigation(host);
       const disposeMast = mountHubSync(host);
       const disposeReceipts = trade.invoices?.mountReceiptCoverage(host);
       const disposeBilling = trade.invoices?.mountBillingAccountDetails?.(host);
@@ -426,7 +395,7 @@ window.AdminPaymentHub = function ({ trade, isActive, navigationPath, onPendingA
       }) : null;
       mastSize?.observe(header, {box:"border-box"});
       return () => {
-        disposeNavigation?.(); disposeMast?.(); disposeReceipts?.(); disposeBilling?.();
+        disposeMast?.(); disposeReceipts?.(); disposeBilling?.();
         mastSize?.disconnect(); scrim?.style.removeProperty("--ph-mast-height");
       };
     },

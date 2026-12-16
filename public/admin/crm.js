@@ -508,9 +508,12 @@
       const labels=el('div',{class:'crm-directory-columns','aria-hidden':'true'},
         ...['Account','Source','Latest activity','Status'].map(name=>el('span',{},name)));
       const supportNotice=message();
-      const tools=el('details',{class:'crm-directory-tools'},el('summary',{},'Directory tools',icon('chev')),
-        enabled('account.access')?link('Wholesale customer tools','#wholesale/customers/tools'):null,
-        enabled('sources.consumer')?link('Find a saved consumer phone number','#consumer/contacts'):null);
+      const toolsButton=el('summary',{},'Directory tools',icon('chev'));
+      const dropdown=el('div',{class:'crm-directory-dropdown'},
+        access?el('a',{href:'#wholesale/customers/tools'},icon('people'),'Wholesale customer tools'):null,
+        enabled('sources.consumer')?el('a',{href:'#consumer/contacts','aria-label':'Find a saved consumer phone number'},
+          icon('search'),'Find consumer by phone'):null);
+      const tools=el('details',{class:'crm-directory-tools','data-admin-dropdown':''},toolsButton,dropdown);
       const directory = card(form, el('div',{class:'crm-directory-heading'},feedback,reset,
         access || enabled('sources.consumer') ? tools : null), labels,results,supportNotice,actions(next,again));
       directory.classList.add('crm-directory');
@@ -529,6 +532,8 @@
       }, { once: true });
 
       function customerRow(item) {
+        if (item.source==='quickbooks') return window.AdminCrmAccountDirectory.quickBooksRow(item,
+          {el, avatar, rowBody, badge, date, icon, signal: controller.signal});
         const rowStatus=item.overdue?'Invoice overdue':window.AdminCrmAccountDirectory.statusLabel(item);
         const tone=item.overdue?'bad':item.accessStatus==='pending'?'warn':(item.accessStatus||item.status)==='active'?'ok':'';
         const destination=profileUrl(item.id,{source:sourceValue!=='all'?sourceValue:null,status:status.value!=='all'?status.value:null,
@@ -544,7 +549,8 @@
         const address = at>0 ? [item.email.slice(0,at),el('wbr'),item.email.slice(at)] : item.email;
         return el('a',{href:destination,class:'crm-directory-row',onclick:open},
           el('div',{class:'crm-directory-identity'},avatar(item.name),
-            rowBody(item.name,item.email ? el('span',{class:'crm-directory-email'},address) : null)),
+            rowBody(item.name,item.email ? el('span',{class:'crm-directory-email'},address) : null,
+              item.matchedName ? el('span',{class:'crm-directory-email'},'QuickBooks · ',item.matchedName) : null)),
           el('div',{class:'crm-directory-meta'},
             el('span',{class:'crm-directory-source'},sourceBadge(item.source,item.mode)),
             el('span',{class:'crm-directory-activity'},activity),
@@ -601,7 +607,10 @@
           results.replaceChildren();
         }
         const query = new URLSearchParams();
+        const accounting = billing && sourceValue !== 'consumer';
+        input.placeholder = accounting ? 'Name, email, QuickBooks ID' : 'Name or email address';
         if (input.value.trim()) query.set('q', input.value.trim());
+        if (accounting && query.has('q')) query.set('includeQuickBooks', '1');
         if (sourceValue !== 'all') query.set('source', sourceValue);
         if ((access||billing) && status.value!=='all') query.set('status',status.value);
         if (append && nextCursor) query.set('cursor', nextCursor);
