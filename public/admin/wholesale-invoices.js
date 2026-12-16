@@ -584,6 +584,18 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
   function autoSwitch(id, heading, hint, on, enabled) {
     return html`<div class="wi-auto-row"><h4 id="wiAuto-${id}">${heading}</h4><p class="hint">${hint}</p>${invoiceSwitch("wiAuto-" + id, "auto", on, enabled, id)}</div>`;
   }
+  // After Try again: the server waits for the run (up to 12 s); if it's still going, check every 2 s for up to 30 s more.
+  async function settleRetry(source, overview) {
+    const find = (data) => (data?.items || []).find((item) => item.source === source);
+    let item = find(overview);
+    for (let i = 0; item?.working && i < 15; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      try { autoCache = await api("GET", root + "/auto-invoicing"); } catch { break; }
+      item = find(autoCache);
+    }
+    if (item?.working) return "Still trying. Check back in a minute";
+    return !item || item.state === "done" ? "Done" : item.state === "held" ? "Tried again. It still needs attention" : "Tried again: " + (AUTO_STATES[item.state] || item.state).toLowerCase();
+  }
   function autoItem(item) {
     const qb = item.quickbooks, where = qb ? (qb.environment === "production" ? "QuickBooks" : "QuickBooks Sandbox") : "";
     const detail = [item.invoiceNumber ? "Invoice " + item.invoiceNumber : "", qb ? `${where}: ${qb.state === "linked" ? "sent" : qb.state}` : "", qb?.email === "sent" ? "emailed" : ""].filter(Boolean).join(" · ");
@@ -1119,7 +1131,21 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
       if (name === "wh-invoice-auto-retry" || name === "wh-invoice-auto-skip") {
         const skip = name.endsWith("skip");
         const save = async () => {
-          try { autoCache = await api("POST", root + "/auto-invoicing/" + id + (skip ? "/skip" : "/retry"), {}); toast(skip ? "Left to do by hand" : "Retry requested"); }
+          // Try again (the owner's report, 16 Dec 2026: nothing seemed to happen, so it got clicked again): the retry runs
+          // in the background, so the row says "Trying again…" with its buttons off until that run has finished.
+          const row = !skip && trigger?.closest(".wi-auto-item");
+          if (row) {
+            if (row.getAttribute("aria-busy") === "true") return;
+            row.setAttribute("aria-busy", "true");
+            row.querySelectorAll("button").forEach((button) => { button.disabled = true; });
+            trigger.classList.add("wi-trying"); trigger.textContent = "Trying again…";
+            const state = row.querySelector(".wi-auto-state"); if (state) state.textContent = "Trying again…";
+          }
+          try {
+            autoCache = await api("POST", root + "/auto-invoicing/" + id + (skip ? "/skip" : "/retry"), {});
+            if (skip) toast("Left to do by hand");
+            else toast(await settleRetry(id, autoCache));
+          }
           finally { await reload(); }
         };
         if (skip) confirmPreference("Leave this invoice to do by hand", "This removes the item from automatic processing. You can handle it from the order or the issued invoice.", "Do by hand", save);

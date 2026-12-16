@@ -976,6 +976,11 @@ html:has(#scrim:not([hidden])){overflow:hidden}
 .w-customer-layout{display:grid;gap:18px;padding:18px max(20px,env(safe-area-inset-right,0px)) 20px max(20px,env(safe-area-inset-left,0px));min-width:0}
 .w-customer-column{display:grid;gap:18px;align-content:start;min-width:0}
 .w-customer-card{display:grid;gap:14px;align-content:start;min-width:0;padding:16px;border:1px solid var(--line);border-radius:16px;background:var(--sunk)}
+/* Find in QuickBooks on the customer form (the owner's request, 16 Dec 2026). */
+.w-qb-search{display:flex;flex-wrap:wrap;gap:8px;min-width:0}.w-qb-search input{flex:1 1 180px;min-width:0}.w-qb-search .btn{flex:0 0 auto}
+.w-qb-card .group{margin:0}.w-qb-result .tx span{overflow-wrap:anywhere}.w-qb-result[aria-pressed="true"]{outline:2px solid var(--acc);outline-offset:-2px}
+.w-qb-result[disabled]{opacity:.62}.w-qb-why{color:var(--warn,var(--muted));font-weight:600}
+.w-qb-picked{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0}.w-qb-picked .btn{margin-left:auto}
 .w-customer-card h3{font-size:15px;font-weight:650}
 #wCustomerForm .w-location-section{padding:16px;gap:14px}
 #wCustomerForm .w-customer-card .hint{padding:0}

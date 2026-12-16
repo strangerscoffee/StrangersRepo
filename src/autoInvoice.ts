@@ -186,6 +186,7 @@ async function overview(env: Env, focus = "") {
       source: r.source, kind: r.source.startsWith("tab:") ? "tab" : r.source.startsWith("batch:") ? "batch" : "order",
       orderId: r.source.startsWith("order:") ? r.source.slice(6) : null, business: r.business, invoiceId: r.invoice_id, invoiceNumber: r.invoice_number,
       state: r.state, reason: numberConflictMessage(r.reason), retryAt: r.retry_at || null, updatedAt: r.updated_at,
+      working: r.lease_until > Date.now(),
       totalPence: r.total_pence, issuedAt: r.issued_at, orderReference: r.order_reference,
       quickbooks: r.export_state ? {
         id: r.export_id, state: r.export_state, environment: r.environment, email: r.email_state || "",
@@ -249,7 +250,9 @@ export async function handleAutoInvoiceAdmin(req: Request, env: Env, route: stri
     if (action === "skip") await audit(env, "wholesale_auto_invoicing", user.name, `${user.name} left ${source} to invoice by hand.`);
     else {
       const work = processAutoInvoice(env, source, req).catch((error) => console.error("Automatic invoicing failed", error));
-      if (ctx) ctx.waitUntil(work); else await work;
+      // Wait up to 12 seconds for the result so Try again shows it (the owner's report, 16 Dec 2026); a longer run
+      // carries on in the background and the page keeps checking while the item says `working`.
+      if (ctx) { ctx.waitUntil(work); await Promise.race([work, new Promise((resolve) => setTimeout(resolve, 12_000))]); } else await work;
     }
     return json(await overview(env));
   }

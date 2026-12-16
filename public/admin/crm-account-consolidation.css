@@ -1148,3 +1148,7 @@
     grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   }
 }
+
+/* Add customer on Customers → Directory (16 Dec 2026). */
+.crm-directory-add{display:flex;justify-content:flex-end;min-width:0}
+.crm-directory-add .btn{min-height:44px}
