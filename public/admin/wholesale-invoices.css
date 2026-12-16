@@ -2192,3 +2192,8 @@ html[data-hide-figures] .w-invoicing .ph-daily-review :is(li > strong,li > span,
 @media(prefers-reduced-motion:reduce){.wi-trying:before{animation:none;border-right-color:currentColor;opacity:.6}}
 /* In a narrow panel the buttons go under the reason instead of squeezing it into a thin column. */
 .wi-auto-item{display:flex;flex-wrap:wrap;align-items:center}.wi-auto-item .tx{flex:1 1 220px}.wi-auto-item .row{flex:0 1 auto;margin-left:auto}
+/* Billing address on the billing policy (16 Dec 2026). */
+.w-invoicing .ph-billing-address{display:grid;gap:12px;min-width:0;margin:0;padding:14px;border:1px solid var(--line);border-radius:14px}
+.w-invoicing .ph-billing-address legend{padding:0 6px;font-weight:650}
+.w-invoicing .ph-billing-address .hint{margin:0}
+.w-invoicing .ph-billing-address textarea{font:inherit}

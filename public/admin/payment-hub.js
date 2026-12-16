@@ -270,6 +270,10 @@ window.AdminPaymentHub = function ({ trade, isActive, navigationPath, onPendingA
           <div class="ph-billing-proof">${svg("doc")}<div><strong>Orders on a tab</strong><span>Orders on a tab are invoiced together when it is cleared.</span></div></div>` : ""}
         ${field("Payment terms", html`<select name="paymentTerms">${policy.choices.map(({id,label}) => html`<option value="${id}" ${id === policy.terms.id ? raw("selected") : ""}>${label}</option>`)}</select>`)}
         ${field("Accounts email", html`<input name="accountsEmail" type="email" maxlength="150" value="${policy.accountsEmail}" placeholder="${policy.email || "Order email"}">`)}
+        ${policy.billing ? html`<fieldset class="ph-billing-address" data-address="${policy.billing.address}" data-postcode="${policy.billing.postcode}"><legend>Billing address</legend>
+          ${field("Address", html`<textarea name="billingAddress" id="wBillingAddress" maxlength="500" autocomplete="street-address">${policy.billing.address}</textarea>`)}
+          ${field("Postcode", html`<input name="billingPostcode" maxlength="20" autocomplete="postal-code" value="${policy.billing.postcode}">`)}
+          <p class="hint">${policy.billing.source === "own" ? "This business’s own billing address." : policy.billing.source === "quickbooks" ? "Confirmed from QuickBooks." : "The main location’s address."} New invoices go to it; deliveries still go to their locations. Clear it to use the main location again.</p></fieldset>` : ""}
         ${field("Payment instructions (shown to the customer)", html`<textarea name="paymentNote" maxlength="500">${policy.terms.note}</textarea>`)}
         <div class="checks"><label><input name="hidePrices" type="checkbox" ${policy.hidePrices ? raw("checked") : ""}>Hide prices (our own shops)</label></div>
         <p class="hint">Existing orders keep their saved payment terms.</p>
@@ -280,10 +284,13 @@ window.AdminPaymentHub = function ({ trade, isActive, navigationPath, onPendingA
   async function saveBillingPolicy(form) {
     if (!form.reportValidity()) return;
     await saveForm(form, async () => {
-      const fields = form.elements;
+      const fields = form.elements, shown = form.querySelector(".ph-billing-address");
+      // The billing address is sent only when it was changed, so saving the terms never fixes the main location's address in place.
+      const address = fields.billingAddress?.value.trim() ?? "", postcode = fields.billingPostcode?.value.trim() ?? "";
+      const billing = shown && (address !== shown.dataset.address.trim() || postcode !== shown.dataset.postcode.trim()) ? {billingAddress:{address, postcode}} : {};
       await api("PUT", policyPath(form.dataset.customer), {ifVersion:Number(form.dataset.version),
         paymentTerms:fields.paymentTerms.value, accountsEmail:fields.accountsEmail.value,
-        paymentNote:fields.paymentNote.value, noInvoice:fields.noInvoice.checked, hidePrices:fields.hidePrices.checked});
+        paymentNote:fields.paymentNote.value, noInvoice:fields.noInvoice.checked, hidePrices:fields.hidePrices.checked, ...billing});
       if (form.isConnected) await reload();
       toast("Billing policy saved.");
     });

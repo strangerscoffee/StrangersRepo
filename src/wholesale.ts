@@ -5,6 +5,7 @@ import { agreedCatalogue } from "./wholesaleAgreements";
 import { handleBikeConnection } from "./bikeCourier/connection";
 import { ROYAL_MAIL_CUSTOMER_SERVICES, isCustomerRoyalMailService } from "./royalMailServices";
 import { handleQuickBooks } from "./quickbooks/index";
+import { chosenBilling } from "./invoicing/billingAddress";
 // Wholesale beta: real customer orders and isolated staff test orders. Payments and fulfilment are managed by the team.
 import { validGrindId } from "../public/wholesale/grinds.js";
 import { LOCAL_BIKE_DELIVERY, customerDeliveryMethod, isPostalDelivery, isWholesaleDelivery, shippingFor } from "../public/wholesale/shipping.js";
@@ -22,7 +23,7 @@ import { linkQuickBooksCustomer, searchQuickBooksCustomers } from "./quickbooks/
 import { orderOperation, matchesOrderCommand, recordOrderCommand, orderAudit, type OrderOperation } from "./orderCommand";
 import { dispatchInvoiceIntent, wakeAutoInvoice, handleAutoInvoiceAdmin, startAutoInvoice } from "./autoInvoice";
 import { manageWholesaleAccount, publicCustomer, wholesaleAccounts, wholesaleCustomer, paymentTermsFor, PAYMENT_TERMS, WHOLESALE_SESSION_SQL, wholesaleSessionHash, type Customer, type OrderingUser } from "./wholesaleAccounts";
-import { buyerLocationDrafts, customerLocations, editedCustomerLocations, locationDefaults, validLocationId, type CustomerLocation } from "./wholesaleCustomers";
+import { buyerLocationDrafts, customerLocations, editedCustomerLocations, locationDefaults, tidyPostalAddress, validLocationId, type CustomerLocation } from "./wholesaleCustomers";
 import { notifyCustomerChange, standingChangeToCustomer, standingRequestToCustomer, prepareCheckoutEmails, prepareDispatchEmail, prepareReadyEmail, handleOrderEmailsAdmin } from "./email/orders";
 import { DEFAULT_ORDER_EMAIL, orderEmailSettings } from "./email/orderSettings";
 import { checkoutEmailEvent, dispatchEvent } from "./email/outbox";
@@ -932,29 +933,43 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
     const id = billingPolicy[1];
     const account = await get<Customer>(env, "customer", id);
     if (!account) throw new ApiError(404, "not_found", "Billing account not found.");
+    const chosen = await chosenBilling(env, id, account);
+    const billing = chosen ? { address: chosen.address, postcode: chosen.postcode, source: chosen.source }
+      : { address: tidyPostalAddress(account.address || ""), postcode: account.postcode || "", source: "main" };
     if (req.method === "GET") return json({
-      business: account.business, email: account.email, accountsEmail: account.accountsEmail || "",
+      business: account.business, email: account.email, accountsEmail: account.accountsEmail || "", billing,
       terms: paymentTermsFor(account), choices: PAYMENT_TERMS, hidePrices: !!account.hidePrices,
       noInvoice: !!account.noInvoice, version: account.version,
     });
     const permission = await staffWritePermission(req, env, user, "admin", session);
-    const body = object(await readJson(req, 2048));
+    const body = object(await readJson(req, 4096));
     const expected = version(body.ifVersion);
     const terms = body.paymentTerms, note = text(body.paymentNote, "payment instructions", 500);
+    // Billing address (16 Dec 2026): left out keeps it; an address saves the business's own; a blank address goes back
+    // to the main location (or a confirmed QuickBooks one).
+    let own: string | null | undefined;
+    if (body.billingAddress !== undefined) {
+      const given = object(body.billingAddress);
+      const address = tidyPostalAddress(text(given.address, "billing address", 500)), postcode = text(given.postcode, "billing postcode", 20).toUpperCase();
+      if (!address && postcode) throw invalid("Add the billing address, or clear the postcode too.");
+      own = address ? JSON.stringify({ address, postcode, at: Date.now(), by: user.name }) : null;
+    }
     const email = accountsEmailFrom(body.accountsEmail, account.accountsEmail);
     if (!PAYMENT_TERMS.some(term => term.id === terms) || terms === "custom" && !note
       || typeof body.noInvoice !== "boolean" || typeof body.hidePrices !== "boolean") throw invalid("Check the payment terms and invoice policy.");
-    const update = env.DB.prepare(`UPDATE wholesale_preview SET data=json_set(data,'$.paymentTerms',?,'$.paymentNote',?,
+    const base = own === undefined ? "data" : own === null ? "json_remove(data,'$.billingAddress')" : "json_set(data,'$.billingAddress',json(?))";
+    const update = env.DB.prepare(`UPDATE wholesale_preview SET data=json_set(${base},'$.paymentTerms',?,'$.paymentNote',?,
       '$.accountsEmail',?,'$.noInvoice',json(?),'$.hidePrices',json(?)),version=version+1,updated_at=?
       WHERE kind='customer' AND id=? AND version=?${permission.sql}`)
-      .bind(terms,note,email,JSON.stringify(body.noInvoice),JSON.stringify(body.hidePrices),Date.now(),id,expected,...permission.args);
+      .bind(...(own ? [own] : []),terms,note,email,JSON.stringify(body.noInvoice),JSON.stringify(body.hidePrices),Date.now(),id,expected,...permission.args);
     const proof = email !== account.accountsEmail ? recordAdminEmails(env,id,[email]) : [];
     const [saved] = await env.DB.batch([update,...proof]);
     if (!saved.meta.changes) {
       await permission.check(env);
       throw new ApiError(409, "conflict", "This billing policy changed. Reload the account before saving.");
     }
-    await audit(env, "wholesale_billing_policy", user.name, `Updated billing policy for wholesale account ${id}.`);
+    await audit(env, "wholesale_billing_policy", user.name, `Updated billing policy for wholesale account ${id}`
+      + (own === undefined ? "." : own ? "; set its own billing address." : "; billing address back to the main location."));
     return json({saved:true});
   }
   const inviteOne = /^customers\/([a-f0-9-]{36})\/invite$/.exec(route);
@@ -1004,6 +1019,7 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
     if (royalMailService) data.royalMailService = royalMailService;
     if (oldCustomer?.priceAgreements) data.priceAgreements = oldCustomer.priceAgreements;
     if (oldCustomer?.quickbooksName) data.quickbooksName = oldCustomer.quickbooksName;
+    if (oldCustomer?.billingAddress) data.billingAddress = oldCustomer.billingAddress;
     data.paymentNote = body.paymentNote === undefined ? oldCustomer?.paymentNote || "" : text(body.paymentNote, "payment instructions", 500);
     if (paymentTerms === "custom" && !data.paymentNote.trim()) throw invalid("Add the agreed custom payment terms in payment instructions.");
     const customer = await save(env, "customer", customerMatch?.[1] || crypto.randomUUID(), editedCustomerLocations(data, body, { previousBusiness: oldCustomer?.business }), expected,

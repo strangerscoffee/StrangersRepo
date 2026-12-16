@@ -10,6 +10,8 @@ export interface Customer {
   business: string; contact: string; email: string; status: "Active" | "On hold"; note: string;
   /** Where invoices and statements go, when it isn't the order email. */
   accountsEmail?: string;
+  /** A billing address of its own (Payment Hub's billing policy), when invoices shouldn't go to the main location. Admin only. */
+  billingAddress?: { address: string; postcode: string; at: number; by: string };
   /** Negotiated prices are private to this business. Orders retain their booked price. */
   priceAgreements?: import("./wholesaleAgreements").PriceAgreement[];
   phone?: string; address?: string; postcode?: string; deliveryNotes?: string;

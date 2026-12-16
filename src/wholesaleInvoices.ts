@@ -11,7 +11,8 @@ import { periodOf } from "./invoicing/billingData";
 import { incomingInvoiceReceipt } from "./quickbooks/incomingInvoiceReceipt";
 import { recoveryPending } from "./quickbooks/recoveryState";
 import { invoicePdf } from "./wholesaleInvoicePdf";
-import { billingAddressFor, billingException, billingHistory } from "./quickbooks/billingReviews";
+import { billingException, billingHistory } from "./quickbooks/billingReviews";
+import { chosenBilling } from "./invoicing/billingAddress";
 import {
   withAccounting, accountingSummary, LIVE_ACCOUNTING_JOIN, INVOICE_WORK_REVIEW_SQL, PAYMENT_DUE_SQL,
   OUTSTANDING_BALANCE_SQL, UNCONFIRMED_BALANCE_SQL, ISSUED_GROSS_SQL, APPLIED_INVOICE_SQL,
@@ -199,18 +200,19 @@ function dueFor(terms: Terms, invoiceDate: string): string | null {
 /** A confirmed billing address is independent of a customer's order and delivery addresses. */
 async function billingFor(env: Env, order: Pick<SourceOrder, "business" | "customerId" | "customerSnapshot" | "locationId">) {
   const name = order.business, saved = order.customerSnapshot;
-  const confirmed = order.customerId ? await billingAddressFor(env, order.customerId) : null;
-  const billing = (address: string, postcode: string, revision = 0) => ({ billTo: { name, address, postcode, vatNumber: "" }, revision });
-  if (confirmed) return billing(confirmed.address, confirmed.postcode, confirmed.id);
+  const customer = order.customerId ? await get<Customer & { locations?: { id: string; address?: string; postcode?: string }[] }>(env, "customer", order.customerId) : null;
+  const billing = (address: string, postcode: string, revision = 0, own = false) => ({ billTo: { name, address, postcode, vatNumber: "" }, revision, own });
+  // The business's own billing address or a confirmed QuickBooks one, whichever is newer (src/invoicing/billingAddress.ts).
+  const chosen = order.customerId ? await chosenBilling(env, order.customerId, customer) : null;
+  if (chosen) return billing(chosen.address, chosen.postcode, chosen.reviewId, chosen.source === "own");
   const savedAddress = tidyPostalAddress(saved?.address || "");
   if (savedAddress) return billing(savedAddress, saved?.postcode || "");
-  const customer = order.customerId ? await get<Customer & { locations?: { id: string; address?: string; postcode?: string }[] }>(env, "customer", order.customerId) : null;
   const location = customer?.locations?.find((item) => item.id === order.locationId && tidyPostalAddress(item.address || "")) || customer;
   return billing(tidyPostalAddress(location?.address || ""), location?.postcode || "");
 }
 // Older orders can retain a reviewed address even when their live customer profile is absent.
 const hasSavedBilling = (order: SourceOrder, billing: Awaited<ReturnType<typeof billingFor>>) =>
-  Boolean(billing.billTo.name && billing.billTo.address && (billing.revision || tidyPostalAddress(order.customerSnapshot?.address || "")));
+  Boolean(billing.billTo.name && billing.billTo.address && (billing.revision || billing.own || tidyPostalAddress(order.customerSnapshot?.address || "")));
 const invoiceLocation = (location: SourceOrder["locationSnapshot"]) => location ? {
   ...location, ...(typeof location.address === "string" ? { address: tidyPostalAddress(location.address) } : {}),
 } : null;
