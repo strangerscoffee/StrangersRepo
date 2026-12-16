@@ -355,8 +355,10 @@
       try {
         await send(op, body);
         setOffline(false);
-        // Discarding a newer draft must restore the confirmed note even before the next poll.
-        if (isPage(body.path) || isPlanSet(op, body.path) || isTaskFormWrite(op, body)) redeliver();
+        // Discard needs the latest note immediately. Temperature amendments wait for the next snapshot.
+        const edit = op === "set" ? body.data : body.patch;
+        const note = isPage(body.path) && (edit?.problems || edit?.notes);
+        if (note || isPlanSet(op, body.path) || isTaskFormWrite(op, body)) redeliver();
         refresh();
         return;
       } catch (e) {
