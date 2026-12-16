@@ -3,8 +3,8 @@ import { ApiError, Env, SQL_NOW_MS, invalid, readJson, json } from "./http";
 import { checkShape } from "./validate";
 import { checkSummary, siteSummary, summaryCollections } from "./summary";
 import { parseCollectionPath, parseWebDocPath, encodeDoc, deepMerge, canonical, resolveOps } from "./paths";
-import { User } from "./auth";
-import { isStaffRecordPath, recordId, requireDelete, requireOwnSignature, requireOwnStaffRecord, requireStaffDayRules, requireWrite } from "./access";
+import type { StaffSession, User } from "./auth";
+import { type StaffWritePermission, staffWritePermission, isStaffRecordPath, recordId, requireDelete, requireOwnSignature, requireOwnStaffRecord, requireStaffDayRules, requireWrite } from "./access";
 import { canReadEmployeeDoc, docCollection, employeeCollection, employeeData, employeeReadFilter, protectEmployeeWrite } from "./employeePrivacy";
 import { isDay } from "./rota/util";
 
@@ -41,8 +41,28 @@ async function getVisibleDoc(env: Env, path: string, user: User) {
  * if the document has changed since, it's refused with 409 `conflict` and the current document, so a device never
  * silently overwrites a change it hasn't seen. ifVersion 0 means "only if it doesn't exist yet".
  */
-const SEQ_NOW = "SELECT v FROM meta WHERE k = 'seq'";
-export interface WriteOpts { ifVersion?: number; guardVer?: number; employeePrivacyVerified?: boolean }
+export interface WriteOpts {
+  ifVersion?: number;
+  guardVer?: number;
+  employeePrivacyVerified?: boolean;
+  permission?: StaffWritePermission;
+}
+
+// Authorisation can change while reading a large body or waiting for a write
+// slot. Check both the version allocation and the mutation in the same batch.
+// RETURNING avoids a third statement to look the allocated revision up again.
+async function commitDoc(env: Env, opts: WriteOpts, write: D1PreparedStatement) {
+  const permission = opts.permission;
+  const allocate = env.DB.prepare(BUMP_SEQ + (permission?.sql ?? "") + " RETURNING v");
+  const [sequence, result] = await env.DB.batch<{v:number}>([
+    permission ? allocate.bind(...permission.args) : allocate, write,
+  ]);
+  if (!sequence.results.length || (!result.meta.changes && permission)) {
+    await permission?.check(env);
+    if (!sequence.results.length) throw new ApiError(409, "session_changed", "Reload the diary before saving.");
+  }
+  return {written: result.meta.changes > 0, version: sequence.results[0].v};
+}
 
 function conflict(path: string, cur: { exists: boolean; data?: unknown; ver: number }) {
   return new ApiError(409, "conflict", "Someone else changed this on another device just now. It's been updated here: check it and save again.",
@@ -67,23 +87,23 @@ export async function setDoc(env: Env, path: string, data: unknown, by: string, 
   const text = encodeDoc(resolveOps(data));
   const base = o.ifVersion ?? o.guardVer;
   // Without a version: create or replace. With one: replace only that version (0: only create).
-  const guard = base === undefined ? "" : base === 0 ? "WHERE docs.deleted = 1 OR docs.data IS NULL" : "WHERE docs.seq = ?";
+  const guard = base === 0 ? "WHERE docs.deleted = 1 OR docs.data IS NULL" : "";
+  // An upsert's conflict arm never runs on a missing path. Check the
+  // requested revision in the source of the insert, in the same statement.
+  const revision = base ? " AND EXISTS (SELECT 1 FROM docs WHERE path = ? AND seq = ?)" : "";
   const stmt = env.DB.prepare(
     `INSERT INTO docs (path, collection, doc_id, data, updated_at, source, deleted, seq, updated_by, employee_privacy_version)
-     VALUES (?, ?, ?, ?, ${SQL_NOW_MS}, 'web', 0, ${CUR_SEQ}, ?, ${o.employeePrivacyVerified ? CUR_SEQ : "NULL"})
+     SELECT ?, ?, ?, ?, ${SQL_NOW_MS}, 'web', 0, ${CUR_SEQ}, ?, ${o.employeePrivacyVerified ? CUR_SEQ : "NULL"} WHERE 1${o.permission?.sql ?? ""}${revision}
      ON CONFLICT (path) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, source = 'web',
        deleted = 0, seq = excluded.seq, updated_by = excluded.updated_by, employee_privacy_version = excluded.employee_privacy_version ${guard}`,
   );
-  const [, res, seq] = await env.DB.batch([
-    env.DB.prepare(BUMP_SEQ),
-    base ? stmt.bind(p.path, p.collection, p.id, text, by, base) : stmt.bind(p.path, p.collection, p.id, text, by),
-    env.DB.prepare(SEQ_NOW),
-  ]);
-  if (!res.meta.changes) {
+  const result = await commitDoc(env, o,
+    stmt.bind(p.path, p.collection, p.id, text, by, ...(o.permission?.args ?? []), ...(base ? [p.path, base] : [])));
+  if (!result.written) {
     if (o.ifVersion === undefined) throw new Recheck();
     throw conflict(p.path, await getDoc(env, p.path));
   }
-  return (seq.results[0] as { v: number }).v;
+  return result.version;
 }
 
 /** set() for day and week pages: creates the page, or, when it already exists (another device made it first, or
@@ -91,20 +111,18 @@ export async function setDoc(env: Env, path: string, data: unknown, by: string, 
 export async function setOrMergeDoc(env: Env, path: string, data: unknown, by: string, o: WriteOpts = {}): Promise<number> {
   const p = parseWebDocPath(path, "write");
   const text = encodeDoc(resolveOps(data));
-  const [, res, seq] = await env.DB.batch([
-    env.DB.prepare(BUMP_SEQ),
-    env.DB.prepare(
-      `INSERT INTO docs (path, collection, doc_id, data, updated_at, source, deleted, seq, updated_by)
-       VALUES (?, ?, ?, ?, ${SQL_NOW_MS}, 'web', 0, ${CUR_SEQ}, ?)
-       ON CONFLICT (path) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, source = 'web',
-         deleted = 0, seq = excluded.seq, updated_by = excluded.updated_by
-       WHERE docs.deleted = 1 OR docs.data IS NULL`,
-    ).bind(p.path, p.collection, p.id, text, by),
-    env.DB.prepare(SEQ_NOW),
-  ]);
-  if (res.meta.changes) {
+  const base = o.ifVersion ?? o.guardVer;
+  const revision = base ? " AND EXISTS (SELECT 1 FROM docs WHERE path = ? AND seq = ?)" : "";
+  const result = await commitDoc(env, o, env.DB.prepare(
+    `INSERT INTO docs (path, collection, doc_id, data, updated_at, source, deleted, seq, updated_by)
+     SELECT ?, ?, ?, ?, ${SQL_NOW_MS}, 'web', 0, ${CUR_SEQ}, ? WHERE 1${o.permission?.sql ?? ""}${revision}
+     ON CONFLICT (path) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, source = 'web',
+       deleted = 0, seq = excluded.seq, updated_by = excluded.updated_by
+     WHERE docs.deleted = 1 OR docs.data IS NULL`,
+  ).bind(p.path, p.collection, p.id, text, by, ...(o.permission?.args ?? []), ...(base ? [p.path, base] : [])));
+  if (result.written) {
     // Created: a staff member's rules were checked against "no page yet", which still holds.
-    return (seq.results[0] as { v: number }).v;
+    return result.version;
   }
   return updateDoc(env, p.path, data, by, o);
 }
@@ -131,15 +149,11 @@ export async function updateDoc(env: Env, path: string, patch: unknown, by: stri
     if (editsHandoverItems && current?.kind === "checklist" && current.cleared?.at)
       throw new ApiError(409, "handover_cleared", "This checklist was cleared before your change could be saved.");
     const text = encodeDoc(deepMerge(current, changes));
-    const [, res, seq] = await env.DB.batch([
-      env.DB.prepare(BUMP_SEQ),
-      env.DB.prepare(
-        `UPDATE docs SET data = ?, updated_at = ${SQL_NOW_MS}, source = 'web', seq = ${CUR_SEQ}, updated_by = ?, employee_privacy_version = ${o.employeePrivacyVerified ? CUR_SEQ : "NULL"}
-         WHERE path = ? AND seq = ? AND deleted = 0`,
-      ).bind(text, by, p.path, row.seq),
-      env.DB.prepare(SEQ_NOW),
-    ]);
-    if (res.meta.changes > 0) return (seq.results[0] as { v: number }).v;
+    const result = await commitDoc(env, o, env.DB.prepare(
+      `UPDATE docs SET data = ?, updated_at = ${SQL_NOW_MS}, source = 'web', seq = ${CUR_SEQ}, updated_by = ?, employee_privacy_version = ${o.employeePrivacyVerified ? CUR_SEQ : "NULL"}
+       WHERE path = ? AND seq = ? AND deleted = 0${o.permission?.sql ?? ""}`,
+    ).bind(text, by, p.path, row.seq, ...(o.permission?.args ?? [])));
+    if (result.written) return result.version;
     if (o.ifVersion !== undefined) throw conflict(p.path, await getDoc(env, p.path));
     if (o.guardVer !== undefined) throw new Recheck();
   }
@@ -151,16 +165,16 @@ export async function deleteDoc(env: Env, path: string, by: string, o: WriteOpts
   const base = o.ifVersion ?? o.guardVer;
   const stmt = env.DB.prepare(
     `UPDATE docs SET data = NULL, deleted = 1, updated_at = ${SQL_NOW_MS}, source = 'web', seq = ${CUR_SEQ}, updated_by = ?, employee_privacy_version = NULL
-     WHERE path = ? AND deleted = 0${base ? " AND seq = ?" : ""}`,
+     WHERE path = ? AND deleted = 0${base === undefined ? "" : base === 0 ? " AND 0" : " AND seq = ?"}${o.permission?.sql ?? ""}`,
   );
-  const [, res, seq] = await env.DB.batch([env.DB.prepare(BUMP_SEQ), base ? stmt.bind(by, p.path, base) : stmt.bind(by, p.path), env.DB.prepare(SEQ_NOW)]);
-  if (!res.meta.changes && base) {
+  const result = await commitDoc(env, o, stmt.bind(by, p.path, ...(base ? [base] : []), ...(o.permission?.args ?? [])));
+  if (!result.written && base !== undefined) {
     const cur = await getDoc(env, p.path);
     if (!cur.exists) return cur.ver; // already gone: that's what was asked
     if (o.ifVersion === undefined) throw new Recheck();
     throw conflict(p.path, cur);
   }
-  return (seq.results[0] as { v: number }).v;
+  return result.version;
 }
 
 interface QuerySpec {
@@ -415,7 +429,7 @@ function requireHistoricalTemperatureAmendment(day: string, patch: Record<string
 
 /** Routes /api/db/<op> for a signed-in person. Writes are checked against their role. */
 /** Write check: the role rules in access.ts, plus staff writing their own Staff training record. */
-async function requireWriteDoc(env: Env, user: User, op: "set" | "update" | "delete", path: unknown, data: any): Promise<number | undefined> {
+async function requireWriteDoc(env: Env, user: User, op: "set" | "update" | "delete", path: unknown, data: any, createOnly: boolean): Promise<number | undefined> {
   if (op === "delete") requireDelete(user, path);
   const parsed = parseWebDocPath(path, "write"), privateRecord = employeeCollection(parsed.collection);
   const kind = parsed.collection.split("/").pop();
@@ -424,7 +438,11 @@ async function requireWriteDoc(env: Env, user: User, op: "set" | "update" | "del
     && checkFields.some(key => Object.hasOwn(data, key));
   const taskIfLatest = op === "update" && ["cleaning", "extras", "fire"].includes(kind ?? "")
     && data && typeof data === "object" && (Object.hasOwn(data, "taskIfLatest") || Object.hasOwn(data, "taskIfNotNewer"));
-  const cur = user.role === "staff" || privateRecord || checks || taskIfLatest ? await storedDoc(env, parsed.path) : null;
+  // A create-only handover cannot replace a live note. Check the signature
+  // against a new record and let the atomic insert reject an occupied path.
+  const cur = createOnly && kind === "handover" && !privateRecord
+    ? { exists: false, data: undefined, ver: 0, verified: false }
+    : user.role === "staff" || privateRecord || checks || taskIfLatest ? await storedDoc(env, parsed.path) : null;
   if (user.role !== "admin" && isStaffRecordPath(path) && parsed.id.startsWith("employee-") && parsed.id !== "employee-" + user.id && !cur?.exists)
     throw new ApiError(403, "permission_denied", "Create a training record for your own employee account.");
   if (privateRecord) await protectEmployeeWrite(env, user, parsed.collection, op, cur?.data, data, cur?.verified);
@@ -464,7 +482,8 @@ async function requireWriteDoc(env: Env, user: User, op: "set" | "update" | "del
 // Day and week pages are only ever added to: a set on one that already exists merges (setOrMergeDoc).
 const isPagePath = (path: unknown) => typeof path === "string" && ["days", "weeks"].includes(path.split("/").slice(-2, -1)[0]);
 
-export async function handleDb(req: Request, env: Env, op: string, user: User): Promise<Response> {
+export async function handleDb(req: Request, env: Env, op: string, session: StaffSession): Promise<Response> {
+  const {user} = session;
   if (req.method !== "POST") throw new ApiError(405, "invalid_argument", "Use POST.");
   const body = await readJson<any>(req, op === "poll" ? 64 * 1024 : MAX_BODY);
   switch (op) {
@@ -480,7 +499,7 @@ export async function handleDb(req: Request, env: Env, op: string, user: User): 
     case "set":
     case "update":
     case "delete": {
-      const o: WriteOpts = { ifVersion: checkVersion(body.ifVersion) };
+      const o: WriteOpts = { ifVersion: checkVersion(body.ifVersion), permission: await staffWritePermission(req, env, user, "diary", session) };
       const originalData = op === "set" ? body.data : op === "update" ? body.patch : undefined;
       if (originalData) clampFuture(originalData, Date.now());
       // A guarded write is checked against the document as it is; if it changes before the write lands,
@@ -489,11 +508,13 @@ export async function handleDb(req: Request, env: Env, op: string, user: User): 
         if (attempt) await pauseForRecheck(attempt);
         // Preserved metadata is a default, never explicit admin intent on a later retry.
         const data = originalData === undefined ? undefined : JSON.parse(JSON.stringify(originalData));
-        const checked = await requireWriteDoc(env, user, op, body.path, data);
+        const checked = await requireWriteDoc(env, user, op, body.path, data, op === "set" && o.ifVersion === 0);
         // After the permission check (so staff still get permission_denied). Day and week pages merge on set, so
         // their set is checked like an update (only what it sends).
         if (attempt === 0 && op !== "delete") checkShape(parseWebDocPath(body.path, "write").collection, data, op === "set" && !isPagePath(body.path) ? "whole" : "patch");
         try {
+          if (checked !== undefined && o.ifVersion && o.ifVersion !== checked)
+            throw conflict(body.path, await getDoc(env, body.path));
           const g = { ...o, guardVer: checked, employeePrivacyVerified: employeeCollection(docCollection(body.path)) };
           const ver = op === "set" ? await (isPagePath(body.path) ? setOrMergeDoc : setDoc)(env, body.path, data, recordId(user), g)
             : op === "update" ? await updateDoc(env, body.path, data, recordId(user), g)

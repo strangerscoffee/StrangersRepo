@@ -27,6 +27,71 @@ before(async () => {
 
 after(async () => { await browser?.close(); await server?.stop(); });
 
+test("Admin sidebar can be hidden without losing the current filter, search or keyboard focus", async t => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 680 }, reducedMotion: "reduce" });
+  t.after(() => context.close());
+  await context.addCookies([auth]);
+  const page = await context.newPage();
+  await page.goto(server.base + "/admin#activity");
+  const query = page.getByRole("searchbox", { name: "Search activity" });
+  await query.fill("shift");
+  const toggle = page.locator("#sidebarToggle");
+  const sidebar = page.locator("#adminSide");
+  const search = page.getByRole("button", { name: "Search Admin", exact: true });
+  assert.equal(await search.count(), 1);
+  const main = page.locator("#main"), previous = await main.boundingBox();
+  await toggle.click();
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(await sidebar.isVisible(), false);
+  assert.ok((await main.boundingBox()).width > previous.width);
+  assert.equal(await search.count(), 1);
+  await search.click();
+  await page.locator("#adminPageQuery").waitFor();
+  await page.keyboard.press("Escape");
+  assert.ok(await search.evaluate(b => document.activeElement === b));
+  assert.equal(await query.inputValue(), "shift");
+  await search.click();
+  await page.getByRole("navigation", { name: "Related pages" }).getByRole("link", {name:"Roasting Hub"}).click();
+  await page.waitForURL(url => url.hash === "#roasting");
+  await sidebar.waitFor();
+  assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(await sidebar.locator('[data-go="roasting"]').getAttribute("aria-current"), "page");
+  await toggle.click();
+  await page.setViewportSize({width:390,height:740});
+  await page.locator("#mobileFindPage").waitFor();
+  await page.setViewportSize({width:1280,height:680});
+  await sidebar.waitFor();
+  assert.equal(await search.count(), 1);
+});
+
+test("More has six aligned shortcuts and tapping the selected tab returns to the top", async t => {
+  const context = await browser.newContext({viewport:{width:320,height:640},hasTouch:true,reducedMotion:"reduce"});
+  t.after(() => context.close());
+  await context.addCookies([auth]);
+  const page = await context.newPage();
+  await page.goto(server.base + "/admin#more");
+  await page.locator(".more-work").waitFor();
+  const sizes = await page.locator(".more-work button").evaluateAll(nodes => nodes.map(node => ({
+    width: node.offsetWidth, height: node.offsetHeight, radius: parseFloat(getComputedStyle(node).borderRadius),
+    fits: node.scrollWidth <= node.clientWidth + 1
+  })));
+  assert.equal(sizes.length, 6);
+  assert.ok(sizes.every(s => s.fits && s.radius > 0 && s.height >= 44 && s.height === sizes[0].height && s.width === sizes[0].width));
+  await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+  assert.ok(await page.evaluate(() => scrollY > 0));
+  await page.locator('#tabBar [data-go="more"]').tap();
+  await page.waitForFunction(() => scrollY === 0);
+  await page.locator("#mobileFindPage").tap();
+  const shortcuts = page.locator("[data-search-prefix]");
+  await shortcuts.first().waitFor();
+  assert.ok(await shortcuts.evaluateAll(nodes => nodes.every(b => {
+    const text = document.createRange();
+    text.selectNodeContents(b);
+    return b.offsetTop === nodes[0].offsetTop && b.offsetHeight >= 44 &&
+      b.scrollWidth <= b.clientWidth + 1 && text.getClientRects().length === 1;
+  })));
+});
+
 for (const [width, colorScheme] of [[320, "dark"], [390, "light"], [1440, "light"]]) {
   test(`Admin search preserves the current activity query and opens a canonical destination at ${width}px`, async () => {
     const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme, hasTouch: width < 1024, reducedMotion: "reduce" });
@@ -625,4 +690,48 @@ test("Activity restores focus to the inspected event after a pending refresh and
     assert.equal(await opener.getAttribute("aria-pressed"), "true");
     await page.locator("#activityDetail").getByRole("heading", { name: incident, exact: true }).waitFor();
   } finally { release.resolve(); await context.close(); }
+});
+
+test("Search previews a hovered page without navigating and restores off-screen selections", async t => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
+  t.after(() => context.close());
+  await context.addCookies([auth]);
+  const page = await context.newPage();
+  await page.goto(server.base + "/admin#activity");
+  await page.locator("#desktopFindPage").click();
+  const result = page.locator('[data-search-result="page:settings"]');
+  await result.hover();
+  await page.locator('[data-search-page="settings/about"]').waitFor();
+  assert.equal(new URL(page.url()).hash, "#activity");
+  await result.click();
+  await page.waitForURL(url => url.hash === "#settings");
+  await page.locator(".as-index").waitFor();
+  await page.goBack();
+  await result.waitFor();
+  assert.equal(await result.getAttribute("aria-current"), "true");
+  assert.ok(await result.evaluate(el => {
+    const list = el.closest(".admin-search-results").getBoundingClientRect(), row = el.getBoundingClientRect();
+    return row.top >= list.top && row.bottom <= list.bottom + 1;
+  }));
+});
+
+test("Compact desktop navigation stays reachable on a long page and tablet tabs span the viewport", async t => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 620 }, reducedMotion: "reduce" });
+  t.after(() => context.close());
+  await context.addCookies([auth]);
+  const page = await context.newPage();
+  await page.goto(server.base + "/admin#settings");
+  await page.locator(".as-index").waitFor();
+  assert.ok(await page.locator("#sideRota").evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  await page.locator("#sidebarToggle").click();
+  await page.locator("#main").evaluate(el => { el.style.minHeight = "200vh"; window.scrollTo(0, innerHeight); });
+  assert.ok(await page.locator("#sidebarToggle").evaluate(el => scrollY > 0 && el.getBoundingClientRect().top >= 0));
+  await page.locator("#workspaceHome").click();
+  await page.locator(".admin-overview").waitFor();
+  assert.equal(await page.locator("#sidebarToggle").getAttribute("aria-expanded"), "true");
+  await page.setViewportSize({width:820, height:1000});
+  assert.deepEqual(await page.locator("#tabBar").evaluate(el => {
+    const bounds = el.getBoundingClientRect();
+    return [bounds.left, bounds.right, el.scrollWidth];
+  }), [0, 820, 820]);
 });

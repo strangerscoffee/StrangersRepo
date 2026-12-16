@@ -141,14 +141,17 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   }
   function overview() {
     const { orders, orderCount, customers, products, readiness, settings } = data;
+    // A search result may only describe part of the queue. Never present those
+    // counts as storefront totals, or missing service data as zero work.
+    const summary = data.orderSummary;
     const summaries = [
-      ["orders", "bag", "Preview orders", orderCount ?? orders.length],
+      ["orders", "bag", "Preview orders", summary?.total ?? orderCount ?? orders.length],
       ["customers", "people", "Recent profiles", customers.length],
       ["products", "coffee", "Available products", products.filter(product => product.available).length],
     ];
     return html`
       <div class="consumer-summary" aria-label="Preview summary">
-        ${summaries.map(([id, icon, title, number]) => html`<button class="item glass consumer-stat" type="button" data-act="consumer-tab" data-id="${id}">
+        ${summaries.map(([id, icon, title, number]) => html`<button class="item glass consumer-stat" type="button" data-act="${id === "orders" ? "consumer-all-orders" : "consumer-tab"}" data-id="${id}">
           <span class="ic acc">${svg(icon)}</span><span class="consumer-stat-text"><b class="num">${number}</b><span>${title}</span></span><span class="chev">${svg("chev")}</span>
         </button>`)}
       </div>
@@ -162,7 +165,15 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
             })}
           </ul>` : empty("tune", "No readiness checks available.")}
         </section>
-        <a class="item as-link consumer-card glass" href="#settings/checkout"><span class="tx"><b>Checkout settings</b><span>${settings.acceptOrders === true ? "Accepting orders" : settings.acceptOrders === false ? "Paused" : "Unavailable"}</span></span>${svg("chev")}</a>
+        <div class="consumer-overview-actions">
+          ${queueFilters.every(([, , key]) => Number.isSafeInteger(summary?.[key])) ? html`<section class="group glass consumer-card" aria-label="Order queues">
+            ${heading("Order queues")}
+            <div class="consumer-queue-links">${queueFilters.map(([id, label, key]) => html`<button type="button" data-act="consumer-queue" data-id="${id}">
+              <span>${label}</span><b class="num">${summary[key]}</b>${svg("chev")}
+            </button>`)}</div>
+          </section>` : ""}
+          <a class="item as-link consumer-card glass" href="#settings/checkout"><span class="tx"><b>Checkout settings</b><span>${settings.acceptOrders === true ? "Accepting orders" : settings.acceptOrders === false ? "Paused" : "Unavailable"}</span></span>${svg("chev")}</a>
+        </div>
       </div>`;
   }
 
@@ -366,9 +377,9 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
 
   function workspace() {
     return html`
-      ${head("Consumer (Preview)", "Retail orders, shop availability and storefront editing.", html`<div class="consumer-actions">
-        <a class="btn soft" href="${storefront()}" target="_blank" rel="noopener">${svg("external")}Open storefront</a>
-        ${data.connected ? html`<button class="btn soft consumer-refresh" id="consumerRefresh" type="button" data-act="consumer-refresh" ${updating || writes.size ? raw("disabled") : ""} aria-label="Refresh consumer preview data">
+      ${head("Consumer (Preview)", "", html`<div class="consumer-actions">
+        <a class="btn soft" href="${storefront()}" target="_blank" rel="noopener" aria-label="Open storefront" title="Open storefront">${svg("external")}<span>Open storefront</span></a>
+        ${data.connected ? html`<button class="btn soft consumer-refresh" id="consumerRefresh" type="button" data-act="consumer-refresh" ${updating || writes.size ? raw("disabled") : ""} aria-label="Refresh consumer preview data" title="Refresh consumer preview data">
           ${svg("refresh")}<span>Refresh</span>
         </button>` : ""}
       </div>`)}
@@ -540,6 +551,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     try {
       const result = await api("GET", queuePath(append ? queue.nextCursor : null));
       if (started !== queueVersion || identity !== generation) return;
+      if (!queries.orders?.trim() && result.summary) data.orderSummary = result.summary;
       acceptQueue({ ...result, orders: append ? [...new Map([...queue.orders, ...result.orders].map(order => [order.reference, order])).values()] : result.orders });
       renderResults();
     } catch (error) { if (started === queueVersion && identity === generation) report(error.message); }
@@ -1025,10 +1037,16 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
       if (name === "consumer-order-back") backToOrders();
       if (name === "consumer-checkout") await checkout(opener);
       if (name === "consumer-save-theme") await saveTheme(opener);
-      if (name === "consumer-queue") {
+      if (name === "consumer-queue" || name === "consumer-all-orders") {
         clearTimeout(searchTimer);
         leaveOrderLink();
-        orderFilter = id;
+        orderFilter = name === "consumer-all-orders" ? "" : id;
+        if (section === "overview") {
+          delete queries.orders;
+          acceptQueue({ orders: [], count: 0, summary: data.orderSummary });
+          await selectSection("orders", opener);
+          return;
+        }
         await loadOrders();
       }
       if (name === "consumer-order-more" && queue.nextCursor && !updating && !queuePending) await loadOrders(true);

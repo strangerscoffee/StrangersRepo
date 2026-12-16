@@ -1173,6 +1173,10 @@ const MIGRATIONS: Migration[] = [
     const { migrateCrmOrderFacts } = await import("./crmOrderFacts");
     await migrateCrmOrderFacts(env.DB);
   } },
+  { id: 123, name: "Roasting lots, batch releases and stock checks", run: async env => {
+    const { migrateRoasting } = await import("./roastingLedger");
+    await migrateRoasting(env.DB);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

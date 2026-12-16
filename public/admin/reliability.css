@@ -4,12 +4,15 @@
 .rel-asof{margin-top:-5px}
 #rel-error:empty{display:none}
 #rel-error,.rel-block [role=alert]{color:var(--bad)}
-.rel-layout,.rel-layout aside,.rel-pane{display:grid;gap:var(--workspace-gap);grid-template-columns:minmax(0,1fr);align-content:start;align-items:start;min-width:0}
+.rel-layout,.rel-layout aside,.rel-pane{display:grid;gap:var(--workspace-panel-gap);grid-template-columns:minmax(0,1fr);align-content:start;align-items:start;min-width:0}
 .rel-pane[hidden],.rel-workspace:has(#rel-releases:not([hidden])) #rel-view-build{display:none}
 .rel-stats,.rel-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--workspace-gap)}
 .rel-stats button.group{display:flex;flex-direction:column;justify-content:space-between;gap:4px;padding:var(--rel-pad);margin:0;text-align:left;color:var(--fg);cursor:pointer}
 .rel-stats strong,.rel-build strong{font-size:clamp(20px,2.4vw,26px);font-weight:700;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
-.rel-stats span{font-weight:550}
+.rel-stats span{font-weight:550;text-wrap:balance}
+.rel-stats .rel-no-data{font-size:14px;line-height:1.4;font-weight:650}
+.rel-stats .rel-alert-count{color:var(--warn)}
+.rel-stats button.group:focus-visible,.rel-tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
 .rel-tabs{gap:4px;padding:4px;border-radius:calc(var(--workspace-radius-control) + 4px);background:var(--sunk)}
 .rel-tabs button,.rel-incident{cursor:pointer;color:var(--fg);background:none;border:0}
 .rel-tabs button{border-radius:var(--workspace-radius-control);padding:6px;min-height:var(--workspace-control-min);font-size:var(--workspace-control-font);font-weight:650}
@@ -33,7 +36,7 @@
 .rel-line>time{color:var(--fg);text-align:right}
 .rel-build{color:var(--accent);background:var(--tint)}
 .rel-actions{display:grid;gap:var(--workspace-gap);grid-template-columns:repeat(auto-fit,minmax(min(132px,100%),1fr))}
-.rel-actions .btn{min-width:0;padding-inline:10px;white-space:normal;text-align:center}
+.rel-actions .btn{min-height:var(--workspace-control-min);min-width:0;text-wrap:balance;padding-inline:10px;white-space:normal;text-align:center}
 .rel-content{min-width:0}
 .rel-tools .rel-actions a[download]{grid-column:1/-1}
 .rel-more-jobs>summary .rel-name{color:var(--accent);font-size:var(--workspace-control-font)}
@@ -50,7 +53,7 @@
 }
 @media(max-width:600px){
   .rel-workspace{--rel-pad:12px}
-  .rel-stats{gap:7px}
+  .rel-stats{gap:var(--workspace-gap)}
   .rel-stats button.group{padding:10px}
   .rel-stats span,.rel-block small,.rel-block .pill{font-size:12px}
   .rel-block summary,.rel-incident{gap:7px}

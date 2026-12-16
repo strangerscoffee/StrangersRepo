@@ -303,6 +303,27 @@
       return true;
     }
 
+    const calendar = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'numeric', year: 'numeric', timeZone: 'Europe/London' });
+    function calendarDay(timestamp) {
+      const parts = Object.fromEntries(calendar.formatToParts(timestamp).map(({ type, value }) => [type, value]));
+      return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day)) / 86_400_000;
+    }
+
+    function attentionTiming(item, today) {
+      const timestamp = item.receivedAt ?? item.dueAt;
+      if (!Number.isFinite(timestamp) || !Number.isFinite(new Date(timestamp).getTime())) return { priority: 2 };
+      const offset = calendarDay(timestamp) - today;
+      if (item.type === 'invoice' || item.type === 'standing_order') {
+        if (offset < 0) return { priority: 0, cue: 'Overdue', tone: 'bad', timestamp };
+        if (offset === 0) return { priority: 1, cue: 'Due today', tone: 'warn', timestamp };
+        if (offset === 1) return { priority: 3, cue: 'Due tomorrow', tone: 'warn', timestamp };
+        return { priority: 3, cue: offset <= 7 ? 'Due soon' : 'Scheduled', timestamp };
+      }
+      const context = { application: 'Applied', consumer_support: 'Received', support: 'Received',
+        care_case: 'Opened', missed_order: 'Expected', refill: 'Estimated', second_order: 'Estimated' };
+      return { priority: 2, cue: context[item.type], timestamp };
+    }
+
     function today(data) {
       const followupsEnabled = enabled('followups');
       const customersEnabled = enabled('customers');
@@ -323,7 +344,7 @@
       const applicationsUrl = enabled('sources.wholesale')
         ? '#crm/customers?source=wholesale&status=pending' : '#crm/customers?status=pending';
       const attentionActions = el('div', { class: 'crm-attention-actions' },
-        applicationCount ? link(`${formatCount(applicationCount)} pending wholesale ${applicationCount === 1 ? 'application' : 'applications'}`, applicationsUrl, { class: 'btn soft crm-applications-action' }) : null,
+        applicationCount ? link(`${formatCount(applicationCount)} pending wholesale ${applicationCount === 1 ? 'application' : 'applications'}`, applicationsUrl, { class: 'btn crm-applications-action' }) : null,
         followupsEnabled ? link('Ready follow-ups', '#crm/followups?status=ready') : null,
         followupsEnabled && enabled('sources.wholesale')
           ? link('Upcoming orders', '#crm/followups?category=orders&status=upcoming') : null);
@@ -331,27 +352,6 @@
         ? el('section', { class: 'crm-card crm-attention', 'aria-labelledby': attentionTitle.id },
           el('header', {}, attentionTitle), attentionActions, queue, supportStatus)
         : null;
-
-      const calendar = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'numeric', year: 'numeric', timeZone: 'Europe/London' });
-      function calendarDay(timestamp) {
-        const parts = Object.fromEntries(calendar.formatToParts(timestamp).map(({ type, value }) => [type, value]));
-        return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day)) / 86_400_000;
-      }
-
-      function attentionTiming(item, today) {
-        const timestamp = item.receivedAt ?? item.dueAt;
-        if (!Number.isFinite(timestamp) || !Number.isFinite(new Date(timestamp).getTime())) return { priority: 2 };
-        const offset = calendarDay(timestamp) - today;
-        if (item.type === 'invoice' || item.type === 'standing_order') {
-          if (offset < 0) return { priority: 0, cue: 'Overdue', tone: 'bad', timestamp };
-          if (offset === 0) return { priority: 1, cue: 'Due today', tone: 'warn', timestamp };
-          if (offset === 1) return { priority: 3, cue: 'Due tomorrow', tone: 'warn', timestamp };
-          return { priority: 3, cue: offset <= 7 ? 'Due soon' : 'Scheduled', timestamp };
-        }
-        const context = { application: 'Applied', consumer_support: 'Received', support: 'Received',
-          care_case: 'Opened', missed_order: 'Expected', refill: 'Estimated', second_order: 'Estimated' };
-        return { priority: 2, cue: context[item.type], timestamp };
-      }
 
       function drawAttention(supportRows = [], supportChecked = !supportEnabled) {
         const active = document.activeElement;
@@ -417,11 +417,12 @@
       if (repeat) wide.addEventListener('change', () => { repeat.open = wide.matches; }, {signal:controller.signal});
       const activityTitle = el('h2', { tabindex: -1 }, 'Recent customer activity');
       const recent = el('div', { class: 'crm-today-feedback' });
-      const activityCard = card(el('header', {}, activityTitle, link('View activity', '#crm/activity')), recent);
+      const activityCard = enabled('activity') ? card(el('header', {}, activityTitle, link('View activity', '#crm/activity')), recent) : null;
+      const summary = el('div', { class: 'crm-stack crm-today-summary' }, overview, activityCard);
       content.replaceChildren(...kids(
         needsSync ? el('p', { class: 'crm-notice', 'data-tone': 'warn' }, 'Some source data may be missing or out of date. ',
           el('a', { href: '#crm/health' }, 'Review data health')) : null,
-        el('div', { class: 'crm-today-grid' }, attention, overview), enabled('activity') ? activityCard : null, repeat));
+        el('div', { class: 'crm-today-grid' }, attention, summary), repeat));
       if (attention) drawAttention();
       if (supportEnabled) void loadSupport();
       if (enabled('activity')) void loadActivity();
@@ -438,7 +439,7 @@
           if (!current()) return;
           const recentItems = activity.filter(item => item.customerId).slice(0, 4);
           if (document.activeElement === feedback) activityTitle.focus({ preventScroll: true });
-          recent.replaceChildren(activityRows(recentItems, true));
+          recent.replaceChildren(activityRows(recentItems, true, 'today'));
         } catch {
           if (!current()) return;
           setMessage(feedback, 'Couldn’t load recent customer activity.', true);
@@ -492,12 +493,11 @@
       const labels=el('div',{class:'crm-directory-columns','aria-hidden':'true'},
         ...['Account','Source','Latest activity','Status'].map(name=>el('span',{},name)));
       const supportNotice=message();
-      const directory = card(form, el('div',{class:'crm-directory-heading'},feedback,reset),
-        labels,results,supportNotice,actions(next,again));
       const tools=el('details',{class:'crm-directory-tools'},el('summary',{},'Directory tools'),
         enabled('account.access')?link('Wholesale customer tools','#wholesale/customers/tools'):null,
         enabled('sources.consumer')?link('Find a saved consumer phone number','#consumer/contacts'):null);
-      if(enabled('account.access')||enabled('sources.consumer')) directory.append(tools);
+      const directory = card(form, el('div',{class:'crm-directory-heading'},feedback,reset,
+        access || enabled('sources.consumer') ? tools : null), labels,results,supportNotice,actions(next,again));
       directory.classList.add('crm-directory');
       content.replaceChildren(directory);
       let nextCursor = null;
@@ -637,7 +637,7 @@
           const emptyMessage = !filtered ? 'No customer records are available yet.' : reset.hidden ?
             'No matching customers. Try a broader search or clear the search.' :
             'No matching customers. Try a broader search or reset the filters.';
-          setMessage(feedback, seen.size ? `${numbers.format(seen.size)} ${seen.size === 1 ? 'customer' : 'customers'} shown` : emptyMessage);
+          setMessage(feedback, seen.size ? `${numbers.format(seen.size)} ${seen.size === 1 ? 'customer' : 'customers'}${nextCursor ? ' shown' : ''}` : emptyMessage);
           restoreFocus(firstRow || (!next.hidden ? next : input));
         } catch (error) {
           if (signal.aborted || !current() || refreshFeatureAfterError(error)) return;
@@ -730,10 +730,12 @@
     function followupRow(item, filters) {
       const source = sourceBadge(item.source, item.mode);
       const tone = { ready: 'ok', held: 'warn', upcoming: '' };
+      const timing = attentionTiming(item, calendarDay(Date.now()));
+      const timingLabel = el('span', { class: 'crm-attention-cue', 'data-tone': timing.tone }, timing.cue || 'Due');
       const entry = row(accountCaseUrl(item,'followups',filters), avatar(item.name),
         rowBody(item.name, sub(item.locationName ? `${item.locationName} · ` : '', item.reason), item.detail ? sub(item.detail) : null, item.blockedReason ? sub(item.blockedReason) : null,
           el('div', { class: 'crm-row-tags' }, source, item.status ? badge(label(item.status), tone[item.status]) : null)),
-        item.dueAt ? rowEnd(sub('Due'), date(item.dueAt)) : item.lastOrderAt ? rowEnd(sub('Last order'), date(item.lastOrderAt)) : null);
+        timing.timestamp != null ? rowEnd(sub(timingLabel), date(timing.timestamp)) : item.lastOrderAt ? rowEnd(sub('Last order'), date(item.lastOrderAt)) : null);
       entry.classList.add('crm-followup-row');
       return entry;
     }
@@ -754,7 +756,7 @@
 
     function followups(data) {
       const status = select('status', [['all', 'All statuses'], ['ready', 'Ready'], ['held', 'Held'], ['upcoming', 'Upcoming']], route.status || 'all');
-      const choices=[['all','All follow-ups'],['orders','Orders'],['billing','Billing'],['care','Care cases']];
+      const choices=[['all','All types'],['orders','Orders'],['billing','Billing'],['care','Care cases']];
       if (enabled('account.access')) choices.push(['access','Applications']);
       if (enabled('account.support')) choices.push(['support','Support']);
       const category=select('category',choices,followupQueueCategory() || 'all');
@@ -773,6 +775,7 @@
       const previous=button('Previous page',()=>draw(page-1));
       const next=button('Next page',()=>draw(page+1));
       const pager=el('nav',{class:'crm-followup-pager','aria-label':'Follow-up pages'},previous,next);
+      const clear = button('Clear filters', resetFilters, {hidden:true});
       const filterFields=el('div',{class:'crm-followup-filters'},field('Type',category),field('Status',status));
       const updateControls=(loading,hasMore=false)=>{
         pager.hidden=page===0&&!hasMore;
@@ -830,6 +833,7 @@
         const kind=category.value;
         const state=status.value;
         filters={status:state==='all'?null:state,category:kind==='all'?null:kind};
+        clear.hidden=!filters.status&&!filters.category;
         const hasCases=kind!=='access'&&kind!=='support';
         if (!hasCases) target=0;
         syncUrl(target);
@@ -869,8 +873,7 @@
             });
             return entry;
           });
-          const emptyView=el('div',{class:'crm-followup-empty'},empty('No follow-ups match this view.'),
-            filters.category || filters.status ? button('Clear filters',resetFilters) : null);
+          const emptyView=empty('No follow-ups match this view.');
           results.replaceChildren(...kids(items.length ? list('Customer follow-ups',displayed) :
             !showSupport&&!(showApplications&&applications.length) ? emptyView : null));
           setMessage(feedback,items.length ? `Page ${formatCount(page+1)} · ${formatCount(items.length)} ${items.length===1?'follow-up':'follow-ups'}` : '');
@@ -898,13 +901,15 @@
       const changeFilters=()=>{returning=null;void draw();};
       status.addEventListener('change',changeFilters);
       category.addEventListener('change',changeFilters);
-      content.replaceChildren(card(heading('Customer follow-ups'),el('div',{class:'crm-form'},filterFields,feedback,results,pager)),applicationArea,supportArea);
+      const queue = card(heading('Customer follow-ups', null, clear), el('div',{class:'crm-form'},filterFields,feedback,results,pager));
+      queue.classList.add('crm-followup-queue');
+      content.replaceChildren(queue,applicationArea,supportArea);
       void draw(requestedPage,data);
     }
 
-    function activityRows(items, showCustomer = false) {
+    function activityRows(items, showCustomer = false, from) {
       return items.length ? list('Customer activity', items.map(item => row(
-        showCustomer && enabled('customers') && item.customerId ? profileUrl(item.customerId) : null,
+        showCustomer && enabled('customers') && item.customerId ? profileUrl(item.customerId, {from}) : null,
         rowBody(item.title, item.detail ? sub(item.detail) : null), rowEnd(date(item.at, true))))) : empty('No activity recorded.');
     }
 

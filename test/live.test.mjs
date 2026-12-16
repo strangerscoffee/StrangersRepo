@@ -76,6 +76,25 @@ test("a closed page is simply dropped; the next write still reaches the others",
   b.ws.close();
 });
 
+test("a burst of simultaneous diary saves reaches the exact committed revision on both hosts", async () => {
+  const clients = await Promise.all([connect(), connect({ workspace: "rota" })]);
+  try {
+    const versions = await Promise.all(Array.from({ length: 24 }, async (_, i) => {
+      const r = await fetch(srv.base + "/api/db/set", { method: "POST", headers: {
+        "content-type": "application/json", cookie: ADMIN,
+      }, body: JSON.stringify({ path: "handover/parallel-" + i, data: { text: "test" }, ifVersion: 0 }) });
+      assert.equal(r.status, 200);
+      return (await r.json()).ver;
+    }));
+    assert.equal(new Set(versions).size, versions.length);
+    for (const client of clients) {
+      assert.ok(await until(() => counters(client.got).some(m => m.docs === Math.max(...versions))));
+      const seq = counters(client.got).map(m => m.docs);
+      assert.deepEqual(seq, seq.toSorted((a, b) => a - b));
+    }
+  } finally { for (const { ws } of clients) ws.close(); }
+});
+
 test("staff wholesale writes immediately notify other open workspaces", async () => {
   const post = (path, body) => fetch(srv.base + path, { method: "POST", headers: { "content-type": "application/json", cookie: ADMIN }, body: JSON.stringify(body) });
   const created = await post("/api/admin/wholesale/customers", { business: "Live test shop", contact: "Test buyer", email: "live@example.test", address: "1 Test Road", postcode: "NR1 1AA", status: "Active" });

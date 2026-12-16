@@ -9,9 +9,9 @@
   display: flex;
   flex-wrap: wrap;
   align-items: end;
-  gap: 9px 13px;
+  gap: var(--workspace-gap,8px);
   min-width: 0;
-  margin-bottom: 12px;
+  margin-bottom: var(--workspace-gap,8px);
 }
 
 .crm-directory-controls :is(input, select) {
@@ -89,22 +89,31 @@
   max-width: 100%;
 }
 
+.crm-directory .crm-field > select { min-height: 46px; }
+.crm-directory-filters .crm-field > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 .crm-directory .crm-source-switch {
-  display: inline-flex;
-  flex-wrap: wrap;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0,1fr);
   align-items: stretch;
-  gap: 3px;
   max-width: 100%;
-  padding: 3px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--workspace-radius-control,10px);
   background: var(--sunk);
 }
 
 .crm-directory .crm-filter-option {
   min-width: 44px;
   min-height: 44px;
-  padding: 5px 9px;
+  padding: 5px 8px;
+  cursor: pointer;
   border: 1px solid transparent;
   border-radius: var(--workspace-radius-control,10px);
   color: var(--muted);
@@ -116,9 +125,8 @@
 }
 
 .crm-directory .crm-filter-option[aria-pressed='true'] {
-  border-color: var(--line);
-  background: var(--surface);
-  color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .crm-directory-heading {
@@ -131,7 +139,7 @@
 }
 
 .crm-directory-heading p {
-  flex: 1 1 200px;
+  flex: 1 1 115px;
   margin: 0;
   min-height: 0;
 }
@@ -151,6 +159,8 @@
 
 .crm-directory-columns {
   padding: 9px 12px;
+  background: var(--sunk);
+  border-radius: var(--workspace-radius-control,10px) var(--workspace-radius-control,10px) 0 0;
   border-bottom: 1px solid var(--line);
   color: var(--muted);
   font-size: .81rem;
@@ -247,9 +257,8 @@
 .crm-directory-tools {
   width: fit-content;
   max-width: 100%;
-  margin-top: 10px;
   border: 1px solid var(--line);
-  border-radius: 11px;
+  border-radius: var(--workspace-radius-control,10px);
   background: var(--sunk);
   color: var(--fg);
 }
@@ -265,6 +274,7 @@
 }
 
 .crm-directory-tools[open] {
+  width: 100%;
   padding-bottom: 6px;
 }
 
@@ -861,14 +871,23 @@
     gap: 8px;
   }
 
-  .crm-directory .crm-source-switch {
-    display: flex;
+  .crm-directory .crm-source-switch:has(:nth-child(3)) {
+    grid-template-columns: .7fr 1.15fr 1.15fr;
   }
 
   .crm-directory .crm-filter-option {
-    flex: 1 1 auto;
+    padding-inline: 3px;
   }
 
+  .crm-directory-heading:has(.crm-directory-reset:not([hidden])) {
+    display: grid;
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    gap: var(--workspace-gap,8px);
+  }
+  .crm-directory-heading p, .crm-directory-heading .crm-directory-tools[open] { grid-column: 1 / -1; }
+  .crm-directory-heading .crm-directory-tools { width: auto; }
+  .crm-directory-heading .crm-directory-reset { min-height: 46px; }
+  .crm-directory-heading summary { padding-inline: 5px; text-align: center; }
   .crm-directory-columns {
     display: none;
   }

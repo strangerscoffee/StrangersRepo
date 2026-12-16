@@ -4,7 +4,7 @@ import { mondayOf } from "./util";
 import { hoursFromMinutes, paidHours, workedMinutes } from "../../public/rota/staffing.js";
 
 export { paidHours };
-export const toShift = (r: ShiftRow): Shift => {
+export const toShift = (r: Omit<ShiftRow, "updated_by">): Shift => {
   const adjusted = r.actual_start != null && r.actual_end != null;
   const s: Shift = {
     id: r.id, site: r.site, day: r.day, start: r.start, end: r.end, breakMins: r.break_mins, job: r.job, userId: r.user_id, note: r.note,
@@ -23,13 +23,20 @@ export const effEnd = (s: Shift) => s.actualEnd ?? s.end;
 
 /** Marks each shift's displayed overtime and returns its unrounded minutes for period totals. */
 export function markOvertime(shifts: Shift[], people: ReadonlyMap<string, Pick<Person, "contractMax">>,
-  weeklyMax: (id: string, week: string) => number | null = (id) => people.get(id)?.contractMax ?? null): Map<Shift, number> {
+  weeklyMax?: (id: string, week: string) => number | null): Map<Shift, number> {
   const total = new Map<string, number>();
   const overtime = new Map<Shift, number>();
-  for (const s of [...shifts].sort((a, b) => (a.day + effStart(a)).localeCompare(b.day + effStart(b)))) {
+  // A dated payroll rule can supply a past limit even when today's is null.
+  // Otherwise only people with a limit need sorting and calendar arithmetic.
+  const eligible = shifts.filter((s): s is Shift & { userId: string } => {
     s.overtime = 0;
-    if (!s.userId) continue;
-    const week = mondayOf(s.day), max = weeklyMax(s.userId, week);
+    return !!s.userId && (weeklyMax !== undefined || people.get(s.userId)?.contractMax != null);
+  });
+  const weeks = new Map<string, string>();
+  for (const s of eligible.sort((a, b) => a.day.localeCompare(b.day) || effStart(a).localeCompare(effStart(b)))) {
+    let week = weeks.get(s.day);
+    if (!week) { week = mondayOf(s.day); weeks.set(s.day, week); }
+    const max = weeklyMax ? weeklyMax(s.userId, week) : people.get(s.userId)?.contractMax;
     if (max == null) continue;
     const key = s.userId + "|" + week;
     const minutes = workedMinutes(s);

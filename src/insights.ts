@@ -193,7 +193,7 @@ export async function handleInsights(req: Request, env: Env, route: string, acto
     const { handleHistoryInsights } = await import("./quickbooks/historyInsights");
     return handleHistoryInsights(req, env, route.endsWith("/accounts") ? "accounts" : "report");
   }
-  if (route === "insights/stock" && req.method === "GET") return json({ counts: await insightStock(env) });
+  if (route === "insights/stock" && req.method === "GET") return json(await insightStock(env));
   if (route === "insights/stock" && req.method === "PUT") {
     const known = new Set((await catalogue(env, true)).map(coffee => coffee.id));
     return saveInsightStock(req, env, actor, ukDay(Date.now()), coffee => known.has(coffee));

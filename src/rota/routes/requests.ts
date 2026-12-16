@@ -5,7 +5,7 @@ import { activeUser, getShift, weekRow } from "../load";
 import { assignmentIssue } from "../problems";
 import { shiftEndTimestamp } from "../../../public/rota/staffing.js";
 import { visibleShift } from "../privacy";
-import { changedRequest, describeRequests, pickupContext, publishedShifts, requestEligibilityGuard, visibleRequests, writeEligibleRequest } from "../requests";
+import { changedRequest, pickupContext, publishedShifts, requestEligibilityGuard, requestsOf, requestsRead, writeEligibleRequest } from "../requests";
 import { toShift } from "../shift";
 import { ReqRow, RotaRequest, Shift, ShiftRow } from "../types";
 import { addDays, conflict, denied, londonToday, mondayOf, notFound, nowMs, siteName, text } from "../util";
@@ -16,17 +16,13 @@ export async function requestRoutes(r: RotaRequest): Promise<Response | null> {
 
   if (route === "requests" && m === "GET") {
     // Admins: everything waiting for a decision; everyone else: only what involves them.
-    const pending = mgr
-      ? await env.DB.prepare("SELECT r.* FROM rota_requests r JOIN rota_shifts s ON s.id = r.shift_id WHERE r.status IN ('open', 'accepted') AND s.day >= ? ORDER BY r.created_at LIMIT 300").bind(londonToday()).all<ReqRow>()
-      : await env.DB.prepare(`SELECT r.* FROM rota_requests r JOIN rota_shifts s ON s.id = r.shift_id
-          WHERE r.status IN ('open', 'accepted') AND s.day >= ? AND (r.from_user = ? OR r.to_user = ? OR r.taker = ?) ORDER BY r.created_at LIMIT 300`)
-        .bind(londonToday(), user.id, user.id, user.id).all<ReqRow>();
-    const offs = mgr
-      ? await env.DB.prepare("SELECT t.*, u.name FROM rota_time_off t JOIN users u ON u.id = t.user_id WHERE t.status = 'requested' ORDER BY t.from_day").all<any>()
-      : { results: [] as any[] };
+    const [pending, offs] = await env.DB.batch([
+      requestsRead(env, user, { pendingFrom: londonToday() }),
+      ...(mgr ? [env.DB.prepare("SELECT t.*, u.name FROM rota_time_off t JOIN users u ON u.id = t.user_id WHERE t.status = 'requested' ORDER BY t.from_day")] : []),
+    ]);
     return json({
-      requests: await visibleRequests(env, pending.results, user),
-      timeOff: offs.results.map((t) => ({ id: t.id, userId: t.user_id, name: t.name, from: t.from_day, to: t.to_day, reason: t.reason, status: t.status, kind:t.kind, version:t.version, createdAt: t.created_at })),
+      requests: requestsOf(pending.results, user),
+      timeOff: (offs?.results ?? []).map((t: any) => ({ id: t.id, userId: t.user_id, name: t.name, from: t.from_day, to: t.to_day, reason: t.reason, status: t.status, kind:t.kind, version:t.version, createdAt: t.created_at })),
     });
   }
 
@@ -91,8 +87,8 @@ export async function requestRoutes(r: RotaRequest): Promise<Response | null> {
         .bind(id, user.id, to, message, nowMs(), shift.id, shift.updatedAt!).run();
       if (!ins.meta.changes) throw changedRequest();
     } else throw invalid("Choose claim or cover.");
-    const out = await env.DB.prepare("SELECT * FROM rota_requests WHERE id = ?").bind(id).all<ReqRow>();
-    return json({ request: (await describeRequests(env, out.results, user))[0] });
+    const out = await requestsRead(env, user, { id }).all();
+    return json({ request: requestsOf(out.results, user)[0] });
   }
 
   if (seg[0] === "requests" && seg.length === 2 && m === "PATCH") {
@@ -150,8 +146,8 @@ export async function requestRoutes(r: RotaRequest): Promise<Response | null> {
         if (r.kind === "claim" && shift.userId) throw conflict("Someone already has that shift.");
         if (r.kind === "cover" && shift.userId !== r.from_user) throw conflict("That shift has changed since the request. Check the rota.");
         await stillTakeable(shift);
-        const taker = await env.DB.prepare("SELECT id FROM users WHERE id = ? AND active = 1").bind(r.taker).first();
-        if (!taker) throw conflict(`${(await describeRequests(env, [r], user))[0]?.takerName || "That person"}'s account is switched off, so they can't take it.`);
+        const taker = await env.DB.prepare("SELECT active, name FROM users WHERE id = ?").bind(r.taker).first<{ active: number; name: string }>();
+        if (taker?.active !== 1) throw conflict(`${taker?.name || "Someone"}'s account is switched off, so they can't take it.`);
         const userId = r.taker;
         await writeEligibleRequest(env, shift, userId, r.kind, async (revision, deadline) => {
           // The assignment and request decision are committed together. A competing approval
@@ -171,8 +167,8 @@ export async function requestRoutes(r: RotaRequest): Promise<Response | null> {
       default:
         throw invalid("Choose accept, decline, cancel or approve.");
     }
-    const out = await env.DB.prepare("SELECT * FROM rota_requests WHERE id = ?").bind(r.id).all<ReqRow>();
-    return json({ request: (await describeRequests(env, out.results, user))[0] });
+    const out = await requestsRead(env, user, { id: r.id }).all();
+    return json({ request: requestsOf(out.results, user)[0] });
   }
 
   return null;

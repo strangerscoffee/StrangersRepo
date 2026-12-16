@@ -152,3 +152,63 @@ test("each Staff section has a straight selection line and remains visible at ph
     } finally { await context.close(); }
   }
 });
+
+test("Diary and Rota warm only public section files on press and consume one transfer on activation", {timeout: 60000}, async t => {
+  const context = await browser.newContext({ viewport: {width: 393, height: 852} });
+  t.after(() => context.close());
+  await context.addCookies([auth]);
+  const page = await context.newPage(), resources = [];
+  page.on("request", request => resources.push(new URL(request.url()).pathname));
+  for (const [path, ready, selector, assets] of [
+    ["/#day", '[data-panel="day"]:not([inert])', '#tabbar [data-diary-nav="week"]', ["/diary/week.js"]],
+    ["/rota/#more", '#page[aria-busy="false"]', '#tabbar [data-rota-focus="tab:leave"]', ["/rota/leave.js", "/rota/leave.css"]],
+  ]) {
+    await page.goto(server.base + path);
+    await page.locator(ready).waitFor();
+    const tab = page.locator(selector);
+    const count = asset => resources.filter(path => path.endsWith(asset)).length;
+    await tab.hover();
+    await tab.focus();
+    assert.deepEqual(assets.map(count), assets.map(() => 0));
+    // Do not request files on a modified click, on a repeat, or with data saving enabled.
+    await tab.evaluate(tab => {
+      const press = options => tab.dispatchEvent(new PointerEvent("pointerdown", {bubbles:true, isPrimary:true, ...options}));
+      press({ctrlKey:true});
+      tab.dispatchEvent(new KeyboardEvent("keydown", {bubbles:true, key:"Enter", repeat:true}));
+      Object.defineProperty(navigator, "connection", {configurable:true, value:{saveData:true}});
+      press({});
+      delete navigator.connection;
+    });
+    assert.equal(await page.locator('link[rel="preload"][href$="' + assets[0] + '"]').count(), 0);
+    await tab.dispatchEvent("pointerdown", {button:0, isPrimary:true, pointerType:"touch"});
+    await page.waitForFunction(files => files.every(file =>
+      performance.getEntriesByType("resource").some(e => e.initiatorType === "link" && new URL(e.name).pathname.endsWith(file))), assets, {timeout:10000});
+    assert.equal(new URL(page.url()).hash, path.split("/").at(-1));
+    assert.equal(resources.some(path => path.startsWith("/api/rota/leave/")), false);
+    assert.equal(await page.locator('link[rel="stylesheet"][href$="/rota/leave.css"]').count(), 0);
+    await tab.press("Enter");
+    await page.locator(selector + '[aria-current="page"]').waitFor();
+    await page.locator(path === "/#day" ? '[data-panel="week"]:not([inert])' : '#page[aria-busy="false"]').waitFor();
+    assert.deepEqual(assets.map(count), assets.map(() => 1));
+  }
+});
+
+test("Rota Requests and its badge share the same read and keep unchanged navigation mounted", async t => {
+  const context = await browser.newContext({ viewport: {width: 393, height: 852} });
+  t.after(() => context.close());
+  await context.addCookies([auth]);
+  const page = await context.newPage();
+  const requests = [];
+  page.on("request", req => { if (new URL(req.url()).pathname === "/api/rota/requests") requests.push(req); });
+  await page.goto(server.base + "/rota/#requests");
+  await page.locator('#page[aria-busy="false"]').waitFor();
+  const button = page.locator('#tabbar [data-rota-focus="tab:requests"]');
+  assert.equal(requests.length, 1);
+  await button.evaluate(node => { window.requestsTab = node; });
+  const next = page.waitForResponse(r => new URL(r.url()).pathname === "/api/rota/requests");
+  await button.click();
+  await next;
+  await page.locator('#page[aria-busy="false"]').waitFor();
+  assert.equal(await button.evaluate(node => node === window.requestsTab), true);
+  assert.equal(requests.length, 2);
+});

@@ -128,5 +128,39 @@
     try { sessionStorage.setItem(stateKey(app, id), JSON.stringify(value)); } catch { /* storage may be disabled */ }
   }
 
-  window.SCStaffNavigation = { render, watch, clear, read, save };
+  // A press can start a transfer. Hover, focus restoration and scrolling stay cold.
+  // Use ordinary preloads so a failed speculative request cannot poison the module map.
+  function preloadOnPress(filesFor) {
+    const warmed = new Set();
+    function press(event) {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+          document.hidden || document.documentElement.hasAttribute("data-sc-session-locked") ||
+          navigator.onLine === false || navigator.connection?.saveData || /2g$/.test(navigator.connection?.effectiveType)) return;
+      const control = event.target.closest?.('button,a[href]');
+      if (!control || control.closest('[hidden],[inert],:disabled,[aria-disabled="true"]')) return;
+      for (const path of filesFor(control) || []) {
+        const url = new URL(path, location.href);
+        if (url.origin !== location.origin || url.hash || warmed.has(url.href) ||
+            (url.search && !/^\?v=[a-f0-9]{16}$/.test(url.search)) ||
+            !/^\/(?:_releases\/[a-f0-9]{20}\/)?(?:diary|rota)\/[a-z-]+\.(?:js|css)$/.test(url.pathname)) continue;
+        const hint = document.createElement("link");
+        hint.dataset.scManaged = "1";
+        hint.rel = "preload";
+        hint.as = url.pathname.endsWith(".css") ? "style" : "script";
+        if (hint.as === "script") hint.crossOrigin = "anonymous";
+        hint.href = url.href;
+        hint.onerror = () => { warmed.delete(url.href); hint.remove(); };
+        warmed.add(url.href);
+        document.head.append(hint);
+      }
+    }
+    document.addEventListener("pointerdown", event => {
+      if (event.isPrimary && event.button === 0) press(event);
+    });
+    document.addEventListener("keydown", event => {
+      if (!event.repeat && (event.key === "Enter" || event.key === " " && event.target.closest?.("button"))) press(event);
+    });
+  }
+
+  window.SCStaffNavigation = { render, watch, clear, read, save, preloadOnPress };
 })();

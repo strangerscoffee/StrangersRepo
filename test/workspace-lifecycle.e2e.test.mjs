@@ -30,10 +30,16 @@ async function tab(t) {
     };
     window.fetch = async (url, init) => {
       if (url === "/api/changes") return Response.json({ docs: 0, accounts: 0, rota: 0 });
+      if (url === "/api/db/poll" && window.holdReply) {
+        replyStarted.resolve();
+        await holdReply.promise;
+      }
+      if (url === "/api/auth/logout") throw new TypeError("Offline");
       const headers = new Headers(init?.headers);
       const grant = headers.has("x-sc-order-access") ? window.orderAccess : undefined;
       if (headers.has("x-sc-session-check")) {
         proofs++;
+        window.proofStarted?.resolve();
         if (window.holdProof) await holdProof.promise;
       }
       return Response.json({ user: { id: "one", role: "staff" } }, {
@@ -46,7 +52,7 @@ async function tab(t) {
   return page;
 }
 
-test("suspension conceals a non-Admin workspace until a proof started on return", async t => {
+test("suspension conceals a non-Admin workspace until a proof started on return", { timeout: 15000 }, async t => {
   const page = await tab(t);
   await page.evaluate(async () => {
     const privateReply = await fetch("/api/db/poll");
@@ -54,17 +60,51 @@ test("suspension conceals a non-Admin workspace until a proof started on return"
     window.check = SC.ensureSession({ force: true });
     dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
     window.released = false;
-    privateReply.clone().json().then(() => { released = true; });
+    window.privateRead = privateReply.clone().json().then(data => { released = true; return data.user.id; });
     holdProof.resolve();
   });
   await page.clock.runFor(45000);
   assert.equal(await page.locator("main").isVisible(), false);
   assert.deepEqual(await page.evaluate(() => [proofs, released]), [2, false]);
-  await page.evaluate(() => dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  await page.evaluate(() => {
+    window.proofStarted = Promise.withResolvers();
+    window.holdProof = Promise.withResolvers();
+    dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  });
   await page.clock.runFor(1);
-  assert.deepEqual(await page.evaluate(async () => [await check, proofs, released]), [true, 3, true]);
+  await page.evaluate(() => proofStarted.promise);
+  assert.deepEqual(await page.evaluate(() => [proofs, released]), [3, false]);
+  assert.equal(await page.locator("main").isVisible(), false);
+  // The cloned body is decoded independently of the proof. Both must finish before we inspect the result.
+  assert.deepEqual(await page.evaluate(async () => {
+    holdProof.resolve();
+    return [await check, await privateRead, proofs, released];
+  }), [true, "one", 3, true]);
   assert.equal(await page.locator("main").isVisible(), true);
 });
+
+for (const stage of ["in-flight response", "cloned body"]) {
+  test(`a pending logout blocks the ${stage} before the storage event arrives`, { timeout: 15000 }, async t => {
+    const page = await tab(t);
+    const result = await page.evaluate(async stage => {
+      let pending;
+      if (stage === "in-flight response") {
+        window.replyStarted = Promise.withResolvers();
+        window.holdReply = Promise.withResolvers();
+        pending = fetch("/api/db/poll");
+        await replyStarted.promise;
+      } else {
+        pending = (await fetch("/api/db/poll")).clone().json();
+      }
+      localStorage.setItem("sc.logout.pending", "one");
+      window.holdReply?.resolve();
+      return pending.then(() => "released", error => error.code);
+    }, stage);
+    assert.equal(result, "session_unverified");
+    assert.equal(await page.locator("main").isVisible(), false);
+    assert.equal(await page.evaluate(() => localStorage.getItem("sc.logout.pending")), "one");
+  });
+}
 
 test("fresh verification resets the tab heartbeat", async t => {
   const page = await tab(t);

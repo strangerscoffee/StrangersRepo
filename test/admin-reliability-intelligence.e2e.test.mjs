@@ -52,6 +52,7 @@ test("Admin moves between checks, releases, incidents and wholesale trends", asy
         await page.locator("[data-jobs]").click();
         assert.equal(await page.evaluate(()=>document.activeElement.textContent),"Scheduled jobs");
         assert.match(await page.locator("#rel-services").innerText(),/Failed/);
+        assert.equal(await page.locator("#rel-services .rel-block:last-child > details").first().locator("summary .pill").innerText(),"Failed");
         await page.evaluate(()=>window.scrollTo(0,0));
         await page.locator("#rel-services summary").first().click();
         await page.locator("#rel-services details[open] .rel-detail").waitFor();

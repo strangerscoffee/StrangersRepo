@@ -576,3 +576,84 @@ test("late dispatch opens the matching queue and a resolved signal disappears on
     assert.deepEqual(errors, []);
   } finally { await ctx.close(); }
 });
+
+test("Overview keeps urgent work visible and lets the keyboard disclose lower priorities", async () => {
+  const { ctx, page, errors } = await open(390, "dark");
+  try {
+    await page.route("**/api/admin/overview", async route => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.daily.alerts = Array.from({ length: 7 }, (_, index) => ({
+        title: "Urgent check " + index, tone: "bad", icon: "warn", priority: 0, action: { go: "sites" },
+      }));
+      await route.fulfill({ response, json: data });
+    });
+    await page.reload();
+    await page.locator(".ov-alerts").getByText("Urgent check 6").waitFor();
+    const extra = page.locator(".ov-priorities-extra");
+    const disclosure = page.locator(".ov-more summary");
+    assert.equal(await extra.isVisible(), false);
+    await disclosure.press("Enter");
+    assert.equal(await extra.isVisible(), true);
+    assert.equal((await disclosure.innerText()).trim(), "Show fewer items");
+    await disclosure.press("Space");
+    assert.equal(await extra.isVisible(), false);
+    assert.match(await disclosure.innerText(), /Show \d+ more item/);
+    const sizes = await page.locator(".ov-heading-actions .btn").evaluateAll(controls =>
+      controls.map(button => [button.offsetWidth, button.offsetHeight]));
+    assert.ok(Math.abs(sizes[0][0] - sizes[1][0]) <= 1);
+    assert.equal(sizes[0][1], sizes[1][1]);
+    assert.ok(sizes[0][1] >= 44);
+    await page.locator(".ov-work").getByRole("link", { name: "Roasting Hub" }).press("Enter");
+    await page.locator(".rh-hub .rh-hero").waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+for (const width of [320, 1440]) test(`Overview shortcuts are ordered, editable and shared with Search at ${width}px`, async () => {
+  const { ctx, page, errors } = await open(width, "light");
+  try {
+    const edit = page.getByRole("button", { name: "Shortcuts", exact: true });
+    const shortcuts = page.locator("#ov-shortcuts");
+    const pick = id => page.locator(`.ov-picker input[value="${id}"]`);
+    const save = page.getByRole("button", { name: "Save shortcuts" });
+    const ids = ["roasting", "payment-hub/invoices", "crm/customers", "wholesale/orders/dispatch"];
+    assert.equal(await shortcuts.isVisible(), false);
+    await edit.press("Enter");
+    for (const id of ids) await pick(id).press("Space");
+    assert.equal(await pick("people").isDisabled(), true);
+    await pick("crm/customers").press("Space");
+    assert.equal(await pick("people").isEnabled(), true);
+    await pick("people").press("Space");
+    ids.splice(2, 1);
+    ids.push("people");
+    await save.click();
+    assert.equal(await edit.evaluate(el => document.activeElement === el), true);
+    const routes = () => shortcuts.locator("a").evaluateAll(links => links.map(el => el.hash));
+    assert.deepEqual(await routes(), ids.map(id => "#" + id));
+    await edit.click();
+    await pick("people").press("Space");
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await routes(), ids.map(id => "#" + id));
+    await page.reload();
+    await shortcuts.waitFor();
+    assert.deepEqual(await routes(), ids.map(id => "#" + id));
+    assert.ok(await shortcuts.evaluate(nav => nav.scrollWidth === nav.clientWidth));
+    await page.locator(".admin-find-trigger:visible").click();
+    const results = page.locator("[data-search-result]");
+    await results.first().waitFor();
+    const keys = await results.evaluateAll(nodes => nodes.map(node => node.dataset.searchResult));
+    assert.deepEqual(keys.slice(0, 4), ids.map(id => "page:" + id));
+    assert.equal(new Set(keys).size, keys.length);
+    await page.keyboard.press("Escape");
+    await shortcuts.locator('a[href="#roasting"]').click();
+    await page.locator(".rh-hub").waitFor();
+    await page.goBack();
+    await shortcuts.waitFor();
+    await edit.click();
+    for (const id of ids) await pick(id).uncheck();
+    await save.click();
+    assert.equal(await shortcuts.isVisible(), false);
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});

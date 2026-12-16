@@ -297,3 +297,59 @@ test("concurrent transfers go to local sign-in on a replaced verifier without re
   assert.equal(location(current), "/?tab=orders");
   assert.ok(cookie(current));
 });
+
+test("conditional writes cannot create a missing revision or delete a newer diary record", async t => {
+  const { db, send } = fixture(t);
+  const token = await setup(send);
+  const save = (op, body) => send(staff + "/api/db/" + op, token, body);
+  const note = { path: "handover/current", data: { text: "initial" } };
+  const day = { path: "days/2026-12-12", data: { opening: {} } };
+  for (const entry of [note, day]) {
+    const missing = await save("set", { ...entry, ifVersion: 123 });
+    assert.equal(missing.status, 409, await missing.text());
+    assert.equal(db.prepare("SELECT seq FROM docs WHERE path=?").get(entry.path), undefined);
+    const created = await save("set", { ...entry, ifVersion: 0 });
+    assert.equal(created.status, 200);
+    const {ver} = await created.json();
+    const changed = await save("set", { ...entry, ifVersion: ver });
+    assert.equal(changed.status, 200);
+    const latest = (await changed.json()).ver;
+    assert.ok(latest > ver);
+    assert.equal((await save("set", { ...entry, ifVersion: ver })).status, 409);
+    if (entry === note) {
+      for (const ifVersion of [0, ver])
+        assert.equal((await save("delete", { path: entry.path, ifVersion })).status, 409);
+      assert.equal(db.prepare("SELECT seq FROM docs WHERE path=? AND deleted=0").get(entry.path).seq, latest);
+      assert.equal((await save("delete", { path: entry.path, ifVersion: latest })).status, 200);
+      assert.equal((await save("set", { ...entry, ifVersion: 0 })).status, 200);
+    }
+  }
+});
+
+test("a session revoked between permission checks and a diary commit cannot write or advance the revision", async t => {
+  const { db, env, send } = fixture(t);
+  let token = await setup(send);
+  const create = { path: "handover/new", data: { text: "handover" }, ifVersion: 0 };
+  const existing = { path: "handover/current", data: { text: "initial" } };
+  assert.equal((await send(staff + "/api/db/set", token, existing)).status, 200);
+  const original = db.prepare("SELECT path,data,seq FROM docs ORDER BY path").all();
+  const current = db.prepare("SELECT v FROM meta WHERE k='seq'").get().v;
+  const originalBatch = env.DB.batch;
+  for (const [op, data] of [
+    ["set", create],
+    ["set", { path: "days/2026-12-12", data: { opening: {} } }],
+    ["update", { path: existing.path, patch: { text: "unauthorised change" } }],
+    ["delete", { path: existing.path }],
+  ]) {
+    env.DB.batch = statements => {
+      db.exec("UPDATE users SET session_ver=session_ver+1");
+      return originalBatch(statements);
+    };
+    const reply = await send(staff + "/api/db/" + op, token, data);
+    assert.equal(reply.status, 401, await reply.text());
+    assert.deepEqual(db.prepare("SELECT path,data,seq FROM docs ORDER BY path").all(), original);
+    assert.equal(db.prepare("SELECT v FROM meta WHERE k='seq'").get().v, current);
+    env.DB.batch = originalBatch;
+    token = cookie(await send(staff + "/api/auth/login", "", account));
+  }
+});

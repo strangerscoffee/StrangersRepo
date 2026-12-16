@@ -12,7 +12,9 @@ window.AdminReliability = function ({ html, svg, head, cards, states, time }, da
   const priority = { attention: 0, unavailable: 1, stale: 2, unknown: 3, limited: 4, current: 5 };
   const ordered = [...cards].sort(([a], [b]) => priority[checks[a].state] - priority[checks[b].state]);
   const review = ordered.filter(([id]) => priority[checks[id].state] < 3).length;
-  const jobs = checks.background.jobs;
+  // A failed check should never be tucked away under "Remaining jobs".
+  const jobPriority = { attention: 0, overdue: 1, stale: 2, missing: 3, skipped: 4, current: 5 };
+  const jobs = checks.background.jobs?.slice().sort((a, b) => jobPriority[a.state] - jobPriority[b.state]);
   const pending = jobs?.some(j => j.state !== "missing")
     ? jobs.filter(j => ["attention", "overdue", "stale"].includes(j.state)).length : null;
   const jobStates = {
@@ -39,11 +41,12 @@ window.AdminReliability = function ({ html, svg, head, cards, states, time }, da
     <div class="rel-detail">${row("Last scheduled", job.scheduledAt ? time(job.scheduledAt) : "No record")}
       ${row("Last success", job.lastSuccess ? time(job.lastSuccess) : "No record")}
       ${row("Last failure", job.lastFailure ? time(job.lastFailure) : "No record")}</div></details>`);
+  const visibleJobs = Math.max(4, pending ?? 0);
   const runs = block("Scheduled jobs", jobRows?.length ? html`
-    ${jobRows.slice(0, 4)}
-    ${jobRows.length > 4 && html`<details class="rel-more-jobs" data-preserve-open="rel-other-jobs">
-      <summary><span class="rel-name">Show remaining ${jobRows.length - 4} jobs</span>${svg("chev")}</summary>
-      ${jobRows.slice(4)}
+    ${jobRows.slice(0, visibleJobs)}
+    ${jobRows.length > visibleJobs && html`<details class="rel-more-jobs" data-preserve-open="rel-other-jobs">
+      <summary><span class="rel-name">Remaining jobs (${jobRows.length - visibleJobs})</span>${svg("chev")}</summary>
+      ${jobRows.slice(visibleJobs)}
     </details>`}`
     : html`<p>Scheduled job records are unavailable.</p>`, jobs ? pill(jobs.length + " jobs") : null);
   const source = release?.source;
@@ -89,8 +92,8 @@ window.AdminReliability = function ({ html, svg, head, cards, states, time }, da
       ${pill(item.occurrences + "×")}${svg("chev")}</button>`)}`
       : html`<p>${incidents ? "No errors recorded in the last 24 hours." : "Error reports are unavailable. Try running checks again."}</p>`}
     <div class="rel-actions"><button type="button" class="btn soft" data-act="system-health-errors">Open error history${svg("chev")}</button></div>`);
-  const metric = (label, count, key, jobs = false) => html`<button type="button" class="group glass" ${jobs && "data-jobs"} data-act="rel-tab" data-id="${key}"><span>${label}</span>
-    <strong>${count ?? "—"}</strong></button>`;
+  const metric = (label, count, key, jobs = false) => html`<button type="button" class="group glass" ${jobs && "data-jobs"} data-act="rel-tab" data-id="${key}" aria-controls="rel-${key}"><span>${label}</span>
+    ${count == null ? html`<span class="rel-no-data">No data</span>` : html`<strong class="${count > 0 ? "rel-alert-count" : ""}">${count}</strong>`}</button>`;
   const panel = (key, ...children) => html`<div id="rel-${key}" class="rel-pane" ${key !== selected && "hidden"}>${children}</div>`;
   return html`<div class="rel-workspace">
     ${head("Reliability and deployment", "", html`<button type="button" class="btn" data-act="rel-refresh">${svg("refresh")}Run checks</button>`)}

@@ -25,23 +25,44 @@ export async function migrateInsightsPlanning(env: Env) {
 }
 
 export async function insightStock(env: Env) {
-  const result = await env.DB.prepare("SELECT coffee,grams,counted_day AS countedDay,updated_at AS updatedAt,version FROM insights_stock_counts")
-    .all<InventoryCount>();
-  return result.results;
+  // Read both tokens together. A release or packing change can precede the
+  // first physical count. Keep invalidated quantities out of older planners.
+  const { results } = await env.DB.prepare(`SELECT s.coffee,s.revision AS stockRevision,s.dirty,
+      c.grams,c.counted_day AS countedDay,c.updated_at AS updatedAt,COALESCE(c.version,0) AS version
+    FROM roasting_stock_state s LEFT JOIN insights_stock_counts c ON c.coffee=s.coffee`)
+    .all<InventoryCount & { stockRevision: number; dirty: number }>();
+  const counts: InventoryCount[] = [];
+  const stockVersions = results.map(({ coffee, version, stockRevision, dirty, grams, countedDay, updatedAt }) => {
+    if (version && !dirty) counts.push({ coffee, grams, countedDay, updatedAt, version });
+    return { coffee, version, stockRevision, dirty: !!dirty };
+  });
+  return { counts, stockVersions };
 }
 
 export async function saveInsightStock(req: Request, env: Env, actor: string, today: string, isCoffee: (id: string) => boolean) {
-  const { coffee, grams, countedDay, ifVersion } = await readJson<Partial<InventoryCount> & { ifVersion?: number }>(req, 4096);
+  const { coffee, grams, countedDay, ifVersion, stockRevision } = await readJson<Partial<InventoryCount> & { ifVersion?: number; stockRevision?: number }>(req, 4096);
   if (typeof coffee !== "string" || !isCoffee(coffee)) throw invalid("Choose a coffee in the catalogue.");
   if (!Number.isSafeInteger(grams) || grams! < 0 || grams! > 5_000_000) throw invalid("Enter a stock weight between 0 and 5,000 kg.");
   if (!isDay(countedDay) || countedDay > today || countedDay < addDays(today, -90)) throw invalid("Enter a count date in the last 90 days.");
   if (!Number.isSafeInteger(ifVersion) || ifVersion! < 0) throw invalid("Reload to get the current stock count.");
+  if (stockRevision !== undefined && (!Number.isSafeInteger(stockRevision) || stockRevision < 0)) throw invalid("Reload to check the latest stock movement.");
   const at = Date.now();
-  const saved = await env.DB.prepare(ifVersion === 0
-    ? "INSERT INTO insights_stock_counts(coffee,grams,counted_day,updated_at,updated_by,version) VALUES(?,?,?,?,?,1) ON CONFLICT(coffee) DO NOTHING RETURNING version"
-    : "UPDATE insights_stock_counts SET grams=?2,counted_day=?3,updated_at=?4,updated_by=?5,version=version+1 WHERE coffee=?1 AND version=?6 RETURNING version")
-    .bind(coffee, grams, countedDay, at, actor, ...(ifVersion === 0 ? [] : [ifVersion])).first<{ version: number }>();
-  if (!saved) throw new ApiError(409, "conflict", "Another person updated this stock count. Reload and check it before saving.");
+  // Check the revision shown when the sheet opened in the write itself.
+  // Older tabs can only create untouched stock or update a current clean
+  // count. In that case every release also increments the count version.
+  const saved = await (ifVersion === 0
+    ? env.DB.prepare(`INSERT INTO insights_stock_counts(coffee,grams,counted_day,updated_at,updated_by,version)
+        SELECT ?1,?2,?3,?4,?5,1 WHERE COALESCE((SELECT revision FROM roasting_stock_state WHERE coffee=?1),0)=?6
+        ON CONFLICT(coffee) DO NOTHING RETURNING version`)
+      .bind(coffee, grams, countedDay, at, actor, stockRevision ?? 0)
+    : env.DB.prepare(`UPDATE insights_stock_counts SET grams=?2,counted_day=?3,updated_at=?4,updated_by=?5,version=version+1
+        WHERE coffee=?1 AND version=?6 AND EXISTS (
+          SELECT 1 FROM roasting_stock_state s WHERE s.coffee=?1 AND
+            (s.revision=?7 OR (?7 IS NULL AND s.dirty=0 AND insights_stock_counts.counted_day=?8))
+        ) RETURNING version`)
+      .bind(coffee, grams, countedDay, at, actor, ifVersion, stockRevision ?? null, today)
+  ).first<{ version: number }>();
+  if (!saved) throw new ApiError(409, "conflict", "Stock changed while you were counting. Reload and recount before saving.");
   await audit(env, "insights_stock_count", actor, `${actor} recorded ${grams! / 1000} kg for coffee ${coffee} counted on ${countedDay}.`);
   return json({ coffee, grams, countedDay, updatedAt: at, version: saved.version });
 }

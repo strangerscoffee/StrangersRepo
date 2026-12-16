@@ -15,9 +15,16 @@
   const put = (el, t) => { el.innerHTML = t[RAW]; };
 
   const P = {
+    sidebar: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16m7-11-3 3 3 3"/>',
+    star: '<path d="m12 2 3 6.4 7 .9-5.1 5 1.3 7L12 18l-6.2 3.3 1.3-7-5.1-5 7-.9Z"/>',
+    shop: '<path d="M4 11v9h16v-9M5 4h14l3 6a3.3 3.3 0 0 1-6.7 0 3.3 3.3 0 0 1-6.6 0A3.3 3.3 0 0 1 2 10l3-6Zm4 16v-5h5v5"/>',
+    release: '<path d="M5 4v12a4 4 0 0 0 4 4h6M5 12h6a6 6 0 0 0 6-6V4"/><circle cx="5" cy="4" r="2"/><circle cx="17" cy="4" r="2"/><circle cx="17" cy="20" r="2"/>',
+    parcel: '<path d="m3 7 9-5 9 5v10l-9 5-9-5V7Zm0 0 9 5 9-5m-9 5v10M7.5 4.5l9 5v4"/>',
+    chart: '<path d="M4 20V9m8 11V4m8 16v-7"/>',
     grid: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>',
     people: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c.8-3.5 3.2-5.5 6-5.5s5.2 2 6 5.5"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.6c2.4.3 4.2 2 5 5"/>',
     house: '<path d="M4 20V9l8-5 8 5v11"/><path d="M9 20v-6h6v6"/>',
+    roasting: '<path d="M12 2c.8 4.6-2.2 6-2.2 9-1.5-.6-2.4-1.9-2.8-3.7C5.1 9.4 4 11.7 4 14a8 8 0 0 0 16 0c0-5.1-3.9-9.9-8-12Z"/><path d="M8.8 18.5c0-2.1 2.2-3.3 3.2-5.5 1 2.2 3.2 3.4 3.2 5.5a3.2 3.2 0 0 1-6.4 0Z"/>',
     pulse: '<path d="M4 12h4l3-7 4 14 3-7h2"/>',
     heart: '<path d="M14 14.76V5a2 2 0 0 0-4 0v9.76a4 4 0 1 0 4 0z"/><path d="M12 9v7"/>',
     shield: '<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/>',
@@ -157,7 +164,7 @@
     }
     if (findingPage && opener?.id && !opener.isConnected) opener = document.getElementById(opener.id);
     if (findingPage && (!opener?.isConnected || opener === document.body || !opener.getClientRects().length)) {
-      opener = $(desktopNav.matches ? "#desktopFindPage" : "#mobileFindPage");
+      opener = $(desktopNav.matches ? ($(".app").classList.contains("sidebar-hidden") ? "#focusFindPage" : "#desktopFindPage") : "#mobileFindPage");
     }
     if (opener?.matches(".activity-open") && S.page === "activity" && !opener.getClientRects().length) {
       const id = CSS.escape(opener.dataset.id);
@@ -230,9 +237,9 @@
 
   /* ---------- navigation ---------- */
   const NAV_GROUPS = [
-    ["Work", [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["consumer", "Consumer (Preview)", "bag"], ["crm", "Customers", "people"], ["payment-hub", "Payment Hub", "doc"]]],
+    ["Work", [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["roasting", "Roasting Hub", "roasting"], ["consumer", "Consumer (Preview)", "bag"], ["crm", "Customers", "shop"], ["payment-hub", "Payment Hub", "doc"]]],
     ["Team and sites", [["people", "People", "people"], ["sickness", "Sickness", "heart"]]],
-    ["System", [["reliability", "Reliability and deployment", "pulse"], ["system-health", "System health", "shield"], ["activity", "Activity", "pulse"], ["settings", "Settings", "tune"]]],
+    ["System", [["reliability", "Reliability and deployment", "release"], ["system-health", "System health", "shield"], ["activity", "Activity", "pulse"], ["settings", "Settings", "tune"]]],
   ];
   const TABS = [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["people", "People", "people"], ["activity", "Activity", "pulse"], ["more", "More", "more"]];
   const PAGE_LABELS = new Map([...NAV_GROUPS.flatMap(([, items]) => items), TABS.at(-1)].map(([id, title]) => [id, title]));
@@ -243,6 +250,28 @@
   let wholesaleExpanded = false;
   let customerSidebar, customersExpanded = true;
   const navMarkup = new WeakMap();
+  // Focus mode belongs to the current page. Keep forms, filters and scroll
+  // positions in the DOM, and always restore the menu on a section change.
+  function setSidebar(visible) {
+    const toggle = $("#sidebarToggle");
+    if (!toggle) return;
+    $(".app").classList.toggle("sidebar-hidden", !visible);
+    toggle.setAttribute("aria-expanded", String(visible));
+    toggle.title = visible ? "Hide sidebar" : "Show sidebar";
+    toggle.setAttribute("aria-label", toggle.title);
+    if (visible) revealNavigation();
+  }
+  function revealNavigation() {
+    if (!desktopNav.matches || !S.me) return;
+    const scroll = $(".side-scroll");
+    const pane = getComputedStyle(scroll).overflowY === "visible" ? $(".side") : scroll;
+    const active = $("#sideNav [aria-current=page]") || $("#sideNav [aria-current=location]") || $("#sideNav .is-current");
+    if (!active || !pane.clientHeight) return;
+    const bounds = pane.getBoundingClientRect(), row = active.getBoundingClientRect();
+    if (row.top < bounds.top) pane.scrollTop -= bounds.top - row.top + 6;
+    else if (row.bottom > bounds.bottom) pane.scrollTop += row.bottom - bounds.bottom + 6;
+  }
+  $("#sidebarToggle")?.addEventListener("click", () => setSidebar($(".app").classList.contains("sidebar-hidden")));
   const settingsDirectory = [
     ["Personal", [
       ["account", "My account", "user", "blue", "Sign-in details, password and passkeys", "login security credentials face id touch id"],
@@ -279,13 +308,32 @@
       ["about", "About Strangers", "coffee", "indigo", "Admin version and build information", "release software version number build id Strangers Coffee"],
     ]],
   ];
+  // A preview offers the most useful next pages without loading their data.
+  // Keep the hints separate from the ranked search text.
+  const pageHints = {
+    overview: ["Today’s priorities, approvals and dispatch queues", "wholesale/orders/dispatch", "roasting", "payment-hub/invoices"],
+    wholesale: ["Orders, packing and delivery", "wholesale/orders/all", "wholesale/orders/dispatch", "wholesale/orders/postal", "wholesale/insights"],
+    roasting: ["Roast plans, stock and batch records", "wholesale/orders/all", "wholesale/insights"],
+    consumer: ["Storefront, products and online orders", "consumer/orders"],
+    crm: ["Accounts, contacts and follow-ups", "crm/customers", "crm/intelligence"],
+    "payment-hub": ["Receipts, invoices and reconciliation", "payment-hub/payments", "payment-hub/invoices", "payment-hub/reconciliation", "payment-hub/reconciliation?tool=payroll"],
+    people: ["Staff accounts, roles and access", "sickness", "settings/security"],
+    sickness: ["Staff absences and return to work", "people"],
+    reliability: ["Releases, scheduled jobs and checks", "system-health", "activity"],
+    "system-health": ["Services, connections and recovery", "reliability", "activity"],
+    activity: ["Changes, sign-ins and errors", "system-health", "settings/security"],
+    settings: ["Personal preferences, sites and integrations", "settings/account", "settings/display", "settings/sites", "settings/about"],
+  };
   const destinations = [
-    ...NAV_GROUPS.flatMap(([group, items]) => items.map(([id, title, icon]) => ({ id, title, icon, group }))),
+    ...NAV_GROUPS.flatMap(([group, items]) => items.map(([id, title, icon]) => ({
+      id, title, icon, group,
+      ...(id === "roasting" ? {description:"Production and roast batches", keywords:"roastery roaster green coffee stock roast plan demand schedule lots traceability"} : {}),
+    }))),
     ...[["payments", "Receipts", "dl"], ["invoices", "Invoices", "doc"], ["reconciliation", "Reconcile", "pulse"]]
       .map(([id, title, icon]) => ({ id: "payment-hub/" + id, title, icon, group: "Payment Hub" })),
     { id: "payment-hub/reconciliation?tool=payroll", title: "Payroll review", icon: "clock", group: "Payment Hub" },
     ...[["orders/all", "Wholesale orders", "coffee"], ["orders/dispatch", "Dispatch queue", "bag"],
-      ["orders/postal", "Royal Mail", "bag"], ["insights", "Insights", "pulse"]]
+      ["orders/postal", "Royal Mail", "parcel"], ["insights", "Insights", "chart"]]
       .map(([id, title, icon]) => ({ id: "wholesale/" + id, title, icon, group: "Wholesale" })),
     { id: "crm/intelligence", title: "Customer intelligence", icon: "pulse", group: "Customers" },
     { id: "crm/customers", title: "Customer directory", icon: "people", group: "Customers" },
@@ -321,6 +369,27 @@
   };
   const searchMobile = matchMedia("(max-width:699px)");
   const searchBack = new Map();
+  // Only named page IDs are stored. Never persist a query, a record or a URL.
+  const shortcutGroups = [
+    ["Orders & customers", ["wholesale/orders/all","wholesale/orders/dispatch","wholesale/orders/postal","roasting","consumer/orders","wholesale/insights","crm/customers","crm/intelligence"]],
+    ["Finance", ["payment-hub/payments","payment-hub/invoices","payment-hub/reconciliation","payment-hub/reconciliation?tool=payroll"]],
+    ["Team & sites", ["rota","diary","people","sickness","settings/sites","settings/access"]],
+    ["System", ["activity","system-health","reliability","settings"]]
+  ];
+  const shortcutIds = new Set(shortcutGroups.flatMap(([, ids]) => ids));
+  const shortcutLimit = 4;
+  const shortcutKey = () => "sc.admin.shortcuts." + S.me.id;
+  function pinnedIds() {
+    try {
+      const ids = JSON.parse(localStorage.getItem(shortcutKey()));
+      if (Array.isArray(ids)) return [...new Set(ids)].filter(id => shortcutIds.has(id)).slice(0, shortcutLimit);
+    } catch {}
+    return [];
+  }
+  function overviewShortcuts() {
+    const pages = new Map(searchPages("", "pages", "").map(page => [page.id, page]));
+    return { groups: shortcutGroups, pages, selected:pinnedIds(), limit:shortcutLimit };
+  }
   try { if (localStorage.getItem("sc.admin.hideFigures") === "1") document.documentElement.setAttribute("data-hide-figures", ""); } catch {}
   const searchHidden = () => document.documentElement.hasAttribute("data-hide-figures");
   const searchWord = text => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -366,7 +435,7 @@
     const pages = destinationsForQuery.filter(({ title, group, id, keywords = "", description = "" }) =>
       (site !== "office" || !/^diary(?:\/|$)/.test(id)) &&
       words.every(word => searchWord(`${title} ${group} ${id} ${keywords} ${description}`).includes(word)))
-      .map(page => ({ ...page, key:"page:" + page.id, subtitle:page.description || page.group, route:"#" + page.id, local:true }));
+      .map(page => ({ ...page, key:"page:" + page.id, subtitle:pageHints[page.id]?.[0] || page.description || page.group, route:"#" + page.id, local:true }));
     pages.sort((a,b) => Number(searchWord(b.title).includes(searchWord(query))) - Number(searchWord(a.title).includes(searchWord(query))));
     if (day) pages.unshift({key:"page:rota-date",local:true,href:rota,title:"Rota for " + dmyIso(day),subtitle:"Staff · Weekly rota",icon:"clock",group:"Staff"});
     return pages;
@@ -418,8 +487,8 @@
     if (!S.me || !scrim.hidden) return;
     const owner = S.me;
     let scope = saved.scope || "all", site = saved.site || "", active = saved.active || "", detailOpen = !!saved.detailOpen;
-    let pageRows = [], records = [], rows = [], unavailable = [], pending = false, waitingForSelection = !!saved.active;
-    let timer, request, revision = 0, selectedManually = !!saved.active;
+    let pageRows = [], pins = [], records = [], rows = [], unavailable = [], pending = false, waitingForSelection = !!saved.active;
+    let timer, request, hoverTimer, hovered, revision = 0, selectedManually = !!saved.active;
     const hidden = () => searchHidden();
     openSheet(html`<form class="sheetform admin-page-finder admin-search" role="search">
       <header class="admin-search-head account-sheet-header"><h2 id="sheetTitle">Search Admin</h2><button class="btn soft" type="button" data-sheet="close" aria-label="Close search">${svg("x")}</button></header>
@@ -440,7 +509,8 @@
           <div class="admin-search-detail"></div>
         </aside>
       </div>
-      <footer class="admin-search-footer"><span role="status"></span><span class="admin-search-unavailable"></span></footer>
+      <footer class="admin-search-footer"><span role="status"></span><span class="admin-search-unavailable"></span>
+        <span class="admin-search-keys" aria-hidden="true"><kbd>↑ ↓</kbd> Navigate <kbd>Enter</kbd> Select <kbd>Esc</kbd> Close</span></footer>
     </form>`, (action) => {
       if (action === "submit" && input.value.trim()) activate(rows.find(row => row.key === active) || rows[0]);
     }, opener);
@@ -452,6 +522,7 @@
     const reset = form.querySelector('[data-search="reset"]');
     const scopeControls = [...form.querySelectorAll("[data-search-scope]")];
     const shortcuts = [...form.querySelectorAll("[data-search-prefix]")];
+    const localPages = new Map(searchPages("", "pages", "").map(page => [page.id, page]));
     siteControl.value = site;
     const getShortcut = query => searchShortcuts.find(([prefix]) => query.toLowerCase().startsWith(prefix));
     const amountQuery = query => query.trimStart().startsWith("£");
@@ -479,7 +550,12 @@
         <span class="ic acc" aria-hidden="true">${svg(row.icon)}</span><span class="tx"><b>${safeText(row.title)}</b><span>${safeText(row.subtitle)}</span></span>
         ${statusBadge(safeText(row.status)) || html`<span class="chev" aria-hidden="true">${svg("chev")}</span>`}
       </button>`)}` : "";
+    let previewKey;
     function renderDetail() {
+      if (previewKey !== active) {
+        detail.closest(".admin-search-preview").scrollTop = 0;
+        previewKey = active;
+      }
       const selected = rows.find(row => row.key === active);
       body.classList.toggle("is-detail", detailOpen && !!selected);
       for (const button of results.querySelectorAll("[data-search-result]")) button.setAttribute("aria-current", String(button.dataset.searchResult === active));
@@ -490,12 +566,16 @@
       if (!hidden() && Number.isFinite(amountPence) && !facts.some(item => /amount|total/i.test(item.label))) facts.push({label:"Amount",value:searchPrice.format(amountPence / 100)});
       if (matchReason && !facts.some(item => item.label === "Matched by")) facts.push({label:"Matched by",value:matchReason});
       if (Number.isFinite(refreshedAt)) facts.push({label:"QuickBooks refreshed",value:dmy(refreshedAt) + " " + hm(refreshedAt)});
-      put(detail, html`<p class="admin-search-kicker">${selected.group} / Preview</p><h3>${safeText(title)}</h3>
+      const related = selected.local ? (pageHints[selected.id] || []).slice(1).map(id => localPages.get(id)).filter(Boolean) : [];
+      put(detail, html`<p class="admin-search-kicker">${selected.group}</p><h3>${safeText(title)}</h3>
         <div class="admin-search-meta"><span>${safeText(subtitle)}</span>${statusBadge(safeText(status))}</div>
         ${facts.length ? html`<dl class="admin-search-facts">${facts.map(({label,value}) => html`<div><dt>${safeText(label)}</dt><dd>${safeText(value)}</dd></div>`)}</dl>` : ""}
-        <div class="admin-search-actions"><a class="btn" href="${selected.href || selected.route}" data-search="open">${selected.action || "Open page"}</a></div>`);
+        <div class="admin-search-actions"><a class="btn" href="${selected.href || selected.route}" data-search="open">${selected.action || "Open page"}</a></div>
+        ${related.length ? html`<nav class="admin-search-related" aria-label="Related pages"><h4 class="admin-search-kicker">Related pages</h4>
+          ${related.map(page => html`<a href="${page.route}" data-search-page="${page.id}">${svg(page.icon)}<span>${page.title}</span>${svg("chev")}</a>`)}</nav>` : ""}`);
     }
     function render() {
+      cancelHover();
       const focused = document.activeElement;
       const focusKey = results.contains(focused) ? focused.dataset.searchResult : "";
       const retryFocused = warning.contains(focused);
@@ -516,7 +596,7 @@
       const phoneScope = ["all","orders","customers"].includes(scope);
       const searchHint = phoneScope ? "Search by reference, name, wholesale phone number or page." : "Search by reference, name or page.";
       const prompt = !query || hidden() && amountQuery(query) ? searchHint : shortcutPrompt() || "No matching Admin pages or records.";
-      const pages = rowsUnder(query ? "Pages" : "Go to",pageRows);
+      const pages = html`${rowsUnder("My shortcuts", pins)}${rowsUnder(query ? "Pages" : "Go to",pageRows.filter(page => !pins.includes(page)))}`;
       put(results, html`${pagesFirst ? pages : ""}${rowsUnder("Best match",leading)}${groupsToShow.map(group => rowsUnder(group,grouped.filter(row => row.group === group)))}${pagesFirst ? "" : pages}
         ${!rows.length ? html`<p class="admin-search-empty">${pending ? "Searching records…" : prompt}</p>` : ""}`);
       footer.textContent = (pending ? "Searching records…" : !query && phoneScope && rows.length ? searchHint :
@@ -525,12 +605,44 @@
       put(warning, html`${unavailable.length ? html`<span role="status">Some results are unavailable.</span>${unavailable.map(source => html`<button type="button" data-retry="${source}">Retry ${source}</button>`)}` : ""}`);
       renderDetail();
       if (focusKey) (findButton(focusKey) || input).focus({preventScroll:true});
+      if (active && (focusKey || selectedManually)) revealResult(active);
       if (retryFocused) (warning.querySelector("button") || input).focus({preventScroll:true});
       if (openFocused) (detail.querySelector("[data-search=open]") || input).focus({preventScroll:true});
     }
     function findButton(key) {
       return results.querySelector(`[data-search-result="${CSS.escape(key)}"]`);
     }
+    function revealResult(key) {
+      const button = findButton(key);
+      if (!button || !results.clientHeight) return;
+      const area = results.getBoundingClientRect(), row = button.getBoundingClientRect();
+      if (row.top < area.top) results.scrollTop -= area.top - row.top + 8;
+      else if (row.bottom > area.bottom) results.scrollTop += row.bottom - area.bottom + 8;
+    }
+    // A brief pause previews the row without opening a page as the pointer
+    // travels across the list. Ignore touch scrolling and keyboard navigation.
+    function cancelHover() {
+      clearTimeout(hoverTimer);
+      hovered = null;
+    }
+    results.addEventListener("pointermove", event => {
+      if (event.pointerType !== "mouse" || searchMobile.matches || event.buttons) return;
+      const button = event.target.closest("[data-search-result]");
+      if (button === hovered) return;
+      cancelHover();
+      if (!button || button.dataset.searchResult === active) return;
+      hovered = button;
+      hoverTimer = setTimeout(() => {
+        if (button.isConnected && button.matches(":hover") && !searchMobile.matches) {
+          select(rows.find(row => row.key === button.dataset.searchResult));
+        }
+      }, 160);
+    });
+    results.addEventListener("pointerleave", cancelHover);
+    results.addEventListener("focusin", event => {
+      const key = event.target.dataset.searchResult;
+      if (key && key !== active && !searchMobile.matches) select(rows.find(row => row.key === key));
+    });
     function select(row, open = false) {
       if (!row) return;
       selectedManually = true;
@@ -548,6 +660,7 @@
       detailOpen = false;
       renderDetail();
       (findButton(active) || input).focus({preventScroll:true});
+      revealResult(active);
     }
     function update(source, immediate = false) {
       clearTimeout(timer);
@@ -561,6 +674,8 @@
         unavailable = [];
         pageRows = (suppress ? [] : searchPages(query,scope,site))
           .filter((row,index,list) => list.findIndex(candidate => candidate.key === row.key) === index);
+        pins = !query && !site && scope === "all" ? pinnedIds().map(id => pageRows.find(row => row.id === id)).filter(Boolean) : [];
+        if (pins.length) pageRows = [...pins, ...pageRows.filter(row => !pins.includes(row))];
         const shopReference = shopSearchReference(query);
         if (shopReference && ["all","orders","pages"].includes(scope)) {
           pageRows.unshift({local:true,key:"page:shop-lookup",title:"Look up in Shop orders",subtitle:"Includes older and guest shop orders",icon:"bag",group:"Consumer (Preview)",route:"#consumer/orders?order=" + shopReference});
@@ -598,7 +713,7 @@
       };
       if (immediate) void run(); else timer = setTimeout(run,115);
     }
-    const resetSelection = () => { active = ""; detailOpen = waitingForSelection = selectedManually = false; };
+    const resetSelection = () => { results.scrollTop = 0; active = ""; detailOpen = waitingForSelection = selectedManually = false; };
     input.addEventListener("input", () => { resetSelection(); update(); });
     siteControl.addEventListener("change", () => { site = siteControl.value; resetSelection(); update(); });
     form.addEventListener("click", (event) => {
@@ -631,18 +746,19 @@
       } else if (button.dataset.retry) update(button.dataset.retry === "records" ? undefined : button.dataset.retry,true);
       else if (button.dataset.search === "clear") { input.value = ""; resetSelection(); update(); input.focus(); }
       else if (button.dataset.search === "back") back();
-      else if (button.dataset.search === "open" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      else if ((button.dataset.search === "open" || button.dataset.searchPage) && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
         event.preventDefault();
-        const row = rows.find(hit => hit.key === active);
+        const row = button.dataset.searchPage ? localPages.get(button.dataset.searchPage) : rows.find(hit => hit.key === active);
         if (row) void openSearchHit(row,state());
       }
     });
     form.addEventListener("keydown", event => {
+      cancelHover();
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); input.select(); return; }
       if (event.key === "Escape" && detailOpen && searchMobile.matches) { event.preventDefault(); back(); return; }
       if (!["ArrowDown","ArrowUp"].includes(event.key) || !(event.target === input || results.contains(event.target)) || !rows.length) return;
       event.preventDefault();
-      const index = event.target === input ? (event.key === "ArrowDown" ? -1 : 0) : rows.findIndex(row => row.key === active);
+      const index = event.target === input ? (event.key === "ArrowDown" ? -1 : 0) : rows.findIndex(row => row.key === event.target.dataset.searchResult);
       const row = rows[(index + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length];
       select(row);
       findButton(row.key)?.focus();
@@ -654,7 +770,7 @@
       update();
     });
     privacy.observe(document.documentElement,{attributeFilter:["data-hide-figures"]});
-    disposeSearch = () => { clearTimeout(timer); request?.abort(); privacy.disconnect(); revision++; };
+    disposeSearch = () => { cancelHover(); clearTimeout(timer); request?.abort(); privacy.disconnect(); revision++; };
     update(undefined, !!saved.query);
     input.focus({preventScroll:true});
   }
@@ -922,7 +1038,7 @@
     const wholesaleRoute = page === "wholesale" ? { section: section || "orders", view: view || "queue", order, workspace: saved?.wholesale, dispatchFocus } : undefined;
     closeSheet();
     const search = searchBack.get(history.state?.adminEntry);
-    const shown = await show(page, { fromHistory: true, peopleRecord, site, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, paymentHubRoute: hub, paymentHubState: saved?.paymentHub, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, consumerOrder, crm: page === "crm" ? crmRoute({section, view, query}) : undefined, focusContent: ["crm", "settings", "payment-hub", "system-health"].includes(page) });
+    const shown = await show(page, { fromHistory: true, peopleRecord, site, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, paymentHubRoute: hub, paymentHubState: saved?.paymentHub, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, consumerOrder, crm: page === "crm" ? crmRoute({section, view, query}) : undefined, focusContent: ["crm", "settings", "payment-hub", "system-health", "roasting"].includes(page) });
     if (shown !== false && search?.hash === location.hash && scrim.hidden) findPage(document.activeElement,search);
   }
   function selectWholesaleRoute(route) {
@@ -974,9 +1090,12 @@
     const crm = nextPage === "crm" ? options.crm || crmRoute(keepScroll ? parseRoute() : {}) : undefined;
     consumerTool = nextTool;
     if (nextPage !== S.page) {
+      if ($(".app").classList.contains("sidebar-hidden")) setSidebar(true);
       wholesaleExpanded = nextPage === "wholesale";
       if (nextPage === "crm") customersExpanded = true;
     }
+    // Batch selections and drafts belong only to this visit. The public code remains loaded.
+    if (nextPage !== "roasting" && S.page === "roasting") leaveRoasting();
     S.page = nextPage;
     if (nextPage === "sickness") S.sickNew = 0;
     if (nextPage === "payment-hub" && !keepScroll) paymentHubRoute = options.paymentHubRoute || hubRoute();
@@ -993,6 +1112,7 @@
       crmReturnRouteEntry = ["customers", "followups", "intelligence"].includes(crm?.section) ? entry.adminEntry : undefined;
     }
     renderNav();
+    if (!keepScroll) requestAnimationFrame(revealNavigation);
     document.title = `${PAGE_LABELS.get(S.page)} · Strangers Coffee Admin`;
     const my = ++seq;
     const current = () => my === seq && S.me === owner;
@@ -1106,6 +1226,9 @@
       const searchId = nextPage === "wholesale" ? "wq" : nextPage === "payment-hub" ? "wiSearch" : "";
       const activeSearch = keepScroll && searchId && document.activeElement?.id === searchId ? document.activeElement : null;
       const selection = activeSearch && [activeSearch.selectionStart, activeSearch.selectionEnd, activeSearch.selectionDirection];
+      // A pending refresh can finish between opening Print and choosing an action.
+      const printFocus = keepScroll && nextPage === "wholesale"
+        ? main.querySelector(".w-print-menu[open] :focus") : null;
       put(main, view);
       if (nextPage === "payment-hub") paymentHubSyncDispose = paymentHub.mountPaymentHubReceiptSync(main);
       if (activeSearch) {
@@ -1128,6 +1251,12 @@
           details.removeEventListener("toggle", restoredToggle);
         });
         details.open = true;
+      }
+      if (printFocus) {
+        const menu = main.querySelector(".w-print-menu[open]");
+        const action = printFocus.dataset.act;
+        const target = action && menu?.querySelector(`[data-act="${CSS.escape(action)}"]:enabled`);
+        (target || menu?.querySelector("summary"))?.focus({ preventScroll: true });
       }
       if (peoplePanes && splitPeople.matches) {
         for (const pane of main.querySelectorAll("[data-people-pane]")) {
@@ -1201,6 +1330,12 @@
       }
     } catch (e) {
       if (my !== seq) return false;
+      const roastError = nextPage === "roasting" && keepScroll && $("#rhRefreshError");
+      if (roastError) {
+        roastError.textContent = "Refresh failed. The previous roasting plan is still shown. " + e.message;
+        roastError.hidden = false;
+        return false;
+      }
       if (nextPage === "reliability" && keepScroll && $("#rel-error")) {
         $("#rel-error").textContent = "Checks failed. The previous results are still shown.";
         return false;
@@ -1240,7 +1375,13 @@
     const shown = await render;
     if (visit !== seq) return false;
     if (key && S.page === page && !previous.isConnected && document.activeElement === document.body) {
-      const target = main.querySelector(key);
+      let target = main.querySelector(key);
+      // Reload orders disappears once the conflict clears. Stay on this order
+      // only if focus hasn't moved to another control while the request ran.
+      if (!target && page === "wholesale" && previous.dataset.act === "wh-refresh-orders") {
+        const row = main.querySelector(`[data-order-entry="${CSS.escape(previous.dataset.id)}"]`);
+        target = row?.querySelector('[data-act="wh-next"]:enabled') || row?.querySelector('[data-act="wh-order"]:enabled');
+      }
       (target?.getClientRects().length ? target : main).focus({ preventScroll: true });
       if (selection && target?.matches('input[type="search"]')) target.setSelectionRange(...selection);
     }
@@ -1256,15 +1397,19 @@
   const unavailable = (page) => {
     throw Object.assign(new Error(PAGE_LABELS.get(page) + " couldn’t start. Reload Admin to try again."), { reloadAdmin: true });
   };
-  let wholesale, trade, paymentHub, pendingAccounts, sickness, consumer, overviewUI, settingsUI;
+  let wholesale, trade, paymentHub, pendingAccounts, sickness, consumer, overviewUI, settingsUI, roasting;
   let cache = {};
   const initializedSections = new Set();
+  function leaveRoasting() {
+    roasting = undefined;
+    initializedSections.delete("roasting");
+  }
   const sectionGroups = {
-    reliability: "reliability", overview: "overview", wholesale: "wholesale", "payment-hub": "payment-hub", consumer: "consumer", sickness: "sickness", crm: "crm", settings: "settings",
+    roasting: "roasting", reliability: "reliability", overview: "overview", wholesale: "wholesale", "payment-hub": "payment-hub", consumer: "consumer", sickness: "sickness", crm: "crm", settings: "settings",
     people: "team", sites: "team", activity: "team", security: "team", data: "team",
   };
   const pageReadPaths = {
-    overview: "/api/admin/overview", people: "/api/admin/people", sites: "/api/admin/sites",
+    roasting: "/api/admin/roasting", overview: "/api/admin/overview", people: "/api/admin/people", sites: "/api/admin/sites",
     security: "/api/admin/security", data: "/api/admin/backups",
   };
   const wholesaleRoot = "/api/admin/wholesale";
@@ -1323,6 +1468,12 @@
         wholesale.pendingAccounts(pendingAccounts);
         pendingAccounts = undefined;
       } else renderNav();
+    } else if (page === "roasting") {
+      const visit = install(window.AdminRoasting, {
+        html, raw, svg, api, put, openSheet, closeSheet, reload, toast,
+        active: () => S.me?.role === "admin" && S.page === "roasting" && roasting === visit,
+      });
+      roasting = visit;
     } else if (page === "sickness") {
       sickness = install(window.AdminSickness, { api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, links: () => S.links || {} });
     } else if (page === "consumer") {
@@ -1340,7 +1491,11 @@
         },
       });
     } else if (page === "overview") {
-      overviewUI = install(window.AdminOverview, { html, raw, svg, openSheet, getData: () => cache.overview, links: () => S.links });
+      overviewUI = install(window.AdminOverview, {
+        html, raw, svg, openSheet, closeSheet, put, getData: () => cache.overview, links: () => S.links,
+        shortcuts: overviewShortcuts,
+        saveShortcuts: ids => localStorage.setItem(shortcutKey(), JSON.stringify(ids))
+      });
     }
     return true;
   }
@@ -1546,6 +1701,7 @@
       if (active()) put(right, html`<div class="iw-panel-body"><p role="alert">${error.message}</p><button class="btn soft" type="button" data-act="reload-payroll">Try again</button></div>`);
     }
   }
+  VIEWS.roasting = read => roasting ? roasting.view(read) : unavailable("roasting");
   VIEWS.sickness = () => sickness ? sickness.view() : unavailable("sickness");
   VIEWS.consumer = () => consumer ? consumer.view() : unavailable("consumer");
   VIEWS.overview = async read => {
@@ -1940,10 +2096,10 @@
     ${head("More", "")}
     ${NAV_GROUPS.map(([title, items], index) => html`<section class="more-section" aria-labelledby="moreGroup${index}">
       <h2 class="label" id="moreGroup${index}">${title}</h2>
-      <div class="more-grid">
+      <div class="more-grid ${title === "Work" ? "more-work" : ""}">
         ${items.filter(([id]) => !TABS.some(([tab]) => tab === id)).map(([id, name, icon]) => html`
           <button class="glass more-link" type="button" data-go="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span>${id === "settings" && S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > 99 ? "99+" : S.locked}</span>` : ""}${id === "sickness" && S.sickNew ? html`<span class="badge" aria-label="${plural(S.sickNew, "new sickness form")}">${S.sickNew > 99 ? "99+" : S.sickNew}</span>` : ""}</button>`)}
-        ${title === "Work" ? [["royal-mail", "Royal Mail", "bag"], ["insights", "Insights", "pulse"]].map(([id, name, icon]) => html`
+        ${title === "Work" ? [["royal-mail", "Royal Mail", "parcel"], ["insights", "Insights", "chart"]].map(([id, name, icon]) => html`
           <button class="glass more-link" type="button" data-act="wh-tab" data-id="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span></button>`) : ""}
       </div>
     </section>`)}
@@ -2260,6 +2416,12 @@
       return;
     }
     if (name === "settings-retry") { await goSettings(settingsTopic); return; }
+    if (name.startsWith("rh-")) {
+      if (S.me?.role !== "admin" || S.page !== "roasting" || !roasting || !el?.isConnected) return;
+      try { await roasting.action(name, id, el); }
+      catch (error) { if (S.me && S.page === "roasting") toast(error.message); }
+      return;
+    }
     if (name.startsWith("sick-")) { await sickness?.act(name, id); return; }
     if (name === "consumer-tab" && id === "collection") { await goSettings("collection"); return; }
     if (name === "wh-tab" && (id === "invoices" || id === "tabs")) return goPaymentHub(hubRoute(id === "invoices" ? undefined : id));
@@ -2330,6 +2492,7 @@
       case "skip-content": $("#main").focus(); return;
       case "reload-admin": location.reload(); return;
       case "retry-page": await retryPage?.(); $("#main").focus({ preventScroll: true }); return;
+      case "overview-shortcuts": overviewUI.editShortcuts(el); return;
       case "overview-refresh":
         if ($("#main").getAttribute("aria-busy") === "true") return;
         el.setAttribute("aria-disabled", "true");
@@ -2501,10 +2664,20 @@
   /* ---------- events ---------- */
   // A press can start the transfer before activation. Focus restoration and hover do no work.
   function preloadControl(event) {
-    if (!S.me || event.defaultPrevented) return;
-    const control = event.target.closest("button");
-    if (!control || control.disabled) return;
+    if (!S.me || event.defaultPrevented || document.hidden || navigator.onLine === false ||
+        navigator.connection?.saveData || /2g$/.test(navigator.connection?.effectiveType) ||
+        document.documentElement.hasAttribute("data-sc-session-locked") ||
+        event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const control = event.target.closest('button,a[href^="#"]');
+    if (!control || control.closest('[hidden],[inert],:disabled,[aria-disabled="true"]')) return;
+    if (control.tagName === "A") {
+      if (control.target || control.hasAttribute("download") || event.key === " ") return;
+      if (/^#(?:payment-hub|settings|wholesale|crm|roasting)(?:[/?]|$)/.test(control.hash)) preloadRoute(parseRoute(control.hash));
+      return;
+    }
     const { go, act, id } = control.dataset;
+    if (act === "wh-royal-mail-view") return preloadRoute(parseRoute("#wholesale/royal-mail/" + id));
+    if (act === "wh-tab" || act === "wh-pending") return preloadRoute(parseRoute("#wholesale/" + (act === "wh-pending" ? "customers" : id)));
     if (go && go !== S.page && PAGE_LABELS.has(go)) {
       preloadRoute({ page: go, section: wholesale?.currentSection(), view: wholesale?.currentShippingView() });
     } else {
@@ -2535,6 +2708,17 @@
     void paymentHub.saveBillingPolicy(event.target);
   });
   document.addEventListener("click", (e) => {
+    if (e.target.closest("#workspaceHome") && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+      e.preventDefault();
+      if (S.page === "overview") {
+        window.scrollTo({ top: 0, behavior: "instant" });
+        $("#main").focus({ preventScroll: true });
+      } else {
+        saveRoute();
+        show("overview", { focusContent:true });
+      }
+      return;
+    }
     const hubLink = e.target.closest('a[href^="#payment-hub"], a[href^="#wholesale/invoices"], a[href^="#wholesale/tabs"], a[href^="#wholesale/orders?order="]');
     if (hubLink && !e.defaultPrevented && !hubLink.target && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
       const target = parseRoute(hubLink.hash);
@@ -2572,6 +2756,8 @@
         if (S.page === "settings" && settingsTopic) { goSettings(""); return; }
         if (S.page === "wholesale" && wholesale && !wholesaleExpanded && g.closest("#sideNav")) {
           wholesaleExpanded = true; renderNav(); SC.reveal($("#wholesaleSubnav"), { offset: -4 });
+        } else {
+          window.scrollTo({ top: 0, behavior: "instant" });
         }
         return;
       }
@@ -2655,6 +2841,7 @@
   let focusedNavigation = null;
   document.addEventListener("focusin", (event) => { focusedNavigation = event.target.closest(navigationControls); });
   desktopNav.addEventListener("change", () => {
+    if ($(".app").classList.contains("sidebar-hidden")) setSidebar(true);
     if (!S.me) return;
     const active = document.activeElement;
     // Some browsers move focus to the body when the breakpoint hides the focused control.
@@ -2711,6 +2898,7 @@
         seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; customerSidebar = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; paymentHubRoute = undefined; sickness?.clear(); wholesale?.clear(); trade?.clear(); paymentHub?.clear(); pendingAccounts = undefined; consumer?.clear(); routeSnapshots.clear(); window.AdminCrm?.clearDirectoryReturn(); searchBack.clear(); settingsSite = S.peopleRouteId = ""; clearTimeout(routeTimer);
         paymentHubSyncDispose?.();
         paymentHubSyncDispose = undefined;
+        leaveRoasting();
         cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;
         $("#workspaceContext").hidden = true;
         closeSheet(); for (const id of ["#main", "#sheet", "#sideNav", "#tabBar", "#whoName", "#whoInit"]) $(id)?.replaceChildren();

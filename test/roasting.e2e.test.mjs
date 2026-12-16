@@ -1,0 +1,226 @@
+// Real Admin, local D1 and local browser. Keep these fixtures off live order and provider routes.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { startServer, SETUP_CODE } from "./harness.mjs";
+const { chromium } = createRequire(import.meta.url)("playwright");
+const hub = "/api/admin/roasting";
+let worker, browser, cookie;
+async function api(body, path = hub) {
+  const response = await fetch(worker.base + path, {
+    headers: { "content-type": "application/json", origin: worker.base, ...(cookie ? { cookie } : {}) },
+    ...(body && { method: "POST", body: JSON.stringify(body) }),
+  });
+  const text = await response.text();
+  assert.ok(response.ok, path + " " + response.status + " " + text.slice(0, 250));
+  if (!cookie) cookie = response.headers.getSetCookie().find(c => /^sfbb_session=[\w-]/.test(c)).split(";")[0];
+  return JSON.parse(text);
+}
+
+before(async () => {
+  worker = await startServer();
+  await api({ username: "roaster", name: "Alex Green", password: "production-lab-pass", code: SETUP_CODE }, "/api/auth/setup");
+  browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  const { today, rows } = await api();
+  const tomorrow = new Date(Date.parse(today) + 86400000).toISOString().slice(0,10);
+  const orders = [
+    ["River Mill", "brazil", 48, today],
+    ["Canopy Kitchen", "rocko", 30, today],
+    ["The Yard", "decaf", 24, today],
+    ["Garden House", "fine-city", 18, today],
+    ["High Street", "house", 12, today],
+    ["Bridge Lane", "house", 20, tomorrow],
+    ["West Gardens", "decaf", 8, null],
+  ];
+  const values = orders.map(([business, productId, quantity, dispatchDate], i) => {
+    const data = {
+      preview: false, reference: "Order " + (101 + i), business, customerId: "coffee-" + i,
+      createdAt: Date.now(), delivery: "Roastery collection", status: "New", dispatchDate,
+      grams: quantity * 1000, packs: quantity,
+      lines: [{ productId, title: rows.find(r => r.coffee === productId).title, quantity, grams: 1000, grind: "beans", pack: "kilo" }],
+    };
+    return "('order','WS-" + String(i + 1).padStart(32,'0') + "','" + JSON.stringify(data).replaceAll("'","''") + "',1," + Date.now() + ")";
+  });
+  await worker.sqlAsync("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES" + values.join(","));
+  // Keep one coffee for the full UI flow. The other rows verify isolation.
+  const start = await api();
+  assert.equal(start.demandGrams, 132000);
+  for (const [coffee, code, grams, count] of [["rocko", "ET-202", 60000, 6000], ["decaf", "CO-012", 12000, 5000],
+    ["fine-city", "FC-401", 60000, 6000], ["house", "HB-103", 25000, 12000]]) {
+    await api({ action: "lot", requestId: crypto.randomUUID(), coffee, code, supplier: "Cedar Coffee", grams });
+    await api({ action: "stock", countedDay: start.today, requestId: crypto.randomUUID(), coffee, ifVersion: start.rows.find(r => r.coffee === coffee).stockVersion, grams: count });
+  }
+});
+after(async () => { await browser?.close(); await worker?.stop(); });
+
+async function visit(t, width, height, colorScheme) {
+  const context = await browser.newContext({ viewport: {width, height}, colorScheme, isMobile: width < 600, hasTouch: width < 600 });
+  t.after(() => context.close());
+  const [name, value] = cookie.split("=");
+  await context.addCookies([{ name, value, url: worker.base }]);
+  const page = await context.newPage(), errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await page.goto(worker.base + "/admin#roasting");
+  await page.locator('#main[aria-busy="false"] .rh-hub').waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  return { page, errors };
+}
+const tab = async (page, id) => {
+  const target = page.locator('.rh-tabs [data-id="' + id + '"]');
+  await target.click();
+  await page.locator('.rh-tabs [aria-current="page"][data-id="' + id + '"]').waitFor();
+};
+async function fits(page, label) {
+  const overflow = await page.evaluate(() => {
+    const viewport = document.documentElement.clientWidth;
+    const box = document.querySelector("#scrim:not([hidden]) #sheet") || document.querySelector(".rh-hub");
+    const spills = [...box.querySelectorAll("input,select,textarea,button")].filter(el => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && (r.left < -1 || r.right > viewport + 1);
+    });
+    // Check that a squeezed grid did not turn labels into one-character columns.
+    const broken = [...box.querySelectorAll(".rh-tabs button,.rh-hero dt,.rh-product strong")].filter(el => {
+      if (!el.offsetWidth || !el.firstChild || el.firstChild.nodeType !== 3) return false;
+      const range = document.createRange();
+      return [...el.firstChild.data.matchAll(/\S+/g)].some(([word], i, words) => {
+        range.setStart(el.firstChild, words[i].index);
+        range.setEnd(el.firstChild, words[i].index + word.length);
+        return range.getClientRects().length > 1;
+      });
+    });
+    return { viewport: Math.max(0, document.documentElement.scrollWidth - viewport), broken:broken.map(el=>el.innerText),
+      spills: spills.map(el => el.name || el.dataset.act || el.textContent.slice(0,35)) };
+  });
+  assert.deepEqual(overflow, { viewport: 0, broken: [], spills: [] }, label);
+}
+async function shot(page, name) {
+  if (!process.env.WHOLESALE_SCREENSHOT_DIR) return;
+  await page.locator("#toast").waitFor({state:"hidden"});
+  await page.evaluate(() => { window.scrollTo(0, 0); document.activeElement.blur(); });
+  await page.mouse.move(0,0);
+  await page.screenshot({ path: process.env.WHOLESALE_SCREENSHOT_DIR + "/roasting-" + name + ".png", animations: "disabled", fullPage: page.viewportSize().width > 600 });
+}
+async function save(page, action, fields) {
+  const form = page.locator("#sheet form");
+  for (const [name, value] of Object.entries(fields)) {
+    const field = form.locator('[name="' + name + '"]');
+    if (await field.evaluate(node => node.tagName === "SELECT")) await field.selectOption(value);
+    else await field.fill(value);
+  }
+  await fits(page, action);
+  const [result] = await Promise.all([
+    page.waitForResponse(r => r.url() === worker.base + hub && r.request().method() === "POST" && r.request().postDataJSON().action === action),
+    form.locator('button[type="submit"]').click(),
+  ]);
+  assert.equal(result.status(), 200, await result.text());
+  await page.locator("#scrim").waitFor({ state: "hidden" });
+  await page.locator('#main[aria-busy="false"] .rh-hub').waitFor();
+}
+
+test("Admin turns open demand into a roast plan and traces a held batch through release", { timeout: 90000 }, async t => {
+  const { page, errors } = await visit(t, 1440, 1024, "light");
+  const act = key => page.locator('.rh-hub [data-act="rh-' + key + '"]');
+  await page.getByRole("heading", {name: "Stock to check"}).waitFor();
+  await tab(page, "plan");
+  await act("settings").click();
+  await save(page, "settings", {chargeGrams: "11.4", yieldGrams: "9.6"});
+  await tab(page, "stock");
+  await shot(page, "stock");
+  const other = page.locator(".rh-stock details");
+  await other.locator("summary").press("Enter");
+  assert.ok(await other.locator("[data-act=rh-count]").first().isVisible());
+  await other.locator("summary").press("Enter");
+  assert.ok(await other.locator("[data-act=rh-count]").first().isHidden());
+  await act("add").click();
+  await save(page, "lot", {coffee: "brazil", code: "BR-2641", supplier: "Alto Mogiana", grams: "120"});
+  await act("lot").filter({hasText: "BR-2641"}).waitFor();
+  await page.locator('.rh-hub [data-act="rh-count"][data-id="brazil"]').click();
+  await save(page, "stock", {grams: "9.6"});
+  await tab(page, "today");
+  const lotId = (await api()).lots.find(l => l.code === "BR-2641").id;
+  await act("log").click();
+  await save(page, "batch", {lotId, greenGrams: "11.4", roastedGrams: "9.6", status: "held", note: "Balanced cocoa & hazelnut"});
+  await act("batch").filter({hasText: "On hold"}).waitFor();
+  const row = async () => (await api()).rows.find(r => r.coffee === "brazil");
+  const held = await row();
+  assert.deepEqual([held.greenGrams, held.heldGrams, held.remainingGrams], [108600, 9600, 38400]);
+  await tab(page, "trace");
+  const query = page.getByRole("searchbox", {name:/Batch, lot/});
+  await query.fill("BR-2641");
+  await query.press("Enter");
+  await page.locator('.rh-filter').filter({hasText: "BR-2641"}).waitFor();
+  await act("held").click();
+  await page.locator('.rh-filter [aria-pressed="true"]').waitFor();
+  await tab(page, "batches");
+  await act("batch").filter({hasText: "Alex Green"}).waitFor();
+  assert.equal(await act("held").getAttribute("aria-pressed"), "true");
+  await tab(page, "trace");
+  assert.equal(await query.inputValue(), "BR-2641");
+  await shot(page, "trace");
+  await act("clear").click();
+  await page.waitForFunction(() => document.activeElement?.id === "rhQuery" && !document.activeElement.value);
+  assert.equal(await act("held").getAttribute("aria-pressed"), "true");
+  await act("held").click();
+  await page.locator('.rh-filter [aria-pressed="false"]').waitFor();
+  await act("batch").filter({hasText: "Alto Mogiana"}).click();
+  await page.locator("#sheet").getByText("Balanced cocoa & hazelnut").waitFor();
+  await page.locator("#sheet").getByRole("button", {name: "Release batch"}).click();
+  await save(page, "release", {});
+  await act("batch").filter({hasText: "Released"}).waitFor();
+  const released = await row();
+  assert.deepEqual([released.greenGrams, released.releasedGrams, released.remainingGrams, released.batchesNeeded],
+    [108600, 9600, 28800, 3], "release reduces planned demand without consuming green twice");
+  await page.reload();
+  await page.locator(".rh-hero").getByText("Left to roast").waitFor();
+  await fits(page, "today");
+  await shot(page, "desktop");
+  if (process.env.WHOLESALE_SCREENSHOT_DIR) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await shot(page, "desktop-dark");
+    await page.emulateMedia({ colorScheme: "light" });
+  }
+  await tab(page, "plan");
+  await page.locator(".rh-plan [data-id=brazil]").filter({hasText:"28.8 kg"}).waitFor();
+  await fits(page, "plan");
+  await shot(page, "plan");
+  await page.evaluate(() => { window.print = () => { window.printedPlan = document.querySelector(".rh-paper")?.innerText; }; });
+  await act("print").click();
+  assert.match(await page.evaluate(() => window.printedPlan), /River Mill/);
+  assert.equal(await page.locator(".rh-paper").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+for (const [width,height,scheme] of [[390,844,"dark"], [320,700,"light"]]) {
+  test("Roasting Hub fits a " + width + "px " + scheme + " phone and can expand plan coverage", async t => {
+    const { page, errors } = await visit(t, width, height, scheme);
+    await fits(page, "today");
+    assert.equal(await page.locator(".rh-scope [data-act=rh-refresh]").count(), 1);
+    await shot(page, "phone-" + width);
+    if (process.env.WHOLESALE_SCREENSHOT_DIR) {
+      await page.screenshot({path: process.env.WHOLESALE_SCREENSHOT_DIR + "/roasting-review-" + width + ".png", animations:"disabled", fullPage:true});
+    }
+    await page.locator(".rh-scope [data-act=rh-scope]").first().click();
+    await page.locator('#sheet [name=ahead]').selectOption("1");
+    await page.locator('#sheet [name=undated]').check();
+    await fits(page, "plan coverage");
+    await page.locator('#sheet [type=submit]').click();
+    await page.locator(".rh-hero").getByText("160 kg").waitFor();
+    for (const key of ["plan","stock","batches","trace"]) {
+      await tab(page, key);
+      await fits(page, key);
+    }
+    await shot(page, "trace-" + width);
+    await page.locator("#rhQuery").fill("Missing ".repeat(12));
+    await page.locator('[data-act=rh-search]').click();
+    await page.getByText("No matching batches.", {exact:false}).waitFor();
+    await fits(page, "clear long search");
+    await page.locator('[data-act=rh-clear]').click();
+    await page.waitForFunction(() => document.activeElement?.id === "rhQuery" && !document.activeElement.value);
+    await page.locator(".rh-title [data-act=rh-log]").click();
+    await page.locator("#sheet [name=greenGrams]").waitFor();
+    await fits(page, "log a batch");
+    await page.keyboard.press("Escape");
+    await page.locator("#scrim").waitFor({state:"hidden"});
+    assert.deepEqual(errors, []);
+  });
+}

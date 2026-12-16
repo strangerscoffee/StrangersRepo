@@ -127,6 +127,7 @@ test("migrations run once each, in order, and are recorded; the list indexes are
     { id: 120, name: "Isolated scheduled work leases" },
     { id: 121, name: "Versioned order operation receipts" },
     { id: 122, name: "Compact CRM order facts and open tasks" },
+    { id: 123, name: "Roasting lots, batch releases and stock checks" },
   ];
   assert.deepEqual(done.map(({ id }) => id), [...Array.from({ length: 93 }, (_, index) => index + 1), ...recent.map(({ id }) => id)]);
   assert.deepEqual(done.slice(-recent.length), recent);

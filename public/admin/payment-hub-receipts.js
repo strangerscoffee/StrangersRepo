@@ -741,13 +741,20 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
       else empty = covered ? "No receipts in the confirmed sync period." : "Receipt coverage is unconfirmed. Check for receipts.";
     }
     const company = page.company;
+    const emptyRegister = page.receipts?.length ? "" : html`<div class="ph-empty-receipts">
+      <span aria-hidden="true">${svg(q || pageFilter !== "all" ? "search" : "db")}</span>
+      <p class="hint" role="status">${empty}</p>
+      ${company?.realmId && !q && pageFilter !== "all" ? html`<div class="ph-empty-actions">
+        ${ui.action("Show all receipts", "payment-filter", "all")}
+        ${pageFilter === "review" && covered ? html`<a class="btn soft sm" href="#payment-hub">Check invoice holds in Today</a>` : ""}
+      </div>` : ""}
+    </div>`;
     const registerPanel = html`<section class="glass group iw-panel ph-receipts-list-panel" role="region" aria-label="Payment register">
         ${registerHeader(page, q, reviewQueue)}
         ${reviewQueue ? html`<div data-receipt-review-controls>${reviewControls(page, pageFilter)}</div>` : ""}
         ${usedAggregate ? ui.note("Showing all receipts in review. This review queue is unavailable.") : ""}
         ${pageFilter === "ownership" && company?.realmId ? ui.note("These QuickBooks customers may trade under a different name or have no wholesale account.") : ""}
-        <div class="iw-list" data-receipt-list>${page.receipts?.length ? page.receipts.map(receipt => row(receipt, page.company, false, String(receipt.paymentId) === selectedId)) : ui.note(empty)}</div>
-        ${!page.receipts?.length && !q && pageFilter === "review" && covered ? html`<div class="ph-queue-link"><a class="btn soft sm" href="#payment-hub">Check invoice holds in Today</a></div>` : ""}
+        <div class="iw-list" data-receipt-list>${page.receipts?.length ? page.receipts.map(receipt => row(receipt, page.company, false, String(receipt.paymentId) === selectedId)) : emptyRegister}</div>
         <p class="hint iw-note" data-receipt-page-status role="status" hidden></p>
         ${page.nextCursor ? html`<div class="w-more">${ui.action("Load more receipts", "payment-more")}</div>` : ""}
         <div class="ph-receipts-footer">${company ? ui.action("Receipt controls", "payment-controls") : ""}${company?.realmId ? html`<button class="btn soft sm" type="button" aria-label="Export receipts" data-act="wh-invoice-payment-export">Export CSV</button>` : ""}
@@ -821,6 +828,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
       const template = document.createElement("template");
       put(template, html`${added.map(receipt => row(receipt, current.company, false, String(receipt.paymentId) === current.selectionId))}`);
       const first = template.content.firstElementChild;
+      if (first) list.querySelector(".ph-empty-receipts")?.remove();
       list.append(template.content);
       Object.assign(current, { receipts: current.receipts.concat(added), summary: next.summary, totals: next.totals, count: next.count,
         nextCursor: next.nextCursor, accountEvidence: next.accountEvidence });

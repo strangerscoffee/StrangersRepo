@@ -355,7 +355,8 @@
       try {
         await send(op, body);
         setOffline(false);
-        if (isPlanSet(op, body.path) || isTaskFormWrite(op, body)) redeliver();
+        // Discarding a newer draft must restore the confirmed note even before the next poll.
+        if (isPage(body.path) || isPlanSet(op, body.path) || isTaskFormWrite(op, body)) redeliver();
         refresh();
         return;
       } catch (e) {

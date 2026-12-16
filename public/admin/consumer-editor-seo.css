@@ -1,4 +1,4 @@
-.consumer-editor .ce-inspector-tabs { display:flex; align-items:stretch; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:thin; }
+.consumer-editor .ce-inspector-tabs { display:flex; align-items:stretch; flex-wrap:wrap; }
 .consumer-editor .ce-inspector-tabs button { flex:1 0 auto; font-size:.81rem; line-height:1.2; min-height:44px; min-width:0; padding-inline:5px; white-space:nowrap; }
 .ce-seo { display:grid; gap:14px; min-width:0; }
 .ce-seo-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }

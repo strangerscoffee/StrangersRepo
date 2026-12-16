@@ -31,10 +31,30 @@ With the existing configuration each of the four groups runs independently in th
 | SCHEDULED_MAINTENANCE_QUEUE | strangers-scheduled-maintenance |
 | Dead letters | strangers-integration-recovery |
 
+## Isolate provider scans
+
+The optional second stage moves long-running account checks, carrier work and reporting off the four shared queues. Invoicing stays on the accounts queue. Daily backups stay on maintenance. CRM automation keeps its dependency on the refresh result. Each scan still has one owner in `scheduled_work`.
+
+| Additional binding | Queue | Work |
+| --- | --- | --- |
+| SCHEDULED_QUICKBOOKS_QUEUE | strangers-scheduled-quickbooks | Receipt checks, payment reconciliation, customer history and history scheduling |
+| SCHEDULED_ROYAL_MAIL_QUEUE | strangers-scheduled-royal-mail | Dispatch recovery, booking checks and tracking |
+| SCHEDULED_REPORTING_QUEUE | strangers-scheduled-reporting | Insights refresh, CRM refresh and automation |
+
+1. Verify migration 120 and the four original scheduled queues. Provision the three additional queues in the same account. Confirm all seven use the authority Worker as their only consumer, with no other Worker running those cron triggers. Leave the existing `strangers-quickbooks` webhook queue and its owner unchanged.
+2. Set both build variables in the deployment environment. The provider switch on its own stops configuration generation. Check the proposed configuration with all existing environment settings preserved.
+
+```sh
+STRANGERS_SCHEDULED_QUEUES=1 STRANGERS_SCHEDULED_PROVIDER_QUEUES=1 npm run deploy:production -- --dry-run
+```
+
+3. Confirm all seven scheduled producers and consumers. Each scheduled consumer has a batch size and concurrency of one, three retries and the same recovery queue. Deploy using the normal release process. Verify that each group advances only once in its next two slots. Check timestamps, queue age, worker errors and provider outboxes separately. A current scheduler timestamp does not confirm delivery.
+4. To return to four queues, unset only `STRANGERS_SCHEDULED_PROVIDER_QUEUES` and redeploy. Keep outstanding queue data. During cutover, a signal arriving on either its old or new queue must win the same D1 claim. When a consumer is detached, the five-minute recovery scan can still pick up eligible unstarted work. Never republish provider commands from a queue.
+
 ## Interrupted work
 
-- If a publish fails, the same D1 claim protects direct fallback and late delivery. The five-minute maintenance check also republishes unclaimed signals aged two to thirty minutes. Older signals expire. Repeated scans collapse into the most recent slot.
-- D1 or queue infrastructure failures use up to three queue retries. A worker advances the started slot before running any task. Losing the health write or an acknowledgement cannot replay a started scan. A lease left behind by a crashed worker expires after sixteen minutes.
+- If a publish fails or remains unacknowledged for five seconds, the same D1 claim protects direct fallback and late delivery. Even a queue that accepts messages but stops processing them can recover. Every five minutes, one D1 transaction reads unclaimed signals aged two to thirty minutes before staging the new requests. Cron checks the latest eligible slot directly for each missed group. This bypasses a stalled consumer and keeps direct work within the original four groups. Older signals expire. The log message `Recovering unclaimed scheduled work` identifies the affected lane and job.
+- D1 or queue infrastructure failures use up to three queue retries. A worker advances the started slot before running any task. A transient error committing health evidence and releasing the lease gets one retry of that same transaction. It cannot release a newer owner's lease or rerun provider work. Capacity errors skip the immediate retry. A lease left behind by a crashed worker expires after sixteen minutes.
 - A task failure is reported through the existing job health and Activity paths. Provider-level recovery still uses the durable source record. A completed scheduler run alone cannot prove delivery. For an uncertain provider outcome, inspect the original reference in the existing recovery screen before taking action. Reconcile externally before any manual resend.
 - A crash between claim and execution can skip the scan. The next regular tick checks durable work. A missed one-off backup or summary needs operator review if stale. On database recovery keep provider delivery paused until scheduler rows, outboxes, consent and external receipts have been reconciled. Never replay a recovery queue blindly.
 

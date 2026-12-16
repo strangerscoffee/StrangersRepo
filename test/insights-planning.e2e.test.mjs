@@ -60,7 +60,17 @@ test("dispatch, saved forecasts, account identity and revenue drivers work from 
   const drivers = (await request("GET", "/sales-explained")).data;
   assert.ok(drivers.lines.some(row => row.channel === "shops" && row.account === shop));
   assert.ok(!drivers.lines.some(row => row.order === orderId(333)), "unshipped orders do not become realised revenue");
-  const older = await request("PUT", "/stock", { coffee: "campo", grams: 2000, countedDay: addDays(today, -1), ifVersion: 0 });
+  // The first physical count must also cover stock movement seen since loading.
+  const beforeCount = (await request("GET", "/stock")).data;
+  const state = beforeCount.stockVersions.find(row => row.coffee === "campo");
+  assert.equal(state.dirty, true);
+  assert.equal(state.version, 0);
+  assert.equal(beforeCount.counts.length, 0);
+  const firstCount = { coffee: "campo", grams: 2000, countedDay: addDays(today, -1), ifVersion: 0 };
+  assert.equal((await request("PUT", "/stock", firstCount)).status, 409);
+  assert.equal((await request("PUT", "/stock", { ...firstCount, stockRevision: 0 })).status, 409);
+  assert.equal((await request("PUT", "/stock", { ...firstCount, stockRevision: -1 })).status, 400);
+  const older = await request("PUT", "/stock", { ...firstCount, stockRevision: state.stockRevision });
   assert.equal(older.status, 200);
   assert.equal((await request("PUT", "/stock", { coffee: "campo", grams: 5000, countedDay: today, ifVersion: 0 })).status, 409);
   assert.equal((await request("PUT", "/stock", { coffee: "campo", grams: 1000, countedDay: "2026-02-30", ifVersion: 1 })).status, 400);
@@ -87,6 +97,15 @@ test("dispatch, saved forecasts, account identity and revenue drivers work from 
   assert.equal((await request("GET", "/stock", undefined, "none")).status, 401);
 
   const history = await seedAccountingInsights(db);
+  // The history fixture inserted another packed order. A freshly read
+  // revision is required even though the original count version is unchanged.
+  const moved = (await request("GET", "/stock")).data;
+  const changed = moved.stockVersions.find(c => c.coffee === "campo");
+  assert.equal(changed.dirty, true);
+  assert.equal(changed.version, older.data.version);
+  assert.equal(moved.counts.some(c => c.coffee === "campo"), false);
+  assert.equal((await request("PUT", "/stock", { ...firstCount, ifVersion: changed.version })).status, 409);
+  assert.equal((await request("PUT", "/stock", { ...firstCount, ifVersion: changed.version, stockRevision: changed.stockRevision })).status, 200);
   const creditDay = addDays(week, -3);
   await db.batch([
     db.prepare("UPDATE qb_history_runs SET to_day=? WHERE id='insights-history-run'").bind(today),
@@ -113,6 +132,19 @@ test("dispatch, saved forecasts, account identity and revenue drivers work from 
       await page.addInitScript(() => { window.print = () => { window.__printed = document.getElementById("wPrintArea")?.innerText || ""; }; });
       await page.goto(admin + "/#wholesale/insights");
       await page.getByRole("heading", { name: "Dispatch roast plan" }).waitFor();
+      await page.locator('[data-act="wh-ins-pick"]').click();
+      const search = page.getByRole("searchbox", { name: "Search customers" });
+      await search.fill("cafe twin");
+      const matches = page.locator("#insPickList .ins-pick-row");
+      assert.ok(await matches.count() >= 2);
+      for (const id of [buyerA, buyerB]) assert.match(await matches.filter({ hasText: id.slice(-8) }).innerText(), /Twin Café\s+Account ending/);
+      await search.press("ArrowDown");
+      assert.ok(await matches.first().evaluate(row => row === document.activeElement));
+      if (screenshots) await page.screenshot({ path: screenshots + "/customers-" + name + ".png", animations: "disabled" });
+      await search.fill("no matches expected");
+      await page.getByRole("button", { name: "Clear search" }).click();
+      assert.ok(await search.evaluate(node => !node.value && node === document.activeElement));
+      await page.keyboard.press("Escape");
       const first = page.locator(".ins-dispatch-row").first();
       await first.getByText("Stale count", { exact: false }).waitFor();
       await first.locator("summary").click();
@@ -145,6 +177,21 @@ test("dispatch, saved forecasts, account identity and revenue drivers work from 
       await page.locator(".ins-followup-row summary").first().click();
       await page.getByRole("link", { name: "Open customer history" }).waitFor();
       await page.getByText("Market Branch", { exact: true }).waitFor();
+      const filters = page.getByRole("group", { name: "Filter customer follow-ups" });
+      const account = page.locator(".ins-followup-row").first();
+      await filters.getByRole("button", { name: /Due to reorder/ }).click();
+      assert.equal(await account.isVisible(), false, "account with a booked delivery is not due to reorder");
+      await filters.getByRole("button", { name: /Falling volume/ }).click();
+      assert.ok(await account.evaluate(row => row.open && row.offsetHeight > 0), "expanded details survive filtering");
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, name);
+      assert.ok(await filters.locator("button").evaluateAll(nodes => nodes.every(b =>
+        b.offsetHeight >= 44 && b.offsetWidth === nodes[0].offsetWidth && b.scrollWidth <= b.clientWidth + 1)));
+      await filters.getByRole("button", { name: /All accounts/ }).click();
+      if (screenshots) {
+        await page.locator("#toast").waitFor({ state: "hidden" });
+        await page.evaluate(() => scrollTo(0, 0));
+      }
+      if (screenshots) await page.screenshot({ path: screenshots + "/followups-viewport-" + name + ".png", animations: "disabled" });
       if (screenshots) await page.screenshot({ path: screenshots + "/followups-" + name + ".png", fullPage: true, animations: "disabled" });
       await page.getByRole("button", { name: "Hide figures", exact: true }).click();
       assert.doesNotMatch(await page.locator(".ins-workspace").ariaSnapshot(), /Twin Café|Market Branch|16 kg/);
@@ -169,7 +216,50 @@ test("dispatch, saved forecasts, account identity and revenue drivers work from 
       await page.getByRole("button", { name: "Forecast", exact: true }).click();
       await page.getByRole("heading", { name: "Forecast decisions", exact: true }).waitFor();
       await page.getByText("Within estimated range", { exact: true }).waitFor();
+      if (name === "phone") {
+        await page.getByRole("button", { name: "Roast plan", exact: true }).click();
+        await page.getByRole("button", { name: "Record stock", exact: true }).click();
+        const field = page.locator("#insCountKg");
+        await field.fill("7.56");
+        const submit = page.getByRole("button", { name: "Save count", exact: true });
+        await submit.click();
+        await field.waitFor({ state: "hidden" });
+        await first.getByText("counted today", { exact: false }).waitFor();
+        await page.getByRole("button", { name: "Record stock", exact: true }).click();
+        assert.equal(await field.inputValue(), "7.56");
+        // Another device packs the final line while this sheet is open.
+        await db.prepare("UPDATE wholesale_preview SET data=json_set(data,'$.packedLines',json('[0,1]')),version=version+1 WHERE kind='order' AND id=?")
+          .bind(orderId(333)).run();
+        await field.fill("0");
+        await submit.click();
+        await page.locator("#insStockError").filter({ hasText: /Stock changed/ }).waitFor();
+        const afterPacking = (await request("GET", "/stock")).data;
+        assert.equal(afterPacking.counts.some(c => c.coffee === "campo"), false, "dirty stock must not count towards today's plan");
+        assert.equal(afterPacking.stockVersions.find(c => c.coffee === "campo").dirty, true);
+        assert.equal((await db.prepare("SELECT grams FROM insights_stock_counts WHERE coffee='campo'").first()).grams, 7560);
+      }
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   }
+
+  // A customer past the first 100 must be reachable both by paging and by
+  // searching the complete loaded list, even on the narrowest supported phone.
+  const context = await openLocalBrowser(fixture, browser, { width: 320, height: 740 }, true);
+  try {
+    const page = await context.newPage();
+    const customers = Array.from({ length: 107 }, (_, i) => ({
+      ...start.customers[0], key: "account:" + i, name: "Café " + (i + 1),
+    }));
+    await page.route(admin + path, route => route.fulfill({ json: { ...start, customers } }));
+    await page.goto(admin + "/#wholesale/insights");
+    await page.locator('[data-act="wh-ins-pick"]').click();
+    const load = page.getByRole("button", { name: "Show more customers" });
+    await load.click();
+    await load.click();
+    assert.equal(await page.locator("#insPickList .ins-pick-row").count(), customers.length);
+    assert.equal(await load.count(), 0);
+    await page.locator("#insCustSearch").fill("107 cafe");
+    assert.match(await page.locator("#insPickList .ins-pick-row").innerText(), /Café 107/);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  } finally { await context.close(); }
 });
