@@ -498,6 +498,8 @@
         enabled('sources.consumer')?link('Find a saved consumer phone number','#consumer/contacts'):null);
       const directory = card(form, el('div',{class:'crm-directory-heading'},feedback,reset,
         access || enabled('sources.consumer') ? tools : null), labels,results,supportNotice,actions(next,again));
+      // Add customer (the owner's request, 16 Dec 2026): the wholesale customer form, with Find in QuickBooks.
+      if(access) directory.prepend(el('div',{class:'crm-directory-add'},el('a',{class:'btn','data-crm-add-customer':'',href:'#wholesale/customers/new'},'Add customer')));
       directory.classList.add('crm-directory');
       content.replaceChildren(directory);
       let nextCursor = null;

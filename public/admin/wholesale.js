@@ -15,7 +15,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     if (group === "wh-checks") setupChecks ??= install(window.WholesaleRoyalMailChecks, featureOptions);
     return true;
   }
-  let pendingRoastPlan = false;
+  let pendingRoastPlan = false, pendingNewCustomer = false;
   let customerTools = false, customerDirectory = false;
 
   // Picking orders to print: while on, tapping an order ticks it instead of opening it.
@@ -194,7 +194,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     if (!sections.some(([value]) => value === id)) return false;
     customerTools = id === "customers" && tools;
     if (tab !== id) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; shippingView = "queue"; dispatchStage = "all"; collectionRequestedOnly = false; }
-    clearTimeout(timer); pendingRoastPlan = false; tab = id; query = ""; previewOrder = packingOrder = ""; dispatchScope = deliveryMethod = "all"; approval = pending && id === "customers" ? "pending" : "all"; orderPages = customerPages = 1;
+    clearTimeout(timer); pendingRoastPlan = false; if (id !== "customers") pendingNewCustomer = false; tab = id; query = ""; previewOrder = packingOrder = ""; dispatchScope = deliveryMethod = "all"; approval = pending && id === "customers" ? "pending" : "all"; orderPages = customerPages = 1;
     orderQueue = id === "orders" && Object.hasOwn(orderQueueLabels, queue) ? queue : "";
     if (orderQueue || resetStatus) status = "all";
     onNavigationChange(); return true;
@@ -362,6 +362,8 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     }
     if (current !== sequence || !isActive()) return html``;
     data = snapshot;
+    // Add customer from Customers → Directory (#wholesale/customers/new): open the form once the list is drawn.
+    if (section === "customers" && pendingNewCustomer) { pendingNewCustomer = false; setTimeout(() => { if (current === sequence && isActive() && tab === "customers") editCustomer(); }, 0); }
     if (section === "royal-mail" && shippingView === "settings" && !royalMailBusy && settingsGeneration === royalMailGeneration) {
       if (snapshot.royalMail?.version !== royalMailConfig?.version) royalMailFeedback = "";
       royalMailConfig = snapshot.royalMail || null; royalMailIssue = snapshot.royalMailIssue || ""; royalMailNeedsReload = !!royalMailIssue;
@@ -2245,6 +2247,8 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const locations = state.locations.map((location) => ({ ...location }));
     const defaultId = locations.some((location) => location.id === state.defaultLocationId) ? state.defaultLocationId : "primary";
     let form;
+    // Find in QuickBooks (the owner's request, 16 Dec 2026): picked here, linked once the customer is saved.
+    let qbPick = state.qbPick || null, qbSearched = state.qbSearched || "";
     const capture = () => {
       const fields = { business: "wBusiness", contact: "wContact", email: "wEmail", phone: "wPhone", address: "wAddress", postcode: "wPostcode", deliveryNotes: "wDeliveryNotes", status: "wStatus", note: "wNote", royalMailService: "wRoyalMailService" };
       if (!id) Object.assign(fields,{accountsEmail:"wAccountsEmail",paymentTerms:"wPaymentTerms",paymentNote:"wPaymentNote"});
@@ -2259,8 +2263,29 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       draft.freeDelivery = form.querySelector("#wFreeDelivery").checked;
       draft.localBikeDelivery = form.querySelector("#wLocalBike").checked;
       draft.scrollTop = $("#sheet").scrollTop;
+      draft.qbPick = qbPick; draft.qbSearched = form.querySelector("#wQbSearch")?.value ?? qbSearched;
       return draft;
     };
+    const qbStatus = () => qbPick ? html`<p class="w-qb-picked" id="wQbPicked"><b>Will link to ${qbPick.name} in QuickBooks</b> when you save.<button class="btn sm soft" type="button" data-sheet="qb-clear">Don't link</button></p>`
+      : row.quickbooksName ? html`<p class="w-qb-picked" id="wQbPicked">Matched to <b>${row.quickbooksName}</b> in QuickBooks.</p>`
+      : html`<p class="hint" id="wQbPicked">Not matched yet. Without a match, the first invoice goes to a QuickBooks customer with exactly the business name, or a new one.</p>`;
+    const qbResult = (c) => {
+      const why = c.linkedTo ? `Already linked to ${c.linkedTo}` : !c.active ? "Inactive in QuickBooks" : !c.gbp ? "Not in pounds" : "";
+      return html`<button class="item w-qb-result" type="button" data-sheet="qb-pick" data-id="${c.id}" data-name="${c.name}" ${why ? raw('disabled data-blocked=""') : ""} aria-pressed="${String(qbPick?.id === c.id)}"><span class="tx"><b>${c.name}</b><span>${[c.company && c.company !== c.name ? c.company : "", c.email, [c.town, c.postcode].filter(Boolean).join(" ")].filter(Boolean).join(" · ") || "No contact details in QuickBooks"}</span>${why ? html`<span class="w-qb-why">${why}</span>` : ""}</span><span class="end">${why ? "" : qbPick?.id === c.id ? "Chosen" : "Choose"}</span></button>`;
+    };
+    async function findInQuickBooks() {
+      const box = form.querySelector("#wQbSearch"), host = form.querySelector("#wQbResults");
+      const q = (box.value || form.querySelector("#wBusiness").value || "").trim();
+      if (q.length < 2) { put(host, html`<p class="hint">Type at least 2 letters of the business name.</p>`); return; }
+      box.value = q; qbSearched = q;
+      host.setAttribute("aria-busy", "true"); put(host, html`<p class="hint">Looking in QuickBooks…</p>`);
+      try {
+        const found = await api("GET", "/api/admin/wholesale/customers/quickbooks?" + new URLSearchParams({ q, ...(id ? { customer: id } : {}) }));
+        if (!form.isConnected) return;
+        put(host, found.customers.length ? html`<div class="group">${found.customers.map(qbResult)}</div>` : html`<p class="hint">No QuickBooks customer has “${q}” in its name. Try fewer words, or leave it unmatched.</p>`);
+      } catch (error) { if (form.isConnected) put(host, html`<p class="err">${error.message || "QuickBooks couldn't be searched just now."}</p>`); }
+      finally { host.removeAttribute("aria-busy"); }
+    }
     openSheet(html`<form id="wCustomerForm" class="w-sheet"><header id="wCustomerHeader" class="w-customer-header"><div><h2 id="sheetTitle" tabindex="-1">${id ? "Edit customer" : "Add customer"}</h2><p>${state.business || "Business account and delivery locations"}</p>${id && (row.crmProfile || customerTools && customerDirectory) ? html`<a href="#crm/customers/${encodeURIComponent("wholesale:"+id)}?source=wholesale" class="link">Open customer profile</a>` : ""}</div><button class="btn soft w-customer-close" type="button" data-sheet="close" aria-label="Close customer editor">${svg("x")}</button></header>
       <div class="w-customer-layout"><div class="w-customer-column"><section class="w-customer-card" aria-labelledby="wBusinessTitle"><h3 id="wBusinessTitle">Business details</h3>
       ${field("Business name", html`<input id="wBusiness" value="${state.business}" maxlength="120" required>`)}
@@ -2268,6 +2293,10 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       ${field("Order email (optional)", html`<input id="wEmail" type="email" value="${state.email || ""}" maxlength="150">`)}
       ${!id ? field("Accounts email (optional, if different)", html`<input id="wAccountsEmail" type="email" value="${state.accountsEmail || ""}" maxlength="150" placeholder="For invoices and statements">`) : ""}
       ${field("Phone (optional)", html`<input id="wPhone" type="tel" value="${state.phone || ""}" maxlength="40">`)}
+      </section><section class="w-customer-card w-qb-card" aria-labelledby="wQbTitle"><h3 id="wQbTitle">QuickBooks customer</h3>
+      <p class="hint">If they're already in QuickBooks, choose them here so their invoices go on the same customer.</p>
+      <div class="w-qb-search"><input id="wQbSearch" type="search" value="${qbSearched || state.business || ""}" maxlength="100" placeholder="Name as it is in QuickBooks" aria-label="Search QuickBooks customers"><button class="btn soft" type="button" data-sheet="qb-find">Find in QuickBooks</button></div>
+      <div id="wQbResults" aria-live="polite"></div><div id="wQbStatus">${qbStatus()}</div>
       </section><section class="w-customer-card" aria-labelledby="wMainLocationTitle"><h3 id="wMainLocationTitle">Main location</h3>
       ${field("Main location address", html`<textarea id="wAddress" maxlength="500">${state.address || ""}</textarea>`)}
       ${field("Postcode", html`<input id="wPostcode" value="${state.postcode || ""}" maxlength="20">`)}
@@ -2300,6 +2329,15 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         }
         return;
       }
+      if (action === "qb-find") { await findInQuickBooks(); return; }
+      if (action === "qb-pick" || action === "qb-clear") {
+        qbPick = action === "qb-pick" ? { id: element.dataset.id, name: element.dataset.name } : null;
+        put(form.querySelector("#wQbStatus"), qbStatus());
+        form.querySelectorAll(".w-qb-result:not([data-blocked])").forEach((button) => {
+          const chosen = qbPick?.id === button.dataset.id; button.setAttribute("aria-pressed", String(chosen)); button.querySelector(".end").textContent = chosen ? "Chosen" : "Choose";
+        });
+        return;
+      }
       if (action === "location-add" || action === "location-edit") {
         const draft = capture(), index = action === "location-add" ? -1 : Number(element.dataset.index);
         draft.focusLocationIndex = index;
@@ -2316,8 +2354,15 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       if (!["submit", "account", "invite"].includes(action)) return;
       const draft = capture();
       await saveForm(form, async () => {
-        const { scrollTop, focusLocationIndex, focusChoiceId, ...body } = draft;
+        const { scrollTop, focusLocationIndex, focusChoiceId, qbPick: picked, qbSearched: _searched, ...body } = draft;
         const saved = await api(id ? "PUT" : "POST", "/api/admin/wholesale/customers" + (id ? `/${id}` : ""), { ...body, ifVersion: row.version });
+        // The business is saved either way; a refused QuickBooks link is said, not hidden.
+        let qbProblem = "";
+        if (picked && saved?.customer?.id) {
+          try { await api("PUT", `/api/admin/wholesale/customers/${saved.customer.id}/quickbooks`, { quickbooksCustomer: picked.id }); }
+          catch (error) { qbProblem = error.message || "QuickBooks couldn't be linked."; }
+        }
+        const savedNote = qbProblem ? `Customer saved, but not linked to QuickBooks: ${qbProblem}` : picked ? `Customer saved and linked to ${picked.name} in QuickBooks.` : "Customer saved.";
         const stillOpen = form.isConnected;
         if (stillOpen && action === "account") {
           editAccount(id, saved.customer);
@@ -2327,15 +2372,17 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         if (stillOpen) closeSheet();
         if (stillOpen && action === "submit" && customerTools && customerDirectory && saved?.customer?.id) {
           location.hash = "#crm/customers/" + encodeURIComponent("wholesale:"+saved.customer.id) + "?source=wholesale";
-          toast("Customer saved.");
+          toast(savedNote);
           return;
         }
         await reload();
         if (action === "invite") { const result = await sendInvites([id]); await reload(); toast(result.sent.length ? `Invite sent to ${body.email}.` : inviteSummary(result)); }
-        else toast("Customer saved.");
+        else toast(savedNote);
       });
     });
     form = $("#wCustomerForm");
+    // Enter in the QuickBooks search looks it up instead of saving the customer.
+    form.querySelector("#wQbSearch").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); findInQuickBooks(); } });
     let target = $("#sheetTitle");
     if (restored?.focusChoiceId) target = form.querySelector(`[data-sheet="customer-choice"][data-choice="${restored.focusChoiceId}"]`) || target;
     else if (restored) target = (restored.focusLocationIndex >= 0 ? form.querySelector(`[data-sheet="location-edit"][data-index="${restored.focusLocationIndex}"]`) : form.querySelector('[data-sheet="location-add"]')) || target;
@@ -2621,7 +2668,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     // A live echo of a status change can arrive between the explicit reload
     // and opening the shipping form. Defer background draws, never navigation.
     canAutoRefresh: () => !quickBusy.size && !openingShipping && !$(".w-print-menu[open]"),
-    clear() { openingShipping = 0; customerTools = customerDirectory = false; pendingRoastPlan = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
+    clear() { openingShipping = 0; customerTools = customerDirectory = false; pendingRoastPlan = pendingNewCustomer = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
     view,
     navigation,
     settingsView, mountSettingsChecks, syncNavigation,
@@ -2635,6 +2682,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     currentShippingView: () => shippingView,
     workspaceState, restoreWorkspace,
     openRoastPlan: () => { pendingRoastPlan = true; },
+    openNewCustomer: () => { pendingNewCustomer = true; },
     pendingAccounts(count) {
       data = {...data, stats: {...data?.stats, pendingAccounts:count}};
       onNavigationChange();

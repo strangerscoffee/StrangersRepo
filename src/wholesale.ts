@@ -18,6 +18,7 @@ import { packingTotals } from "./wholesalePacking";
 import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson, SQL_NOW_MS } from "./http";
 import { dispatcherLabel, withDispatchedBy } from "./wholesaleDispatchedBy";
+import { linkQuickBooksCustomer, searchQuickBooksCustomers } from "./quickbooks/customerLookup";
 import { orderOperation, matchesOrderCommand, recordOrderCommand, orderAudit, type OrderOperation } from "./orderCommand";
 import { dispatchInvoiceIntent, wakeAutoInvoice, handleAutoInvoiceAdmin, startAutoInvoice } from "./autoInvoice";
 import { manageWholesaleAccount, publicCustomer, wholesaleAccounts, wholesaleCustomer, paymentTermsFor, PAYMENT_TERMS, WHOLESALE_SESSION_SQL, wholesaleSessionHash, type Customer, type OrderingUser } from "./wholesaleAccounts";
@@ -905,6 +906,18 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
     return json({ order: visibleOrder(order, true), cancellation });
   }
   if (tabClear && req.method === "POST") { const cleared = await clearTab(env, tabClear[1], await readJson(req, 64 * 1024), user.name, { admin: true }); await startAutoInvoice(env, "tab:" + cleared.id, ctx); return json({ cleared }); }
+  // Find a business in QuickBooks before its first invoice (the owner's request, 16 Dec 2026; src/quickbooks/customerLookup.ts).
+  if (route === "customers/quickbooks" && req.method === "GET") {
+    const params = new URL(req.url).searchParams;
+    return json(await searchQuickBooksCustomers(req, env, params.get("q") || "", /^[a-f0-9-]{36}$/.test(params.get("customer") || "") ? params.get("customer")! : ""));
+  }
+  const qbLink = /^customers\/([a-f0-9-]{36})\/quickbooks$/.exec(route);
+  if (qbLink && req.method === "PUT") {
+    const permission = await staffWritePermission(req, env, user, "admin", session);
+    const linked = await linkQuickBooksCustomer(req, env, qbLink[1], object(await readJson(req, 1024)), user.name);
+    await permission.check(env);
+    return json(linked);
+  }
   // Every business's name, for choosing who a white-label coffee belongs to.
   if (route === "customers/names" && req.method === "GET") {
     const rows = await env.DB.prepare("SELECT id, json_extract(data, '$.business') AS business FROM wholesale_preview WHERE kind = 'customer' ORDER BY business COLLATE NOCASE").all<{ id: string; business: string }>();

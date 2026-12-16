@@ -2185,3 +2185,10 @@ html[data-hide-figures] .w-invoicing .ph-daily-review :is(li > strong,li > span,
   .w-invoicing .ph-review-filters > [role=group] { grid-template-columns:minmax(0,1fr); }
   .w-invoicing .ph-review-filters > [role=group] > .btn { display:flex; justify-content:space-between; min-height:44px; text-align:start; }
 }
+/* Try again shows it's working (16 Dec 2026): a spinner, and the row's buttons off until the retry has finished. */
+.wi-auto-item[aria-busy="true"] button:disabled{opacity:.6;cursor:progress}
+.wi-trying{display:inline-flex;align-items:center;gap:8px}.wi-trying:before{content:"";width:12px;height:12px;flex:none;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:wi-spin .8s linear infinite}
+@keyframes wi-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.wi-trying:before{animation:none;border-right-color:currentColor;opacity:.6}}
+/* In a narrow panel the buttons go under the reason instead of squeezing it into a thin column. */
+.wi-auto-item{display:flex;flex-wrap:wrap;align-items:center}.wi-auto-item .tx{flex:1 1 220px}.wi-auto-item .row{flex:0 1 auto;margin-left:auto}

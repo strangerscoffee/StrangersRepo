@@ -920,6 +920,7 @@
     if (S.page === "consumer" && ["contacts", "customers", "orders", "support", "diagnostics"].includes(consumerSection)) return "#consumer/" + consumerSection;
     if (S.page !== "wholesale") return "#" + S.page;
     const section = wholesaleRoute?.section || wholesale?.currentSection() || "orders";
+    if (section === "customers" && wholesaleRoute?.view === "new") return "#wholesale/customers/new";
     if (section === "customers" && (wholesaleRoute?.view === "tools" || !wholesaleRoute && wholesale?.customerToolsActive?.())) return "#wholesale/customers/tools";
     const view = section === "royal-mail" && (wholesaleRoute?.view || wholesale?.currentShippingView());
     if (section === "royal-mail" && (!view || view === "queue" || view === "collection")) return "#wholesale/orders/" + (view === "collection" ? "handover" : "postal");
@@ -1044,9 +1045,11 @@
   function selectWholesaleRoute(route) {
     if (route.workspace) wholesale.restoreWorkspace(route.workspace);
     const workStage = route.section === "orders" && workPaths.get(route.view);
-    if (route.section !== wholesale.currentSection() || !route.workspace && !workStage || route.section==="customers" && route.view==="tools") {
-      wholesale.selectSection(route.section, route.section==="customers" ? {...route.options,tools:route.view==="tools"} : route.options);
+    const newCustomer = route.section==="customers" && route.view==="new";
+    if (route.section !== wholesale.currentSection() || !route.workspace && !workStage || route.section==="customers" && (route.view==="tools" || newCustomer)) {
+      wholesale.selectSection(route.section, route.section==="customers" ? {...route.options,tools:route.view==="tools" || newCustomer} : route.options);
     }
+    if (newCustomer) wholesale.openNewCustomer?.();
     if (workStage && !route.workspace) wholesale.selectWorkStage(workStage);
     if (route.order && !route.workspace) wholesale.selectOrder(route.order);
     if (route.section === "royal-mail" && route.view) wholesale.selectShippingView(route.view, { requestedOnly: route.requestedOnly });

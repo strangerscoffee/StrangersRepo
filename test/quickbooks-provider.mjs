@@ -146,6 +146,8 @@ export async function startQuickBooksProvider(){
         rows=[...rows].sort((a,b)=>a.DisplayName.localeCompare(b.DisplayName));
       }
       if(named)rows=rows.filter(row=>String(row[named[1]]||'').toLowerCase()===wanted);
+      const like=/WHERE DisplayName LIKE '%((?:[^'\\]|\\.)*)%'/.exec(query);
+      if(like){const part=like[1].replace(/\\(.)/g,'$1').toLowerCase();rows=rows.filter(row=>String(row.DisplayName||'').toLowerCase().includes(part)).sort((a,b)=>a.DisplayName.localeCompare(b.DisplayName));}
       const from=/TxnDate >= '(\d{4}-\d{2}-\d{2})'/.exec(query)?.[1],to=/TxnDate <= '(\d{4}-\d{2}-\d{2})'/.exec(query)?.[1];
       if(from)rows=rows.filter(row=>row.TxnDate>=from);
       if(to)rows=rows.filter(row=>row.TxnDate<=to);
