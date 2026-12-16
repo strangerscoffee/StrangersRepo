@@ -1,6 +1,6 @@
 import { invalid, json } from "../../http";
 import { loadClosures, loadPeople, loadShifts, loadSites, loadTimeOff, publishedWeeks } from "../load";
-import { computeProblems } from "../problems";
+import { coverProblems } from "../problems";
 import { Problem, RotaRequest } from "../types";
 import { addDays, isDay, isTime, londonToday, mondayOf } from "../util";
 
@@ -43,7 +43,7 @@ export async function fortnightRoutes(r: RotaRequest): Promise<Response | null> 
     if (end < today) return [];
     const days = Array.from({ length: 7 }, (_, index) => addDays(start, index));
     const from = addDays(start, -1), to = addDays(end, 1);
-    const problems = computeProblems({
+    const problems = coverProblems({
       week: start, days, sites, closures, people, timeOff,
       shifts: shifts.filter(shift => shift.day >= from && shift.day <= to),
     });

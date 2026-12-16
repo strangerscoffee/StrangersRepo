@@ -16,7 +16,7 @@
 
 <link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/admin/admin.css">
-<template data-sc-group="wholesale"><link rel="stylesheet" href="/admin/wholesale-workspace.css"></template>
+<template data-sc-group="wholesale payment-hub"><link rel="stylesheet" href="/admin/wholesale-workspace.css"></template>
 <template data-sc-group="wh-tracking"><link rel="stylesheet" href="/admin/royal-mail-tracking.css"></template>
 <template data-sc-group="wh-bike"><link rel="stylesheet" href="/admin/bike-courier.css"></template>
 <template data-sc-group="wh-labels"><link rel="stylesheet" href="/admin/royal-mail-labels.css"></template>
@@ -27,7 +27,7 @@
 <template data-sc-group="reliability"><link rel="stylesheet" href="/admin/reliability.css"></template>
 <template data-sc-group="overview"><link rel="stylesheet" href="/admin/overview.css"></template>
 <template data-sc-group="wholesale"><link rel="stylesheet" href="/shared/wholesale-preparation.css"></template>
-<template data-sc-group="wholesale"><link rel="stylesheet" href="/shared/wholesale-packing.css"></template>
+<template data-sc-group="wholesale wh-confirm"><link rel="stylesheet" href="/shared/wholesale-packing.css"></template>
 <template data-sc-group="wh-shipping"><link rel="stylesheet" href="/shared/wholesale-boxes.css"></template>
 <template data-sc-group="wh-queue"><link rel="stylesheet" href="/shared/dispatch-queue.css"></template>
 <template data-sc-group="wh-collection"><link rel="stylesheet" href="/shared/collection-handover.css"></template>
@@ -97,7 +97,7 @@
 <script type="application/x-sc-script" data-sc-module="PaymentHubReceipts" data-sc-needs="PaymentHubAllocation" data-sc-group="wh-invoices" src="/admin/payment-hub-receipts.js"></script>
 <script type="application/x-sc-script" data-sc-module="WholesaleInvoiceWorkspace" data-sc-group="wh-invoices" src="/admin/wholesale-invoice-workspace.js"></script>
 <script type="application/x-sc-script" data-sc-module="WholesaleInvoices" data-sc-needs="WholesaleQuickBooks WholesaleInvoiceWorkflows WholesaleInvoiceWorkspace PaymentHubReceipts" data-sc-group="wh-invoices" src="/admin/wholesale-invoices.js"></script>
-<script type="application/x-sc-script" data-sc-module="SCWholesalePacking" data-sc-needs="SCWholesalePreparation" data-sc-group="wholesale" src="/shared/wholesale-packing.js"></script>
+<script type="application/x-sc-script" data-sc-module="SCWholesalePacking" data-sc-needs="SCWholesalePreparation" data-sc-group="wholesale wh-confirm" src="/shared/wholesale-packing.js"></script>
 <script type="application/x-sc-script" data-sc-module="WholesalePrint" data-sc-needs="SCWholesalePacking" data-sc-group="wholesale" src="/admin/wholesale-print.js"></script>
 <script type="application/x-sc-script" data-sc-module="SCSalesImport" data-sc-group="wh-customers wh-insights" src="/admin/wholesale-insights-import.js"></script>
 <script type="application/x-sc-script" data-sc-module="SCCustomerImport" data-sc-needs="SCSalesImport" data-sc-group="wh-customers" src="/admin/wholesale-import.js"></script>
@@ -115,7 +115,9 @@
 <script type="application/x-sc-script" data-sc-module="WholesaleRoyalMailChecks" data-sc-group="wh-checks" src="/admin/royal-mail-checks.js"></script>
 <script type="application/x-sc-script" data-sc-module="SCTrackedParcels" data-sc-needs="SC" data-sc-group="wh-tracking" src="/admin/royal-mail-tracking.js"></script>
 <script type="application/x-sc-script" data-sc-module="SCRoyalMailLabels" data-sc-needs="SC" data-sc-group="wh-labels" src="/admin/royal-mail-labels.js"></script>
-<script type="application/x-sc-script" data-sc-module="WholesaleAdmin" data-sc-needs="SC" data-sc-group="wholesale" src="/admin/wholesale.js"></script>
+<script type="application/x-sc-script" data-sc-module="AdminTradeTools" data-sc-needs="SC" data-sc-group="wholesale payment-hub" src="/admin/wholesale-tools.js"></script>
+<script type="application/x-sc-script" data-sc-module="AdminPaymentHub" data-sc-needs="AdminTradeTools" data-sc-group="payment-hub" src="/admin/payment-hub.js"></script>
+<script type="application/x-sc-script" data-sc-module="WholesaleAdmin" data-sc-needs="AdminTradeTools" data-sc-group="wholesale" src="/admin/wholesale.js"></script>
 <script type="application/x-sc-script" data-sc-module="AdminSettings" data-sc-group="settings" src="/admin/settings.js"></script>
 <script type="application/x-sc-script" data-sc-module="AdminCrmAccountDirectory" data-sc-group="crm" src="/admin/crm-account-directory.js"></script>
 <script type="application/x-sc-script" data-sc-module="AdminCrmAccountBilling" data-sc-group="crm-ledger" src="/admin/crm-account-billing.js"></script>

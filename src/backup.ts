@@ -212,7 +212,7 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
   const id = new Date(at).toISOString().replace(/\.\d+Z$/, "Z").replace(/:/g, "-") + "-" + crypto.randomUUID();
   const info: BackupInfo = { id, at, by, docs: docs.length, bytes: gz.byteLength };
   await env.FILES.put(PREFIX + id, gz, { metadata: info });
-  await prune(env);
+  await prune(env, info);
   return info;
 }
 
@@ -227,9 +227,30 @@ export async function listBackups(env: Env): Promise<BackupInfo[]> {
   return out.sort((a, b) => b.at - a.at);
 }
 
-async function prune(env: Env): Promise<void> {
+export type BackupSummary = { at: number; count: number } | null;
+export function backupSummary(all: BackupInfo[]): BackupSummary {
+  return all.length ? { at: all[0].at, count: all.length } : null;
+}
+
+async function prune(env: Env, completed: BackupInfo): Promise<void> {
+  // A just-written key can still be absent from an eventually consistent KV list.
   const all = await listBackups(env);
+  if (!all.some(b => b.id === completed.id)) all.push(completed);
+  all.sort((a, b) => b.at - a.at);
   await Promise.all(all.slice(KEEP).map((b) => env.FILES.delete(PREFIX + b.id)));
+  // Only the count and time of the latest successful copy go to the rebuildable summary.
+  // A late completion cannot displace a newer copy. The backup itself is already safe in KV.
+  await publishBackupSummary(env, backupSummary(all.slice(0, KEEP))).catch(() => {
+    // A prepare or execution failure can only delay the Overview until its next KV refresh.
+  });
+}
+
+async function publishBackupSummary(env: Env, summary: BackupSummary) {
+  await env.DB.prepare(`INSERT INTO admin_overview_views(part,revision,expires_at,data)
+    VALUES ('backup','v1',?,?) ON CONFLICT(part) DO UPDATE SET
+      revision=excluded.revision,expires_at=excluded.expires_at,data=excluded.data,lease=NULL
+    WHERE COALESCE(json_extract(admin_overview_views.data,'$.at'),0)<=json_extract(excluded.data,'$.at')`)
+    .bind(Date.now() + 300_000, JSON.stringify(summary)).run();
 }
 
 /** Admin routes: GET backups, POST backups (make one now), GET backups/<id> (download as JSON). */

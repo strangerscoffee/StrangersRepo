@@ -35,10 +35,19 @@ const LABELS: Record<string, string> = { quarter: "250 g bag", half: "500 g bag"
 const OPEN = ["New", "Preparing", "Ready"];
 type AnyOrder = Record<string, any> & Versioned;
 const strip = ({ id, version, updatedAt, ...rest }: AnyOrder) => rest;
-async function deferStanding(env: Env, saved: AnyOrder, actor: string, code = "catalogue_changed") {
+// A rollover or deferral belongs to the triggering command only if its parent
+// update won. Run immediately after that update in the same batch. A later
+// repair has no attempt and must supersede the original receipt.
+function standingReceipt(env: Env, saved: AnyOrder, attempt?: string) {
+  return attempt ? [env.DB.prepare(`UPDATE order_commands SET version=version+1
+    WHERE attempt=? AND order_id=? AND version=? AND changes()=1`)
+    .bind(attempt, saved.id, saved.version)] : [];
+}
+async function deferStanding(env: Env, saved: AnyOrder, actor: string, code = "catalogue_changed", attempt?: string) {
   const now = Date.now(), data = { ...strip(saved), standingIssue: { code, at: now }, standingRetryAt: now + 15 * 60000 };
-  const result = await env.DB.prepare("UPDATE wholesale_preview SET data=?,version=version+1,updated_at=? WHERE kind='order' AND id=? AND version=?")
-    .bind(JSON.stringify(data), now, saved.id, saved.version).run();
+  const write = env.DB.prepare("UPDATE wholesale_preview SET data=?,version=version+1,updated_at=? WHERE kind='order' AND id=? AND version=?")
+    .bind(JSON.stringify(data), now, saved.id, saved.version);
+  const result = attempt ? (await env.DB.batch([write, ...standingReceipt(env, saved, attempt)]))[0] : await write.run();
   if (result.meta.changes && saved.standingIssue?.code !== code) await audit(env, "wholesale_standing_blocked", actor,
     `Standing order ${saved.id}: ${code === "delivery_location_missing" ? "the saved delivery location was removed." :
       code === "delivery_location_changed" ? "the saved delivery location needs an address and postcode." : "the next delivery needs review."}`);
@@ -74,7 +83,7 @@ export function scheduleFields(order: AnyOrder, value: unknown): Record<string, 
 
 /** After a standing run is dispatched or cancelled, makes the next run (once): a New order for the next dispatch day,
  * with the same bags at today's prices and the customer's current details. Returns the new order's id, or null. */
-export async function rollStanding(env: Env, saved: AnyOrder, actor: string, ctx?: ExecutionContext): Promise<string | null> {
+export async function rollStanding(env: Env, saved: AnyOrder, actor: string, ctx?: ExecutionContext, attempt?: string): Promise<string | null> {
   if (!saved.standing || saved.preview !== false || saved.deletedAt != null || !["Dispatched", "Cancelled"].includes(saved.status)) return null;
   if (saved.nextRunId && await get(env, "order", saved.nextRunId)) return null; // Includes intentionally deleted runs.
   const id = saved.nextRunId || "WS-" + crypto.randomUUID().replaceAll("-", "").toUpperCase();
@@ -88,7 +97,7 @@ export async function rollStanding(env: Env, saved: AnyOrder, actor: string, ctx
     return !product || !product.active || !product.inStock || !canOrder(product, saved.customerId) ||
       !["quarter", "kilo"].includes(line.pack) || !packsOf(product).includes(line.pack) ||
       !product.grindOptions.some(g => g.id === line.grind && g.enabled) || !Number.isSafeInteger((product.prices as Record<string, number>)[line.pack]);
-  })) { await deferStanding(env, saved, actor); return null; }
+  })) { await deferStanding(env, saved, actor, undefined, attempt); return null; }
   // A change made for one delivery only leaves the usual bags in repeatLines: the next run goes back to them.
   const lines = usual.map((line: any) => {
     const product = coffees.find((p) => p.id === line.productId), price = product?.active ? (product.prices as Record<string, number>)[line.pack] : undefined;
@@ -99,7 +108,7 @@ export async function rollStanding(env: Env, saved: AnyOrder, actor: string, ctx
   const selected = savedLocations.find((location) => location.id === (saved.locationId || "primary"));
   const delivery = customerDeliveryMethod(saved.delivery, customer.localBikeDelivery);
   if (isWholesaleDelivery(delivery) && (!selected?.address?.trim() || !selected.postcode?.trim())) {
-    await deferStanding(env, saved, actor, selected ? "delivery_location_changed" : "delivery_location_missing");
+    await deferStanding(env, saved, actor, selected ? "delivery_location_changed" : "delivery_location_missing", attempt);
     return null;
   }
   const location = selected || savedLocations[0];
@@ -134,12 +143,14 @@ export async function rollStanding(env: Env, saved: AnyOrder, actor: string, ctx
   const currentInputs = `EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='customer' AND id=? AND version=? AND updated_at=?)
     AND ${CATALOGUE_REVISIONS_MATCH_SQL}`;
   const inputs = [customer.id, customer.version, customer.updatedAt, catalogueRevisions(coffees, usual)];
+  const receipt = standingReceipt(env, saved, attempt);
   const results = await env.DB.batch([
     env.DB.prepare(`UPDATE wholesale_preview SET data=?,version=version+1,updated_at=?
       WHERE kind='order' AND id=? AND version=?
       AND NOT EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=?)
       AND ${currentInputs}`)
       .bind(parent, now, saved.id, saved.version, id, ...inputs),
+    ...receipt,
     env.DB.prepare(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at) SELECT 'order',?,?,1,?
       WHERE EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=? AND data=?)
       AND NOT EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=?)
@@ -147,7 +158,7 @@ export async function rollStanding(env: Env, saved: AnyOrder, actor: string, ctx
       .bind(id, record, now, saved.id, saved.version + 1, parent, id, ...inputs),
     ...intents,
   ]);
-  if (!results[1].meta.changes) return null;
+  if (!results[1 + receipt.length].meta.changes) return null;
   await audit(env, "wholesale_standing_run", actor, `Standing order ${saved.standing.seriesId}: ${saved.skipped?.by || actor} ${saved.status === "Cancelled" ? "skipped" : "dispatched"} ${saved.id}; next run ${id} is due for dispatch on ${next.dispatchDate}.`);
   if (intents.length) {
     const wake = async () => {

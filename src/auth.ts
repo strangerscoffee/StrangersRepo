@@ -1,5 +1,6 @@
 // Staff accounts, signed session cookies, first-admin setup and recovery.
 import { audit } from "./audit";
+import { consumeTransfer, issueTransfer } from "./staffTransfers";
 import { appLinks, staffSessionOrigin } from "./hosts";
 import { ApiError, Env, SQL_NOW_MS, invalid, json, readJson, safeEqual } from "./http";
 
@@ -139,7 +140,8 @@ function cookieDomain(req: Request, env: Env): string {
 
 function cookieProof(req: Request, env: Env, name: string, prefix: string) {
   const origin = staffSessionOrigin(new URL(req.url), env);
-  return origin ? { name: "__Host-" + name, prefix: `staff-host:${origin}:${prefix}` } : { name, prefix };
+  const mode = env.STAFF_HOST_SESSIONS === "2" ? "staff-broker-v1" : "staff-host";
+  return origin ? { name: "__Host-" + name, prefix: `${mode}:${origin}:${prefix}` } : { name, prefix };
 }
 
 function setCookie(name: string, value: string, domain: string, age: number): [string, string] {
@@ -154,7 +156,9 @@ function cookieHeaders(req: Request, env: Env, name: string, value: string, maxA
     if (name !== COOKIE) return [local];
     // Active browsers can retire legacy employee cookies at their next sign-in
     // or sign-out. Existing origin-bound sessions on other hosts stay separate.
-    return [local, ...[COOKIE, DEVICE_COOKIE].flatMap(old => [setCookie(old, "", "", 0), setCookie(old, "", domain, 0)])];
+    const headers = [local, ...[COOKIE, DEVICE_COOKIE].flatMap(old => [setCookie(old, "", "", 0), setCookie(old, "", domain, 0)])];
+    if (env.STAFF_HOST_SESSIONS === "2") headers.push(setCookie(TRANSFER_COOKIE, "", "", 0));
+    return headers;
   }
   const next = setCookie(name, value, domain, maxAgeSec);
   return domain ? [setCookie(name, "", "", 0), next] : [next];
@@ -202,11 +206,20 @@ export async function readToken(env: Env, prefix: string, token: unknown): Promi
   } catch { return null; }
 }
 
-async function sessionCookie(req: Request, env: Env, user: { id: string; session_ver: number }): Promise<[string, string][]> {
+async function sessionCookie(req: Request, env: Env, user: { id: string; session_ver: number },
+  grant?: { sid: string; exp: number }): Promise<[string, string][]> {
+  if (env.STAFF_HOST_SESSIONS === "2" && !grant) {
+    // Switching users on one device must also end that browser's previous
+    // brokered session on any other employee hosts.
+    const previous = await staffSessionForWrite(req, env);
+    if (previous?.sid) await env.DB.prepare("INSERT OR IGNORE INTO revoked_sessions (sid, exp) VALUES (?, ?)")
+      .bind(previous.sid, previous.exp).run();
+  }
   // s: this session's own id, so signing out can end just this one (revoked_sessions) and not the person's others.
   const proof = cookieProof(req, env, COOKIE, "");
-  const token = await signToken(env, proof.prefix, { u: user.id, v: user.session_ver, s: newId(8), e: Date.now() + SESSION_MS });
-  return cookieHeaders(req, env, COOKIE, token, SESSION_MS / 1000);
+  const exp = grant?.exp ?? Date.now() + SESSION_MS;
+  const token = await signToken(env, proof.prefix, { u: user.id, v: user.session_ver, s: grant?.sid ?? newId(16), e: exp });
+  return cookieHeaders(req, env, COOKIE, token, grant ? Math.max(0, Math.floor((exp - Date.now()) / 1000)) : SESSION_MS / 1000);
 }
 
 /** A device someone has signed in on with a username and password. Quick switching (a 4-digit PIN) only
@@ -271,7 +284,12 @@ export class SessionUnavailableError extends Error {
 
 export async function staffSessionForWrite(req: Request, env: Env, read?: SessionRead): Promise<StaffSession | null> {
   try {
-    return await currentSession(req, env, read);
+    // The packing desk can piggyback an access check on its existing
+    // identity proof. Other proofs retain the minimal indexed projection.
+    const orderProof = !read && req.headers.get("x-sc-order-access") === "1" &&
+      req.headers.get("x-sc-session-check") === "1" && req.method === "GET" &&
+      new URL(req.url).pathname === "/api/auth/me";
+    return await currentSession(req, env, orderProof ? "account" : read);
   } catch (error) {
     throw new SessionUnavailableError(error);
   }
@@ -279,6 +297,7 @@ export async function staffSessionForWrite(req: Request, env: Env, read?: Sessio
 
 /** The exact signed session that currently authorizes the request. */
 async function currentSession(req: Request, env: Env, read?: SessionRead): Promise<StaffSession | null> {
+  if (env.STAFF_HOST_SESSIONS === "2" && !staffSessionOrigin(new URL(req.url), env)) return null;
   let key: CryptoKey | undefined;
   const extraColumns = read ? SESSION_READ_COLUMNS[read] + ", " : "";
   const proof = cookieProof(req, env, COOKIE, "");
@@ -292,7 +311,7 @@ async function currentSession(req: Request, env: Env, read?: SessionRead): Promi
     try {
       s = JSON.parse(new TextDecoder().decode(unb64url(payload)));
     } catch { continue; }
-    if (typeof s?.u !== "string" || !Number.isFinite(s.e) || s.e < Date.now()) continue;
+    if (typeof s?.u !== "string" || !Number.isFinite(s.e) || s.e <= Date.now()) continue;
     const sid = typeof s.s === "string" ? s.s : null;
     // Database errors must reach the Worker so the request can recover instead of appearing signed out.
     const row = await env.DB.prepare(
@@ -300,7 +319,8 @@ async function currentSession(req: Request, env: Env, read?: SessionRead): Promi
        EXISTS (SELECT 1 FROM revoked_sessions WHERE sid = ?) AS revoked FROM users WHERE id = ?`,
     ).bind(sid, s.u).first<User & { active: number; session_ver: number; revoked: number } & AccountFlags & ChangeCounters>();
     // The selected signed cookie fixes the identity even when that session has ended.
-    if (!row || !row.active || row.session_ver !== s.v || row.revoked) return null;
+    if (!row || !row.active || row.session_ver !== s.v || row.revoked || s.e <= Date.now()) return null;
+    if (sid && await finishInterruptedLogout(req, env, sid, s.e)) return null;
     const session: StaffSession = { user: { id: row.id, name: row.name, role: row.role }, sessionVersion: row.session_ver, sid, exp: s.e };
     if (read === "account") session.account = { has: row.has, notif_seen: row.notif_seen, staff_orders: row.staff_orders };
     if (read === "changes") session.changes = { docs: row.docs, rota: row.rota, accounts: row.accounts };
@@ -309,17 +329,129 @@ async function currentSession(req: Request, env: Env, read?: SessionRead): Promi
   return null;
 }
 
+/* A browser first visits the destination. Its verifier and return path stay in
+ * an HttpOnly host cookie. Only a signed request challenge travels to the diary.
+ * The diary returns a random 30-second code, usable once with that verifier.
+ * All hosts then recheck the same revocable session ID on every request. */
+const TRANSFER_COOKIE = "__Host-sfbb_transfer";
+const TRANSFER_MS = 5 * 60 * 1000;
+const TRANSFER_PREFIX = "staff-transfer-request:v1.";
+const hashTransfer = async (s: string) => hex(await crypto.subtle.digest("SHA-256", enc.encode(s)));
+const issuer = (env: Env) => "https://" + (env.COOKIE_DOMAIN || "").trim().toLowerCase().replace(/^\./, "");
+const logoutPending = (req: Request) => /(?:^|;\s*)sfbb_logout_pending=[^;]+/.test(req.headers.get("cookie") || "");
+
+// An opaque, session-specific name for a non-credential logout flag. A
+// shared cookie can only end the matching, independently authenticated
+// session. Never derive its target from an account ID or from the flag.
+const logoutTag = (sid: string) => hashTransfer("staff-logout:v1:" + sid);
+
+export async function staffLogoutScope(req: Request, env: Env, session?: StaffSession | null) {
+  if (env.STAFF_HOST_SESSIONS !== "2" || !session?.sid || !staffSessionOrigin(new URL(req.url), env)) return {};
+  return { logoutScope: { domain: sharedCookieDomain(req, env), tag: await logoutTag(session.sid) } };
+}
+
+async function finishInterruptedLogout(req: Request, env: Env, sid: string, exp: number): Promise<boolean> {
+  if (env.STAFF_HOST_SESSIONS !== "2") return false;
+  const cookies = req.headers.get("cookie") || "";
+  if (!cookies.includes("sfbb_end_") || (req.method === "POST" && new URL(req.url).pathname === "/api/auth/logout")) return false;
+  const marker = "sfbb_end_" + await logoutTag(sid) + "=1";
+  if (!cookies.split(";").some(part => part.trim() === marker)) return false;
+  // Persist before returning an anonymous response. An interrupted write
+  // remains covered by the browser marker and can safely repeat.
+  await env.DB.prepare("INSERT OR IGNORE INTO revoked_sessions (sid, exp) VALUES (?, ?)").bind(sid, exp).run();
+  return true;
+}
+
+function transferRedirect(location: string, cookies: [string, string][] = []): Response {
+  return new Response(null, {status: 303, headers: [
+    ["location", location], ["cache-control", "private, no-store"], ["referrer-policy", "no-referrer"], ...cookies,
+  ]});
+}
+
+function transferDestination(next: string | null, audience: string) {
+  if (!next || next.length > 1400 || !next.startsWith("/") || next.startsWith("//")) return "/";
+  try {
+    const url = new URL(next, audience);
+    if (url.origin !== audience || url.username || url.password || url.pathname.startsWith("//") ||
+      /^\/(?:api|_blob|signin(?:\.html)?)(?:\/|$)/.test(url.pathname)) return "/";
+    const path = url.pathname + url.search + url.hash;
+    return path.length <= 1400 ? path : "/";
+  } catch { return "/"; }
+}
+
+export async function beginStaffTransfer(req: Request, env: Env): Promise<Response | null> {
+  if (env.STAFF_HOST_SESSIONS !== "2" || req.method !== "GET" || logoutPending(req)) return null;
+  const url = new URL(req.url);
+  const audience = staffSessionOrigin(url, env);
+  // A spent/expired code or a second tab replacing the verifier must
+  // land on the normal local form, never restart the same redirect chain.
+  if (!audience || audience === issuer(env) || url.searchParams.get("transfer") === "ended" ||
+    await staffSessionForWrite(req, env)) return null;
+  const e = Date.now() + TRANSFER_MS;
+  const verifier = newId(32);
+  const challenge = await hashTransfer(verifier);
+  const next = transferDestination(url.searchParams.get("next"), audience);
+  const state = await signToken(env, "staff-transfer-cookie:v1:" + audience, {e, verifier, next});
+  const target = new URL("/api/auth/transfer/issue", issuer(env));
+  target.searchParams.set("request", await signToken(env, TRANSFER_PREFIX, {e, audience, challenge}));
+  return transferRedirect(target.href, [setCookie(TRANSFER_COOKIE, state, "", TRANSFER_MS / 1000)]);
+}
+
+async function transfer(req: Request, env: Env, route: string, session: StaffSession | null): Promise<Response> {
+  const url = new URL(req.url);
+  const origin = staffSessionOrigin(url, env);
+  const failed = () => transferRedirect("/signin?transfer=ended");
+  if (!origin || logoutPending(req)) return failed();
+  if (route === "transfer/issue" && origin === issuer(env)) {
+    const token = url.searchParams.get("request");
+    const flow = await readToken(env, TRANSFER_PREFIX, token);
+    if (!flow || !Number.isSafeInteger(flow.e) || flow.e <= Date.now() || !/^[a-f0-9]{64}$/.test(flow.challenge)) return failed();
+    const audience = staffSessionOrigin(new URL(flow.audience), env);
+    if (!audience || audience === origin || audience !== flow.audience) return failed();
+    if (!session) {
+      const next = "/api/auth/transfer/issue?request=" + token;
+      return transferRedirect("/signin?next=" + encodeURIComponent(next));
+    }
+    if (audience === "https://" + env.ADMIN_HOST?.toLowerCase() && session.user.role !== "admin") return transferRedirect("/");
+    const code = newId(32);
+    if (!session.sid || !await issueTransfer(env, session, audience, flow.challenge, await hashTransfer(code), flow.e)) return failed();
+    return transferRedirect(audience + "/api/auth/transfer/accept?code=" + code);
+  }
+  if (route === "transfer/accept" && origin !== issuer(env)) {
+    // Never replace a session established while the sign-in was in flight.
+    if (session) return transferRedirect("/");
+    const state = await verifiedCookie(req, env, TRANSFER_COOKIE, "staff-transfer-cookie:v1:" + origin);
+    const code = url.searchParams.get("code");
+    if (!state || !code || !/^[a-f0-9]{64}$/.test(code)) return failed();
+    const grant = await consumeTransfer(env, origin, await hashTransfer(state.data.verifier), await hashTransfer(code),
+      url.hostname === env.ADMIN_HOST?.toLowerCase());
+    if (!grant || await finishInterruptedLogout(req, env, grant.sid, grant.exp)) return failed();
+    return transferRedirect(transferDestination(state.data.next, origin), await sessionCookie(req, env, grant, grant));
+  }
+  return failed();
+}
+
 /* ---------- sign-in rate limits ---------- */
 
 /**
  * Take one attempt from this connection's allowance before checking anything, in one statement, so attempts
  * sent at the same moment can't all see the old count. A right answer gives it back (`refundIpAttempt`).
  */
-async function takeIpAttempt(env: Env, ip: string, message: string): Promise<number> {
+async function takeIpAttempt(env: Env, ip: string, message: string, mayWait = false): Promise<number> {
   const window = Math.floor(Date.now() / WINDOW_MS) * WINDOW_MS;
-  const r = await env.DB.prepare("INSERT INTO rate_limits (ip, window, n) VALUES (?, ?, 1) ON CONFLICT (ip, window) DO UPDATE SET n = n + 1 RETURNING n")
-    .bind("login:" + ip, window).first<{ n: number }>();
-  if ((r?.n ?? 0) > IP_FAILS) throw new ApiError(429, "rate_limited", message);
+  // Refused attempts must not occupy more slots while valid sign-ins
+  // from the same network are waiting to refund their reservations.
+  const r = await env.DB.prepare(`INSERT INTO rate_limits (ip, window, n) VALUES (?, ?, 1)
+      ON CONFLICT (ip, window) DO UPDATE SET n = n + 1 WHERE n < ? RETURNING n`)
+    .bind("login:" + ip, window, IP_FAILS).first<{ n: number }>();
+  // A crowded shift can have 30 *correct* logins still in progress.
+  // Queue a password sign-in once before refusing. The same atomic limit
+  // must admit it before any username lookup or credential comparison.
+  if (!r && mayWait) {
+    await new Promise(resolve => setTimeout(resolve, 300 + Math.floor(Math.random() * 300)));
+    return takeIpAttempt(env, ip, message);
+  }
+  if (!r) throw new ApiError(429, "rate_limited", message);
   return window;
 }
 async function refundIpAttempt(env: Env, ip: string, window: number): Promise<void> {
@@ -384,8 +516,8 @@ async function checkSetupCode(env: Env, ip: string, code: unknown): Promise<void
 }
 
 /** Checks a username and password, counting failures per account and per IP. Returns the account. */
-async function verifyLogin(env: Env, ip: string, username: unknown, password: unknown): Promise<UserRow> {
-  const window = await takeIpAttempt(env, ip, "Too many wrong attempts from this connection. Wait 15 minutes.");
+async function verifyLogin(env: Env, ip: string, username: unknown, password: unknown, signingIn = false): Promise<UserRow> {
+  const window = await takeIpAttempt(env, ip, "Too many wrong attempts from this connection. Wait 15 minutes.", signingIn);
   const u = typeof username === "string" ? username.trim().toLowerCase() : "";
   const pw = typeof password === "string" ? password : "";
   const row = u ? await env.DB.prepare("SELECT * FROM users WHERE username = ?").bind(u).first<UserRow>() : null;
@@ -396,10 +528,10 @@ async function verifyLogin(env: Env, ip: string, username: unknown, password: un
     await audit(env, "signin_failed", null, row ? `Sign-in to ${row.name}'s switched-off account` : "Sign-in with a username that doesn't exist");
     throw wrong;
   }
-  return verifyAccountPassword(env, ip, window, row, pw);
+  return verifyAccountPassword(env, ip, window, row, pw, signingIn);
 }
 
-async function verifyAccountPassword(env: Env, ip: string, window: number, row: UserRow, pw: string): Promise<UserRow> {
+async function verifyAccountPassword(env: Env, ip: string, window: number, row: UserRow, pw: string, signingIn = false): Promise<UserRow> {
   const now = Date.now();
   const failed = await takeAccountAttempt(env, row, now, "passwords");
   if (!(await passwordMatches(pw, row))) {
@@ -414,9 +546,24 @@ async function verifyAccountPassword(env: Env, ip: string, window: number, row: 
     const left = MAX_FAILS - failed;
     throw new ApiError(401, "wrong_password", `That username and password don't match. ${left} ${left === 1 ? "try" : "tries"} left before a 10-minute lock.`);
   }
-  await env.DB.prepare("UPDATE users SET failed = 0 WHERE id = ? AND pin_hash = ? AND pin_salt = ?")
-    .bind(row.id, row.pin_hash, row.pin_salt).run();
-  await refundIpAttempt(env, ip, window);
+  // Record the verified sign-in and release its IP slot together. A
+  // temporary password only authorises the separate password-change step.
+  const markLogin = signingIn && !row.must_change ? `, locked_until = 0, last_login_at = ${SQL_NOW_MS}` : "";
+  const [saved] = await env.DB.batch([
+    env.DB.prepare(`UPDATE users SET failed = 0${markLogin}
+      WHERE id = ? AND active = 1 AND session_ver = ? AND pin_hash = ? AND pin_salt = ?
+        AND username = ? AND role = ? AND must_change = ? AND locked_until <= ${SQL_NOW_MS}`)
+      .bind(row.id, row.session_ver, row.pin_hash, row.pin_salt, row.username, row.role, row.must_change),
+    env.DB.prepare("UPDATE rate_limits SET n = MAX(0, n - 1) WHERE ip = ? AND window = ?").bind("login:" + ip, window),
+  ]);
+  if (!saved.meta.changes) {
+    // Revocation can race a correct fifth try. Release that reservation
+    // on the unchanged credential so failed=5 cannot strand the account.
+    if (failed === MAX_FAILS) await env.DB.prepare(`UPDATE users SET failed=failed-1
+      WHERE id=? AND pin_hash=? AND pin_salt=? AND failed=? AND locked_until <= ${SQL_NOW_MS}`)
+      .bind(row.id, row.pin_hash, row.pin_salt, MAX_FAILS).run();
+    throw new ApiError(409, "conflict", "This account changed. Sign in again.");
+  }
   return row;
 }
 
@@ -465,14 +612,27 @@ async function replacePassword(req: Request, env: Env, row: UserRow, password: s
 export async function handleAuth(req: Request, env: Env, route: string, session: StaffSession | null, passkeysAvailable = false): Promise<Response> {
   const ip = req.headers.get("cf-connecting-ip") || "local";
   const current = session?.user ?? null;
+  if (env.STAFF_HOST_SESSIONS === "2") {
+    if (!staffSessionOrigin(new URL(req.url), env)) throw new ApiError(404, "not_found", "Unknown route.");
+    if (req.method === "GET" && route.startsWith("transfer/")) return transfer(req, env, route, session);
+  }
 
   if (route === "me" && req.method === "GET") {
     const domain = cookieDomain(req, env);
-    // Fresh identity proof needs no setup, PIN-device or notification queries. Never renew cookies here.
-    if (req.headers.get("x-sc-session-check") === "1") return json({
-      user: current ? { id: current.id, role: current.role } : null,
-      ...(domain ? { cookieDomain: domain } : {}),
-    });
+    const logout = await staffLogoutScope(req, env, session);
+    // No setup or trust queries and no cookie renewal on identity proof.
+    if (req.headers.get("x-sc-session-check") === "1") {
+      const response = json({
+        user: current ? { id: current.id, role: current.role } : null,
+        ...logout,
+        ...(domain ? { cookieDomain: domain } : {}),
+      });
+      if (req.headers.get("x-sc-order-access") === "1") {
+        const allowed = current?.role === "admin" || session?.account?.staff_orders === 1;
+        response.headers.set("x-sc-order-access", allowed ? "1" : "0");
+      }
+      return response;
+    }
     const [quick, setupNeeded, quickSwitch] = await Promise.all([
       session ? session.account ?? env.DB.prepare(`SELECT ${SESSION_READ_COLUMNS.account} FROM users WHERE id = ?`)
         .bind(session.user.id).first<AccountFlags>() : null,
@@ -485,11 +645,16 @@ export async function handleAuth(req: Request, env: Env, route: string, session:
       setupNeeded,
       passkeysAvailable,
       quickSwitch, // this device can switch person with a quick PIN
+      ...logout,
       ...(domain ? { cookieDomain: domain } : {}), // non-secret pending sign-out across apps
     }); // Reads must never restore a previous identity through a delayed Set-Cookie response.
   }
 
   if (route === "logout" && req.method === "POST") {
+    const expected = req.headers.get("x-expected-logout-tag");
+    if (env.STAFF_HOST_SESSIONS === "2" && expected && (!session?.sid || expected !== await logoutTag(session.sid))) {
+      throw new ApiError(409, "session_changed", "The signed-in account changed. Reload to continue.");
+    }
     // Ends this session on the server too, so a copy of the cookie (another tab, a shared device's backup) stops
     // working: kept until it would have expired anyway. The person's other sessions carry on.
     if (session?.sid) {
@@ -497,6 +662,13 @@ export async function handleAuth(req: Request, env: Env, route: string, session:
         env.DB.prepare("INSERT OR IGNORE INTO revoked_sessions (sid, exp) VALUES (?, ?)").bind(session.sid, session.exp),
         env.DB.prepare("DELETE FROM revoked_sessions WHERE exp < ?").bind(Date.now()),
       ]);
+    }
+    // A logout on the receiving host must also cancel an unspent hand-off,
+    // even if this host has not yet acquired a session.
+    if (env.STAFF_HOST_SESSIONS === "2") {
+      const state = await verifiedCookie(req, env, TRANSFER_COOKIE, "staff-transfer-cookie:v1:" + new URL(req.url).origin);
+      if (state) await env.DB.prepare("UPDATE staff_transfers SET code_hash='' WHERE challenge=?")
+        .bind(await hashTransfer(state.data.verifier)).run();
     }
     return json({ ok: true }, 200, cookieHeaders(req, env, COOKIE, "", 0));
   }
@@ -535,13 +707,8 @@ export async function handleAuth(req: Request, env: Env, route: string, session:
   // page then asks for a new password and calls /change.
   if (route === "login" && req.method === "POST") {
     const body = await readJson<any>(req, 4096);
-    const row = await verifyLogin(env, ip, body.username, body.password);
+    const row = await verifyLogin(env, ip, body.username, body.password, true);
     if (row.must_change) return json({ mustChange: true, name: row.name });
-    const signed = await env.DB.prepare(
-      `UPDATE users SET failed = 0, locked_until = 0, last_login_at = ${SQL_NOW_MS}
-       WHERE id = ? AND active = 1 AND session_ver = ? AND pin_hash = ? AND pin_salt = ?`,
-    ).bind(row.id, row.session_ver, row.pin_hash, row.pin_salt).run();
-    if (!signed.meta.changes) throw new ApiError(409, "conflict", "This account changed. Sign in again.");
     return json({ user: publicUser(row) }, 200, await signedIn(req, env, row));
   }
 
@@ -584,14 +751,18 @@ export async function handleAuth(req: Request, env: Env, route: string, session:
   // jobs to people and add new accounts to Staff training. Any signed-in person may read it.
   // The diary's notifications: {at} marks everything up to then as seen, for this person on every device.
   if (route === "notifications/seen" && req.method === "POST") {
-    if (!current) throw new ApiError(401, "unauthenticated", "Sign in to continue.");
+    if (!session) throw new ApiError(401, "unauthenticated", "Sign in to continue.");
     const b = await readJson<any>(req, 1024);
     const at = Number(b?.at);
     if (!Number.isFinite(at) || at < 0) throw invalid("at is a time in milliseconds.");
     // Never later than now (a device with its clock ahead can't hide what's still to come), never backwards.
-    await env.DB.prepare("UPDATE users SET notif_seen = MAX(notif_seen, ?) WHERE id = ?").bind(Math.min(Math.floor(at), Date.now()), current.id).run();
-    const r = await env.DB.prepare("SELECT notif_seen FROM users WHERE id = ?").bind(current.id).first<{ notif_seen: number }>();
-    return json({ seen: r?.notif_seen ?? 0 });
+    const r = await env.DB.prepare(`UPDATE users SET notif_seen = MAX(notif_seen, ?)
+      WHERE id = ? AND active = 1 AND session_ver = ? AND role = ? AND ? > ${SQL_NOW_MS}
+        AND NOT EXISTS (SELECT 1 FROM revoked_sessions WHERE sid = ?) RETURNING notif_seen`)
+      .bind(Math.min(Math.floor(at), Date.now()), session.user.id, session.sessionVersion,
+        session.user.role, session.exp, session.sid).first<{ notif_seen: number }>();
+    if (!r) throw new ApiError(409, "session_changed", "The signed-in account changed. Sign in again.");
+    return json({ seen: r.notif_seen });
   }
   if (route === "team" && req.method === "GET") {
     if (!current) throw new ApiError(401, "unauthenticated", "Sign in to continue.");

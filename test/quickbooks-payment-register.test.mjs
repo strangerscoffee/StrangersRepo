@@ -445,6 +445,32 @@ test('the D1 migration preserves old write counts until the register activates a
   assert.equal((await event('rolled-back-worker').run()).meta.changes,1);
 });
 
+test('order revisions follow invoice events and only the matching company’s linked payments', async t => {
+  const {sqlite} = await fixture(t);
+  const seq = () => sqlite.prepare("SELECT seq FROM workspace_revisions WHERE scope='orders'").get().seq;
+  const event = sqlite.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
+    VALUES (?,'production',?,?,?,'create',1,1)`);
+  const before = seq();
+  event.run('first','123','Payment','55');
+  assert.equal(seq(),before);
+  event.run('invoice','123','Invoice','77');
+  assert.equal(seq(),before+1);
+  sqlite.exec(`INSERT INTO quickbooks_exports(id,environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,
+    payload,payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,created_at,updated_at)
+    VALUES(888,'production','123','Test','',888,'invoice-888','','{}','','','test','{}','{}','live',1,1,1)`);
+  const unlinked = seq();
+  sqlite.exec("INSERT INTO quickbooks_payment_links VALUES(888,'55')");
+  assert.equal(seq(),unlinked+1);
+  event.run('other','999','Payment','55');
+  assert.equal(seq(),unlinked+1);
+  event.run('matched','123','Payment','55');
+  assert.equal(seq(),unlinked+2);
+  sqlite.exec("UPDATE quickbooks_events SET entity_id='66' WHERE event_key='matched'");
+  assert.equal(seq(),unlinked+3,'the old link stops contributing');
+  sqlite.exec("DELETE FROM quickbooks_events WHERE event_key='first'");
+  assert.equal(seq(),unlinked+4);
+});
+
 test('indexed sorted pages and queue totals match the live register on 100,000 payments', {skip:process.env.QB_REGISTER_BENCHMARK!=='1'}, async t => {
   const {sqlite,DB,payment,summaryReads} = await fixture(t);
   const insertPayments = () => {

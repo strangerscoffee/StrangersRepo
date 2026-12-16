@@ -9,16 +9,25 @@ export function configureIntegrationBindings(config, env) {
   if (isolated.length) {
     config.services = [...(config.services ?? []), ...isolated.map(({ binding, service }) => ({ binding, service }))];
   }
-  if (env.STRANGERS_ENABLE_QUEUES !== '1') return;
+  const scheduler = env.STRANGERS_SCHEDULED_QUEUES === '1';
+  if (!scheduler && env.STRANGERS_ENABLE_QUEUES !== '1') return;
 
-  const producers = [
+  const producers = env.STRANGERS_ENABLE_QUEUES === '1' ? [
     { binding: 'DISPATCH_EMAIL_QUEUE', queue: 'strangers-dispatch-email' },
     { binding: 'SLACK_ORDERS_QUEUE', queue: 'strangers-slack-orders' },
     { binding: 'QUICKBOOKS_QUEUE', queue: 'strangers-quickbooks' },
-  ];
+  ] : [];
   const consumers = producers.filter(({ queue }) => !isolated.some(worker => worker.queue === queue)).map(({ queue }) => ({
     queue, max_batch_size: queue === 'strangers-quickbooks' ? 1 : 5, max_batch_timeout: 1, max_concurrency: 1, max_retries: 3,
     dead_letter_queue: 'strangers-integration-recovery',
   }));
+  if (scheduler) {
+    for (const lane of ['operations', 'accounts', 'delivery', 'maintenance']) {
+      const queue = 'strangers-scheduled-' + lane;
+      producers.push({ binding: 'SCHEDULED_' + lane.toUpperCase() + '_QUEUE', queue });
+      consumers.push({ queue, max_batch_size: 1, max_batch_timeout: 1, max_concurrency: 1, max_retries: 3,
+        dead_letter_queue: 'strangers-integration-recovery' });
+    }
+  }
   config.queues = { producers, consumers };
 }

@@ -3,7 +3,6 @@ import { cleanEmail } from "./email/address";
 import type { Env } from "./http";
 import { ukDay } from "./insightsMath";
 import { LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, UNCONFIRMED_BALANCE_SQL } from "./quickbooks/observations";
-import { wholesaleOrderTotalSql } from "./wholesale/orderAmounts";
 
 interface CustomerRow {
   id: string;
@@ -34,17 +33,10 @@ const RECENT_ORDERS = 10;
 const MAX_PAGE = 100;
 
 const orderPageSql = `WITH history AS (
-  SELECT ids.value AS customerId,o.id AS reference,
-    json_extract(o.data,'$.createdAt') AS at,
-    json_extract(o.data,'$.status') AS status,
-    ${wholesaleOrderTotalSql("o.data")} AS totalPence,
-    (json_extract(o.data,'$.status')<>'Cancelled' AND COALESCE(json_extract(o.data,'$.skipped'),0)=0
-      AND (json_extract(o.data,'$.previousRunId') IS NULL OR COALESCE(json_extract(o.data,'$.dispatchDate'),'')<=?2)) AS counts
-  FROM json_each(?1) ids CROSS JOIN wholesale_preview o
-  WHERE o.kind='order' AND json_extract(o.data,'$.customerId')=ids.value
-    AND json_extract(o.data,'$.preview')=0 AND json_extract(o.data,'$.deletedAt') IS NULL
-    AND json_type(o.data,'$.createdAt')='integer' AND json_extract(o.data,'$.createdAt') BETWEEN 1 AND ?3
-    AND json_extract(o.data,'$.status') IN ('New','Preparing','Ready','Dispatched','Cancelled')
+  SELECT ids.value AS customerId,o.order_id AS reference,o.created_at AS at,o.status,o.total_pence AS totalPence,
+    (o.status<>'Cancelled' AND o.skipped=0 AND o.due<=?2) AS counts
+  FROM json_each(?1) ids CROSS JOIN crm_order_facts o
+  WHERE o.customer=ids.value AND o.created_at BETWEEN 1 AND ?3
 ), ranked AS (
   SELECT customerId,reference,at,status,totalPence,
     COUNT(*) FILTER (WHERE counts) OVER (PARTITION BY customerId) AS orderCount,
@@ -99,18 +91,19 @@ export async function readWholesaleCrmPage(env: Env, after: string | null, limit
 
   const customerIds = JSON.stringify(rows.map(({ id }) => id));
   const now = Date.now();
-  const [orderPage, accounting] = await Promise.all([
-    env.DB.prepare(orderPageSql).bind(customerIds, ukDay(now), now, RECENT_ORDERS).all<OrderRow>(),
-    env.DB.prepare(invoiceAmountsSql).bind(customerIds).all<InvoiceAmounts>(),
+  // One D1 round trip and one transaction for the page's order and invoice facts.
+  const [orderPage, accounting] = await env.DB.batch([
+    env.DB.prepare(orderPageSql).bind(customerIds, ukDay(now), now, RECENT_ORDERS),
+    env.DB.prepare(invoiceAmountsSql).bind(customerIds),
   ]);
   const orderStats = new Map<string, { orderCount: number; lastOrderAt: number | null; orders: CrmOrder[] }>();
-  for (const row of orderPage.results) {
+  for (const row of orderPage.results as OrderRow[]) {
     const account = orderStats.get(row.customerId) ?? { orderCount: row.orderCount, lastOrderAt: row.lastOrderAt, orders: [] };
     account.orders.push({ reference: row.reference, at: row.at, status: row.status, totalPence: money(row.totalPence),
       test: false, payment: "unverified", netPaidPence: null });
     orderStats.set(row.customerId, account);
   }
-  const invoiceStats = new Map(accounting.results.map((row) => [row.customerId, row]));
+  const invoiceStats = new Map((accounting.results as InvoiceAmounts[]).map((row) => [row.customerId, row]));
   return {
     profiles: rows.map((row) => {
       const orders = orderStats.get(row.id);

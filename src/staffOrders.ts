@@ -1,3 +1,4 @@
+import { orderOperation } from "./orderCommand";
 import { startAutoInvoice } from "./autoInvoice";
 // The staff orders page (diary host) for accounts an admin has given wholesale orders access. Separate from Admin's
 // order payload: no money, invoice documents or employee attribution. Granted staff may read and edit an order's
@@ -23,7 +24,8 @@ import {handleCollectionHandovers} from "./wholesale/collectionHandover";
 import {orderTrackingNumbers} from "./wholesale/orderTracking";
 import {bikeCourierOrderNotice,type BikeCourierNotice} from "./wholesale/bikeCourierOutbox";
 import {bikeCourierReplies,bikeCourierRepliesFor} from "./bikeCourier/replies";
-import {LOCAL_BIKE_DELIVERY} from "../public/wholesale/shipping.js";
+import {staffQueueCheck} from "./staffOrdersRevision";
+import {isPostalDelivery,LOCAL_BIKE_DELIVERY} from "../public/wholesale/shipping.js";
 import {wholesaleDeliveryProgress} from "./wholesale/customerParcels";
 import {handleWholesaleRoyalMail,ROYAL_MAIL_ORDER_ROUTE} from "./wholesaleRoyalMail";
 import {LIVE_ACCOUNTING_JOIN,UNCONFIRMED_BALANCE_SQL,PAYMENT_DUE_SQL,OUTSTANDING_BALANCE_SQL} from "./quickbooks/observations";
@@ -114,7 +116,9 @@ async function customers(req:Request,env:Env){
   return {customers:rows.results.slice(0,500).map(staffCustomer),more:rows.results.length>500};
 }
 export async function handleStaffOrders(req:Request,env:Env,route:string,user:User,links:{preview?:string;diary?:string}={},ctx?:ExecutionContext,session?:StaffSession):Promise<Response>{
-  await requireStaffOrders(env,user);
+  const validation = route === "orders" && req.method === "GET" ? await staffQueueCheck(req, env, user, session) : null;
+  if (validation?.unchanged) return validation.reuse();
+  if (!validation) await requireStaffOrders(env,user);
   if(route==="handover"){
     if(req.method==="HEAD")return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
     const response=await handleCollectionHandovers(req,env,user);
@@ -178,7 +182,7 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     if(req.method!=="PATCH")return json({code:"method_not_allowed",message:"Use GET to read or PATCH to change an order."},405,{Allow:"GET, PATCH"});
     const body=object(await readJson(req,8192));
     const permission = await staffWritePermission(req, env, user, "staff-orders", session);
-    const updated=await updateOrderStatus(env,orderMatch[1],{ifVersion:body.ifVersion,status:body.status,note:body.note,trackingUrl:body.trackingUrl,requirePacked:body.requirePacked,bikeParcel:body.bikeParcel,queueHandover:body.queueHandover},user.name,{customerOnly:true,staffHandover:true,notify:{ctx,ordersUrl:customerOrdersUrl(env,links,req)},permission});
+    const updated=await updateOrderStatus(env,orderMatch[1],{ifVersion:body.ifVersion,status:body.status,note:body.note,trackingUrl:body.trackingUrl,requirePacked:body.requirePacked,bikeParcel:body.bikeParcel,queueHandover:body.queueHandover},user.name,{operation:await orderOperation(req,user.id,body),customerOnly:true,staffHandover:true,notify:{ctx,ordersUrl:customerOrdersUrl(env,links,req)},permission});
     const courierNotice=await bikeCourierOrderNotice(env,updated);
     const courierReplies=updated.delivery===LOCAL_BIKE_DELIVERY?await bikeCourierReplies(env,updated.id):[];
     await permission.check(env);
@@ -277,13 +281,15 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   const count = queue && !q && !scope.sql && !method && !attention && statuses.length && statuses.every(value => ['New', 'Preparing', 'Ready'].includes(value))
     ? env.DB.prepare('SELECT COALESCE(SUM(orders),0) AS n FROM reporting_order_totals WHERE status' + statusFilter).bind(...statuses)
     : env.DB.prepare(`SELECT COUNT(*) AS n FROM wholesale_preview WHERE ${base}`).bind(...values);
-  const [rows, total] = await Promise.all([
+  // One D1 transaction keeps the list and the badge on the same snapshot.
+  const [rows, totals] = await env.DB.batch([
     env.DB.prepare(`SELECT id,version,${queue ? QUEUE_DATA : 'data'} AS payload,${sort.key} AS sort_key
       FROM wholesale_preview WHERE ${base}${sort.after} ORDER BY sort_key ${sort.direction},id LIMIT 101`)
-      .bind(...values, ...sort.values).all<{ id: string; version: number; payload: string; sort_key: string | number }>(),
-    count.first<{ n: number }>(),
+      .bind(...values, ...sort.values),
+    count,
   ]);
-  const records = rows.results.slice(0, 100).map(row => ({ ...row, order: JSON.parse(row.payload) }));
+  const page = rows.results as { id: string; version: number; payload: string; sort_key: string | number }[];
+  const records = page.slice(0, 100).map(row => ({ ...row, order: JSON.parse(row.payload) }));
   const selected = detail && records.length ? records.find(row => row.id === detail) || records[0] : null;
   const [flags, full, progress, steps, courierReplies] = await Promise.all([
     paymentFlags(env, records.map(row => row.order.customerId).filter(id => typeof id === 'string' && id)),
@@ -303,8 +309,16 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     return { id, version, ...summary, ...(step?.version===version ? {dispatchStep:step} : {}),
       deliveryProgress, onTab: !!onTab, hasCustomerNote: !!hasCustomerNote, account: account || { overdue: false, review: false } };
   });
-  await requireStaffOrders(env, user);
   const last = records.at(-1);
-  return json({ orders, count: total?.n || 0, nextCursor: rows.results.length > 100 && last ? `${last.sort_key}:${last.id}` : null,
-    ...(detail ? { detail: full && full.version === selected?.version ? staffView(full, flags.get(full.customerId), progress.get(full.id), undefined, courierReplies.get(full.id)) : null } : {}) });
+  const result = { orders, count: (totals.results[0] as { n: number } | undefined)?.n ?? 0, nextCursor: page.length > 100 && last ? `${last.sort_key}:${last.id}` : null,
+    ...(detail ? { detail: full && full.version === selected?.version ? staffView(full, flags.get(full.customerId), progress.get(full.id), undefined, courierReplies.get(full.id)) : null } : {}) };
+  if (validation) {
+    // Time alone can change postage eligibility, the attention list and
+    // carrier evidence. Re-evaluate these pages even with a matching DB clock.
+    const timed = attention || records.some(({order}) => order.status === 'Dispatched' ||
+      (steps && order.status === 'Ready' && isPostalDelivery(order.delivery)));
+    return validation.respond(result, timed ? result : undefined);
+  }
+  await requireStaffOrders(env, user);
+  return json(result);
 }

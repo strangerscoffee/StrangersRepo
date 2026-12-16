@@ -697,3 +697,82 @@ test('a conflicting order edit retains the draft through reload failure and open
   assert.ok(await save.evaluate(button=>button===document.activeElement));
  }finally{await context.close();first.remove();}
 });
+
+test('a connected Orders tab reuses a verified queue, responds to live changes and drops a revoked grant', {timeout:60000}, async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:393,height:852},'light');
+ await context.addInitScript(()=>{
+  const interval=window.setInterval.bind(window);
+  window.setInterval=(fn,ms,...args)=>{
+   if(ms===15000)window.orderGuard=fn;
+   return interval(fn,ms,...args);
+  };
+ });
+ try{
+  const page=await context.newPage(),requests=[];
+  const queue=entry=>new URL(entry.url()).pathname==='/api/staff-orders/orders';
+  page.on('request',r=>{if(queue(r))requests.push(r);});
+  await page.goto(srv.base+'/orders');
+  const row=page.locator('[data-order-id]').first();
+  await row.waitFor();
+  await page.waitForFunction(()=>window.SC?.live().open()&&window.orderGuard);
+  await row.evaluate(el=>{window.currentRow=el;});
+  const proof=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/auth/me'&&r.request().headers()['x-sc-order-access']==='1');
+  await page.evaluate(()=>SC.ensureSession({force:true}));
+  assert.equal((await proof).headers()['x-sc-order-access'],'1');
+  await page.evaluate(()=>window.orderGuard());
+  await page.waitForTimeout(750);
+  assert.equal(requests.length,1,'no repeated queue GET on a healthy line with recent proof');
+  const unchanged=page.waitForResponse(queue);
+  await call('POST','/api/admin/users',{name:'Orders observer',username:'orders.observer',role:'staff',password:'temporary-password'});
+  const checked=await unchanged;
+  assert.equal(checked.request().headers()['x-sc-order-revision'],checked.headers()['x-sc-order-revision']);
+  assert.deepEqual(await checked.json(),{unchanged:true});
+  await page.locator('#orderList[aria-busy="false"]').waitFor();
+  assert.equal(await row.evaluate(el=>el===window.currentRow),true,'an unrelated update leaves the existing row in place');
+  await row.click();
+  await page.locator('#editNote').fill('editing while access changes');
+  await setAccess(false);
+  await page.evaluate(()=>SC.ensureSession({force:true}));
+  await page.locator('#accessStatus').filter({hasText:'do not have access'}).waitFor();
+  assert.equal(await page.locator('[data-order-id]').count(),0);
+  assert.equal(await page.locator('#orderDetail').innerText(),'');
+ }finally{await context.close();}
+});
+
+test('Orders applies live row replacements and falls back to a fresh page on corrupt wire data', {timeout:60000}, async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:393,height:852},'light'),first=addFirstQueueOrder();
+ try{
+  const page=await context.newPage(),path='/api/staff-orders/orders/'+first.id;
+  const queue=entry=>new URL(entry.url()).pathname==='/api/staff-orders/orders';
+  let order=(await call('GET',path,undefined,STAFF)).data.order;
+  async function edit(note){
+   order=(await call('PATCH',path,{ifVersion:order.version,status:order.status,note},STAFF)).data.order;
+  }
+  await page.goto(srv.base+'/orders');
+  await page.locator('[data-order-id="'+first.id+'"]').waitFor();
+  await page.waitForFunction(()=>window.SC?.live().open());
+  const updated=page.waitForResponse(queue);
+  await edit('First replacement');
+  const reply=await (await updated).json();
+  assert.ok(reply.orderDelta.rows.some(Number.isInteger));
+  assert.ok(reply.orderDelta.rows.some(o=>o.id===first.id&&o.note==='First replacement'));
+  await page.locator('#orderList[aria-busy="false"]').waitFor();
+  let tampered=false;
+  await page.route('**/api/staff-orders/orders?**',async route=>{
+   const response=await route.fetch(),json=await response.json();
+   const row=json.orderDelta?.rows.find(o=>o.id===first.id);
+   if(row){row.note='Mismatched data';tampered=true;}
+   await route.fulfill({response,json});
+  },{times:1});
+  const recovered=page.waitForResponse(r=>queue(r)&&!r.request().headers()['x-sc-order-revision']);
+  await edit('Verified replacement');
+  const canonical=await (await recovered).json();
+  assert.equal(tampered,true);
+  assert.ok(canonical.orders.some(o=>o.id===first.id&&o.note==='Verified replacement'));
+  await page.locator('#orderList[aria-busy="false"]').waitFor();
+  await page.locator('[data-order-id="'+first.id+'"]').click();
+  assert.equal(await page.locator('#editNote').inputValue(),'Verified replacement');
+ }finally{await context.close();first.remove();}
+});

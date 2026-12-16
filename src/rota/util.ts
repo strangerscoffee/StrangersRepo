@@ -18,11 +18,15 @@ export const addDays = (s: string, n: number) => { const d = dateOf(s); d.setUTC
 /** 0 = Monday … 6 = Sunday. */
 export const dow = (s: string) => (dateOf(s).getUTCDay() + 6) % 7;
 export const mondayOf = (s: string) => addDays(s, -dow(s));
-export const dayName = (s: string) => dateOf(s).toLocaleDateString("en-GB", { weekday: "long", timeZone: "UTC" });
-export const shortDay = (s: string) => dateOf(s).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+// The same formats are used hundreds of times when checking a large week.
+const weekdayFormat = new Intl.DateTimeFormat("en-GB", { weekday: "long", timeZone: "UTC" });
+const shortFormat = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+const londonDateFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" });
+export const dayName = (s: string) => weekdayFormat.format(dateOf(s));
+export const shortDay = (s: string) => shortFormat.format(dateOf(s));
 /** Today in the UK, whatever the server's clock zone. */
 export function londonToday(now = new Date()): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  return londonDateFormat.format(now);
 }
 export const isTime = (s: unknown): s is string => typeof s === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
 export const mins = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));

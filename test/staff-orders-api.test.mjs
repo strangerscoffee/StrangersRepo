@@ -172,6 +172,98 @@ test('staff queue returns only row fields, with one optional full detail and an 
  await grant(true);
 });
 
+test('queue validators are scoped to this sign-in, grant, filters and accounting evidence', async () => {
+ const path = '/api/staff-orders/orders?view=queue&detail=first&fulfilment=1&status=open';
+ const header = 'x-sc-order-revision';
+ const get = (revision = 'initial', url = path, cookie = STAFF) => call('GET', url, undefined, cookie, {[header]:revision});
+ const first = await get(), token = first.headers.get(header);
+ assert.equal(first.status, 200);
+ assert.match(token, /^[a-f0-9]{64}$/);
+ assert.ok(first.body.orders.length);
+ assert.equal(first.body.detail.id, first.body.orders[0].id);
+ const same = await get(token);
+ assert.equal(same.status, 200);
+ assert.equal(same.headers.get(header), token);
+ assert.match(same.headers.get('cache-control'), /no-store/);
+ assert.deepEqual(same.body, { unchanged:true });
+ for (const [route, cookie] of [[path + '&q=orders.a',STAFF],[path.replace('first',B.order.id),STAFF],[path,ADMIN]]) {
+  const other = await get(token,route,cookie);
+  assert.ok(Array.isArray(other.body.orders));
+  assert.notEqual(other.headers.get(header), token);
+ }
+ assert.equal((await get(token,path + '&cursor=oops')).status, 400);
+ assert.equal((await get(token,path,null)).status, 401);
+ const legacy = await ok('GET', path, undefined, STAFF);
+ assert.equal(legacy.headers.get(header), null);
+ assert.deepEqual(legacy.body, first.body);
+ await grant(false);
+ assert.equal((await get(token)).status, 403);
+ await grant(true);
+ const restored = await get(token), restoredToken = restored.headers.get(header);
+ assert.notEqual(restoredToken, token);
+ assert.ok(Array.isArray(restored.body.orders));
+ // No order or notification was written. Changing the evidence must suffice.
+ srv.sql("UPDATE quickbooks_observations SET status='review',outstanding_pence=NULL WHERE export_id=7001");
+ const changed = await get(restoredToken);
+ assert.notEqual(changed.headers.get(header), restoredToken);
+ assert.equal(changed.body.orders.find(order=>order.id===B.order.id).account.review,true);
+ srv.sql("UPDATE quickbooks_observations SET status='paid',outstanding_pence=0 WHERE export_id=7001");
+});
+
+test('conditional queue pages reconstruct changed warnings, moves and removals exactly', async () => {
+ await grant(true);
+ const fixture = await customer('orders.delta');
+ const url = '/api/staff-orders/orders?view=queue&sort=updated&detail=first&fulfilment=1';
+ const page = 'x-sc-order-page', revision = 'x-sc-order-revision';
+ function read(base, path=url, cookie=STAFF, token=base?.headers.get(page) || 'initial') {
+  return call('GET', path, undefined, cookie, {[page]:token, [revision]:base?.headers.get(revision) || 'initial'});
+ }
+ const first = await read();
+ assert.equal(first.status, 200);
+ const manifest = first.headers.get(page);
+ assert.equal(manifest.length,68+22*first.body.orders.length);
+ assert.match(manifest,/^v1\.[a-f0-9]{64}\.[a-zA-Z0-9_-]+$/);
+ assert.equal((await read(first)).text,'{"unchanged":true}');
+ for (const bad of [manifest.slice(0,-1),manifest.replace(/^v1/,'v2'),manifest.slice(0,68)+'A'.repeat(manifest.length-68)]) {
+  assert.deepEqual((await read(first,url,STAFF,bad)).body,first.body);
+ }
+ assert.ok((await read(first,url+'&q=orders.delta')).body.orders);
+ assert.ok((await read(first,url,ADMIN)).body.orders);
+ async function apply(base) {
+  const fresh = await read(base);
+  const { orderDelta, ...metadata } = fresh.body;
+  assert.equal(orderDelta.v,1);
+  assert.equal(orderDelta.from,base.headers.get(revision));
+  assert.ok(orderDelta.rows.some(Number.isInteger));
+  const orders = orderDelta.rows.map(item => Number.isInteger(item) ? base.body.orders[item] : item);
+  assert.deepEqual({orders,...metadata},(await ok('GET',url,undefined,STAFF)).body);
+  return {...fresh, body:{orders,...metadata}, patch:orderDelta.rows};
+ }
+ const id = fixture.order.id;
+ const source = first.body.orders.find(o=>o.id===id);
+ assert.equal(source.account.overdue,false);
+ srv.sql(`INSERT INTO wholesale_invoices(seq,invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by,paid)
+ VALUES(8801,'DELTA-8801','${id}','${fixture.customer.id}','delta-warning','{"dueDate":"2020-01-01","totals":{"grossPence":100}}',1,'fixture',0)`);
+ const warning = await apply(first);
+ const changed = warning.patch.find(o=>o.id===id);
+ assert.equal(changed.version,source.version);
+ assert.equal(changed.account.overdue,true);
+ const last = warning.body.orders.at(-1);
+ srv.sql(`UPDATE wholesale_preview SET updated_at=9999999999999 WHERE kind='order' AND id='${last.id}'`);
+ const moved = await apply(warning);
+ assert.equal(moved.patch[0],warning.body.orders.length-1);
+ assert.equal(moved.body.detail.id,last.id);
+ srv.sql(`UPDATE wholesale_preview SET data=json_set(data,'$.deletedAt',1) WHERE kind='order' AND id='${last.id}'`);
+ const removed = await apply(moved);
+ assert.equal(removed.body.orders.length,moved.body.orders.length-1);
+ assert.ok(!removed.body.orders.some(o=>o.id===last.id));
+ assert.notEqual(removed.body.detail.id,last.id);
+ await grant(false);
+ assert.equal((await read(removed)).status,403);
+ await grant(true);
+ assert.ok((await read(removed)).body.orders,'a changed grant must receive a fresh page');
+});
+
 test('access metadata is included only in admin backups and inactive accounts lose all order-page aliases',async()=>{
  const made=(await ok('POST','/api/admin/backups',{})).body.backup;
  const backup=(await ok('GET','/api/admin/backups/'+made.id)).body;

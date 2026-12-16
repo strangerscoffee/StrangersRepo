@@ -21,37 +21,42 @@ export async function readConsumerCatalogue(env: Env, signal?: AbortSignal): Pro
     }
     const bytes = await readBytes(response, MAX_CATALOGUE_BYTES, "The catalogue response was too large.");
     const {products} = JSON.parse(new TextDecoder().decode(bytes));
-    if (!Array.isArray(products)) return null;
-    const retail: RetailProduct[] = [], seen = new Set<string>();
-    for (const product of products) {
-      if (!product || typeof product.id !== "string" || product.id.length > 100 || !PRODUCT_ID.test(product.id) ||
-          typeof product.name !== "string" || !product.name.trim() || typeof product.available !== "boolean" ||
-          product.archived || seen.has(product.id)) continue;
-      // The signed service can evolve independently. Keep malformed items out
-      // of the selectable range without crashing the rest of the catalogue.
-      if (!product.prices || typeof product.prices !== "object" || Array.isArray(product.prices) ||
-          !Array.isArray(product.grinds)) continue;
-      const options = Object.entries(product.prices).filter(([key, price]) =>
-        /^[a-z0-9][a-z0-9-]{0,29}$/i.test(key) && typeof price === "number" && Number.isSafeInteger(price) && price >= 0);
-      const grinds = [...new Set(stringList(product.grinds).filter(grind => grind.trim()))];
-      if (!options.length || !grinds.length) continue;
-      const item: RetailProduct = { id: product.id, name: product.name, available: product.available,
-        notes: stringList(product.notes), prices: Object.fromEntries(options), grinds };
-      for (const field of OPTIONAL_TEXT_FIELDS) if (typeof product[field] === "string") item[field] = product[field];
-      if (Array.isArray(product.contents)) item.contents = stringList(product.contents);
-      if (Number.isSafeInteger(product.shippingWeightGrams) && product.shippingWeightGrams > 0) item.shippingWeightGrams = product.shippingWeightGrams;
-      if (Number.isSafeInteger(product.shelfOrder)) item.shelfOrder = product.shelfOrder;
-      if (typeof item.image === "string" && /^\/assets\/[a-z0-9-]+\.webp$/.test(item.image)) {
-        item.image = "/consumer-preview" + item.image;
-      }
-      retail.push(item);
-      seen.add(product.id);
-    }
-    // Do not replace a cart with an apparently empty range while product data is broken.
-    return retail.length || !products.some(item => !item?.archived) ? retail : null;
+    return displayProducts(products);
   } catch {
     return null;
   }
+}
+
+// The bridge and a recovered edition share one public field allowlist.
+export function displayProducts(products: unknown): RetailProduct[] | null {
+  if (!Array.isArray(products)) return null;
+  const retail: RetailProduct[] = [], seen = new Set<string>();
+  for (const product of products) {
+    if (!product || typeof product.id !== "string" || product.id.length > 100 || !PRODUCT_ID.test(product.id) ||
+        typeof product.name !== "string" || !product.name.trim() || typeof product.available !== "boolean" ||
+        product.archived || seen.has(product.id)) continue;
+    // The signed service can evolve independently. Keep malformed items out
+    // of the selectable range without crashing the rest of the catalogue.
+    if (!product.prices || typeof product.prices !== "object" || Array.isArray(product.prices) ||
+        !Array.isArray(product.grinds)) continue;
+    const options = Object.entries(product.prices).filter(([key, price]) =>
+      /^[a-z0-9][a-z0-9-]{0,29}$/i.test(key) && typeof price === "number" && Number.isSafeInteger(price) && price >= 0);
+    const grinds = [...new Set(stringList(product.grinds).filter(grind => grind.trim()))];
+    if (!options.length || !grinds.length) continue;
+    const item: RetailProduct = { id: product.id, name: product.name, available: product.available,
+      notes: stringList(product.notes), prices: Object.fromEntries(options), grinds };
+    for (const field of OPTIONAL_TEXT_FIELDS) if (typeof product[field] === "string") item[field] = product[field];
+    if (Array.isArray(product.contents)) item.contents = stringList(product.contents);
+    if (Number.isSafeInteger(product.shippingWeightGrams) && product.shippingWeightGrams > 0) item.shippingWeightGrams = product.shippingWeightGrams;
+    if (Number.isSafeInteger(product.shelfOrder)) item.shelfOrder = product.shelfOrder;
+    if (typeof item.image === "string" && /^\/assets\/[a-z0-9-]+\.webp$/.test(item.image)) {
+      item.image = "/consumer-preview" + item.image;
+    }
+    retail.push(item);
+    seen.add(product.id);
+  }
+  // Do not replace a cart with an apparently empty range while product data is broken.
+  return retail.length || !products.some(item => !item?.archived) ? retail : null;
 }
 
 export async function retailCatalogueResponse(env: Env) {

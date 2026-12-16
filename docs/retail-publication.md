@@ -10,6 +10,20 @@ The bucket enables the design edition. Set `RETAIL_CATALOGUE_SNAPSHOT` to a uniq
 
 Keep design and catalogue `current.json` objects outside R2 lifecycle expiry. The `editions/` objects are private history and can use a retention rule. The admin actions always build a new edition from the current source. Retained objects are for inspection. Preserve older immutable browser asset releases according to the storefront release policy.
 
+## Independent service signing
+
+The consumer handler can sign Retail Demo requests without opening the employee database. Bind `RETAIL_SERVICE_SIGNING_KEY` as a **secret** on the application authority only. Keep it out of public front Workers, assets, source control, plain configuration and logs. Its value is the existing JSON key record with a `privateKey` P-256 signing JWK and `clientSalt` of 32 random bytes encoded as unpadded base64url. Use separate keys for each environment.
+
+1. For the first cutover preserve the existing Retail Demo trust relationship. Use a protected secret transfer to copy the existing `retail_service_v1` record, including its client salt. Compare the public JWK from `/consumer-auth/service-key` before and after the change. Verify a live catalogue read without the display parameter and an authenticated test action in an isolated environment.
+2. For rotation, coordinate the Retail verifier's accepted public key and the signing secret. During a staged switch the verifier needs to accept both public keys. If it supports only one key, pause writes and switch them together. Retain the previous approved secret for rollback until verification is complete. Preserve the salt unless a separate change to client rate-limit identities is intended.
+3. Roll back with the matching approved secret and verifier. Removing the binding switches back to the legacy D1 key, which may be older or absent. Retire obsolete keys after the rollback window and protect historical backups. A malformed or empty secret fails closed. The Worker never substitutes the legacy key in that case.
+
+With no secret binding, the Worker reads an existing D1 key directly. A deployment with `SCHEMA_DEPLOY_ONLY=1` and neither key returns unavailable for signed calls. This prevents silent key replacement after a restore. Local test databases retain the original first-use bootstrap.
+
+## Read budgets
+
+R2 checks the current edition on every eligible read. A warm Worker can reuse one small validated design and one catalogue per bucket when R2 confirms the same ETag and object version. Missing or withdrawn editions, a timeout, or an unavailable bucket disallow reuse. The display path gives the live catalogue 1.6 seconds including key access, then allows one second for the anonymous fallback. A design lookup has a one-second R2 budget before the existing editor path. These limits apply to each individual source read. Account pages, basket checks, checkout, order writes, media and receipts retain their live checks.
+
 ## Admin operations
 
 Open **Consumer (Preview) → Products → Retail editions** on the Admin site. The panel appears when design or catalogue editions are configured. It shows each enabled edition’s status and last verified time when available. Review the live product list before publishing a catalogue fallback. Use **Refresh edition status** to check a change made in another tab. The panel stays available when the product list fails to load, so an administrator can withdraw an existing fallback during an outage.
@@ -37,7 +51,7 @@ Editorial pages and catalogue fields move through this path. Uploaded editor and
 Run the publication and existing editor, product gateway and cart tests with local Miniflare resources.
 
 ```sh
-node --test test/retail-publication.test.mjs test/consumer-editor-store.test.mjs test/consumer-products-gateway.test.mjs test/consumer-cart-store.test.mjs
+node --test test/retail-isolation.test.mjs test/retail-publication.test.mjs test/consumer-editor-store.test.mjs test/consumer-products-gateway.test.mjs test/consumer-cart-store.test.mjs
 ```
 
 The publication fixture exercises an editor outage with zero editor requests for an anonymous custom page, direct and signed-in product reads, the separate online-only order call, age expiry, a concurrent product mutation, an ambiguous write, and a withdrawn product URL. The sources return synthetic records. The fixture routes all outbound requests to local synthetic handlers.

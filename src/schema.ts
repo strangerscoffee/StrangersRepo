@@ -1153,6 +1153,26 @@ const MIGRATIONS: Migration[] = [
         AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.deletedAt') IS NULL
         AND COALESCE(json_extract(data,'$.skipped'),0)=0 AND json_extract(data,'$.status')='Dispatched'`).run();
   } },
+  { id: 118, name: "Transactional workspace revisions and overview snapshots", run: async env => {
+    const { migrateWorkspaceRevisions } = await import("./workspaceRevisions");
+    await migrateWorkspaceRevisions(env.DB);
+  } },
+  { id: 119, name: "One-use host transfers and access expiry indexes", run: async env => {
+    const { migrateStaffTransfers } = await import("./staffTransfers");
+    await migrateStaffTransfers(env);
+  } },
+  { id: 120, name: "Isolated scheduled work leases", run: async env => {
+    const { scheduledWorkSchema } = await import("./scheduledWork");
+    await env.DB.prepare(scheduledWorkSchema).run();
+  } },
+  { id: 121, name: "Versioned order operation receipts", run: async env => {
+    const { migrateOrderCommands } = await import("./orderCommand");
+    await migrateOrderCommands(env.DB);
+  } },
+  { id: 122, name: "Compact CRM order facts and open tasks", run: async env => {
+    const { migrateCrmOrderFacts } = await import("./crmOrderFacts");
+    await migrateCrmOrderFacts(env.DB);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

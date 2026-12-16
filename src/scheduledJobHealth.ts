@@ -44,11 +44,11 @@ export const scheduledJobHealthSchema = `CREATE TABLE IF NOT EXISTS scheduled_jo
   finished_at INTEGER NOT NULL, last_success_at INTEGER, last_failure_at INTEGER
 )`;
 
-export async function recordScheduledRuns(env: Env, slot: number, runs: JobRun[]) {
+export async function recordScheduledRuns(env: Env, slot: number, runs: JobRun[], release?: D1PreparedStatement) {
   if (!runs.length) return;
   // One D1 statement per invocation. Late results still supply historical evidence,
   // but cannot replace the current outcome of a newer scheduled slot.
-  await env.DB.prepare(`INSERT INTO scheduled_job_health (id,slot,status,finished_at,last_success_at,last_failure_at)
+  const write = env.DB.prepare(`INSERT INTO scheduled_job_health (id,slot,status,finished_at,last_success_at,last_failure_at)
     SELECT id,?1,status,at,CASE WHEN status='success' THEN at END,CASE WHEN status='failure' THEN at END
     FROM (SELECT value->>'$.id' AS id,value->>'$.status' AS status,value->>'$.at' AS at FROM json_each(?2))
     WHERE id IS NOT NULL
@@ -58,14 +58,16 @@ export async function recordScheduledRuns(env: Env, slot: number, runs: JobRun[]
       finished_at=CASE WHEN excluded.slot>slot OR (excluded.slot=slot AND excluded.finished_at>=finished_at) THEN excluded.finished_at ELSE finished_at END,
       last_success_at=CASE WHEN excluded.last_success_at>COALESCE(last_success_at,0) THEN excluded.last_success_at ELSE last_success_at END,
       last_failure_at=CASE WHEN excluded.last_failure_at>COALESCE(last_failure_at,0) THEN excluded.last_failure_at ELSE last_failure_at END`)
-    .bind(slot, JSON.stringify(runs)).run();
+    .bind(slot, JSON.stringify(runs));
+  if (release) await env.DB.batch([write, release]);
+  else await write.run();
 }
 
 // Tasks which explicitly report a feature being disabled return false. A completed
 // scheduler wake or queue scan attests only to the invocation, with provider
 // delivery, sync coverage and row-level exceptions checked by their own sources.
-export async function runScheduledTasks(env: Env, slot: number, tasks: JobTask[], onFailure: (id: ScheduledJobId, error: unknown) => void, now = Date.now) {
-  const runs = await Promise.all(tasks.map(async ([id, task]): Promise<JobRun> => {
+export async function runScheduledTasks(env: Env, slot: number, tasks: JobTask[], onFailure: (id: ScheduledJobId, error: unknown) => void, now = Date.now, options?: { sequential: boolean; release: D1PreparedStatement }) {
+  const run = async ([id, task]: JobTask): Promise<JobRun> => {
     try {
       const result = await task();
       return { id, status: result === false ? "skipped" : "success", at: now() };
@@ -73,14 +75,24 @@ export async function runScheduledTasks(env: Env, slot: number, tasks: JobTask[]
       onFailure(id, error);
       return { id, status: "failure", at: now() };
     }
-  }));
-  await recordScheduledRuns(env, slot, runs);
+  };
+  const runs: JobRun[] = [];
+  if (options?.sequential) {
+    for (const task of tasks) runs.push(await run(task));
+  } else runs.push(...await Promise.all(tasks.map(run)));
+  await recordScheduledRuns(env, slot, runs, options?.release);
 }
 
+export type ScheduledJobRow = { id: string; slot: number; status: Outcome; finished_at: number; last_success_at: number | null; last_failure_at: number | null };
+export const scheduledJobsSql = `SELECT id,slot,status,finished_at,last_success_at,last_failure_at FROM scheduled_job_health
+    UNION ALL SELECT '',applied_at,'skipped',applied_at,NULL,NULL FROM schema_migrations WHERE id=111`;
+
 export async function scheduledJobChecks(env: Env, now: number) {
-  type Row = { id: string; slot: number; status: Outcome; finished_at: number; last_success_at: number | null; last_failure_at: number | null };
-  const { results } = await env.DB.prepare(`SELECT id,slot,status,finished_at,last_success_at,last_failure_at FROM scheduled_job_health
-    UNION ALL SELECT '',applied_at,'skipped',applied_at,NULL,NULL FROM schema_migrations WHERE id=111`).all<Row>();
+  const { results } = await env.DB.prepare(scheduledJobsSql).all<ScheduledJobRow>();
+  return scheduledChecksFor(env, now, results);
+}
+
+export function scheduledChecksFor(env: Env, now: number, results: ScheduledJobRow[]) {
   const rows = new Map(results.map(row => [row.id, row]));
   const installedAt = rows.get("")?.slot;
   const trackingEnabled = env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes" && (env.ROYAL_MAIL_TRACKING_READ || env.ROYAL_MAIL_BROWSER);

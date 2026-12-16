@@ -5,8 +5,8 @@ import { hoursOn } from "./rota/problems";
 import type { rotaWeekSummary } from "./rota/views";
 import { countStaffHandovers } from "./wholesale/collectionHandover";
 import { addDays } from "./rota/util";
-import { quickbooks, receipts } from "./systemHealth";
-import { scheduledJobChecks } from "./scheduledJobHealth";
+import { quickbooksCheck, receiptsCheck, type QuickbooksRow, type ReceiptsRow } from "./systemHealth";
+import { scheduledChecksFor, type ScheduledJobRow } from "./scheduledJobHealth";
 
 type Week = Awaited<ReturnType<typeof rotaWeekSummary>>;
 export interface DiaryStatus { id: string; name: string; setUp: boolean; closed: boolean; pct: number; status: string }
@@ -25,10 +25,10 @@ type Alert = {
 
 const unavailable = <T>(read: Promise<T>) => read.catch(() => null);
 
-export async function dailyHealth(env: Env, now: number): Promise<Alert[]> {
-  const [invoice, receipt, jobs] = await Promise.all([
-    unavailable(quickbooks(env, now)), unavailable(receipts(env, now)), unavailable(scheduledJobChecks(env, now)),
-  ]);
+export function dailyHealth(env: Env, now: number, qb: QuickbooksRow | undefined, sync: ReceiptsRow | undefined, runs: ScheduledJobRow[] | null): Alert[] {
+  const invoice = qb ? quickbooksCheck(qb, now) : null;
+  const receipt = sync ? receiptsCheck(sync, now) : null;
+  const jobs = runs ? scheduledChecksFor(env, now, runs) : null;
   const sources = [
     { id: "invoice-sync", name: "QuickBooks invoice sync", href: "#payment-hub/reconciliation", check: invoice },
     { id: "receipt-sync", name: "QuickBooks receipt sync", href: "#payment-hub/payments?tool=receipt-sync", check: receipt },
@@ -68,7 +68,8 @@ export function dailySiteStatus(today: string, now: number, sites: Week["sites"]
   return siteStatusAt(today, londonMinutes(now), sites, diaries);
 }
 
-function siteStatusAt(today: string, localMinutes: number, sites: Week["sites"], diaries: DiaryStatus[]) {
+type OperatingSite = Pick<Week["sites"][number], "id" | "name" | "opensAt" | "closesAt" | "dayHours">;
+function siteStatusAt(today: string, localMinutes: number, sites: OperatingSite[], diaries: DiaryStatus[]) {
   return diaries.filter(s => s.setUp).map(s => {
     const site = sites.find(r => r.id === s.id), hours = site ? hoursOn(site, today) : null;
     const done = s.status === "Signed off";
@@ -141,12 +142,15 @@ export async function dailyBusiness(env: Env, today: string, nextWeek: string) {
   };
 }
 
-export function dailyOperations(today: string, now: number, week: Week, diaries: DiaryStatus[], rotaLink: string) {
+type OpenShift = Pick<Week["shifts"][number], "site" | "day" | "userId" | "start" | "end">;
+type OperationalWeek = { sites: OperatingSite[]; published: boolean; shifts: OpenShift[] };
+
+export function dailyOperations(today: string, now: number, week: OperationalWeek, diaries: DiaryStatus[], rotaLink: string) {
   const localMinutes = londonMinutes(now);
   const sites = siteStatusAt(today, localMinutes, week.sites, diaries);
   const activeSites = new Set(sites.filter(s => !s.closed).map(s => s.id));
   // Only an unassigned shift in a published rota is live operational cover. Drafts stay in planning.
-  let firstOpen: Week["shifts"][number] | undefined, openCount = 0;
+  let firstOpen: OpenShift | undefined, openCount = 0;
   if (week.published) {
     for (const shift of week.shifts) {
       if (shift.day !== today || shift.userId || !activeSites.has(shift.site) || !(minutes(shift.end) > localMinutes)) continue;
@@ -158,11 +162,11 @@ export function dailyOperations(today: string, now: number, week: Week, diaries:
   if (firstOpen) {
     const shift = firstOpen, delta = minutes(shift.start) - localMinutes;
     alerts.push({ tone: "warn", icon: "clock", title: `Cover needed at ${week.sites.find(s => s.id === shift.site)?.name || shift.site}`,
-      priority: delta <= 60 ? 0 : 1, at: now + delta * 60_000, status: delta <= 0 ? "In progress" : "Cover",
+      priority: delta <= 60 ? 0 : 1, at: Math.floor(now / 60_000) * 60_000 + delta * 60_000, status: delta <= 0 ? "In progress" : "Cover",
       eyebrow: delta > 0 ? `Starts in ${delta < 60 ? `${delta} minutes` : `${Math.floor(delta / 60)} h ${delta % 60} min`}` : "Shift in progress",
       detail: `Today, ${shift.start}–${shift.end} · ${openCount === 1 ? "One unassigned shift" : `${openCount} unassigned shifts today`}`,
       action: { label: "Review shift", href: `${rotaLink}#day/${shift.site}/${today}` } });
   }
-  for (const site of sites.filter(s => s.overdue)) alerts.push({ tone: "warn", icon: "cal", title: `${site.name}: ${site.status.toLowerCase()}`, detail: `Overdue since ${site.dueAt} · Today`, priority: 0, at: now + (minutes(site.dueAt!) - localMinutes) * 60_000, action: { label: "View checks", act: "overview-site", id: site.id } });
+  for (const site of sites.filter(s => s.overdue)) alerts.push({ tone: "warn", icon: "cal", title: `${site.name}: ${site.status.toLowerCase()}`, detail: `Overdue since ${site.dueAt} · Today`, priority: 0, at: Math.floor(now / 60_000) * 60_000 + (minutes(site.dueAt!) - localMinutes) * 60_000, action: { label: "View checks", act: "overview-site", id: site.id } });
   return { sites, alerts };
 }

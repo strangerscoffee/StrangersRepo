@@ -2,19 +2,23 @@
 // people with their account, rota and training details, sites, activity, security and exports. Admins only
 // (checked in index.ts before anything here runs). Reads the diary's documents and the rota's tables directly.
 import { quarterAwaiting } from "./rota/leave/accrual";
-import { newSicknessCount, sicknessNotices } from "./rota/sickness";
-import { holidayStatus } from "./rota/leave/notify";
+import { newSicknessCount } from "./rota/sickness";
 import { audit } from "./audit";
 import { browserMessagingNoise, deviceOf, errorCode, type ErrorReport, FILE_RECHECK_NOTE, FILE_SERVED, redactErrorText, safeErrorReport, whereOf } from "./errors";
 import { emailReady, prefsOf, weeklySitesOf } from "./email/send";
 import { User, nameKey } from "./auth";
-import { backupFreshness, listBackups } from "./backup";
+import { backupFreshness } from "./backup";
 import { setDoc } from "./docs";
 import { ApiError, Env, invalid, json, readJson } from "./http";
 import { addDays, isDay, londonToday, mondayOf, rotaWeekSummary } from "./rota";
 import { diaryReminderReady, sendDiaryReminderTest } from "./slackDiary";
 import { daySignatureNeedsReview, SLACK_DIARY_SITES, timesText } from "./slackDiaryText";
-import { dailyBusiness, dailyHealth, dailyOperations } from "./adminOverview";
+import { dailyOperations, londonMinutes } from "./adminOverview";
+import { loadClosures, loadSites } from "./rota/load";
+import { hoursOn, openState } from "./rota/problems";
+import { mins } from "./rota/util";
+import { overviewLive } from "./adminOverviewLive";
+import { overviewViews } from "./adminOverviewViews";
 import { numberConflictMessage } from "./quickbooks/operationTypes";
 import { csvCell } from "../public/shared/csv.js";
 import { sumWorkedMinutes } from "../public/rota/staffing.js";
@@ -81,66 +85,66 @@ function dayProgress(settings: Doc | null, day: Doc | null, date: string) {
 
 /* ---------- overview ---------- */
 
-function recentOverviewAudit(env: Env, kind: string, prefix: string, since: number) {
-  const latest = "SELECT id, text, at FROM audit_log WHERE kind = ? AND at > ? ORDER BY at DESC LIMIT 5";
-  type OverviewAuditRow = { id: number; text: string };
-  // Keep the same latest-five window even when some entries have been dismissed.
-  return env.DB.prepare(`SELECT recent.id, recent.text FROM (${latest}) recent
-    WHERE NOT EXISTS (SELECT 1 FROM admin_dismissed WHERE key = ? || recent.id) ORDER BY recent.at DESC`)
-    .bind(kind, since, prefix).all<OverviewAuditRow>()
-    .catch(() => env.DB.prepare(latest).bind(kind, since).all<OverviewAuditRow>().catch(() => null));
+// Collapse both rota contexts down to permitted aggregate facts. Keep only unassigned shifts
+// for today's changing cover calculation. No names, notes or personal leave balances are stored.
+async function planningSummary(env: Env, today: string, week: string, next: string) {
+  const [current, following, quarter] = await Promise.all([
+    rotaWeekSummary(env, week), rotaWeekSummary(env, next), quarterAwaiting(env),
+  ]);
+  const counts = (w: typeof current) => ({
+    week: w.week, published: w.published, shifts: w.shifts.length,
+    open: w.shifts.filter(s => !s.userId).length, problems: w.problems.filter(p => p.severity === "error").length,
+  });
+  const worked = current.shifts.filter(s => s.userId);
+  const sites = SITES.map(s => {
+    const here = current.shifts.filter(x => x.site === s.id);
+    return {
+      id: s.id, name: s.name, hours: displayHours(sumWorkedMinutes(here.filter(x => x.userId))),
+      people: new Set(here.map(x => x.userId).filter(Boolean)).size, open: here.filter(x => !x.userId).length,
+      inUse: current.sites.find(x => x.id === s.id)?.inUse ?? false,
+    };
+  });
+  return {
+    quarter, sites, thisW: counts(current), nextW: counts(following),
+    rota: { hours: displayHours(sumWorkedMinutes(worked)), overtime: displayHours(sumOvertimeMinutes(worked, current.overtimeMinutes)), published: current.published },
+    cover: {
+      published: current.published,
+      sites: current.sites.map(({ id, name, opensAt, closesAt, dayHours }) => ({ id, name, opensAt, closesAt, dayHours })),
+      shifts: current.shifts.filter(s => !s.userId && s.day === today).map(({ site, day, start, end }) => ({ site, day, start, end, userId: null })),
+    },
+  };
 }
 
-async function overviewNotices(env: Env, now: number, today: string) {
-  // Notices an admin has dismissed (DISMISSIBLE): gone for every admin until something new happens.
-  const keys = ["errors", "email_failed", "slack_failed", ...SITES.map(s => `closed:${s.id}:${today}`)];
-  const activity = Promise.all([
-    recentOverviewAudit(env, "profile_changed", "profile:", now - 7 * 864e5),
-    recentOverviewAudit(env, "clock_off", "clock:", now - 864e5),
-    sicknessNotices(env, now),
-    env.DB.prepare(`SELECT COUNT(*) OVER() AS n, source, business, reason FROM wholesale_auto_invoices WHERE state = 'held' ORDER BY updated_at DESC, source LIMIT 1`)
-      .first<{ n: number; source: string; business: string; reason: string }>().catch(() => null),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM email_delivery_messages WHERE stream='rota' AND accepted_at>?").bind(now - 864e5).first<{ n: number }>().catch(() => null),
-  ]);
-  const dismissals = await env.DB.prepare("SELECT key, at FROM admin_dismissed WHERE key IN (SELECT value FROM json_each(?))")
-    .bind(JSON.stringify(keys)).all<{ key: string; at: number }>().catch(() => null);
-  const dismissed = new Map((dismissals?.results || []).map((r) => [r.key, r.at]));
-  const since = (key: string) => Math.max(now - 864e5, dismissed.get(key) ?? 0);
-  const [[profiles, clocks, sickness, heldInvoices, sentToday], [errs, mailFails, slackFails, serverErrors]] = await Promise.all([
-    activity,
-    Promise.all([
-      env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(count), 0) AS times FROM errors WHERE last_at > ? AND detail <> ?").bind(since("errors"), FILE_SERVED).first<{ n: number; times: number }>().catch(() => null),
-      env.DB.prepare(`SELECT COUNT(*) OVER() AS n, text AS t FROM audit_log
-        WHERE kind IN ('email_failed','wholesale_email_failed','email_delivery_problem') AND at > ? ORDER BY at DESC,id DESC LIMIT 1`)
-        .bind(since("email_failed")).first<{ n: number; t: string }>().catch(() => null),
-      env.DB.prepare(`SELECT COUNT(*) OVER() AS n, text AS t FROM audit_log
-        WHERE kind = 'slack_failed' AND at > ? ORDER BY at DESC,id DESC LIMIT 1`)
-        .bind(since("slack_failed")).first<{ n: number; t: string }>().catch(() => null),
-      env.DB.prepare("SELECT COUNT(*) AS n FROM errors WHERE source='server' AND last_at>?").bind(Math.max(now - 3600000, dismissed.get("errors") || 0)).first<{ n: number }>(),
-    ]),
-  ]);
-  return { dismissed, errs, profiles, clocks, sickness, mailFails, heldInvoices, slackFails, sentToday, serverErrors };
+// From the five-minute scheduler, stagger away from top-of-hour jobs. Use the same saved
+// London hours and closure rules as Rota. Late ticks, slow probes and active leases yield.
+export async function warmOverview(env: Env, now: number, clock = Date.now): Promise<boolean> {
+  const tick = new Date(now);
+  if (tick.getUTCMinutes() % 15 !== 10 || Math.abs(clock() - now) > 120_000) return false;
+  const start = clock(), today = londonToday(tick), local = londonMinutes(now);
+  const [sites, closures] = await Promise.all([loadSites(env), loadClosures(env, today, today)]);
+  if (clock() - start > 250) return false;
+  const openingSoon = [...sites.values()].some(site => {
+    const opens = hoursOn(site, today).opensAt;
+    if (!opens || !openState({ sites, closures }, site.id, today).open) return false;
+    const until = mins(opens) - local;
+    return until >= 5 && until < 20;
+  });
+  if (!openingSoon) return false;
+  const week = mondayOf(today), next = addDays(week, 7);
+  return overviewViews(env, today, next, () => planningSummary(env, today, week, next), true);
 }
 
 export async function overview(env: Env, links: { rota: string; diary: string }, user: User) {
   const now = Date.now(), today = londonToday(new Date(now)), week = mondayOf(today), next = addDays(week, 7);
-  const paths = SITES.flatMap((s) => [`${s.prefix}settings/main`, `${s.prefix}days/${today}`]);
-  const [{ results: users }, thisW, nextW, docs, timeOff, backups, business, notices, quarter, holiday, customerTasks, health] = await Promise.all([
-    env.DB.prepare(`SELECT id, name, role, active, must_change, locked_until, created_at, last_login_at,
-      COALESCE(email, '') <> '' AS has_email FROM users ORDER BY active DESC, name_key`)
-      .all<Pick<UserRow, "id" | "name" | "role" | "active" | "must_change" | "locked_until" | "created_at" | "last_login_at"> & { has_email: number }>(),
-    rotaWeekSummary(env, week), rotaWeekSummary(env, next), docsByPath(env, paths),
-    env.DB.prepare(`SELECT t.from_day, t.to_day, u.name, (
-      SELECT COUNT(*) FROM rota_time_off pending JOIN users requester ON requester.id = pending.user_id WHERE pending.status = 'requested'
-    ) AS total
-      FROM rota_time_off t JOIN users u ON u.id = t.user_id WHERE t.status = 'requested' ORDER BY t.from_day LIMIT 3`)
-      .all<{ from_day: string; to_day: string; name: string; total: number }>(),
-    listBackups(env),
-    dailyBusiness(env, today, next), overviewNotices(env, now, today),
-    quarterAwaiting(env).catch(() => null), holidayStatus(env, today).catch(() => []),
-    import("./crmAccountAttention").then(m => m.accountAttention(env, today, user.name)).catch(() => null), dailyHealth(env, now),
+  const paths = SITES.flatMap(s => [`${s.prefix}settings/main`, `${s.prefix}days/${today}`]);
+  const [views, live, customerTasks] = await Promise.all([
+    overviewViews(env, today, next, () => planningSummary(env, today, week, next)),
+    overviewLive(env, now, today, paths, SITES.map(s => `closed:${s.id}:${today}`)),
+    import("./crmAccountAttention").then(m => m.accountAttention(env, today, user.name)).catch(() => null),
   ]);
-  const { dismissed, errs, profiles, clocks, sickness, mailFails, heldInvoices, slackFails, sentToday, serverErrors } = notices;
+  const { overview: { quarter, thisW, nextW, cover, rota, sites }, overviewTrade: business, backup } = views;
+  const { users, timeOff, takeBy, health, dismissed, errs, profiles, clocks, sickness, mailFails, heldInvoices, slackFails, sentToday, serverErrors } = live;
+  const docs = new Map(live.documents.map(x => [x.path, parse(x.data, {})]));
   const active = users.filter((u) => u.active);
   const diaryToday = SITES.map((s) => ({ id: s.id, name: s.name, ...dayProgress(docs.get(`${s.prefix}settings/main`) ?? null, docs.get(`${s.prefix}days/${today}`) ?? null, today) }));
 
@@ -153,20 +157,18 @@ export async function overview(env: Env, links: { rota: string; diary: string },
     const until = new Date(u.locked_until).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" });
     attention.push({ tone: "bad", icon: "lock", title: `${u.name} is locked out`, detail: `Too many wrong tries. Unlocks by itself at ${until}.`, action: { label: "Unlock", act: "unlock", id: u.id } });
   }
-  const openShifts = (w: typeof thisW) => w.shifts.filter((s) => !s.userId).length;
-  const errors = (w: typeof thisW) => w.problems.filter((p) => p.severity === "error").length;
   for (const [w, label] of [[thisW, "This week's"], [nextW, "Next week's"]] as const) {
     if (w.published) continue;
-    const bits = [`Week of ${shortDate(w.week)}`, w.shifts.length ? `${w.shifts.length} shift${w.shifts.length === 1 ? "" : "s"} planned` : "nothing planned yet"];
-    if (openShifts(w)) bits.push(`${openShifts(w)} open`);
-    if (errors(w)) bits.push(`${errors(w)} problem${errors(w) === 1 ? "" : "s"}`);
+    const bits = [`Week of ${shortDate(w.week)}`, w.shifts ? `${w.shifts} shift${w.shifts === 1 ? "" : "s"} planned` : "nothing planned yet"];
+    if (w.open) bits.push(`${w.open} open`);
+    if (w.problems) bits.push(`${w.problems} problem${w.problems === 1 ? "" : "s"}`);
     attention.push({ tone: "warn", icon: "cal", title: `${label} rota isn't published`, detail: bits.join(" · "), action: { label: "Open rota", href: `${links.rota}#week/${w.week}` } });
   }
-  const requestedTimeOff = timeOff.results[0]?.total ?? 0;
+  const requestedTimeOff = timeOff[0]?.total ?? 0;
   const { shiftRequests } = business;
   const waiting = requestedTimeOff + shiftRequests;
   if (waiting) {
-    const names = timeOff.results.map((t) => `${t.name}, ${shortDate(t.from_day)}${t.to_day !== t.from_day ? `–${shortDate(t.to_day)}` : ""}`);
+    const names = timeOff.map((t) => `${t.name}, ${shortDate(t.from_day)}${t.to_day !== t.from_day ? `–${shortDate(t.to_day)}` : ""}`);
     attention.push({
       tone: "warn", icon: "clock", title: `${waiting} rota request${waiting === 1 ? "" : "s"} waiting`,
       detail: [requestedTimeOff ? `Time off: ${names.join("; ")}${requestedTimeOff > 3 ? " and more" : ""}` : "", shiftRequests ? `${shiftRequests} shift swap${shiftRequests === 1 ? "" : "s"}` : ""].filter(Boolean).join(". "),
@@ -175,7 +177,6 @@ export async function overview(env: Env, links: { rota: string; diary: string },
   }
   // Holiday: the quarter's extra-hours holiday waiting for approval, and people running out of time to take theirs.
   if (quarter) attention.push({ tone: "warn", icon: "cal", title: `Holiday for extra hours: ${quarter.label} is ready to review`, detail: "Check each person's hours above their minimum contract and approve the holiday they've earned.", action: { label: "Review", href: `${links.rota}#leave-admin` } });
-  const takeBy = holiday.filter((p) => p.risk === "act-now" || p.risk === "at-risk");
   if (takeBy.length) attention.push({ tone: "warn", icon: "cal", title: `${takeBy.length} ${takeBy.length === 1 ? "person has" : "people have"} holiday left to take`,
     detail: takeBy.slice(0, 4).map((p) => `${p.name}: ${Math.round(p.left * 100) / 100} days by ${shortDate(p.deadline)}`).join("; ") + (takeBy.length > 4 ? " and more" : ""), action: { label: "Review", href: `${links.rota}#leave-admin` } });
   // A site a member of staff marked closed today (managers plan closures ahead in Setup), so an admin sees it the same day.
@@ -194,11 +195,11 @@ export async function overview(env: Env, links: { rota: string; diary: string },
       detail: `Seen ${errs.times} time${errs.times === 1 ? "" : "s"} on staff devices or the server. See what and where.`, action: { label: "See errors", act: "errors" }, dismiss: "errors" });
   }
   // Staff who changed their own profile details (src/profile.ts): who and which fields, never the values.
-  for (const c of profiles?.results || []) attention.push({ dismiss: `profile:${c.id}`, tone: "info", icon: "user", title: c.text.replace(/\.$/, ""), detail: "Their new details are on their profile in People.", action: { label: "See people", go: "people" } });
+  for (const c of profiles) attention.push({ dismiss: `profile:${c.id}`, tone: "info", icon: "user", title: c.text.replace(/\.$/, ""), detail: "Their new details are on their profile in People.", action: { label: "See people", go: "people" } });
   // New sickness forms (src/rota/sickness.ts): who and when, until an admin dismisses it.
   for (const c of sickness) attention.push({ dismiss: `sickness:${c.id}`, tone: "info", icon: "heart", title: c.title, detail: c.detail, action: { label: "Open Sickness", go: "sickness" } });
   // Devices whose clock needs correcting (src/index.ts flagClock).
-  for (const c of clocks?.results || []) attention.push({ dismiss: `clock:${c.id}`, tone: "warn", icon: "clock", title: c.text.split(". ")[0], detail: "The site uses the right UK time anyway. On the device: Settings → General → Date & Time → Set Automatically.", action: { label: "See activity", go: "activity" } });
+  for (const c of clocks) attention.push({ dismiss: `clock:${c.id}`, tone: "warn", icon: "clock", title: c.text.split(". ")[0], detail: "The site uses the right UK time anyway. On the device: Settings → General → Date & Time → Set Automatically.", action: { label: "See activity", go: "activity" } });
   if (mailFails && mailFails.n) {
     attention.push({ tone: "warn", icon: "warn", title: `${mailFails.n} email ${mailFails.n === 1 ? "problem" : "problems"} in the last day`,
       detail: String(mailFails.t || "").slice(0, 160), action: { label: "See activity", go: "activity" }, dismiss: "email_failed" });
@@ -220,40 +221,35 @@ export async function overview(env: Env, links: { rota: string; diary: string },
     attention.push({ tone: "warn", icon: "user", title: `${u.name} hasn't signed in yet`, detail: `Added ${days} days ago with a temporary password.`, action: { label: "New password", act: "password", id: u.id } });
   }
 
-  const worked = thisW.shifts.filter((s) => s.userId);
   const open = diaryToday.filter((s) => s.setUp && !s.closed);
-  const operational = dailyOperations(today, now, thisW, diaryToday, links.rota);
+  const operational = dailyOperations(today, now, cover, diaryToday, links.rota);
   operational.alerts.push(...health);
   if (!customerTasks) operational.alerts.push({
     tone: "warn", icon: "coffee", title: "CRM tasks unavailable", detail: "Saved task deadlines could not be loaded.",
     priority: 3, status: "Unavailable", action: { label: "Open CRM", href: "#crm" },
   });
   const provisionedAt = users.reduce((first, user) => Math.min(first, user.created_at), now);
-  const latestBackup = backups[0];
-  if (now - (latestBackup?.at ?? provisionedAt) > backupFreshness) {
+  if (now - (backup?.at ?? provisionedAt) > backupFreshness) {
     operational.alerts.unshift({
       tone: "bad", icon: "db",
-      title: latestBackup ? "Nightly backup is overdue" : "No completed backup recorded",
-      detail: latestBackup ? "No completed backup in the last 36 hours." : "The site has been set up for more than 36 hours without a completed backup.",
+      title: backup ? "Nightly backup is overdue" : "No completed backup recorded",
+      detail: backup ? "No completed backup in the last 36 hours." : "The site has been set up for more than 36 hours without a completed backup.",
       action: { label: "View backups", act: "go", id: "data" },
     });
   }
   if (serverErrors?.n) operational.alerts.unshift({ tone: "bad", icon: "warn", title: `${serverErrors.n} server error${serverErrors.n === 1 ? "" : "s"} in the last hour`, detail: "Review the affected requests in Activity.", action: { label: "See errors", act: "errors" } });
   return {
     today, week,
-    daily: { asOf: now, ...business, ...operational, nextWeek: { week: next, published: nextW.published, shifts: nextW.shifts.length, open: openShifts(nextW), problems: errors(nextW) }, thisWeekPublished: thisW.published },
+    daily: { asOf: now, ...business, ...operational, nextWeek: nextW, thisWeekPublished: thisW.published },
     attention,
     stats: {
       diary: { done: open.filter((s) => s.pct === 100).length, open: open.length },
-      rota: { hours: displayHours(sumWorkedMinutes(worked)), overtime: displayHours(sumOvertimeMinutes(worked, thisW.overtimeMinutes)), published: thisW.published },
+      rota,
       people: { active: active.length, locked: active.filter((u) => u.locked_until > now).length, notSignedIn: active.filter((u) => !u.last_login_at).length },
-      backup: backups[0] ? { at: backups[0].at, count: backups.length } : null,
+      backup,
     },
     diaryToday,
-    rotaWeek: SITES.map((s) => {
-      const here = thisW.shifts.filter((x) => x.site === s.id);
-      return { id: s.id, name: s.name, hours: displayHours(sumWorkedMinutes(here.filter(x => x.userId))), people: new Set(here.map((x) => x.userId).filter(Boolean)).size, open: here.filter((x) => !x.userId).length, inUse: thisW.sites.find((x) => x.id === s.id)?.inUse ?? false };
-    }),
+    rotaWeek: sites,
     rotaPublished: thisW.published,
     // Rota email setup, provider acceptances in the last day, and staff with an address.
     emails: { ready: emailReady(env), sentToday: sentToday?.n ?? 0, withAddress: active.filter((u) => u.has_email).length, active: active.length },
@@ -579,7 +575,18 @@ export async function handleAdminView(req: Request, env: Env, route: string, use
     const { systemHealth } = await import("./systemHealth");
     return json(await systemHealth(env));
   }
-  if (route === "overview" && m === "GET") return json(await overview(env, links, user));
+  if (route === "overview" && m === "GET") {
+    // Only revalidate after the full identity check and the fresh, viewer-specific merge.
+    // The clock is transmitted separately on 304; all actual notices and deadlines are hashed.
+    const body = await overview(env, links, user);
+    const { asOf, ...daily } = body.daily;
+    const bytes = new TextEncoder().encode(JSON.stringify([user.id, { ...body, daily }]));
+    const hash = await crypto.subtle.digest("SHA-256", bytes);
+    const etag = `W/"ov-${btoa(String.fromCharCode(...new Uint8Array(hash)))}"`;
+    const headers = { "cache-control": "private, no-store", ETag: etag, "X-Strangers-As-Of": String(asOf) };
+    if (req.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
+    return json(body, 200, headers);
+  }
   if (route === "sickness/new" && m === "GET") return json({ count: await newSicknessCount(env, user.id, Date.now()) });
   if (route === "overview/dismiss" && m === "POST") return json(await dismiss(env, user, await readJson<any>(req, 1024)));
   if (route === "settings/team" && m === "GET") {

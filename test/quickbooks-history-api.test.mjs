@@ -781,12 +781,14 @@ test('a payment and a corrected invoice during a 1,500-sale automatic capture pr
   const resumedCalls=f.provider.state.calls.length;
   const end=await until(state=>state.active&&!state.draft);
   assert.equal(end.active.id,draft.id,'the original 1,500-sale draft published');
-  const rows=f.server.sql("SELECT remote_id,customer_ref,approved_owner,net,gross,balance FROM qb_history_docs WHERE remote_id IN ('2000','3499') ORDER BY remote_id");
-  assert.deepEqual(rows,[
+  // The feed can still be finishing background work. Inspect the running
+  // fixture read-only so a second writable Wrangler cannot lock the database.
+  const rows=f.server.readSql("SELECT remote_id,customer_ref,approved_owner,net,gross,balance FROM qb_history_docs WHERE remote_id IN ('2000','3499') ORDER BY remote_id");
+  assert.deepEqual(rows.map(row=>({...row})),[
     {remote_id:'2000',customer_ref:'1',approved_owner:original.id,net:100,gross:120,balance:0},
     {remote_id:'3499',customer_ref:'2',approved_owner:corrected.id,net:520,gross:624,balance:624},
   ]);
-  assert.equal(f.server.sql('SELECT COUNT(*) AS n FROM qb_history_docs')[0].n,1500);
+  assert.equal(f.server.readSql('SELECT COUNT(*) AS n FROM qb_history_docs')[0].n,1500);
   assert.equal(providerQueries(f.provider,calls).filter(q=>q.includes('ORDERBY MetaData.CreateTime ASC')&&q.includes('FROM Invoice ')&&q.includes('STARTPOSITION 1 ')).length,1,'the full invoice cursor never restarted');
   const revisedQueries=providerQueries(f.provider,resumedCalls).filter(q=>q.startsWith('SELECT * FROM Invoice')&&q.includes('LastUpdatedTime >='));
   assert.equal(revisedQueries.length,1);

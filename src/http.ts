@@ -2,6 +2,8 @@ import type { RoyalMailPageBrowser } from "./royalMailPublicPage";
 import type { IntegrationSignal } from "./integrationSignals";
 
 export interface Env {
+  WORKSPACE_METRICS?: AnalyticsEngineDataset;
+  WORKSPACE_READ_MODE?: "direct" | "optimised";
   CRM_SYNC_ENABLED?: string;
   CRM_CONSUMER_LIVE?: string;
   CRM_EMAIL_FROM?: string; // Verified sender used exclusively for customer CRM mail.
@@ -22,6 +24,10 @@ export interface Env {
   DISPATCH_EMAIL_QUEUE?: Queue<IntegrationSignal>;
   SLACK_ORDERS_QUEUE?: Queue<IntegrationSignal>;
   QUICKBOOKS_QUEUE?: Queue<IntegrationSignal>;
+  SCHEDULED_OPERATIONS_QUEUE?: Queue<IntegrationSignal>;
+  SCHEDULED_DELIVERY_QUEUE?: Queue<IntegrationSignal>;
+  SCHEDULED_ACCOUNTS_QUEUE?: Queue<IntegrationSignal>;
+  SCHEDULED_MAINTENANCE_QUEUE?: Queue<IntegrationSignal>;
   SETUP_CODE?: string; // creates the first admin and resets an admin password
   SYNC_TOKEN?: string; // older name for SETUP_CODE, still accepted
   WRITE_LIMIT_PER_15_MIN?: string;
@@ -35,6 +41,7 @@ export interface Env {
   PREVIEW_HOST?: string; // canonical customer ordering hostname, strangerscoffee.trade
   LEGACY_PREVIEW_HOST?: string; // reserved for the isolated consumer preview
   CONSUMER_ADMIN_TOKEN?: string; // shared with the separate retail preview Worker
+  RETAIL_SERVICE_SIGNING_KEY?: string; // optional private Worker secret, see docs/retail-publication.md
   RETAIL_INSTAGRAM_ACCESS_TOKEN?: string; // optional Instagram Login token, held only in the Worker
   WHATSAPP_APP_ID?: string;
   WHATSAPP_APP_SECRET?: string;

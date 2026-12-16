@@ -1,8 +1,8 @@
 // What the rota sends back for a week: the week view, its problems, and the admin section's summary.
 import { User } from "../auth";
 import { Env } from "../http";
-import { loadCtx, weekRow } from "./load";
-import { describeOccurrence, type RoutineOccurrence, routineOccurrencesInWeek } from "./occurrenceEdits";
+import { loadCtx, weekSnapshot } from "./load";
+import { describeOccurrence, type RoutineOccurrence, routineOccurrencesRead, routineLinksOf } from "./occurrenceEdits";
 import { computeProblems, hoursOn, openState } from "./problems";
 import { visibleProblems, visibleShift } from "./privacy";
 import { markOvertime } from "./shift";
@@ -11,18 +11,19 @@ import { londonToday, mondayOf } from "./util";
 import { diffWeek, readSnapshot } from "./changes";
 
 export async function weekView(env: Env, week: string, user: User) {
-  const [ctx, row, routineLinks] = await Promise.all([
-    loadCtx(env, week), weekRow(env, week), user.role === "admin" ? routineOccurrencesInWeek(env, week) : null,
-  ]);
+  const admin = user.role === "admin";
+  const { ctx, row, duplicateName, links } = await weekSnapshot(env, week, admin ? undefined : user.id,
+    admin ? routineOccurrencesRead(env, week) : undefined);
+  const routineLinks = links ? routineLinksOf(links) : null;
   const today = londonToday();
   const shiftRoutines = routineLinks ? Object.fromEntries(ctx.shifts.flatMap(shift => {
     const occurrence = describeOccurrence(routineLinks, shift, today);
     return occurrence ? [[shift.id, occurrence]] : [];
   })) : undefined;
-  return weekViewOf(ctx, row, user, shiftRoutines);
+  return weekViewOf(ctx, row, user, shiftRoutines, duplicateName);
 }
 
-export function weekViewOf(ctx: Ctx, row: WeekRow | null, user: User, shiftRoutines?: Record<string, RoutineOccurrence>) {
+export function weekViewOf(ctx: Ctx, row: WeekRow | null, user: User, shiftRoutines?: Record<string, RoutineOccurrence>, duplicateName = false) {
   const admin = user.role === "admin";
   const published = !!row?.published_at;
   const visible = admin || published;
@@ -48,13 +49,13 @@ export function weekViewOf(ctx: Ctx, row: WeekRow | null, user: User, shiftRouti
     people: [...ctx.people.values()].filter((p) => admin || p.id === user.id),
     shifts: !visible ? [] : inWeek.map((s) => visibleShift(s, user)).filter((s): s is NonNullable<typeof s> => s !== null),
     timeOff: ctx.timeOff.filter((t) => admin || t.userId === user.id),
-    problems: !visible ? [] : visibleProblems(computeProblems(ctx), ctx.shifts, user),
+    problems: !visible ? [] : visibleProblems(computeProblems(ctx, { personal: !admin, duplicateName }), ctx.shifts, user),
   };
 }
 
 /** For the admin section (src/adminView.ts): a week's shifts (with overtime), its problems, sites and people. */
 export async function rotaWeekSummary(env: Env, week: string) {
-  const [ctx, row] = await Promise.all([loadCtx(env, week), weekRow(env, week)]);
+  const { ctx, row } = await weekSnapshot(env, week);
   const shifts = ctx.shifts.filter((s) => s.day >= ctx.days[0] && s.day <= ctx.days[6]);
   const overtimeMinutes = markOvertime(shifts, ctx.people);
   return { week, published: !!row?.published_at, shifts, overtimeMinutes, problems: computeProblems(ctx), people: ctx.people, sites: [...ctx.sites.values()] };

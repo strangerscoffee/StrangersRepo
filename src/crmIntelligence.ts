@@ -4,7 +4,6 @@ import { invalid, type Env } from "./http";
 import { ukDay } from "./insightsMath";
 import { addDays } from "./rota/util";
 import { endOfLondonDay } from "./rota/weekReview";
-import { wholesaleOrderTotalSql } from "./wholesale/orderAmounts";
 
 const pageSize = 25;
 const segments = ["all", "risk", "growing", "steady", "baseline", "inactive", "incomplete", "tasks"];
@@ -35,22 +34,17 @@ export async function customerIntelligence(env: Env, params: URLSearchParams, no
   const { days, bounds, today } = intelligenceWindow(now);
   const taskAccess = crmFeatureSQL("account.tasks");
   const filter = segment === "all" ? "1" : segment === "tasks" ? "tasks>0" : "segment=?";
-  const week = bounds.slice(1, -1).map((_, i) => `WHEN json_extract(o.data,'$.createdAt')<? THEN ${i}`).join(" ");
+  const week = bounds.slice(1, -1).map((_, i) => `WHEN o.created_at<? THEN ${i}`).join(" ");
   // Group order records once, independent of the ten-row CRM history preview. Never
   // join tasks to individual orders: multiple open tasks must not multiply turnover.
   const rank = `CASE segment WHEN 'risk' THEN 0 WHEN 'growing' THEN 1 WHEN 'steady' THEN 2
     WHEN 'baseline' THEN 3 WHEN 'incomplete' THEN 4 ELSE 5 END, ABS(previous-recent) DESC, sort_name, id`;
   const sql = `WITH weekly AS (
-    SELECT CAST(json_extract(o.data,'$.customerId') AS TEXT) AS customer,
-      CASE ${week} ELSE 11 END AS bucket, MAX(json_extract(o.data,'$.createdAt')) AS latest,
-      COUNT(*) AS n, COUNT(*)-COUNT(${wholesaleOrderTotalSql("o.data")}) AS missing,
-      TOTAL(${wholesaleOrderTotalSql("o.data")}) AS amount
-    FROM wholesale_preview o WHERE o.kind='order'
-      AND json_type(o.data,'$.customerId')='text' AND json_type(o.data,'$.createdAt')='integer'
-      AND json_extract(o.data,'$.createdAt')>=? AND json_extract(o.data,'$.createdAt')<?
-      AND json_extract(o.data,'$.preview')=0 AND json_extract(o.data,'$.deletedAt') IS NULL
-      AND COALESCE(json_extract(o.data,'$.skipped'),0)=0 AND json_extract(o.data,'$.status')='Dispatched'
-      AND (json_extract(o.data,'$.previousRunId') IS NULL OR COALESCE(json_extract(o.data,'$.dispatchDate'),'')<=?)
+    SELECT o.customer,
+      CASE ${week} ELSE 11 END AS bucket, MAX(o.created_at) AS latest,
+      COUNT(*) AS n, COUNT(*)-COUNT(o.total_pence) AS missing, TOTAL(o.total_pence) AS amount
+    FROM crm_order_facts o WHERE o.status='Dispatched' AND o.skipped=0
+      AND o.created_at>=? AND o.created_at<? AND o.due<=?
     GROUP BY 1,2
   ), volumes AS (
     SELECT customer, SUM(n) AS orders, MAX(latest) AS latest, SUM(missing) AS missing,

@@ -4,6 +4,8 @@ The food safety diary (Safer Food, Better Business) for Strangers Coffee's four 
 
 It runs on Cloudflare (one Worker, a D1 database and a KV store for PDFs and catalogue photos), deployed automatically from this repo. **`README-deploy.md`** covers deploying, secrets, backups and running it locally. See [reporting the deployed version](README-deploy.md#report-the-deployed-version) for the required release label.
 
+Before releasing the workspace changes, follow the [migration order, capacity checks and rollback plan](docs/shift-architecture.md).
+
 ## Sites
 
 | Site | Address |

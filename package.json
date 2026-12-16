@@ -15,6 +15,8 @@
     "test:retail-preview": "npm run build:retail-preview && RETAIL_PREVIEW_STANDALONE=1 node --test test/public-shop.e2e.test.mjs",
     "quickbooks:preview": "node --experimental-strip-types --no-warnings=ExperimentalWarning scripts/quickbooks-preview.mjs",
     "test:quickbooks": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test --test-concurrency=2 \"test/quickbooks-!(*.e2e).test.mjs\"",
+    "benchmark:shift": "node scripts/benchmark-shift-capacity.mjs",
+    "benchmark:shift:burst": "node scripts/benchmark-shift-capacity.mjs --burst",
     "verify:platform": "node --test test/platform-workers.test.mjs test/platform-telemetry.test.mjs",
     "verify:platform:browser": "node --test test/platform-browser.lab.mjs",
     "verify:platform:packages": "node scripts/platform-worker-configs.mjs --package-lab",

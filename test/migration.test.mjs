@@ -122,6 +122,11 @@ test("migrations run once each, in order, and are recorded; the list indexes are
     { id: 115, name: "Wholesale catalogue photo lookup" },
     { id: 116, name: "Indexed CRM consumer reorder reviews" },
     { id: 117, name: "Index dispatched wholesale orders for customer trends" },
+    { id: 118, name: "Transactional workspace revisions and overview snapshots" },
+    { id: 119, name: "One-use host transfers and access expiry indexes" },
+    { id: 120, name: "Isolated scheduled work leases" },
+    { id: 121, name: "Versioned order operation receipts" },
+    { id: 122, name: "Compact CRM order facts and open tasks" },
   ];
   assert.deepEqual(done.map(({ id }) => id), [...Array.from({ length: 93 }, (_, index) => index + 1), ...recent.map(({ id }) => id)]);
   assert.deepEqual(done.slice(-recent.length), recent);

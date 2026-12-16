@@ -1,6 +1,7 @@
 // Strangers Coffee Kitchen Diary staff site.
 // Serves the diary page (public/index.html) and the API it uses through claude-shim.js, and, on its own
 // hostname (ROTA_HOST), the staff rota (public/rota/, src/rota.ts). One Worker, one database, one set of accounts.
+import { measureWorkspace } from "./platform/workspaceMetrics";
 import { drainBikeCourier } from "./wholesale/bikeCourierOutbox";
 import { refreshInsights } from "./insights";
 import { deliverIntegrationBatch } from "./integrationConsumer";
@@ -20,8 +21,8 @@ import { handleAdmin } from "./admin";
 import { handleConsumerAdmin } from "./consumerAdmin";
 import { handleStaffOrders } from "./staffOrders";
 import { requireStaffOrders } from "./staffOrdersAccess";
-import { handleAdminView } from "./adminView";
-import { handleAuth, SessionUnavailableError } from "./auth";
+import { handleAdminView, warmOverview } from "./adminView";
+import { beginStaffTransfer, handleAuth, SessionUnavailableError } from "./auth";
 import { handlePasskeyAuth, passkeysAvailable } from "./passkeys";
 import { handleBackups, makeBackup } from "./backup";
 import { deleteAsset, serveBlob, uploadAsset } from "./assets";
@@ -30,7 +31,8 @@ import { ApiError, Env, errorResponse, json, readJson } from "./http";
 import { handleRota } from "./rota";
 import { ensureSchema } from "./schema";
 import { scheduledJob } from "./scheduledJobs";
-import { jobs, runScheduledTasks, type JobTask, type ScheduledJobId } from "./scheduledJobHealth";
+import { jobs, type JobTask, type ScheduledJobId } from "./scheduledJobHealth";
+import { deliverScheduledWork, runScheduledWork, scheduledQueueLane, type Tick } from "./scheduledWork";
 import { browserMessagingNoise, codeFor, deviceOf, FILE_SERVED, recordError, redactErrorText, whereOf } from "./errors";
 import { audit } from "./audit";
 import { handleUnsubscribe } from "./email/unsubscribe";
@@ -77,6 +79,8 @@ export default {
       return Response.redirect(url.toString(), 301);
     }
     let res: Response;
+    let retried = false;
+    const measure = measureWorkspace(env.WORKSPACE_METRICS, req, url.pathname);
     // Reads are tried once more if the database drops out for a moment (D1 can, briefly, during its own maintenance
     // or a network blip), instead of showing someone an error. Only reads: a write might have happened.
     const readOnly = (req.method === "GET" || req.method === "HEAD")
@@ -89,6 +93,7 @@ export default {
       } catch (e) {
         if (!readOnly || e instanceof ApiError || !isTransient(e)) throw e;
         await new Promise((r) => setTimeout(r, 150));
+        retried = true;
         res = await route(spare || req, env, ctx, url);
       }
     } catch (e) {
@@ -117,6 +122,7 @@ export default {
         }
       }
     }
+    measure?.(res, retried);
     // Notify interested pages after answering this device.
     if (res.ok && url.pathname !== ADMIN_SEARCH_PATH && url.pathname !== TRADE_SHADOW_PATH && req.method !== "GET" && req.method !== "HEAD" && LIVE_WRITES.test(url.pathname)) ctx.waitUntil(notifyLive(env, isTradeChange(url.pathname)));
     // An opened live connection (101) goes back as it is: its WebSocket can't be copied into a new response.
@@ -129,105 +135,114 @@ export default {
     return withSecurityHeaders(res, local, brandedBrewGuide, crmEmailImage, storefrontHtml);
   },
 
-  queue: deliverIntegrationBatch,
+  async queue(batch, env) {
+    if (!scheduledQueueLane(batch.queue)) return deliverIntegrationBatch(batch, env);
+    await ensureSchema(env);
+    await deliverScheduledWork(batch, env, scheduledTasks, logScheduledFailure);
+  },
 
   // Cron triggers are configured in wrangler.jsonc.
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    const job = scheduledJob(event.cron, event.scheduledTime);
-    const tasks: JobTask[] = [];
-    if (publicTrackingAvailable(env) &&
-        job === publicTrackingSchedule(env).cron) {
-      tasks.push(["royal-mail-tracking", () => refreshRoyalMailPublicTracking(env, undefined, undefined, event.scheduledTime)]);
-    }
-    if (job === "quickbooks-history") {
-      tasks.push(["quickbooks-history-wake", async () => {
-        const { runHistoryReliability } = await import("./quickbooks/historyReliability");
-        await runHistoryReliability(env, event.scheduledTime);
-      }]);
-    }
-    if (job === "*/15 * * * *") {
-      tasks.push(["insights", () => refreshInsights(env)], ...crmQuarterHourTasks(env));
-      tasks.push(["checkout-diagnostics-retention", async () => {
-        const { pruneCheckoutDiagnostics } = await import("./checkoutDiagnostics");
-        await pruneCheckoutDiagnostics(env);
-      }]);
-    }
-    const domain = env.COOKIE_DOMAIN || "staffstrangerscoffee.com";
-    const links = { diary: `https://${domain}/`, rota: env.ROTA_HOST ? `https://${env.ROTA_HOST}/` : `https://${domain}/rota/` };
-    if (job === "*/5 * * * *") {
-      const at = env.SLACK_TEST_HOOKS === "1" && env.HOLIDAY_NOW ? new Date(env.HOLIDAY_NOW) : new Date();
-      tasks.push(
-        ["receipt-wake", async () => {
-          const { scheduleQuickBooksReceipts } = await import("./quickbooks/paymentReceiptBackground");
-          return scheduleQuickBooksReceipts(env);
-        }],
-        ["crm-delivery", async () => {
-          const { crmFeaturesEnabled } = await import("./crmFeatures");
-          if (!await crmFeaturesEnabled(env, "delivery")) return false;
-          const { runCrmDelivery } = await import("./crmDelivery");
-          await runCrmDelivery(env);
-        }],
-        ["quickbooks-history", async () => {
-          const { runHistoryAutomation } = await import("./quickbooks/historyAutomation");
-          await runHistoryAutomation(env);
-        }],
-        ["standing-recovery", () => repairStandingRuns(env)],
-        ["wholesale-slack", () => runOrderNotifications(env, "slack")],
-        ["royal-mail-dispatch", () => retryScannedRoyalMailOrders(env)],
-        ["royal-mail-bookings", () => recoverRoyalMailBookings(env)],
-        ["bike-courier", () => drainBikeCourier(env)],
-        ["dispatch-emails", () => runOrderNotifications(env, "email")],
-        ["automatic-invoices", () => runAutoInvoicing(env)],
-        ["invoice-batches", () => runInvoiceBatches(env)],
-        ["staff-emails", () => deliverStaffEmails(env)],
-        ["diary-reminders", () => deliverDiaryReminders(env)],
-        ["holiday-reminders", () => runHolidayReminders(env, links, at)],
-        ["quickbooks-payments", async () => {
-          if (!env.QUICKBOOKS_CLIENT_ID && !env.QUICKBOOKS_PRODUCTION_CLIENT_ID &&
-              !await env.DB.prepare("SELECT 1 FROM quickbooks_app_settings WHERE data IS NOT NULL LIMIT 1").first()) return false;
-          await runQuickBooksJobs(env);
-        }],
-      );
-    }
-    if (job === "30 6,7 * * 1") {
-      const anyTime = env.WEEKLY_ANY_TIME === "1";
-      const hour = new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: "Europe/London" }).format(event.scheduledTime);
-      // The companion DST invocation must not mask failure evidence for the real weekly run.
-      if (anyTime || hour === "07") tasks.push(["weekly-summaries", () => sendWeeklySummaries(env, links, { anyTime })]);
-    }
-    if (job === "17 3 * * *") {
-      tasks.push(
-        ["backup", () => makeBackup(env, "daily")],
-        ["tracking-retention", () => pruneTrackingCheckHistory(env)],
-        ["history-retention", () => import("./quickbooks/historyFeedStore").then(({ pruneHistoryEvents }) => pruneHistoryEvents(env, event.scheduledTime))],
-        ["payment-retention", () => import("./quickbooks/jobs").then(({ pruneQuickBooksPaymentEvents }) => pruneQuickBooksPaymentEvents(env, event.scheduledTime))],
-      );
-    }
-    if (!tasks.length) return;
-    // The invocation shares schema readiness and a single completion record write.
-    // A monitoring failure never retries a task which may already have committed work.
-    const retry = (task: JobTask[1]) => async () => {
-      try { return await task(); }
-      catch (error) {
-        if (!isTransient(error)) throw error;
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        return task();
-      }
-    };
-    // Keep the existing transient retry policy for the five-minute operations.
-    const work = job === "*/5 * * * *"
-      ? tasks.map(([id, task]): JobTask => [id, id === "receipt-wake" || id === "crm-delivery" || id === "royal-mail-tracking" ? task : retry(task)])
-      : tasks;
-    const failures: Promise<void>[] = [];
     ctx.waitUntil(ensureSchema(env).then(async () => {
-      await runScheduledTasks(env, event.scheduledTime, work,
-        (id, error) => failures.push(logScheduledFailure(env, id, error, job === "*/5 * * * *")));
+      const start = Date.now();
+      await runScheduledWork(env, event, scheduledTasks, logScheduledFailure);
+      // Optional preparation yields to durable jobs and skips a busy database.
+      if (env.WORKSPACE_READ_MODE !== "direct" && event.cron === "*/5 * * * *" && Date.now() - start < 5000) {
+        try { await warmOverview(env, event.scheduledTime); }
+        catch { console.warn("Overview preparation deferred to next authorised read"); }
+      }
     }).catch(error => {
-      console.error("Scheduled invocation evidence unavailable", { cron: job, error: redactErrorText(String(error)) });
+      console.error("Scheduled invocation evidence unavailable", { cron: event.cron, error: redactErrorText(String(error)) });
       throw error;
-    }).finally(() => Promise.all(failures)));
+    }));
   },
 } satisfies ExportedHandler<Env, IntegrationSignal>;
+
+// Build closures on the consuming Worker so a queued signal cannot carry configuration or work payloads.
+function scheduledTasks(env: Env, event: Tick): JobTask[] {
+  const job = scheduledJob(event.cron, event.scheduledTime);
+  const tasks: JobTask[] = [];
+  if (publicTrackingAvailable(env) &&
+      job === publicTrackingSchedule(env).cron) {
+    tasks.push(["royal-mail-tracking", () => refreshRoyalMailPublicTracking(env, undefined, undefined, event.scheduledTime)]);
+  }
+  if (job === "quickbooks-history") {
+    tasks.push(["quickbooks-history-wake", async () => {
+      const { runHistoryReliability } = await import("./quickbooks/historyReliability");
+      await runHistoryReliability(env, event.scheduledTime);
+    }]);
+  }
+  if (job === "*/15 * * * *") {
+    tasks.push(["insights", () => refreshInsights(env)], ...crmQuarterHourTasks(env));
+    tasks.push(["checkout-diagnostics-retention", async () => {
+      const { pruneCheckoutDiagnostics } = await import("./checkoutDiagnostics");
+      await pruneCheckoutDiagnostics(env);
+    }]);
+  }
+  const domain = env.COOKIE_DOMAIN || "staffstrangerscoffee.com";
+  const links = { diary: `https://${domain}/`, rota: env.ROTA_HOST ? `https://${env.ROTA_HOST}/` : `https://${domain}/rota/` };
+  if (job === "*/5 * * * *") {
+    const at = env.SLACK_TEST_HOOKS === "1" && env.HOLIDAY_NOW ? new Date(env.HOLIDAY_NOW) : new Date();
+    tasks.push(
+      ["receipt-wake", async () => {
+        const { scheduleQuickBooksReceipts } = await import("./quickbooks/paymentReceiptBackground");
+        return scheduleQuickBooksReceipts(env);
+      }],
+      ["crm-delivery", async () => {
+        const { crmFeaturesEnabled } = await import("./crmFeatures");
+        if (!await crmFeaturesEnabled(env, "delivery")) return false;
+        const { runCrmDelivery } = await import("./crmDelivery");
+        await runCrmDelivery(env);
+      }],
+      ["quickbooks-history", async () => {
+        const { runHistoryAutomation } = await import("./quickbooks/historyAutomation");
+        await runHistoryAutomation(env);
+      }],
+      ["standing-recovery", () => repairStandingRuns(env)],
+      ["wholesale-slack", () => runOrderNotifications(env, "slack")],
+      ["royal-mail-dispatch", () => retryScannedRoyalMailOrders(env)],
+      ["royal-mail-bookings", () => recoverRoyalMailBookings(env)],
+      ["bike-courier", () => drainBikeCourier(env)],
+      ["dispatch-emails", () => runOrderNotifications(env, "email")],
+      ["automatic-invoices", () => runAutoInvoicing(env)],
+      ["invoice-batches", () => runInvoiceBatches(env)],
+      ["staff-emails", () => deliverStaffEmails(env)],
+      ["diary-reminders", () => deliverDiaryReminders(env)],
+      ["holiday-reminders", () => runHolidayReminders(env, links, at)],
+      ["quickbooks-payments", async () => {
+        if (!env.QUICKBOOKS_CLIENT_ID && !env.QUICKBOOKS_PRODUCTION_CLIENT_ID &&
+            !await env.DB.prepare("SELECT 1 FROM quickbooks_app_settings WHERE data IS NOT NULL LIMIT 1").first()) return false;
+        await runQuickBooksJobs(env);
+      }],
+    );
+  }
+  if (job === "30 6,7 * * 1") {
+    const anyTime = env.WEEKLY_ANY_TIME === "1";
+    const hour = new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: "Europe/London" }).format(event.scheduledTime);
+    // The companion DST invocation must not mask failure evidence for the real weekly run.
+    if (anyTime || hour === "07") tasks.push(["weekly-summaries", () => sendWeeklySummaries(env, links, { anyTime })]);
+  }
+  if (job === "17 3 * * *") {
+    tasks.push(
+      ["backup", () => makeBackup(env, "daily")],
+      ["tracking-retention", () => pruneTrackingCheckHistory(env)],
+      ["history-retention", () => import("./quickbooks/historyFeedStore").then(({ pruneHistoryEvents }) => pruneHistoryEvents(env, event.scheduledTime))],
+      ["payment-retention", () => import("./quickbooks/jobs").then(({ pruneQuickBooksPaymentEvents }) => pruneQuickBooksPaymentEvents(env, event.scheduledTime))],
+    );
+  }
+  const retry = (task: JobTask[1]) => async () => {
+    try { return await task(); }
+    catch (error) {
+      if (!isTransient(error)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      return task();
+    }
+  };
+  // Keep the existing transient retry policy for the five-minute operations.
+  return job === "*/5 * * * *"
+    ? tasks.map(([id, task]): JobTask => [id, id === "receipt-wake" || id === "crm-delivery" || id === "royal-mail-tracking" ? task : retry(task)])
+    : tasks;
+}
 
 // CRM automation used to follow refresh within the same invocation. Preserve that
 // ordering while collecting an independent outcome for each scheduled job.
@@ -324,6 +339,7 @@ function isTransient(e: unknown): boolean {
 }
 
 function sideEffectingRead(path: string): boolean {
+  if (path === "/api/auth/transfer/issue" || path === "/api/auth/transfer/accept") return true;
   if (path === "/api/live" || /^\/api\/wholesale\/auth\/(?:invite|reset)$/.test(path)) return true;
   if (path === "/api/admin/wholesale/quickbooks-matches") return true;
   if (!path.startsWith(QB_ROOT + "/")) return false;
@@ -477,6 +493,11 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   if (wholesaleHost && isGet && (isWholesaleCode(p) || ["/theme.css", "/shared/core.js", "/shared/focus.js"].includes(p) || p === "/wholesale/images/logo.svg")) return staticFile(req, env, p);
   // Shared staff sessions use the diary sign-in. Origin-bound sessions sign in on their own address.
   if (isGet && (p === "/signin" || p === "/signin.html")) {
+    if (env.STAFF_HOST_SESSIONS === "2" && hostSession) {
+      await ensureSchema(env);
+      const transfer = await beginStaffTransfer(req, env);
+      if (transfer) return transfer;
+    }
     const to = hostSession ? null : unifiedSignin(url, env.COOKIE_DOMAIN);
     if (to) return redirect(to);
   }
@@ -563,7 +584,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
     }
     if (p.startsWith("/api/wholesale/")) {
       if (!isGet) await limitWrites(req, env, ctx, user.id);
-      const response = await handleWholesale(req, env, p.slice("/api/wholesale/".length), user, links, ctx);
+      const response = await handleWholesale(req, env, p.slice("/api/wholesale/".length), user, links, ctx, caller.kind === "user" && caller.user === user ? caller : undefined);
       if (!isGet && response.ok) await bumpChanges(env, ctx, p, "accounts");
       return response;
     }
@@ -703,7 +724,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
 
   if (p.startsWith("/api/wholesale/")) {
     if (!isGet) await limitWrites(req, env, ctx, user.id);
-    const response = await handleWholesale(req, env, p.slice("/api/wholesale/".length), user, links, ctx);
+    const response = await handleWholesale(req, env, p.slice("/api/wholesale/".length), user, links, ctx, caller.kind === "user" && caller.user === user ? caller : undefined);
     if (!isGet && response.ok) await bumpChanges(env, ctx, p, "accounts");
     return response;
   }
