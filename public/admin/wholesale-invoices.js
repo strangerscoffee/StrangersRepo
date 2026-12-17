@@ -193,6 +193,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
         ${ui.keyValues([["Invoice total", ui.privateValue(money(total))], ...(payment.paidDate ? [["Paid on", date(payment.paidDate)]] : due ? [["Due date", date(due)]] : []),
           ["QuickBooks", ui.tag(postingLabel, posting === "linked" ? "ok" : ["review", "uncertain"].includes(posting) ? "warn" : "")],
           ["Email", ui.tag(email, email === "Sent" ? "ok" : "")], ["Balance source", source], ...(payment.checkedAt ? [["Last confirmed check", checked(payment.checkedAt)]] : []),
+          ...(payment.outstandingPence !== 0 ? [["Collections", ui.action("Payment follow-up", "follow-up", invoice.id)]] : []),
           ...(orders.length ? [[orders.length === 1 ? "Order" : "Orders", html`<span class="ph-record-links ph-invoice-orders">${orders.map(orderLink)}</span>`]] : [])])}
         ${invoice.providerReceipts?.length || firstReservation ? html`<section class="ph-related"><h4>Related receipts</h4>
           ${receiptRows(invoice.receiptReservations || [], "reserved")}${receiptRows(invoice.providerReceipts || [], "recorded")}</section>` : ""}
@@ -342,7 +343,8 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     const tools = html`<nav class="ph-billing-tools" aria-label="Invoice account tools">
       <a class="btn soft sm" href="${ui.link("invoices", scope.customer ? { ...scope, tool: "account" } : { tool: "accounts" })}">${scope.customer ? "Billing account" : "Billing accounts"}</a>
       ${ui.action("Monthly batch", "batch")}
-      <details class="ph-billing-disclosure ph-billing-more" name="ph-invoice-tools"><summary class="btn soft sm">More</summary><div class="ph-billing-menu">
+      <details class="ph-billing-disclosure ph-billing-more" data-admin-dropdown name="ph-invoice-tools"><summary class="btn soft sm">More</summary><div class="ph-billing-menu">
+        ${!scope.customer ? ui.action("Payment follow-ups", "follow-ups") : ""}
         <a class="btn soft sm" href="${ui.link("invoices", { ...scope, tool: "tabs", order: routeOrder })}">Customer tabs</a>
         ${scope.customer ? html`<a class="btn soft sm" href="${ui.link("invoices")}">All accounts</a>` : html`<a class="btn soft sm" href="${ui.link("invoices", { tool: "account-emails" })}">Import account emails</a>`}
         <a class="btn soft sm" href="${ui.link("invoices", { tool: "settings" })}">Invoice settings</a>
@@ -352,7 +354,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
       <div class="ph-billing-title"><h3 id="wiListTitle" tabindex="-1" aria-label="Invoice register">Invoices</h3><span class="ph-billing-count" aria-hidden="true">${count}</span></div>
       ${ui.action(html`${svg("db")}Balances`, "balances")}</header>
     ${scoped ? html`<p class="hint ph-billing-caption">${ui.privateValue(scoped.business)} · ${ui.privateValue(scoped.branchLabel)}</p>` : ""}
-    <div class="ph-billing-toolbar">${ui.search(query, "invoices")}<details class="ph-billing-disclosure ph-billing-filters" name="ph-invoice-tools"><summary class="btn soft sm">${svg("tune")}Filters</summary>
+    <div class="ph-billing-toolbar">${ui.search(query, "invoices")}<details class="ph-billing-disclosure ph-billing-filters" data-admin-dropdown name="ph-invoice-tools"><summary class="btn soft sm">${svg("tune")}Filters</summary>
       <div class="ph-billing-menu">${ui.filters(additionalInvoiceFilters.filter(item => item !== activeAdditionalFilter), filter, "queue", "Additional invoice queues")}</div></details></div>
     ${ui.filters(activeAdditionalFilter ? [...primaryInvoiceFilters, activeAdditionalFilter] : primaryInvoiceFilters, filter, "queue", "Invoice queues")}
     <span class="sc-sr-only" data-invoice-count aria-live="polite">${invoices.length} of ${count}</span>
@@ -474,20 +476,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
       heading?.focus({ preventScroll: true });
     }
   }
-  document.addEventListener("pointerdown", event => {
-    const menu = $(".ph-billing-disclosure[open]");
-    if (menu && !menu.contains(event.target)) menu.open = false;
-  });
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && !event.defaultPrevented) {
-      const menu = $(".ph-billing-disclosure[open]");
-      if (menu && menu.contains(document.activeElement)) {
-        event.preventDefault();
-        menu.open = false;
-        menu.querySelector("summary")?.focus({ preventScroll: true });
-        return;
-      }
-    }
     if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat || !detailOpen || workspace.current() !== "payments") return;
     if (!$("#scrim").hidden || $("dialog[open]") || event.target.closest?.("input, textarea, select, [contenteditable]")) return;
     const pane = $(".ph-register.ph-detail-open .ph-register-detail");
@@ -1069,6 +1058,15 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     resetList() { loadingMore?.abort(); workspace.resetToday(); cancelSearch(); queue = "all"; query = selectedInvoiceId = routeOrder = ""; listPages = 1; scope = {}; detailOpen = false; receipts.restore(); },
     clear() { loadingMore?.abort(); generation++; detailRequest++; invoiceOpenRequest++; cancelSearch(); queue = "all"; query = selectedInvoiceId = routeOrder = ""; listPages = 1; scope = {}; detailOpen = false; configCache = null; invoiceRegister = undefined; pendingReviews.clear(); workspace.clear(); receipts.restore(); },
     async act(name, id, trigger) {
+      if (name === "wh-invoice-follow-ups" || name === "wh-invoice-follow-up") {
+        trigger?.closest("details")?.removeAttribute("open");
+        if (document.documentElement.hasAttribute("data-hide-figures")) { toast("Show figures to review payment follow-ups."); return true; }
+        if (id) {
+          const invoice = await invoiceDetail(id);
+          await workflows.openReminders(invoice, closeSheet, false);
+        } else await workflows.openFollowUps(closeSheet);
+        return true;
+      }
       if (name === "wh-invoice-balances") { openBalances(); return true; }
       if (name === "wh-invoice-queue") { setFilter(id); await reload(); return true; }
       if (name === "wh-invoice-detail-back") { hideDetail(); return true; }

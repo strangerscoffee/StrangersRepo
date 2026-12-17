@@ -165,7 +165,9 @@
 .ci-screen[aria-busy=true] .ci-sales { opacity:.72; }
 html[data-hide-figures] .ci-export { display:none; }
 html[data-hide-figures] .ci-scrubber { display:none; }
-html[data-hide-figures] :is(.ci-sales-body,.ci-chart,.ci-value,.ci-prior,.ci-body dl) { filter:blur(8px); user-select:none; pointer-events:none; }
+html[data-hide-figures] :is(.ci-chart,.ci-value,.ci-prior) { visibility:hidden; }
+html[data-hide-figures] :is(.ci-sales-body,.ci-body dl,.ci-weeks,.ci-contribution) { display:none; }
+html[data-hide-figures] .ci-sales::after { content:"Figures hidden"; color:var(--muted); }
 @container crm (max-width:530px) {
   .ci-labels > span:not(:first-child,:last-child) { visibility:hidden; }
   .ci-labels-12 > span:nth-child(7),.ci-labels-6 > span:nth-child(4) { visibility:visible; }
@@ -188,3 +190,117 @@ html[data-hide-figures] :is(.ci-sales-body,.ci-chart,.ci-value,.ci-prior,.ci-bod
   .ci-split div+div { padding:0; border:0; }
   .ci-split dd { margin:0; }
 }
+
+/* Account forecasts and contribution use the same disclosure and field rhythm. */
+.ci-name .ci-late{color:var(--warn);font-weight:650}
+.ci-timing,.ci-costs,.ci-base,.ci-inputs,.ci-inputs label{display:grid;min-width:0;gap:var(--workspace-gap)}
+.ci-timing{gap:4px}
+.ci-contribution{border-bottom:1px solid var(--line)}
+.ci-contribution>summary,.ci-net,.ci-estimate{display:flex;align-items:center;gap:8px}
+.ci-contribution>summary{justify-content:space-between;color:var(--accent);font-size:var(--workspace-control-font);font-weight:650}
+.ci-base{padding-block:4px var(--crm-pad)}
+.ci-net,.ci-estimate{flex-wrap:wrap;font-variant-numeric:tabular-nums}
+.ci-net span,.ci-estimate>span:first-child{flex:1 0 auto}
+.ci-inputs{grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr))}
+.ci-inputs label{gap:5px;font-size:var(--workspace-control-font);font-weight:550}
+.ci-inputs input{width:100%;min-width:0;background:var(--surface);font-variant-numeric:tabular-nums}
+.ci-inputs input[aria-invalid=true]{border-color:var(--warn)}
+.ci-estimate{background:var(--surface);border:1px solid var(--line);border-radius:var(--workspace-radius-panel,16px);padding:var(--crm-pad)}
+@container crm (max-width:470px){
+  .ci-inputs{grid-template-columns:minmax(0,1fr)}
+  .ci-inputs label{grid-template-columns:1fr 1fr;align-items:center}
+}
+@container crm (max-width:360px){.ci-estimate>span:first-child{flex-basis:100%}}
+
+/* History loads on demand. Monetary and volume figures have independent sources. */
+.ci-history {
+  container: ci-history / inline-size;
+  min-width: 0;
+  padding-block: 0;
+  overflow-wrap: anywhere;
+}
+.ci-history.crm-card { border-radius: var(--workspace-radius-panel); }
+.ci-account-history { border-block: 1px solid var(--line); }
+.ci-history > summary, .ci-history .ci-source-note > summary, .ci-history .ci-show-more > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--workspace-control-min);
+  gap: var(--workspace-gap);
+  color: var(--accent);
+  font-size: var(--workspace-control-font);
+  font-weight: 650;
+}
+.ci-history > summary { padding-block: 13px; }
+.ci-history > summary > span:first-child { display: grid; gap: 3px; }
+.ci-history > summary strong { color: var(--fg); font-size: var(--workspace-section-font); letter-spacing: -.02em; }
+.ci-history small { color: var(--muted); font-size: 13px; font-weight: 500; }
+.ci-history-grid { display: grid; grid-template-columns: minmax(0,1fr); }
+.ci-history-section {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  align-content: start;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding-block: var(--crm-pad) 8px;
+}
+.ci-history h3 { font-size: var(--workspace-section-font); letter-spacing: -.015em; margin: 0; }
+.ci-history-controls:empty { display:none; }
+.ci-history-controls {
+  display:grid;
+  grid-template-columns:minmax(0,1.5fr) minmax(105px,1fr);
+  gap:var(--workspace-gap);
+}
+.ci-history-controls select {
+  width:100%;
+  min-width:0;
+  min-height:var(--workspace-control-min);
+  border:1px solid var(--line);
+  border-radius:var(--workspace-radius-control);
+  padding-inline:10px 30px;
+  color:var(--fg);
+  background-color:var(--sunk);
+  font-size:14px;
+  font-weight:600;
+}
+.ci-account-history select { background-color:var(--surface); }
+.ci-history-result, .ci-history-output, .ci-empty { display:grid; min-width:0; gap:12px; }
+.ci-history .crm-sub { margin:0; font-size:13px; line-height:1.45; }
+.ci-history-total strong { display:block; font-size:clamp(22px,5.6cqi,30px); font-weight:700; letter-spacing:-.04em; line-height:1.3; margin-bottom:3px; }
+.ci-history dl.ci-history-stats {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  margin:0;
+  border-radius:var(--workspace-radius-control);
+  padding:11px;
+  background:var(--sunk);
+  gap:0;
+}
+.ci-account-history dl.ci-history-stats { background:var(--surface); }
+.ci-history-stats div+div { padding-inline-start:12px; border-inline-start:1px solid var(--line); }
+.ci-history-stats div:first-child { padding-inline-end:10px; }
+.ci-history dl dt,.ci-history dl dd { margin:0; }
+.ci-history dl dt { font-size:13px; color:var(--muted); }
+.ci-history dl dd { margin-top:4px; font-size:16px; font-weight:650; }
+.ci-history .ci-coverage { padding:10px 12px; background:var(--warn-bg); border-radius:var(--workspace-radius-control); font-size:14px; }
+.ci-history .ci-coverage, .ci-history .ci-coverage .crm-sub { color:var(--warn); }
+.ci-history .ci-coverage strong { display:block; margin-bottom:2px; }
+.ci-ranking { padding:0; margin:0; list-style:none; }
+.ci-ranking li { display:grid; gap:3px; font-size:14px; padding-block:7px; }
+.ci-ranking li > div:first-child { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:3px 8px; }
+.ci-ranking li :is(b,strong) { font-weight:650; }
+.ci-track { margin-top:4px; height:6px; border-radius:6px; background:var(--line); overflow:hidden; }
+.ci-track span { display:block; height:100%; background:var(--accent); border-radius:inherit; }
+.ci-history-section+section .ci-track span { background:var(--ok); }
+.ci-history .ci-source-note { border-top:1px solid var(--line); }
+.ci-history .ci-source-note .crm-sub { margin-bottom:9px; }
+.ci-history .ci-source-note .btn, .ci-empty .btn { inline-size:100%; }
+@container ci-history (min-width:740px) {
+  .ci-history-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .ci-history-section:first-child { padding-right:var(--crm-pad); }
+  .ci-history-section+section { padding-left:var(--crm-pad); border-left:1px solid var(--line); }
+}
+@container ci-history (max-width:335px) {
+  .ci-history-controls { grid-template-columns:minmax(0,1fr); }
+}
+html[data-hide-figures] .ci-history { display:none; }

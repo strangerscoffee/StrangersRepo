@@ -91,12 +91,12 @@ async function checkNoOverflow(page) {
 
 async function checkDirectoryControls(page) {
   const layout = await page.locator('.w-invoicing').evaluate(hub => {
-    const style = getComputedStyle(hub);
+    const mast = hub.querySelector('.ph-mast').getBoundingClientRect();
     const shell = hub.getBoundingClientRect();
     const footer = hub.querySelector('[aria-label="Billing account tools"]');
     const actions = [hub.querySelector('.ph-tool-back'), hub.querySelector('.ph-mast-privacy'), ...footer.querySelectorAll(':scope > .btn')];
     return {
-      inset: parseFloat(style.getPropertyValue(innerWidth <= 775 ? '--ph-pad' : '--ph-edge')),
+      inset: mast.left - shell.left,
       backLeft: actions[0].getBoundingClientRect().left - shell.left,
       gap: parseFloat(getComputedStyle(footer).columnGap),
       actions: actions.map(control => {
@@ -106,6 +106,7 @@ async function checkDirectoryControls(page) {
       viewport: innerWidth,
     };
   });
+  assert.ok(layout.inset >= 14, JSON.stringify(layout));
   assert.equal(layout.backLeft, layout.inset);
   assert.equal(layout.gap, 8);
   for (const action of layout.actions) {

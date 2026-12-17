@@ -32,7 +32,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   const orderTotal = (row) => Number.isSafeInteger(row.totalPence) ? money(row.totalPence) : "Unavailable";
   const weight = (grams) => `${new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 }).format(grams / 1000)} kg`;
   const shortId = (id) => id.slice(0, 20);
-  let tab = "orders", status = "open", approval = "all", query = "", data = null, timer, sequence = 0, emailDraft = null, emailHealthToken = 0;
+  let tab = "orders", status = "open", approval = "all", query = "", data = null, timer, sequence = 0, emailHealthToken = 0;
   let packingSheetRow = null, packingSheetBack = null;
   const orderQueueLabels = {
     prepare: "to prepare", ready: "ready to dispatch", "due-prepare": "to prepare today", "due-ready": "ready to dispatch today",
@@ -1114,30 +1114,96 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       ${!picking && (next || problem) ? html`<div class="w-order-actions"><div class="w-order-feedback" data-order-error="${row.id}" role="alert" ${problem ? "" : raw("hidden")}>${problem ? html`<p>${problem.message}</p><button class="btn sm soft" type="button" data-act="wh-refresh-orders" data-id="${row.id}">Reload orders</button>` : ""}</div>${next ? html`<button class="btn sm soft" type="button" data-act="wh-next" data-id="${row.id}" aria-label="${orderActionLabel(row)} · ${row.business || "order"}" ${busy || problem ? raw("disabled") : ""}>${busy ? "Saving…" : orderActionLabel(row)}</button>` : ""}</div>` : ""}</div>`;
   }
   // Who gets an email for each new customer order (sent from orders@staffstrangerscoffee.com).
-  async function openOrderEmails() {
-    emailHealthToken++;
+  async function openOrderEmails(retained) {
     const visit = location.hash, session = packingSession, opener = document.activeElement;
-    const retained = emailDraft;
-    let settings = retained?.settings || await api("GET", "/api/admin/wholesale/order-emails");
-    if (!isActive() || session !== packingSession || visit !== location.hash) return;
-    const view = () => html`<div class="w-sheet wp-sheet"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">New-order alerts</h2><p class="hint">An email for every new customer order, from ${settings.from}. Replies go to the customer.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
-      ${settings.sending ? "" : html`<p class="err">Order email delivery is unavailable. Check System health for provider status.</p>`}
-      <form id="wOrderEmailsForm" class="w-order-emails" novalidate><div class="checks"><label><input id="wOrderEmailsOn" type="checkbox" ${(retained?.enabled ?? settings.enabled) ? raw("checked") : ""}>Email new orders</label></div>
-      <label class="field"><span class="fl">Send to</span><textarea id="wOrderEmailsTo" rows="3" autocapitalize="none" spellcheck="false" aria-describedby="wOrderEmailsHint">${retained?.toText ?? settings.to.join("\n")}</textarea></label><p class="hint" id="wOrderEmailsHint">One address per line, up to 5.</p>
-      <h3>Customers</h3><div class="checks"><label><input id="wConfirmCustomers" type="checkbox" ${(retained?.confirmCustomers ?? settings.confirmCustomers !== false) ? raw("checked") : ""}>Email customers about their orders</label></div><p class="hint">When an order is placed, when a collection is ready to collect, and when it's shipped or collected.</p>
-      <p class="hint">The business’s current order email receives the confirmation and the shipping or collection notice. It also receives changes Strangers makes to standing orders. Replies come to the first address above.</p>
-      <p class="err" id="wOrderEmailsErr" role="alert" hidden></p></form>
-      <div class="row w-actions"><button class="btn soft" type="button" data-sheet="test" ${(settings.emailTestAvailable ?? settings.sending) ? "" : raw("disabled")}>Send a test email</button><button class="btn" type="button" data-sheet="save">Save</button></div>
-      <h3>Slack</h3><p class="hint" id="wSlackState">${settings.slack ? "Each new order is posted to the orders channel: straight away from 07:45 to 16:45 (Sunday 10:00 to 15:30), otherwise at 07:50 (Sunday 10:00)." : "Slack order delivery is unavailable. Check System health for provider status."}</p>
-      <div class="row w-actions"><button class="btn soft" type="button" data-sheet="slack-test" ${(settings.slackTestAvailable ?? settings.slack) ? "" : raw("disabled")}>Send a test to Slack</button></div>
-      ${(settings.sending && settings.emailTestAvailable === false || settings.slack && settings.slackTestAvailable === false) ? html`<p class="hint">Direct tests require provider credentials on this Worker.</p>` : ""}</div>`;
-    const deliveryView = () => html`<section class="w-order-section" aria-label="Notification delivery"><h3 id="wDeliveryTitle" tabindex="-1">Notification delivery</h3><p class="hint">Provider acceptance is separate from delivery and inbox placement.</p><button class="btn sm soft" type="button" data-sheet="email-health">Email health and setup</button>${["email", "slack"].map(channel => { const counts = settings.delivery?.[channel] || {pending:0,failed:0,unknown:0}; return html`<p id="wDelivery-${channel}" class="hint">${channel === "email" ? "Order emails" : "Slack posts"}: ${counts.pending} waiting · ${counts.failed} retrying or failed · ${counts.unknown} need review${channel === "email" && counts.skipped ? ` · ${counts.skipped} skipped after internal recipients changed` : ""}${counts.oldestWaitingAt && Date.now() - counts.oldestWaitingAt >= 60000 ? ` · oldest due ${Math.floor((Date.now() - counts.oldestWaitingAt) / 60000)} min ago` : ""}</p><div class="toolbar">${counts.failed ? html`<button class="btn sm soft" type="button" data-sheet="retry-${channel}">Retry failed ${channel === "email" ? "emails" : "posts"}</button>` : ""}${counts.unknown ? html`<button class="btn sm soft" type="button" data-sheet="review-${channel}">Review uncertain ${channel === "email" ? "emails" : "posts"}</button>` : ""}</div>`; })}<div id="wLegacyDispatch">${(settings.delivery?.legacyDispatch || []).map(row => html`<button class="btn sm soft" type="button" data-sheet="review-legacy" data-id="${row.id}">Review previous failed dispatch: ${row.business}</button>`)}</div><div id="wRetryConfirm" class="w-order-feedback" role="group" aria-label="Confirm notification retry" aria-describedby="wRetryWarning" tabindex="-1" hidden><p id="wRetryWarning">Check whether these notifications already arrived. Retrying an uncertain delivery may send a duplicate.</p><div class="toolbar"><button class="btn sm" type="button" data-sheet="retry-reviewed">Retry after checking</button><button class="btn sm soft" type="button" data-sheet="retry-cancel">Cancel</button></div></div></section>`;
+    const token = ++emailHealthToken, sheet = getSheetVersion();
+    const settings = retained?.settings || await api("GET", "/api/admin/wholesale/order-emails");
+    if (!isActive() || session !== packingSession || visit !== location.hash || token !== emailHealthToken || sheet !== getSheetVersion()) return;
+
+    const channelView = channel => {
+      const counts = settings.delivery?.[channel];
+      const email = channel === "email", kind = email ? "emails" : "posts";
+      const age = counts?.oldestWaitingAt ? Math.floor((Date.now() - counts.oldestWaitingAt) / 60000) : 0;
+      return html`<div class="w-alert-channel" id="wDelivery-${channel}">
+        <div class="w-alert-row">
+          <strong>${svg(email ? "mail" : "bell")}${email ? "Order emails" : "Slack posts"}</strong>
+          ${!counts ? html`<span class="pill">Status unavailable</span>` : html`
+            ${counts.failed ? html`<span class="pill warn">${counts.failed} retrying or failed</span>` : ""}
+            ${counts.unknown ? html`<span class="pill warn">${counts.unknown} for review</span>` : ""}
+            ${counts.pending ? html`<span class="pill acc">${counts.pending} waiting</span>` : ""}
+            ${!counts.failed && !counts.unknown && !counts.pending ? html`<span class="pill ok">Queue clear</span>` : ""}`}
+        </div>
+        ${age > 0 ? html`<p class="hint">Oldest notification due ${age} min ago.</p>` : ""}
+        ${email && counts?.skipped ? html`<p class="hint">${counts.skipped} skipped after staff recipients changed.</p>` : ""}
+        ${counts?.failed || counts?.unknown ? html`<div class="w-actions">
+          ${counts.failed ? html`<button class="btn soft" type="button" data-sheet="retry-${channel}">Retry failed ${kind}</button>` : ""}
+          ${counts.unknown ? html`<button class="btn soft" type="button" data-sheet="review-${channel}">Review uncertain ${kind}</button>` : ""}
+        </div>` : ""}
+      </div>`;
+    };
+    const deliveryView = () => html`<section class="w-alert-card" aria-label="Notification delivery">
+      <div class="w-alert-row"><h3 id="wDeliveryTitle" tabindex="-1">Delivery</h3>
+        <button class="btn soft" type="button" data-sheet="email-health" aria-label="Email health and setup">Email health ${svg("chev")}</button>
+      </div>
+      ${channelView("email")}${channelView("slack")}
+      <div id="wLegacyDispatch">${(settings.delivery?.legacyDispatch || []).map(row => html`<button class="btn soft" type="button" data-sheet="review-legacy" data-id="${row.id}">Review previous failed dispatch for ${row.business}</button>`)}</div>
+      <div id="wRetryConfirm" role="group" aria-label="Confirm notification retry" aria-describedby="wRetryWarning" tabindex="-1" hidden>
+        <strong id="wRetryTarget"></strong>
+        <p id="wRetryWarning">Check whether these notifications already arrived. Retrying an uncertain delivery may send a duplicate.</p>
+        <div class="w-actions"><button class="btn" type="button" data-sheet="retry-reviewed">Retry after checking</button><button class="btn soft" type="button" data-sheet="retry-cancel">Cancel</button></div>
+      </div>
+      <p class="hint">Accepted emails can still go to spam.</p>
+    </section>`;
+    const view = () => html`<div class="w-sheet w-editor w-alerts">
+      <header class="w-editor-head"><h2 id="sheetTitle" tabindex="-1">New-order alerts</h2><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></header>
+      <div class="w-editor-body">
+        <div id="wAlertDelivery">${deliveryView()}</div>
+        <form id="wOrderEmailsForm" class="w-order-emails w-alert-card" novalidate>
+          <h3>Email settings</h3>
+          ${settings.sending ? "" : html`<p class="err">Order email delivery is unavailable. Check System health for provider status.</p>`}
+          <div class="w-alert-group">
+            <label class="w-alert-toggle">Email staff about new orders<input id="wOrderEmailsOn" class="switch" type="checkbox" ${(retained?.enabled ?? settings.enabled) ? raw("checked") : ""}></label>
+            <label class="field"><span class="fl">Send to</span><textarea id="wOrderEmailsTo" rows="2" autocapitalize="none" autocomplete="off" spellcheck="false" inputmode="email" aria-describedby="wOrderEmailsHint">${retained?.toText ?? settings.to.join("\n")}</textarea></label>
+            <p class="hint" id="wOrderEmailsHint">Up to 5 addresses, one per line.</p>
+          </div>
+          <div class="w-alert-group">
+            <label class="w-alert-toggle">Email customers<input id="wConfirmCustomers" class="switch" type="checkbox" aria-describedby="wCustomerNotice" ${(retained?.confirmCustomers ?? settings.confirmCustomers !== false) ? raw("checked") : ""}></label>
+            <p class="hint" id="wCustomerNotice">Send confirmations and updates when orders are ready to collect, dispatched or collected. Include changes we make to standing orders.</p>
+          </div>
+          <details><summary>Addresses and replies</summary>
+            <p class="hint">Staff emails come from ${settings.from}. Replies go to the customer.</p>
+            <p class="hint">Customers receive updates at their current order email address. Replies go to the first staff address above.</p>
+          </details>
+        </form>
+        <section class="w-alert-card w-alert-slack">
+          <h3>Slack</h3>
+          <p class="hint" id="wSlackState">${settings.slack ? "New orders go to the orders channel." : "Slack order delivery is unavailable. Check System health for provider status."}</p>
+          ${settings.slack ? html`<details><summary>Posting hours</summary>
+            <p class="hint">Orders post straight away from 07:45 to 16:45, or 10:00 to 15:30 on Sundays. Outside these hours, posts wait until the next 07:50, or 10:00 on Sundays.</p>
+          </details>` : ""}
+          <button class="btn soft" type="button" data-sheet="slack-test" ${(settings.slackTestAvailable ?? settings.slack) ? "" : raw("disabled")}>Send a test to Slack</button>
+          ${settings.slack && settings.slackTestAvailable === false ? html`<p class="hint">Direct tests require Slack credentials on this Worker.</p>` : ""}
+        </section>
+      </div>
+      <footer class="w-editor-footer">
+        <p class="err" id="wOrderEmailsErr" role="alert" hidden></p>
+        <p class="hint" id="wTestNote">${settings.sending && settings.emailTestAvailable === false ? "Direct tests require email credentials on this Worker." : "Test emails go to saved staff addresses."}</p>
+        <div class="w-actions">
+          <button class="btn soft" type="button" data-sheet="test" aria-describedby="wTestNote" ${(settings.emailTestAvailable ?? settings.sending) ? "" : raw("disabled")}>Send test email</button>
+          <button class="btn" type="button" data-sheet="save">Save settings</button>
+        </div>
+      </footer>
+    </div>`;
     let reviewedChannel = null, reviewedOrder = null, reviewTrigger = null, retrying = false;
-    const fail = (error) => { const box = $("#wOrderEmailsErr"); if (box) { box.textContent = error.message; box.hidden = false; } };
+    const fail = error => { if (errorBox.isConnected) { errorBox.textContent = error.message; errorBox.hidden = false; } };
     openSheet(view(), async (action, button) => {
       if (action === "close") { closeSheet(); return; }
-      $("#wOrderEmailsErr").hidden = true;
-      if (action === "email-health") { emailDraft = {settings,enabled:$("#wOrderEmailsOn").checked,toText:$("#wOrderEmailsTo").value,confirmCustomers:$("#wConfirmCustomers").checked}; try { await openEmailHealth(); } catch(error) { fail(error); } return; }
+      errorBox.hidden = true;
+      if (action === "email-health") {
+        const draft = { settings, enabled: $("#wOrderEmailsOn").checked, toText: $("#wOrderEmailsTo").value, confirmCustomers: $("#wConfirmCustomers").checked };
+        try { await openEmailHealth(null, draft); } catch (error) { fail(error); }
+        return;
+      }
       if (action === "retry-cancel") {
         $("#wRetryConfirm").hidden = true;
         reviewTrigger?.focus();
@@ -1149,6 +1215,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         reviewedOrder = button?.dataset.id || null;
         reviewTrigger = button;
         const confirmation = $("#wRetryConfirm");
+        $("#wRetryTarget").textContent = button.textContent;
         confirmation.hidden = false;
         confirmation.scrollIntoView({ block: "center", behavior: "instant" });
         confirmation.focus({ preventScroll: true });
@@ -1161,6 +1228,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         retrying = true;
         try {
           const result = await api("POST", `/api/admin/wholesale/order-emails/${channel}-retry`, { acknowledgeUnknown: unknown, ...(channel === "legacy" ? { orderId: reviewedOrder } : {}) });
+          if (!deliveryHost.isConnected) return;
           settings.delivery = result.delivery;
           reviewedChannel = reviewedOrder = reviewTrigger = null;
           const active = document.activeElement;
@@ -1173,8 +1241,13 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       }
       if (action === "save") {
         const to = $("#wOrderEmailsTo").value.split(/[\s,;]+/).map((value) => value.trim()).filter(Boolean);
-        try { settings = await api("PUT", "/api/admin/wholesale/order-emails", { ifVersion: settings.version, enabled: $("#wOrderEmailsOn").checked, to, confirmCustomers: $("#wConfirmCustomers").checked }); emailDraft = null; closeSheet(); toast(settings.enabled ? "Order emails saved" : "Order emails switched off"); await reload(); }
-        catch (error) { if (error.code === "conflict") { settings = await api("GET", "/api/admin/wholesale/order-emails"); } fail(error); }
+        try {
+          const saved = await api("PUT", "/api/admin/wholesale/order-emails", { ifVersion: settings.version, enabled: $("#wOrderEmailsOn").checked, to, confirmCustomers: $("#wConfirmCustomers").checked });
+          if (!deliveryHost.isConnected) return;
+          closeSheet();
+          toast(saved.enabled ? "Order emails saved" : "Staff order alerts switched off");
+          await reload();
+        } catch (error) { fail(error); }
       }
       if (action === "slack-test") {
         try { await api("POST", "/api/admin/wholesale/order-emails/slack-test", {}); toast("Test posted to Slack"); }
@@ -1185,9 +1258,9 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         catch (error) { fail(error); }
       }
     }, opener);
-    const deliveryHost = document.createElement("div"); put(deliveryHost, deliveryView()); $("#sheet .w-sheet").append(deliveryHost);
+    const deliveryHost = $("#wAlertDelivery"), errorBox = $("#wOrderEmailsErr");
   }
-  async function openEmailHealth(existing) {
+  async function openEmailHealth(existing, draft) {
     const current = sequence, token = ++emailHealthToken, origin = $("#sheet .w-sheet");
     let health = existing || await api("GET", "/api/admin/wholesale/order-emails/delivery");
     if (current !== sequence || token !== emailHealthToken || (origin && !origin.isConnected)) return;
@@ -1209,8 +1282,8 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     openSheet(view(), async(action,button)=>{
       const error = $("#wEmailHealthError"); if (error) error.hidden=true;
       try {
-        if (action === "email-back") { await openOrderEmails(); return; }
-        if (action === "email-refresh") { const next=await api("GET","/api/admin/wholesale/order-emails/delivery");if(current===sequence && token===emailHealthToken && panel.isConnected)await openEmailHealth(next);return; }
+        if (action === "email-back") { await openOrderEmails(draft); return; }
+        if (action === "email-refresh") { const next=await api("GET","/api/admin/wholesale/order-emails/delivery");if(current===sequence && token===emailHealthToken && panel.isConnected)await openEmailHealth(next, draft);return; }
         if (action === "email-dns") {
           const result = await api("GET", "/api/admin/wholesale/order-emails/delivery/dns"), target = panel.querySelector("#wEmailDns");
           if (target && panel.isConnected) target.textContent = result.domains.map(row => {
@@ -2764,7 +2837,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     // A live echo of a status change can arrive between the explicit reload
     // and opening the shipping form. Defer background draws, never navigation.
     canAutoRefresh: () => !quickBusy.size && !openingShipping && !$(".w-print-menu[open]"),
-    clear() { openingShipping = 0; customerTools = customerDirectory = false; pendingRoastPlan = pendingNewCustomer = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
+    clear() { openingShipping = 0; customerTools = customerDirectory = false; pendingRoastPlan = pendingNewCustomer = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); batch = null; picked.clear(); picking = false; clearTimeout(timer); },
     view,
     navigation,
     settingsView, mountSettingsChecks, syncNavigation,

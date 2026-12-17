@@ -511,3 +511,53 @@ test('Roastery follows Orders in the five hubs, is searchable and opens from the
  assert.equal(await page.locator('#mobileWorkspaceSection').textContent(), 'Roastery');
  for (const asset of ['js','css']) assert.equal(paths.filter(path => path === '/admin/roasting.' + asset).length, 1);
 });
+
+// Measure the source files actually requested on a cold visit. Source bytes and a
+// fixed gzip level make this reproducible on busy runners and across build modes.
+test('cold Admin visits stay inside per-hub script and stylesheet budgets', async t => {
+ const {readFileSync} = await import('node:fs');
+ const {gzipSync} = await import('node:zlib');
+ // A fresh database otherwise redirects Directory to Settings after startup.
+ for (const feature of ['workspace', 'customers', 'sources.wholesale']) {
+  const response = await fetch(srv.base + '/api/admin/crm/features/' + feature, {
+   method: 'PUT', headers: {cookie: admin, origin: srv.base, 'content-type': 'application/json'}, body: JSON.stringify({enabled: true}),
+  });
+  assert.equal(response.status, 200, 'Enable ' + feature + ' in the test database');
+ }
+ const sizes = new Map();
+ const budgets = [
+  // Route, expected workspace script, maximum files, source KiB, gzip KiB.
+  ['overview', 'overview', 12, 585, 160],
+  ['crm/customers', 'crm', 14, 750, 195],
+  ['payment-hub/payments', 'payment-hub', 20, 1230, 315],
+  ['wholesale/orders/all', 'wholesale', 19, 975, 260],
+  ['roasting', 'roasting', 12, 605, 165],
+  ['schedule', 'people', 13, 570, 155],
+ ];
+ for (const [route, script, maxFiles, maxSource, maxGzip] of budgets) {
+  const ctx = await context(), page = await ctx.newPage(), paths = new Set();
+  page.on('request', request => {
+   const url = new URL(request.url());
+   if (url.origin === srv.base && /\.(css|js)$/.test(url.pathname)) paths.add(logicalPath(url.pathname));
+  });
+  try {
+   await page.goto(srv.base + '/admin#' + route);
+   await page.locator('#main[aria-busy="false"]').waitFor();
+   if (route === 'crm/customers') await page.getByRole('search', {name: 'Find customers'}).waitFor();
+   assert.ok(paths.has('/admin/' + script + '.js'), 'Expected the ' + route + ' workspace');
+   let source = 0, gzip = 0;
+   for (const path of paths) {
+    if (!sizes.has(path)) {
+     const content = readFileSync(new URL('../public' + path, import.meta.url));
+     sizes.set(path, {source: content.length, gzip: gzipSync(content, {level: 9}).length});
+    }
+    source += sizes.get(path).source;
+    gzip += sizes.get(path).gzip;
+   }
+   const report = route + ': ' + paths.size + ' files, ' + Math.ceil(source / 1024) + ' KiB source, ' + Math.ceil(gzip / 1024) + ' KiB gzip';
+   t.diagnostic(report);
+   assert.ok(paths.size <= maxFiles && source <= maxSource * 1024 && gzip <= maxGzip * 1024,
+    report + ' exceeds ' + [maxFiles, maxSource, maxGzip].join(' / ') + '. Loaded ' + [...paths].join(', '));
+  } finally { await ctx.close(); }
+ }
+});

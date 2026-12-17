@@ -6,6 +6,7 @@
     "build": "node scripts/build-assets.mjs",
     "dev": "wrangler dev --var ADMIN_HOST:",
     "preview:worker": "node scripts/worker-branch-preview.mjs",
+    "preview:diagnose": "node scripts/worker-branch-preview.mjs --diagnose",
     "deploy": "wrangler deploy",
     "deploy:production": "node scripts/deploy-production.mjs",
     "migrations:apply": "node scripts/migrate-d1.mjs",
@@ -23,8 +24,8 @@
     "verify:platform:browser": "node --test test/platform-browser.lab.mjs",
     "verify:platform:packages": "node scripts/platform-worker-configs.mjs --package-lab",
     "typecheck": "tsc --noEmit",
-    "test": "npm run typecheck && node --experimental-strip-types --no-warnings=ExperimentalWarning --test --test-concurrency=2 \"test/!(*.e2e|e2e).test.mjs\" \"integrations/*/test/*.test.mjs\"",
-    "test:e2e": "node --test --test-concurrency=3 test/e2e.test.mjs \"test/*.e2e.test.mjs\""
+    "test": "npm run typecheck && node scripts/test-suite.mjs api",
+    "test:e2e": "node scripts/test-suite.mjs browser"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261027.1",

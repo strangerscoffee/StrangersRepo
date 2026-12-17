@@ -64,6 +64,96 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
       <ul class="wi-workflow-log">${history.map((entry) => html`<li><div><strong>${entry.choice === "quickbooks" ? "QuickBooks" : "Strangers"} billing address confirmed${entry.environment === "sandbox" ? " in Sandbox" : ""}</strong><p>${entry.address}${entry.postcode ? " · " + entry.postcode : ""}</p></div><span class="hint">${stamp(entry.by, entry.at)}</span></li>`)}</ul></section>`;
   }
 
+  const kindLabel = { promise: "Promise to pay", dispute: "Invoice dispute", reported: "Payment reported" };
+
+  async function openFollowUps(back, mine = false, page = 1) {
+    const route = location.hash;
+    const list = await api("GET", root + "/invoices/follow-ups?" + new URLSearchParams({ mine: mine ? "1" : "0", page }));
+    if (route !== location.hash) return;
+    const refresh = () => openFollowUps(back, mine, page);
+    show(html`<div class="wi-sheet wi-choice w-sensitive ph-billing-sheet">
+      ${title("Payment follow-ups")}
+      <div class="wi-body">
+        <div class="wi-workflow-actions">
+          <button type="button" class="btn sm ${mine ? "soft" : ""}" aria-pressed="${!mine}" data-sheet="team">All admins</button>
+          <button type="button" class="btn sm ${mine ? "" : "soft"}" aria-pressed="${mine}" data-sheet="mine">Assigned to me</button>
+        </div>
+        ${list.items.length ? html`<div class="group">${list.items.map(item => html`<button class="item" type="button" data-sheet="open-task" data-id="${item.id}">
+          <span class="tx"><b>${item.business || "Invoice"} · ${item.number}</b>
+            <span>${item.reviewOn < list.today ? "Overdue · " : ""}${kindLabel[item.kind]} · ${item.owner}</span>
+            <span>${item.balancePence == null ? "Balance unconfirmed" : item.balancePence === 0 ? "No balance due" : money(item.balancePence) + " due"}</span>
+          </span>
+          <span class="end"><span class="pill ${item.reviewOn <= list.today ? "warn" : ""}">${item.reviewOn === list.today ? "Today" : date(item.reviewOn)}</span></span>
+        </button>`)}</div>` : html`<p class="hint">${page > 1 ? "No more follow-ups." : mine ? "No follow-ups assigned to you." : "No open payment follow-ups."}</p>`}
+        ${page > 1 || list.more ? html`<div class="wi-workflow-actions">
+          ${page > 1 ? html`<button type="button" class="btn soft sm" data-sheet="previous">Previous</button>` : ""}
+          ${list.more ? html`<button type="button" class="btn soft sm" data-sheet="next">Next</button>` : ""}
+        </div>` : ""}
+      </div>${footer(null, "Back to invoices")}
+    </div>`, (action, element, form) => busy(form, async () => {
+      if (action === "team" || action === "mine") return openFollowUps(back, action === "mine");
+      if (action === "next" || action === "previous") return openFollowUps(back, mine, page + (action === "next" ? 1 : -1));
+      const item = list.items.find(entry => String(entry.id) === element.dataset.id);
+      if (item) return openReminders({ id: item.id, number: item.number, billTo: { name: item.business } }, refresh, false);
+    }), back);
+  }
+
+  async function editFollowUp(invoice, state, back, resolve = false) {
+    if (document.documentElement.hasAttribute("data-hide-figures")) throw new Error("Show figures to review payment follow-ups.");
+    const path = reminderPath(invoice.id) + "/follow-up";
+    const item = state.followUp;
+    const parent = () => openReminders(invoice, back, false);
+    const options = resolve ? null : await api("GET", path);
+    const closed = options?.balancePence === 0;
+    const amount = item?.amountPence ?? options?.balancePence;
+    const form = show(html`<form class="wi-sheet wi-choice w-sensitive ph-billing-sheet">
+      ${title(resolve ? "Resolve follow-up" : "Payment follow-up", invoice.number + " · " + invoice.billTo.name)}
+      <div class="wi-body wi-section">
+        ${resolve ? html`<p>${kindLabel[item.kind]} · ${item.owner} · ${date(item.reviewOn)}</p>
+          <p>${item.previousHold ? "The original reminder hold will stay in place." : "You’ll be able to review payment reminders again."} This won’t email the customer or change the balance.</p>`
+          : closed ? html`<p>No balance is due. Check the invoice before resolving any open follow-up.</p>`
+          : html`<p class="hint">Reminders stay on hold until you resolve this follow-up. No balance changes or emails.</p>
+          ${field("Follow-up", html`<select name="kind" required>
+            <option value="">Choose a follow-up</option>
+            ${Object.entries(kindLabel).map(([id, label]) => html`<option value="${id}" ${(options.balancePence == null && id === "promise") ? "disabled" : ""}>${label}</option>`)}
+          </select>`)}
+          <div data-promise-amount>${field("Promised amount (£)", html`<input name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" max="${(options.balancePence / 100).toFixed(2)}" value="${amount ? (amount / 100).toFixed(2) : ""}">`)}</div>
+          ${options.balancePence == null ? html`<p class="hint">Confirm the balance before recording a payment promise.</p>` : ""}
+          ${field("Assigned admin", html`<select name="owner" required><option value="">Choose an admin</option>
+            ${options.owners.map(owner => html`<option value="${owner.id}">${owner.name}</option>`)}</select>`)}
+          ${field("Review date", html`<input type="date" name="reviewOn" required min="${options.today}" value="${item?.reviewOn || options.today}">`)}
+          ${field("Internal note", html`<textarea name="note" maxlength="500" rows="3" required>${item?.note || ""}</textarea>`)}`}
+      </div>${footer(resolve ? "Resolve follow-up" : closed ? null : "Save follow-up", "Back")}
+    </form>`, async (action, element, active) => {
+      if (action !== "submit" || closed) return;
+      await busy(active, async () => {
+        const controls = active.elements;
+        const changes = resolve ? { resolve: true } : {
+          kind: controls.kind.value, ownerId: controls.owner.value, reviewOn: controls.reviewOn.value, note: controls.note.value.trim(),
+          amountPence: controls.kind.value === "promise" ? Math.round(controls.amount.valueAsNumber * 100) : null,
+        };
+        await api("PUT", path, { ifVersion: state.hold.version, ...changes });
+        await openReminders(invoice, back, false, resolve ? "Follow-up resolved." : "Follow-up saved. Reminders are on hold.");
+      });
+    }, parent);
+    if (resolve || closed) return;
+    const { owner, kind, reviewOn, amount: input } = form.elements;
+    owner.value = item?.ownerId || options.currentUserId;
+    kind.value = item?.kind || (options.balancePence == null ? "dispute" : "promise");
+    if (kind.value === "promise" && options.balancePence == null) kind.value = "";
+    const update = () => {
+      const promise = kind.value === "promise";
+      form.querySelector("[data-promise-amount]").hidden = !promise;
+      reviewOn.min = item?.kind === kind.value && item.reviewOn === reviewOn.value && item.reviewOn < options.today ? item.reviewOn : options.today;
+      reviewOn.labels[0].querySelector(".fl").textContent = promise ? "Promised payment date" : "Review date";
+      input.disabled = !promise;
+      input.required = promise;
+    };
+    kind.addEventListener("change", update);
+    reviewOn.addEventListener("input", update);
+    update();
+  }
+
   const reminderStatus = { accepted: "Accepted for delivery", failed: "Unsent", unknown: "Delivery unconfirmed", sending: "Sending" };
   function reminderActivity(records) {
     if (!records.length) return "";
@@ -78,7 +168,7 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
     const path = reminderPath(invoice.id);
     const state = await api("GET", path);
     let preview;
-    const incoming = state.incomingReceipt;
+    const incoming = state.incomingReceipt, task = state.followUp;
     const receiptHref = incoming ? "#payment-hub/payments?" + new URLSearchParams({ payment: incoming.paymentId, realmId: incoming.realmId, env: "production" }) : "";
     if (check && !incoming && !state.hold.reason && !state.history.some(entry => ["sending", "unknown"].includes(entry.status))) {
       try { preview = await api("POST", path + "/preview", {}); }
@@ -92,7 +182,15 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
         ${notice ? html`<p class="wi-workflow-note" role="status">${notice}</p>` : ""}
         ${incoming ? html`<div class="ph-billing-proof warn"><div><strong>Review the incoming payment</strong><span>Receipt #${incoming.paymentId} includes this invoice reference. Confirm its allocation before sending a reminder.</span>
           <a class="btn" href="${receiptHref}">Review receipt</a></div></div>` : ""}
-        ${state.hold.reason ? html`<section class="wi-linked-balance wi-section">
+        ${task ? html`<section class="wi-linked-balance wi-section">
+          <div class="wi-section-heading"><h3>${kindLabel[task.kind]}</h3><span class="pill warn">Reminders held</span></div>
+          <p>${task.amountPence ? money(task.amountPence) + " · " : ""}${task.owner} · ${task.kind === "promise" ? "Promised by" : "Review"} ${date(task.reviewOn)}</p>
+          <p class="wi-address">${task.note}</p>
+          <div class="wi-workflow-actions">
+            <button class="btn soft sm" type="button" data-sheet="edit-task">Edit follow-up</button>
+            <button class="btn soft sm" type="button" data-sheet="resolve-task">Resolve follow-up</button>
+          </div>
+        </section>` : state.hold.reason ? html`<section class="wi-linked-balance wi-section">
           <div class="wi-section-heading"><h3>Reminders on hold</h3><span class="pill warn">On hold</span></div>
           <p>${state.hold.reason}</p><p class="hint">${stamp(state.hold.by, state.hold.at)}</p>
           <button class="btn soft" type="button" data-sheet="resume-reminders">Resume reminders</button>
@@ -115,12 +213,14 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
           <button class="btn soft" type="button" data-sheet="check-reminder">${blocked ? "Refresh reminder status" : "Check QuickBooks"}</button>
         </section>` : ""}
         ${!preview && !state.hold.reason && !state.history.some(entry => entry.status === "sending") ? html`<div><button class="btn soft sm" type="button" data-sheet="hold-reminders">Hold reminders</button></div>` : ""}
+        ${!task && !state.history.some(entry => entry.status === "sending") ? html`<div><button class="btn soft sm" type="button" data-sheet="edit-task">Add payment follow-up</button></div>` : ""}
         ${reminderActivity(state.history)}
       </div>
       ${footer(preview ? "Send reminder" : null, "Back")}
     </form>`, async (action, element, form) => {
       await busy(form, async () => {
         if (action === "check-reminder") await openReminders(invoice, back);
+        if (action === "edit-task" || action === "resolve-task") await editFollowUp(invoice, state, back, action === "resolve-task");
         if (action === "hold-reminders") holdReason(invoice, state, back);
         if (action === "resume-reminders") {
           await api("PUT", path + "/hold", { held: false, ifVersion: state.hold.version });
@@ -175,5 +275,5 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
       });
     }, parent);
   }
-  return { openBilling, billingActivity, billingIssue, openReminders };
+  return { openBilling, billingActivity, billingIssue, openReminders, openFollowUps };
 };

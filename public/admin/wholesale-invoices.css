@@ -612,50 +612,25 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
 }
 /* Payment Hub workspace */
 .w-invoicing,.wi-sheet{
-  --ph-paper:light-dark(#fff,#252330);
-  --ph-base:light-dark(#f6f5fa,#1b1924);
-  --ph-ink:light-dark(#221f32,#f8f7ff);
-  --ph-sub:light-dark(#686579,#bbb7cc);
-  --ph-line:light-dark(#e7e5ee,#403d50);
-  --ph-mark:light-dark(#55409d,#cebeff);
-  --ph-solid:light-dark(#5944a1,#cab9ff);
-  --ph-on:light-dark(#fff,#271958);
-  --ph-lav:light-dark(#efebff,#3b3259);
-  --ph-selected:light-dark(#f4f1ff,#332d48);
-  --ph-green:light-dark(#117154,#81e1b5);
-  --ph-mint:light-dark(#e4f6ee,#1d4138);
-  --ph-amber:light-dark(#8b510d,#f2bf70);
-  --ph-honey:light-dark(#fff2da,#463621);
-  --ph-red:light-dark(#b33547,#ffa1ac);
-  --ph-rose:light-dark(#ffebef,#512e3d);
+  --ph-paper:var(--surface);
+  --ph-base:var(--sunk);
+  --ph-ink:var(--fg);
+  --ph-sub:var(--muted);
+  --ph-line:var(--line);
+  --ph-mark:var(--accent);
+  --ph-solid:var(--accent);
+  --ph-on:var(--accent-ink);
+  --ph-lav:var(--tint);
+  --ph-selected:var(--workspace-selected,var(--tint));
+  --ph-green:var(--ok);
+  --ph-mint:var(--ok-bg);
+  --ph-amber:var(--warn);
+  --ph-honey:var(--warn-bg);
+  --ph-red:var(--bad);
+  --ph-rose:var(--bad-bg);
   --ph-pad:var(--workspace-inset);
-  --ph-edge:var(--workspace-inset);
+  --ph-edge:var(--workspace-gutter,var(--workspace-inset));
   --ph-gap:var(--workspace-panel-gap);
-  --workspace-radius-menu:12px;
-  --workspace-radius-panel:17px;
-  --workspace-radius-pill:7px;
-  --bg:var(--ph-base);
-  --surface:var(--ph-paper);
-  --sunk:var(--ph-base);
-  --line:var(--ph-line);
-  --glass:var(--ph-paper);
-  --glass-thick:var(--ph-paper);
-  --glass-edge:var(--ph-line);
-  --glass-hi:none;
-  --lift:0 2px 4px light-dark(#23124c04,#12101910);
-  --blur:none;
-  --fg:var(--ph-ink);
-  --muted:var(--ph-sub);
-  --accent:var(--ph-mark);
-  --accent-ink:var(--ph-on);
-  --tint:var(--ph-lav);
-  --ok:var(--ph-green);
-  --ok-bg:var(--ph-mint);
-  --warn:var(--ph-amber);
-  --warn-bg:var(--ph-honey);
-  --bad:var(--ph-red);
-  --bad-bg:var(--ph-rose);
-  --focus-ink:var(--ph-mark);
   --switch-active:var(--ph-solid);
   --switch-width:39px;
   --switch-height:23px;
@@ -666,11 +641,6 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
   letter-spacing:normal;
   overflow-wrap:anywhere;
 }
-.col:has(#main>.w-invoicing){
-  background:light-dark(#f6f5fa,#1b1924);
-}
-.col:has(#main>.w-invoicing)>:is(.topbar,.workspace-context){display:none}
-#main:has(>.w-invoicing){width:100%;max-width:none;padding:0;min-height:100dvh}
 .w-invoicing{
   gap:0;
   align-content:start;
@@ -679,79 +649,59 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
 .w-invoicing :is(.wi-workspace,.iw-workspace),.wi-sheet{
   --wi-gap:var(--ph-gap);
   --wi-inset:var(--ph-pad);
-  --wi-radius:17px;
+  --wi-radius:var(--workspace-radius-panel);
 }
 .w-invoicing .ph-content{
-  background:var(--ph-base);
-  padding:var(--ph-edge) max(var(--ph-edge),env(safe-area-inset-right,0px)) 36px max(var(--ph-edge),env(safe-area-inset-left,0px));
+  padding:var(--ph-gap) max(var(--ph-edge),env(safe-area-inset-right,0px)) 36px max(var(--ph-edge),env(safe-area-inset-left,0px));
   min-width:0;
 }
 .w-invoicing .ph-content>.ph-tool-back,.w-invoicing .ph-tool-back{margin-block-end:10px}
 .w-invoicing .ph-content>h2{margin-block-end:10px}
-.w-invoicing .ph-shell-head{background:var(--ph-paper)}
+.w-invoicing .ph-shell-head{
+  background:var(--bg);
+  padding:var(--ph-gap) max(var(--ph-edge),env(safe-area-inset-right,0px)) 0 max(var(--ph-edge),env(safe-area-inset-left,0px));
+}
 .w-invoicing .ph-mast{
   display:grid;
   grid-template-columns:minmax(0,1fr) auto auto;
   align-items:center;
-  column-gap:8px;
-  padding:calc(14px + env(safe-area-inset-top,0px)) max(var(--ph-pad),env(safe-area-inset-right,0px)) 6px max(var(--ph-pad),env(safe-area-inset-left,0px));
-  min-height:54px;
-}
-.w-invoicing .ph-brand{display:flex;align-items:center;gap:9px;min-width:0}
-.w-invoicing .ph-admin-nav{display:none;padding:0;border:0;background:none;cursor:pointer;flex:none}
-.w-invoicing .ph-mark{
-  display:grid;
-  flex:none;
-  place-items:center;
-  clip-path:polygon(50% 0,100% 35%,81% 100%,19% 100%,0 35%);
-  background:var(--ph-ink);
-  color:var(--ph-paper);
-  width:29px;
-  height:30px;
-  padding-top:4px;
-  font:italic 700 22px/1 Georgia,serif;
+  column-gap:var(--workspace-gap);
+  margin-block-end:var(--workspace-gap);
 }
 .w-invoicing .ph-brand h1{
-  font-size:19px;
-  line-height:1.23;
+  margin:0;
+  font-size:var(--workspace-title-font);
   font-weight:700;
-  letter-spacing:-.65px;
+  line-height:1.2;
+  letter-spacing:-.035em;
 }
-.w-invoicing .ph-mast :is(.ph-sync-toggle,.ph-mast-privacy,.ph-mast-search){
+.w-invoicing .ph-mast :is(.ph-sync-toggle,.ph-mast-privacy){
   display:inline-flex;
   align-items:center;
   justify-content:center;
-  min-height:34px;
   padding:0;
-  border:0;
-  border-radius:9px;
-  background:transparent;
-  color:var(--ph-sub);
+  border:1px solid var(--line);
+  background:var(--surface);
+  color:var(--muted);
   cursor:pointer;
 }
 .w-invoicing .ph-mast .ph-sync-toggle{
   grid-area:1/2;
-  gap:7px;
+  gap:6px;
+  padding-inline:10px;
   font-size:12px;
-  font-weight:500;
+  font-weight:600;
   list-style:none;
 }
 .w-invoicing .ph-sync-toggle::-webkit-details-marker{display:none}
 .w-invoicing .ph-sync-dot{height:7px;width:7px;flex:none;background:var(--ph-sub);border-radius:50%}
 .w-invoicing [data-sync-tone=ok] .ph-sync-dot{background:var(--ph-green)}
 .w-invoicing [data-sync-tone=warn] .ph-sync-dot{background:var(--ph-amber)}
-.w-invoicing .ph-mast :is(.ph-sync-toggle,.ph-mast-privacy,.ph-mast-search) .i{width:17px;height:17px}
+.w-invoicing .ph-mast .i{width:18px;height:18px}
 .w-invoicing .ph-sync-icon{display:none}
-.w-invoicing .ph-mast .ph-mast-privacy{grid-area:1/3;width:35px}
-.w-invoicing .ph-mast :is(.ph-mast-privacy,.ph-mast-search):hover,.w-invoicing .ph-mast .ph-mast-privacy[aria-pressed=true]{color:var(--ph-mark);background:var(--ph-base)}
-.w-invoicing .ph-mast-search:focus-visible{outline:2px solid var(--ph-mark,var(--focus-ink));outline-offset:2px}
-/* Admin search lives in the masthead at every width while the global header is hidden. */
-@media screen{
-  .w-invoicing .ph-mast{grid-template-columns:minmax(0,1fr) auto auto auto}
-  .w-invoicing .ph-mast .ph-mast-search{display:inline-flex;grid-area:1/2}
-  .w-invoicing .ph-mast .ph-sync-toggle{grid-area:1/3}
-  .w-invoicing .ph-mast .ph-mast-privacy{grid-area:1/4}
-}
+.w-invoicing .ph-mast .ph-mast-privacy{grid-area:1/3}
+.w-invoicing .ph-mast :is(.ph-sync-toggle,.ph-mast-privacy):is(:hover,[aria-pressed=true],[aria-expanded=true]),
+.w-invoicing .ph-mast-sync[open] .ph-sync-toggle{color:var(--accent);background:var(--tint)}
 .w-invoicing .ph-mast-sync{display:contents}
 .w-invoicing .ph-mast-sync:not([open])>.ph-sync-strip{display:none}
 .w-invoicing .ph-sync-strip{
@@ -771,7 +721,7 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
 .w-invoicing .iw-navigation{
   display:block;
   border-bottom:1px solid var(--ph-line);
-  padding-inline:max(var(--ph-pad),env(safe-area-inset-left,0px)) max(var(--ph-pad),env(safe-area-inset-right,0px));
+  padding-inline:0;
 }
 .w-invoicing .iw-navigation .iw-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));inline-size:min(100%,480px);align-items:stretch;gap:var(--workspace-gap)}
 .w-invoicing .iw-tabs>a{
@@ -802,9 +752,9 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
 }
 .w-invoicing .iw-panel{
   border:1px solid var(--ph-line);
-  border-radius:17px;
+  border-radius:var(--workspace-radius-panel);
   background:var(--ph-paper);
-  box-shadow:0 2px 4px light-dark(#23124c04,#12101910);
+  box-shadow:var(--lift);
 }
 .w-invoicing .iw-panel>header{
   min-height:54px;
@@ -1004,38 +954,12 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
   .w-invoicing .ph-backbar~.iw-panel-body :is(a,button,summary){scroll-margin-block-start:64px}
 }
 @media(max-width:1023px){
-  #main:has(>.w-invoicing){padding-block-end:calc(82px + env(safe-area-inset-bottom,0px))}
-  html:has(.w-invoicing){scroll-padding-block-start:12px}
-  .w-invoicing .ph-mark-wide{display:none}
-  .w-invoicing .ph-admin-mobile{display:inline-grid}
-}
-@media(min-width:1024px) and (max-width:1279px){
-  .app:has(#main>.w-invoicing){grid-template-columns:minmax(0,1fr)}
-  .app:has(#main>.w-invoicing)>.side{display:none}
-  .app:has(#main .ph-admin-desktop[aria-expanded=true])>.side{
-    position:fixed;
-    inset:54px auto 0 0;
-    z-index:25;
-    display:flex;
-    width:244px;
-    height:auto;
-    background:var(--surface);
-    box-shadow:var(--float);
-  }
-  .w-invoicing .ph-admin-desktop{display:inline-grid}
-  .w-invoicing .ph-mark-wide{display:none}
+  .w-invoicing .ph-register-detail{--ph-detail-top:calc(72px + env(safe-area-inset-top,0px))}
+  .w-invoicing .ph-backbar{inset-block-start:calc(58px + env(safe-area-inset-top,0px))}
 }
 @media(max-width:740px){
-  .w-invoicing{--ph-edge:0px}
-  .col:has(#main>.w-invoicing),.w-invoicing .ph-content{background:light-dark(#fff,#252330)}
-  .w-invoicing .ph-mast{min-height:47px;padding-block:calc(9px + env(safe-area-inset-top,0px)) 4px;column-gap:3px}
-  .w-invoicing .ph-brand{gap:5px}
-  .w-invoicing .ph-mark{width:24px;height:25px;font-size:18px}
-  .w-invoicing .ph-brand h1{font-size:17px}
-  .w-invoicing .ph-mast .ph-sync-toggle{gap:5px}
   .w-invoicing .iw-tabs>a{font-size:13px}
   .w-invoicing .iw-tabs .i{display:none}
-  .w-invoicing .ph-register .iw-panel{--workspace-radius-panel:0px;border-inline:0;border-block-start:0;border-radius:0;box-shadow:none}
   .w-invoicing .ph-register-queue :is(.ph-queue-header,.iw-records>header,.ph-register-head){padding-block:13px}
   .w-invoicing .ph-queue-header h2,.w-invoicing .ph-queue-header h3,.w-invoicing .ph-register-queue .iw-records-heading h3,
   .w-invoicing .iw-panel>header .ph-receipts-title h3{
@@ -1051,7 +975,6 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
     background:var(--ph-paper);box-shadow:none;
   }
   .w-invoicing .ph-register-queue .ph-filters>.btn.sm{flex:0 1 auto}
-  .w-invoicing .ph-register .ph-record-detail{border:0}
   .w-invoicing .ph-record-detail>header h3{font-size:21px}
   .w-invoicing .ph-tool-pane>header h3{font-size:15px}
   .w-invoicing .ph-tool-pane .ph-tool-pane-back.btn{order:-1}
@@ -1320,7 +1243,7 @@ html[data-hide-figures] .w-invoicing .ph-private-mask>span[aria-hidden=true]{fon
 .w-invoicing .ph-billing-filters>summary{background:var(--ph-paper);border:1px solid var(--ph-line);color:var(--ph-ink)}
 .ph-billing-menu{
   position:absolute;z-index:3;inset-block-start:calc(100% + 6px);inset-inline-end:0;display:grid;gap:4px;
-  min-width:min(200px,70vw);padding:7px;background:var(--ph-paper);border:1px solid var(--ph-line);
+  width:min(245px,70vw);overflow-y:auto;overscroll-behavior:contain;padding:6px;background:var(--ph-paper);border:1px solid var(--ph-line);
   border-radius:11px;box-shadow:0 6px 20px #18132228
 }
 .w-invoicing .ph-billing-menu .btn{justify-content:start;background:transparent;color:var(--ph-ink)}
@@ -1330,7 +1253,8 @@ html[data-hide-figures] .w-invoicing .ph-private-mask>span[aria-hidden=true]{fon
 .ph-billing-tools{
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 16px;border-top:1px solid var(--ph-line)
 }
-.ph-billing-more .ph-billing-menu{inset-block-start:auto;inset-block-end:calc(100% + 6px)}
+.ph-billing-disclosure:not([open]) .ph-billing-menu {display:none}
+.ph-billing-menu.above{inset-block-start:auto;inset-block-end:calc(100% + 6px)}
 .w-invoicing .ph-billing-queue .iw-list{border-block-start:1px solid var(--ph-line)}
 .w-invoicing .ph-billing-queue .iw-list>.iw-register-row:last-child{border-end-start-radius:0;border-end-end-radius:0}
 .w-invoicing .ph-billing-queue .wi-invoice-row{
@@ -1515,7 +1439,7 @@ body:has(#main>.w-invoicing){
   block-size:17px;
   flex:none;
 }
-.w-invoicing .ph-mast :is(.ph-admin-nav,.ph-mast-privacy,.ph-sync-toggle,.ph-mast-search),
+.w-invoicing .ph-mast :is(.ph-mast-privacy,.ph-sync-toggle),
 body:has(#main>.w-invoicing) #sheet :is(.wi-head>.wi-close,.ph-tab-sheet .wp-sheet-head>[aria-label=Close]){
   min-block-size:var(--ph-control-min);
   min-inline-size:var(--ph-control-min);
@@ -1636,15 +1560,6 @@ body:has(#main>.w-invoicing) #sheet .search>input[type=search]{
 }
 .w-invoicing :is(.ph-filters,.w-queue-controls)>.btn:not([aria-pressed=true]){font-weight:600}
 .w-invoicing .ph-billing-toolbar{flex-wrap:wrap}
-.w-invoicing .ph-billing-disclosure[open]{flex:1 0 100%}
-.w-invoicing .ph-billing-menu{
-  position:static;
-  min-inline-size:0;
-  margin-block-start:var(--ph-control-gap);
-  padding:var(--ph-field-gap);
-  box-shadow:none;
-}
-
 :is(.w-invoicing,body:has(#main>.w-invoicing) #sheet) :is(.field,.ac-field,.ph-email-source){
   min-inline-size:0;
   margin:0;
@@ -1762,12 +1677,7 @@ body:has(#main>.w-invoicing) #sheet .wi-foot>.row>.btn:not(.soft){margin-inline-
 
 @media(max-width:775px){
   .w-invoicing,body:has(#main>.w-invoicing) #sheet{--ph-title-size:21px}
-  .w-invoicing .ph-content>:is(h2,.ph-tool-links,.hint){
-    margin-inline:var(--ph-pad);
-  }
-  .w-invoicing .ph-content>.ph-tool-links{padding-block-start:var(--ph-control-gap)}
-  .w-invoicing .ph-mast{column-gap:4px}
-  .w-invoicing .ph-brand{gap:1px}
+  .w-invoicing{--ph-pad:var(--ph-edge)}
   .w-invoicing :is(.ph-record-detail,.ph-payroll-detail,.ins-sales-detail) :is(.ph-back,.ph-tool-pane-back,.ph-close-back,.ph-payroll-back,.ins-sales-back){
     padding-inline-start:0;
     padding-inline-end:var(--ph-control-gap);
@@ -1825,9 +1735,7 @@ body:has(#main>.w-invoicing) #sheet .wi-foot>.row>.iw-batch-progress {grid-colum
 .w-invoicing .ph-billing-tools>.btn{min-inline-size:0;margin:0;text-align:center}
 .w-invoicing .ph-billing-tools>.ph-billing-more{min-inline-size:0}
 .w-invoicing .ph-billing-tools>.ph-billing-more>summary{inline-size:100%;min-inline-size:0}
-.w-invoicing .ph-billing-tools>.ph-billing-more:not([open])>summary{block-size:100%}
-.w-invoicing .ph-billing-tools:has(>.ph-billing-more[open]){grid-template-columns:repeat(2,minmax(0,1fr))}
-.w-invoicing .ph-billing-tools>.ph-billing-more[open]{grid-column:1/-1}
+.w-invoicing .ph-billing-tools>.ph-billing-more>summary{block-size:100%}
 
 /* Payment Hub · rows, figures and feedback */
 :is(.w-invoicing,.wi-sheet) {
@@ -2125,20 +2033,51 @@ html[data-hide-figures] .w-invoicing .ph-financial-health :is(dt a, dd, small, .
 /* The daily checks mask names, dates and amounts in their own markup. */
 html[data-hide-figures] .w-invoicing .ph-daily-review :is(li > strong,li > span,.ph-daily-prior) { filter:none !important; }
 
-/* Queue controls retain their touch targets and show the selected group clearly. */
-.w-invoicing :is(.ph-receipts-header,.ph-billing-queue) .w-queue-controls > .btn:not([aria-pressed=true]) {
-  background:var(--ph-base);
-  color:var(--ph-sub);
+/* Use the same grouped selector and active state as the customer directory. */
+.w-invoicing :is(.ph-receipts-header,.ph-billing-queue) .w-queue-controls {
+  gap:2px;
+  padding:2px;
+  border:1px solid var(--line);
+  border-radius:calc(var(--workspace-radius-control) + 2px);
+  background:var(--sunk);
 }
+.w-invoicing :is(.ph-receipts-header,.ph-billing-queue) .w-queue-controls > .btn {
+  color:var(--muted);
+  background:transparent;
+  border:0;
+  box-shadow:none;
+}
+.w-invoicing :is(.ph-receipts-header,.ph-billing-queue) .w-queue-controls > .btn:hover { color:var(--accent); }
 .w-invoicing :is(.ph-receipts-header,.ph-billing-queue) .w-queue-controls > .btn[aria-pressed=true] {
-  background:var(--ph-lav);
-  color:var(--ph-mark);
-  box-shadow:inset 0 0 0 1px currentColor;
+  background:var(--accent);
+  color:var(--accent-ink);
 }
-.w-invoicing :is(.ph-receipts-header,.ph-billing-queue) .w-queue-controls > .btn:hover { color:var(--ph-mark); }
+.w-invoicing [data-remittance][open] + [data-receipt-split] {display:none}
+/* Allow a wide review count to take a second row on compact displays. */
+.w-invoicing .ph-receipts-list-panel { container:receipt-list / inline-size; }
+@container receipt-list (min-width:328px) {
+  .w-invoicing .ph-receipts-header>.w-queue-controls:has(>.btn:nth-child(4):last-child):not(:has(.ph-receipt-review-count)) {
+    grid-template-columns:repeat(4,minmax(0,1fr));
+  }
+  .w-invoicing .ph-receipts-header>.w-queue-controls>.btn {
+    --ph-control-pad:3px;
+    --ph-control-size:13px;
+  }
+}
+@container receipt-list (max-width:429px) {
+  .w-invoicing .ph-receipts-header>.w-queue-controls:has(.ph-receipt-review-count) {
+    grid-template-columns:repeat(2,minmax(0,1fr));
+  }
+}
+@container receipt-list (max-width:327px) {
+  .w-invoicing .ph-receipts-toolbar .ph-filter-toggle { --ph-control-pad:8px; --ph-control-size:13px; }
+  .w-invoicing .ph-receipts-toolbar .ph-filter-toggle svg { display:none; }
+  .w-invoicing .ph-receipts-toolbar .ph-search { padding-inline:8px; gap:6px; }
+}
 .w-invoicing .ph-receipts-list-panel .ph-review-filters { padding-inline:var(--ph-pad); }
 .w-invoicing .ph-review-filters > [role=group] > .btn { text-wrap:balance; line-height:1.3; }
-.w-invoicing .ph-receipts-list-panel .iw-list > .ph-receipt-row {
+.w-invoicing .ph-receipts-list-panel .iw-list > button.item.ph-receipt-row {
+  --workspace-radius-control:0px;
   border-radius:0;
   scroll-margin-block:10px;
 }
@@ -2177,11 +2116,7 @@ html[data-hide-figures] .w-invoicing .ph-daily-review :is(li > strong,li > span,
 }
 .w-invoicing .ph-empty-receipts > p { margin:0; max-width:38ch; text-wrap:balance; }
 @media(max-width:360px) {
-  .w-invoicing .ph-mast {
-    column-gap:0;
-    padding-inline:max(8px,env(safe-area-inset-left,0px)) max(8px,env(safe-area-inset-right,0px));
-  }
-  .w-invoicing .ph-mast .ph-brand h1 { font-size:16px; }
+  .w-invoicing .ph-mast .ph-sync-toggle{padding-inline:5px}
   .w-invoicing .ph-receipts-filters { grid-template-columns:minmax(0,1fr); }
   .w-invoicing .ph-review-filters > [role=group] { grid-template-columns:minmax(0,1fr); }
   .w-invoicing .ph-review-filters > [role=group] > .btn { display:flex; justify-content:space-between; min-height:44px; text-align:start; }

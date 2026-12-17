@@ -3,7 +3,7 @@ import { before, after, test } from "node:test";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import { admin, startEditorFixture } from "./editor-integration-fixture.mjs";
-import { seedIntelligence } from "./insights-workspace-fixture.mjs";
+import { seedIntelligence, seedIntelligenceInvoices } from "./insights-workspace-fixture.mjs";
 
 let fixture, seed;
 const trends = "/api/admin/crm/intelligence";
@@ -53,7 +53,7 @@ test("reliability uses saved evidence and omits report contents", async () => {
 
 test("all orders count once across two periods even with multiple tasks and incomplete prices", async () => {
   const data = await read(trends);
-  assert.deepEqual(data.counts,{all:7,risk:2,growing:1,steady:1,baseline:1,inactive:1,incomplete:1,tasks:1});
+  assert.deepEqual(data.counts,{all:7,risk:2,growing:1,steady:1,baseline:1,inactive:1,incomplete:1,tasks:1,reorder:0});
   const row = i => data.accounts.find(c => c.id === "wholesale:"+seed.ids[i]);
   assert.equal(row(0).orders,12);
   assert.equal(row(0).previous,120000);
@@ -92,10 +92,14 @@ test("filters, totals and pages cover the whole active directory", async () => {
   assert.equal((await read(trends+"?q=NoResults")).accounts.length,0);
 });
 
-test("the actual twelve-week query uses a date range index instead of visiting old orders", async () => {
+async function intelligenceModule() {
   const { outputFiles:[code] } = await build({entryPoints:[fileURLToPath(new URL("../src/crmIntelligence.ts",import.meta.url))],
     bundle:true,write:false,format:"esm",platform:"node"});
-  const { customerIntelligence } = await import("data:text/javascript;base64,"+Buffer.from(code.contents).toString("base64"));
+  return import("data:text/javascript;base64,"+Buffer.from(code.contents).toString("base64"));
+}
+
+test("the actual twelve-week query uses a date range index instead of visiting old orders", async () => {
+  const { customerIntelligence } = await intelligenceModule();
   let plan;
   const DB = {prepare(sql) {
     if (!sql.includes("WITH weekly AS")) return seed.db.prepare(sql);
@@ -127,6 +131,83 @@ test("wholesale trends never mix an inactive source or unpublished generation in
   } finally {
     await db.prepare("UPDATE crm_sources SET mode='live',error=NULL WHERE id='wholesale'").run();
   }
+});
+
+test("late reorders use distinct, consistent order days and suppress stale or fulfilled signals", async () => {
+  const { db, ids, order } = seed;
+  const queue = trends+"?segment=reorder";
+  await db.batch([
+    ...[37,30,23,16,16].map(age=>order(5,age,5000)),
+    ...[42,35,15,12].map(age=>order(3,age,5000)), // irregular
+    ...[40,33,26,19].map(age=>order(6,age,5000)),
+    order(6,2,5000,{status:"Ready"}),
+    order(5,2,5000,{status:"Cancelled"}), order(5,1,5000,{skipped:true}),
+  ]);
+  const data = await read(queue);
+  assert.equal(data.counts.reorder,1);
+  assert.equal(data.filtered,1);
+  const [row] = data.accounts;
+  assert.equal(row.id,"wholesale:"+ids[5]);
+  assert.equal(row.recentOrders,5);
+  assert.equal(row.timing.intervalDays,7);
+  assert.equal(row.timing.lateDays,9);
+  assert.equal(row.timing.review,true);
+  assert.equal((await read(queue+"&q=elm")).filtered,0);
+  try {
+    await db.prepare("UPDATE crm_sources SET error='failure' WHERE id='wholesale'").run();
+    const stale = await read(queue);
+    assert.equal(stale.counts.reorder,null);
+    assert.deepEqual(stale.accounts,[]);
+  } finally {
+    await db.prepare("UPDATE crm_sources SET error=NULL WHERE id='wholesale'").run();
+  }
+  await order(5,0,1000).run();
+  assert.equal((await read(queue)).filtered,0);
+});
+
+test("the long Sunday at the UK clock change counts as a single reorder day", async () => {
+  const { customerIntelligence } = await intelligenceModule();
+  const {db} = seed;
+  const now = Date.parse("2026-11-14T12:00:00Z");
+  const days = ["2026-10-10T23:30Z","2026-10-17T23:30Z","2026-10-24T23:30Z","2026-10-25T23:30Z","2026-11-01T00:30Z"];
+  const refresh = db.prepare("UPDATE crm_sources SET last_sync_at=? WHERE id='wholesale'");
+  try {
+    await db.batch([
+      refresh.bind(now),seed.profile("clock","Clock Coffee"),
+      ...days.map(at=>db.prepare("INSERT INTO crm_order_facts VALUES (?,'clock',?,'Dispatched',100,0,'')").bind(at,Date.parse(at))),
+    ]);
+    const result = await customerIntelligence({DB:db},new URLSearchParams({q:"clock",segment:"reorder"}),now);
+    assert.equal(result.filtered,1);
+    assert.equal(result.accounts[0].orders,5);
+    assert.deepEqual(result.accounts[0].timing,{intervalDays:7,expected:"2026-11-08",lateDays:6,review:true});
+  } finally {
+    await db.batch([refresh.bind(Date.now()),db.prepare("DELETE FROM crm_order_facts WHERE customer='clock'"),
+      db.prepare("DELETE FROM crm_profiles WHERE external_id='clock'")]);
+  }
+});
+
+test("contribution is a private ex-VAT invoice basis with independent ledger access and no partial totals", async () => {
+  const {db,ids} = seed;
+  const base = trends+"?contribution=";
+  const account = i => base+"wholesale:"+ids[i];
+  assert.equal((await get(account(0))).status,409);
+  const invoice = await seedIntelligenceInvoices(fixture,seed);
+  assert.equal((await get(base+"consumer:"+ids[0])).status,400);
+  assert.equal((await get(base+"wholesale:absent")).status,404);
+  const known = await read(account(0));
+  assert.equal(known.invoices,2);
+  assert.equal(known.netPence,20000);
+  assert.equal((await read(account(2))).netPence,null);
+  await invoice(0,"11116",3,{netPence:10,grossPence:100}).run();
+  assert.equal((await read(account(0))).netPence,null);
+  await db.prepare(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,
+    doc_number,txn_date,total_pence,order_total_pence,actor,created_at) VALUES ('order',?,'production','realm','id','other',?,100,100,'Admin',?)`)
+    .bind(ids[1],known.from,Date.now()).run();
+  const external = await read(account(1));
+  assert.equal(external.netPence,null);
+  assert.equal(external.external,true);
+  await db.prepare("UPDATE crm_features SET enabled=0 WHERE id='account.billing'").run();
+  assert.equal((await get(account(0))).status,409);
 });
 
 test("switching off tasks or wholesale buying immediately restricts intelligence", async () => {

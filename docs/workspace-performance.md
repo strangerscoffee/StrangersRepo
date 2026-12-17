@@ -1,8 +1,14 @@
 # Workspace performance monitoring
 
-The [deployment settings](shift-architecture.md#build-settings) accept `STRANGERS_WORKSPACE_METRICS` in the managed production deploy script. Set it to a dedicated Analytics Engine dataset, for example `strangers_workspace`, in the deployment environment. Check the generated Worker configuration for the `WORKSPACE_METRICS` binding. A build using plain Wrangler and the base configuration does not add this binding automatically. Leave it unset to skip all collection. Removing the binding stops ingestion and turns off browser observation on the next staff session check. Neither change requires a database migration.
+The [deployment settings](shift-architecture.md#build-settings) accept `STRANGERS_WORKSPACE_METRICS` in the managed production deploy script. Set it to a dedicated Analytics Engine dataset, for example `strangers_workspace`, in the deployment environment. Check the generated Worker configuration for the `WORKSPACE_METRICS` binding. A build using plain Wrangler and the base configuration does not add this binding automatically. Leave it unset to skip automatic collection. Removing the binding stops ingestion and turns off automatic browser observation on the next staff session check. Neither change requires a database migration.
 
 Use a dataset separate from the [five front Workers](platform-services.md#front-worker-measurements). Compare the two by UTC interval. Keep the release version, traffic mix, tab counts and time of day with each comparison. Record before and after samples for morning sign-in, order dispatch and closing time. Treat a missing series as unavailable until an authorised test has appeared.
+
+## In-tab Admin checks
+
+Open **Reliability and deployment → Services → Speed in this tab**. Automatic timing follows the staff metrics setting. With automatic collection disabled, choose **Start timing** for a local check. Work as usual, then use **Run checks** to refresh the readings. Do Not Track and Global Privacy Control disable timing. The local sample history contains durations only and clears on stop, reload or sign-out. The controls leave deployment telemetry settings unchanged.
+
+Document load is a single browser measurement. Each page change measures time to a successful view mount. Successful protected API reads and writes measure time to response headers. Each series retains up to 40 foreground durations. The median uses the latest 20 or fewer samples. The 95th percentile appears after 20. The [performance targets](shift-architecture.md#required-production-evidence) guide the warnings. With 40 samples, a warning also flags a p95 more than 10% above the previous 20 when it exceeds the target. Compare similar work on another device before attributing an increase to a release.
 
 ## Worker and database
 

@@ -175,9 +175,7 @@
     }
     if (opener?.id && !opener.isConnected) opener = document.getElementById(opener.id);
     if (findingPage && (!opener?.isConnected || opener === document.body || !opener.getClientRects().length)) {
-      const hubSearch = $("#phFindPage");
-      opener = hubSearch?.getClientRects().length ? hubSearch :
-        $(desktopNav.matches ? ($(".app").classList.contains("sidebar-hidden") ? "#focusFindPage" : "#desktopFindPage") : "#mobileFindPage");
+      opener = $(desktopNav.matches ? ($(".app").classList.contains("sidebar-hidden") ? "#focusFindPage" : "#desktopFindPage") : "#mobileFindPage");
     }
     if (opener?.matches(".activity-open") && S.page === "activity" && !opener.getClientRects().length) {
       const id = CSS.escape(opener.dataset.id);
@@ -188,6 +186,45 @@
     lastFocus = null;
     if (S.me) (opener?.isConnected && opener.getClientRects().length ? opener : $("#main")).focus({ preventScroll: true });
   }
+  // Keep short action menus anchored without changing the register or its scroll position.
+  const openMenu = () => document.querySelector('details[data-admin-dropdown][open]');
+  function placeMenu(menu) {
+    if (!menu?.open) return;
+    const panel = menu.querySelector(':scope > div');
+    const bounds = menu.closest('section, .crm-directory')?.getBoundingClientRect();
+    if (!panel || !bounds) return;
+    const rect = menu.getBoundingClientRect();
+    const below = window.innerHeight - rect.bottom - 100;
+    const above = rect.top - 80;
+    panel.style.maxWidth = Math.max(0, bounds.width - 24) + 'px';
+    panel.style.right = Math.min(0, rect.right - bounds.left - 12 - panel.offsetWidth) + 'px';
+    const flip = below < panel.scrollHeight + 8 && above > below;
+    panel.classList.toggle('above', flip);
+    panel.style.maxHeight = Math.max(96, flip ? above : below) + 'px';
+  }
+  document.addEventListener('toggle', event => {
+    if (event.target.matches?.('details[data-admin-dropdown]')) placeMenu(event.target);
+  }, true);
+  window.addEventListener('resize', () => placeMenu(openMenu()));
+  function dismissMenu(event) {
+    const menu = openMenu();
+    if (menu && !menu.contains(event.target)) menu.open = false;
+  }
+  document.addEventListener('pointerdown', dismissMenu);
+  document.addEventListener('focusin', dismissMenu);
+  document.addEventListener('click', event => {
+    const action = event.target.closest?.('details[data-admin-dropdown] :is(a[href],button)');
+    if (action) action.closest('details').open = false;
+  }, true);
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+    const menu = openMenu();
+    if (menu) {
+      event.preventDefault();
+      menu.open = false;
+      menu.querySelector('summary')?.focus({preventScroll:true});
+    }
+  });
   scrim.addEventListener("click", (e) => { if (e.target === scrim) closeSheet(); });
   document.addEventListener("keydown", (e) => {
     if (scrim.hidden || e.defaultPrevented || e.target.closest?.("dialog[open]")) return;
@@ -1420,6 +1457,7 @@
         closeConsumerTool();
       } finally { leavingTool = false; }
     }
+    const finishTiming = keepScroll ? null : SC.pageTimer();
     const fromSettingsIndex = S.page === "settings" && !settingsTopic;
     if (nextPage === "settings") settingsTopic = legacyTopic || options.settingsSection || (keepScroll ? settingsTopic : "");
     else { settingsTopic = ""; settingsUI?.clear(); }
@@ -1674,6 +1712,7 @@
         history.replaceState(history.state, "", clean);
         await wholesale.act("wh-invoice-quickbooks");
       }
+      if (!initial && current()) finishTiming?.();
     } catch (e) {
       if (my !== seq) return false;
       const roastError = nextPage === "roasting" && keepScroll && $("#rhRefreshError");
@@ -2877,6 +2916,11 @@
         $("#ov-refresh-error").textContent = "";
         if (await reload()) toast("Overview updated");
         el.removeAttribute("aria-disabled");
+        return;
+      case "rel-timing":
+        if ($("#main").getAttribute("aria-busy") === "true") return;
+        SC.tabTimings(id === "start");
+        await reload();
         return;
       case "rel-refresh":
         if ($("#main").getAttribute("aria-busy") === "true") return;

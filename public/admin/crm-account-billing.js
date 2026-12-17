@@ -2,6 +2,7 @@
 (() => {
   'use strict';
   const filters = [['all', 'All invoices'], ['outstanding', 'Outstanding'], ['overdue', 'Overdue'], ['review', 'Balance unconfirmed']];
+  const kindLabel = { promise: 'Promise to pay', dispute: 'Invoice dispute', reported: 'Payment reported' };
   const scheduleName = value => value === 'monthly' ? 'Monthly' : 'On dispatch';
   const reminderStatus = { accepted: 'Accepted for delivery', failed: 'Unsent', unknown: 'Delivery unconfirmed', sending: 'Sending' };
   const historyKinds = { Invoice: 'Invoice', SalesReceipt: 'Sales receipt', CreditMemo: 'Credit note', RefundReceipt: 'Refund receipt' };
@@ -69,6 +70,10 @@
         : null;
       const summary = block('Billing ledger', el('div', { class: 'ac-form-stack' },
         note(data.scope.label), totals, scopeNote, policy ? note(policy) : null,
+        data.followUps?.length ? rows(...data.followUps.map(item =>
+          row(kindLabel[item.kind] + ' · ' + item.number, item.owner + ' · Review ' + dayLabel(item.reviewOn),
+            financeOnly ? action('Review follow-up', () => openReminders(item)) : hubLink('View invoice', invoiceHref(item.id))))) : null,
+        data.moreFollowUps ? note('Showing the next three follow-ups. See all in the Payment Hub invoice filter.') : null,
         balance.unconfirmed ? note('Outstanding and overdue totals use confirmed balances. Review invoices with an unconfirmed balance separately.') : null,
         data.billing ? rows(row('Billing schedule', scheduleName(data.billing.schedule.cadence),
           financeOnly && branch === 'all' ? action('Change schedule', editSchedule) : null),
@@ -80,7 +85,7 @@
         stage.replaceChildren(summary);
         return;
       }
-      const switcher = select(filters, filter);
+      const switcher = select(data.policy === 'invoice' ? [...filters, ['follow-ups', 'Payment follow-ups']] : filters, filter);
       switcher.setAttribute('data-ledger-filter', '');
       switcher.onchange = () => { filter = switcher.value; load(false, switcher); };
       const invoices = block('Issued invoices', el('div', { class: 'ac-form-stack' },
@@ -112,7 +117,9 @@
         item.balancePence === null ? 'Balance unconfirmed' : currency(item.balancePence) + ' due'].filter(Boolean).join(' · ');
       return row(item.number, details,
         group(payment, pdfLink('Invoice PDF', '/invoices/' + item.id + '/pdf'), hubLink('View invoice', invoiceHref(item.id)),
-          financeOnly && item.canReviewReminder ? action('Payment reminders', () => openReminders(item)) : null),
+          financeOnly && item.canReviewReminder ? action('Payment reminders', () => openReminders(item))
+            : financeOnly && data.policy === 'invoice' && (item.balancePence !== 0 || filter === 'follow-ups')
+              ? action('Payment follow-up', () => openReminders(item)) : null),
         item.checkedAt ? 'QuickBooks checked ' + dayLabel(item.checkedAt) : '');
     }
 
@@ -252,6 +259,7 @@
     }
 
     function openReminders(invoice) {
+      if (document.documentElement.hasAttribute('data-hide-figures')) { status.textContent = 'Show figures to review payment reminders.'; return; }
       const base = '/invoices/' + invoice.id + '/reminders';
       openDialog('Payment reminders', ({ paint, wait, notice, current }) => {
         let state;
@@ -261,11 +269,14 @@
           item.status === 'unknown' ? action('Confirm outcome', () => confirmOutcome(item)) : null)))
           : note('No payment reminders recorded.');
         function show() {
-          const held = state.hold.reason;
+          const held = state.hold.reason, task = state.followUp;
           const incoming = state.incomingReceipt;
           const receiptHref = incoming ? '#payment-hub/payments?' + new URLSearchParams({ payment: incoming.paymentId, realmId: incoming.realmId, env: 'production' }) : '';
           paint([row(invoice.number, customer.name),
-            held ? row('Reminders on hold', held, action('Resume reminders', () => editHold(false))) : null,
+            task ? row(kindLabel[task.kind], [task.amountPence ? currency(task.amountPence) : '', task.owner, 'Review ' + dayLabel(task.reviewOn),
+              'Reminders held'].filter(Boolean).join(' · '), group(action('Edit follow-up', editTask), action('Resolve follow-up', resolveTask)), task.note)
+              : held ? row('Reminders on hold', held, action('Resume reminders', () => editHold(false))) : null,
+            !task && !state.history.some(item => item.status === 'sending') ? action('Add payment follow-up', editTask) : null,
             incoming ? row('Review the incoming payment', 'Confirm the receipt allocation before sending a reminder.', hubLink('Review receipt', receiptHref)) : null,
             !held && relevant() ? note('Check the previous attempt before preparing another reminder.') : null,
             history()].filter(Boolean), [
@@ -297,6 +308,65 @@
             paint([row('Reminder status', outcome)], [action('Refresh status', () => refresh(outcome))]);
             await refresh(outcome);
           }, true)]);
+        }
+        async function editTask() {
+          const options = await wait('Checking the balance and team…', () => request(base + '/follow-up'));
+          if (!options) return;
+          notice.textContent = '';
+          const task = state.followUp;
+          if (options.balancePence === 0) {
+            notice.textContent = 'No balance is due. Check this invoice before resolving any open follow-up.';
+            return;
+          }
+          const kinds = Object.entries(kindLabel).filter(([key]) => options.balancePence != null || key !== 'promise');
+          const kind = select([['', 'Choose a follow-up'], ...kinds], task?.kind || kinds[0][0]);
+          const owner = select([['', 'Choose an admin'], ...options.owners.map(user => [user.id, user.name])], task?.ownerId || options.currentUserId);
+          const review = el('input', { type: 'date', min: options.today, value: task?.reviewOn || options.today });
+          const amount = el('input', { type: 'number', inputmode: 'decimal', min: '0.01', step: '0.01',
+            max: (options.balancePence / 100).toFixed(2), value: ((task?.amountPence ?? options.balancePence) / 100).toFixed(2) });
+          const amountRow = el('div', {}, field('Promised amount (£)', amount));
+          const detail = el('textarea', { rows: 3, maxlength: 500, value: task?.note || '' });
+          const reviewField = field('Review date', review);
+          const update = () => {
+            const promise = kind.value === 'promise';
+            amountRow.hidden = amount.disabled = !promise;
+            review.min = task?.kind === kind.value && task.reviewOn === review.value && task.reviewOn < options.today ? task.reviewOn : options.today;
+            const label = promise ? 'Promised payment date' : 'Review date';
+            reviewField.firstElementChild.textContent = label;
+            review.setAttribute('aria-label', label);
+          };
+          kind.onchange = review.oninput = update;
+          update();
+          paint([row(invoice.number, 'Reminders stay on hold until you resolve the follow-up. No balance changes or emails.'),
+            field('Follow-up', kind), amountRow,
+            ...(options.balancePence == null ? [note('Confirm the balance before recording a payment promise.')] : []),
+            field('Assigned admin', owner), reviewField, field('Internal note', detail)],
+          [action('Back', show), action('Save follow-up', async () => {
+            if (!kind.value || !owner.value || !review.value || !review.reportValidity() || !detail.value.trim()) {
+              notice.textContent = 'Choose the follow-up, owner and review date and add a note.'; return;
+            }
+            if (kind.value === 'promise' && (!amount.value || !amount.reportValidity())) {
+              notice.textContent = 'Enter a promised amount within the outstanding balance.'; return;
+            }
+            await saveTask({ kind: kind.value, ownerId: owner.value, reviewOn: review.value, note: detail.value.trim(),
+              amountPence: kind.value === 'promise' ? Math.round(amount.valueAsNumber * 100) : null });
+          }, true)]);
+        }
+        function resolveTask() {
+          notice.textContent = '';
+          paint([row(invoice.number, state.followUp.previousHold ? 'The original reminder hold will stay in place.' : 'You’ll be able to review reminders again.'),
+            note('Resolving this follow-up won’t email the customer or change the balance.')],
+          [action('Back', show), action('Resolve follow-up', () => saveTask({ resolve: true }), true)]);
+        }
+        async function saveTask(changes) {
+          const saved = await wait('Saving follow-up…', () => request(base + '/follow-up', {
+            method: 'PUT', body: { ...changes, ifVersion: state.hold.version },
+          }));
+          if (!saved) return;
+          state = saved;
+          show();
+          notice.textContent = changes.resolve ? 'Follow-up resolved.' : 'Follow-up saved. Reminders are on hold.';
+          void load();
         }
         function editHold(held) {
           notice.textContent = '';

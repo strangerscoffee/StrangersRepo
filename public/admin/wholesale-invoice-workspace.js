@@ -71,7 +71,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   const searchCopy = {
     today: ["Search Payment Hub", "Search business or reference"],
     invoices: ["Search Payment Hub", "Business, invoice or order"],
-    payments: ["Search Payment Hub", "Name, ref or amount"],
+    payments: ["Search Payment Hub", "Name, ref, amount"],
     reconciliation: ["Filter CSV exports and receipts in review", "Filter CSVs and receipt review"],
   };
   function search(value, view = active) {

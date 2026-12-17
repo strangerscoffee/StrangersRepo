@@ -1,6 +1,6 @@
 import{test,before,after}from'node:test';import assert from'node:assert/strict';import{createRequire}from'node:module';import{fileURLToPath}from'node:url';
 import{startServer,SETUP_CODE}from'./harness.mjs';import{quoted,seedOverview}from'./admin-overview-fixture.mjs';
-const {build}=createRequire(import.meta.url)('esbuild');const built=await build({entryPoints:[fileURLToPath(new URL('../src/adminOverview.ts',import.meta.url))],bundle:true,write:false,format:'esm',platform:'neutral',target:'es2022',logLevel:'silent'});const{dailySiteStatus,dailyOperations,dayStaffing}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
+const {build}=createRequire(import.meta.url)('esbuild');const built=await build({entryPoints:[fileURLToPath(new URL('../src/adminOverview.ts',import.meta.url))],bundle:true,write:false,format:'esm',platform:'neutral',target:'es2022',logLevel:'silent'});const{dailyHealth,dailySiteStatus,dailyOperations,dayStaffing}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
 let srv,admin,fixture;
 before(async()=>{srv=await startServer();const r=await fetch(srv.base+'/api/auth/setup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'Overview Admin',username:'overview.admin',password:'admin-pass-123',code:SETUP_CODE})});assert.equal(r.status,200);admin=r.headers.getSetCookie().find(s=>/^sfbb_session=[\w-]/.test(s)).split(';')[0];fixture=await seedOverview(srv,admin,{history:210});});
 after(async()=>await srv?.stop());
@@ -147,4 +147,19 @@ test("Daily staffing changes at London shift boundaries and the shared projectio
   const edited = dayStaffing(today, { shifts, published: true, timeOff });
   assert.deepEqual(edited.find(slot => slot.at === "10:00"), { at: "10:00", people: 1, sites: 1, starts: 1 });
   assert.deepEqual(edited.find(slot => slot.at === "11:00"), { at: "11:00", people: 2, sites: 2, starts: 2 });
+});
+
+test('Today leaves pending first runs in System health until an outcome is overdue', () => {
+  const now = Date.parse('2026-12-16T22:03:00Z');
+  const first = { id: '', slot: now };
+  const job = { id:'crm-sync', slot: now, status:'success', finished_at:now, last_success_at:now, last_failure_at:null };
+  const alert = runs => dailyHealth({}, now, undefined, undefined, runs).find(item => item.id === 'ov-jobs');
+  assert.equal(alert([first, job]), undefined);
+  assert.equal(alert([]), undefined);
+  assert.equal(alert([{...first, slot:now - 48 * 3600000}]).status, 'Missing');
+  assert.equal(alert([first, {...job, slot:now - 3600000}]).status, 'Stale');
+  const failure = alert([first, {...job, status:'failure'}]);
+  assert.equal(failure.status, 'Failed');
+  assert.equal(failure.detail, '1 failed');
+  assert.equal(alert(null).status, 'Unavailable');
 });

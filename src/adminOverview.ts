@@ -48,15 +48,14 @@ export function dailyHealth(env: Env, now: number, qb: QuickbooksRow | undefined
   const failedJobs = jobs?.filter(job => job.state === "attention") || [];
   const staleJobs = jobs?.filter(job => job.state === "stale") || [];
   const overdue = jobs?.filter(job => job.state === "overdue").length || 0;
-  const missing = jobs?.filter(job => job.state === "missing").length || 0;
-  if (!jobs || failedJobs.length || staleJobs.length || overdue || missing) {
+  // First runs still inside their allowed window are visible in System health only.
+  if (!jobs || failedJobs.length || staleJobs.length || overdue) {
     const failed = failedJobs.length;
     const detail = !jobs ? "Saved job outcomes could not be loaded."
-      : [failed ? `${failed} failed` : "", staleJobs.length ? `${staleJobs.length} late` : "", overdue ? `${overdue} missing` : "",
-        missing ? `${missing} awaiting first record` : ""].filter(Boolean).join(" · ");
+      : [failed ? `${failed} failed` : "", staleJobs.length ? `${staleJobs.length} late` : "", overdue ? `${overdue} missing` : ""].filter(Boolean).join(" · ");
     alerts.push({
       id: "ov-jobs", title: "Scheduled jobs", detail, icon: "pulse", tone: failed ? "bad" : "warn",
-      status: !jobs ? "Unavailable" : failed ? "Failed" : overdue ? "Missing" : staleJobs.length ? "Stale" : "Unverified",
+      status: !jobs ? "Unavailable" : failed ? "Failed" : overdue ? "Missing" : "Stale",
       priority: failed ? 1 : staleJobs.length || overdue ? 2 : 3, at: (failedJobs[0] || staleJobs[0])?.scheduledAt,
       action: { label: "View job outcomes", href: "#system-health" },
     });

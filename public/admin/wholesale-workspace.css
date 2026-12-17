@@ -601,3 +601,51 @@
   .admin-v2 .w-orders-hub .w-orders-panel .w-queue-heading { display:flex; align-items:center; }
   .admin-v2 .w-orders-hub .w-queue-heading .w-jump-orders { margin-inline-start:auto; }
 }
+
+/* Order alerts share the pinned header and footer used by the other editors.
+   Only the body scrolls, even when the delivery queue needs attention. */
+.w-sheet.w-alerts .w-editor-head { padding-block:10px; }
+.w-alerts .w-editor-body { background:var(--sunk); grid-template-columns:minmax(0,1fr); }
+.w-alerts .w-editor-footer { padding-block:12px max(12px,env(safe-area-inset-bottom,0px)); }
+.w-alerts .hint { padding:0; margin:0; font-size:14px; line-height:1.45; }
+.w-alerts .w-editor-footer .err { margin:0; max-height:18vh; overflow:auto; }
+.w-alert-card {
+  display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:var(--workspace-panel-gap);
+  padding:var(--workspace-inset); border:1px solid var(--line); border-radius:var(--workspace-radius-panel);
+  background:var(--surface); min-width:0;
+}
+.w-alert-card h3 { font-size:17px; line-height:1.35; }
+.w-alert-card .w-actions { padding:0; }
+.w-alert-card .btn { padding:7px 12px; }
+.w-alert-row,.w-alert-row strong,.w-alert-toggle { display:flex; align-items:center; gap:var(--workspace-gap); }
+.w-alert-row { flex-wrap:wrap; }
+.w-alert-row :is(h3,strong) { margin-right:auto; }
+.w-alert-row strong { font-size:15px; }
+.w-alert-row strong .i { color:var(--muted); width:18px; height:18px; }
+.w-alert-row .pill { white-space:normal; }
+.w-alert-row .btn { gap:4px; padding-inline:10px; }
+.w-alert-row .btn .i { width:16px; height:16px; }
+.w-alert-channel,.w-alert-group,.w-alerts #wLegacyDispatch,.w-alerts #wRetryConfirm:not([hidden]) {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:var(--workspace-gap);
+}
+.w-alert-group,.w-alert-channel,.w-alert-card details { border-top:1px solid var(--line); padding-top:12px; }
+.w-alert-group { padding-top:6px; }
+.w-alert-toggle { justify-content:space-between; font-weight:650; min-height:var(--workspace-control-min); cursor:pointer; }
+.w-alert-toggle .switch { --switch-active:var(--admin-primary); --switch-width:44px; --switch-height:26px; --switch-thumb-size:22px; flex:none; }
+.w-alert-group #wOrderEmailsTo { min-height:68px; background:var(--sunk); border-radius:var(--workspace-radius-control); }
+.w-alert-card details { padding-top:0; }
+.w-alert-card summary { display:flex; align-items:center; min-height:var(--workspace-control-min); color:var(--accent); cursor:pointer; font-weight:650; font-size:14px; }
+.w-alert-card summary::-webkit-details-marker { display:none; }
+.w-alert-card summary::after { content:""; width:7px; height:7px; border:solid; border-width:0 1.5px 1.5px 0; margin:0 5px 3px auto; transform:rotate(45deg); }
+.w-alert-card details[open] summary::after { transform:rotate(225deg); margin-block:4px 0; }
+.w-alert-card details p+p { margin-top:var(--workspace-gap); }
+.w-alerts #wLegacyDispatch:empty { display:none; }
+.w-alerts #wRetryConfirm { background:var(--warn-bg); color:var(--warn); padding:12px; border-radius:var(--workspace-radius-control); font-size:14px; }
+@media (min-width:850px) {
+  #sheet:has(>.w-alerts) { width:min(900px,calc(100vw - 48px)); }
+  .w-alerts .w-editor-body { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .w-alerts #wOrderEmailsForm { grid-column:2; grid-row:1/3; }
+  .w-alerts #wOrderEmailsForm h3 { display:flex; align-items:center; min-height:var(--workspace-control-min); }
+  .w-alerts .w-editor-footer { grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--workspace-panel-gap); align-items:center; }
+  .w-alerts .w-editor-footer .err { grid-column:1/-1; }
+}

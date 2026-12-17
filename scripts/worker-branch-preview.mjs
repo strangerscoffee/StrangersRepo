@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 
@@ -73,10 +74,39 @@ function accessChallenge(response) {
   return target.protocol === 'https:' && target.hostname.endsWith('.cloudflareaccess.com') && target.pathname.startsWith('/cdn-cgi/access/login/');
 }
 
+// Retry only idempotent reads. A build must never repeat an upload, login or
+// logout, or follow an Access challenge with credentials attached.
+async function readPreview(request, url, options, { newlyPublished = false, timeout = 15000 } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    let wait = 500 * 2 ** attempt;
+    let response;
+    try {
+      response = await request(url, { ...options, signal: AbortSignal.timeout(timeout) });
+    } catch (error) {
+      if (attempt >= 2 || !(error.name === 'TimeoutError' ||
+        ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'].includes(error.cause?.code))) throw error;
+    }
+    if (response) {
+      const transient = [429, 502, 503, 504].includes(response.status) || (newlyPublished && response.status === 404);
+      if (!transient || attempt >= 2) return response;
+      const retryAfter = response.headers.get('retry-after');
+      if (retryAfter) {
+        wait = Math.max(wait, /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now());
+        if (!Number.isFinite(wait) || wait > 5000) return response;
+      }
+      await response.body?.cancel();
+    }
+    console.warn(`Preview read temporarily unavailable. Retrying in ${wait} ms (${attempt + 1}/2).`);
+    await delay(wait);
+  }
+}
+
 export async function verifyReviewOrigin(origin, { fixture, access, canSetUp = false } = {}, request = fetch) {
   const headers = access ? { 'CF-Access-Client-Id': access.id, 'CF-Access-Client-Secret': access.secret } : {};
-  const options = { headers, redirect: 'manual', signal: AbortSignal.timeout(20000) };
-  const me = await request(new URL('/api/auth/me', origin), options);
+  const options = { headers, redirect: 'manual' };
+  const get = (path, credentials = headers, newlyPublished = false) => readPreview(request, new URL(path, origin),
+    { ...options, headers: credentials }, { newlyPublished, timeout: 20000 });
+  const me = await get('/api/auth/me', headers, true);
   if (accessChallenge(me)) {
     await me.body?.cancel();
     checked(!fixture && !access, 'The fixture check requires a service token allowed by this Preview’s Cloudflare Access policy.');
@@ -86,12 +116,12 @@ export async function verifyReviewOrigin(origin, { fixture, access, canSetUp = f
   const identity = await me.json();
   checked(identity.user === null && typeof identity.setupNeeded === 'boolean' && !identity.cookieDomain, 'The preview did not return a host-local signed-out identity.');
   checked(!identity.setupNeeded || canSetUp, 'The review database has no staff accounts. Add a preview-only SETUP_CODE to the Preview and rerun the build.');
-  const admin = await request(new URL('/api/admin/wholesale/quickbooks/history/progress?environment=production', origin), options);
+  const admin = await get('/api/admin/wholesale/quickbooks/history/progress?environment=production');
   await admin.body?.cancel();
   checked(admin.status === 401, 'The private Admin history endpoint returned HTTP ' + admin.status + ' to an anonymous request.');
   if (fixture) {
     const login = await request(new URL('/api/auth/login', origin), {
-      ...options, method: 'POST', headers: { ...headers, origin, 'content-type': 'application/json' }, body: JSON.stringify(fixture),
+      ...options, signal: AbortSignal.timeout(20000), method: 'POST', headers: { ...headers, origin, 'content-type': 'application/json' }, body: JSON.stringify(fixture),
     });
     checked(login.status === 200, 'The review fixture could not sign in (HTTP ' + login.status + ').');
     const signed = await login.json();
@@ -99,15 +129,15 @@ export async function verifyReviewOrigin(origin, { fixture, access, canSetUp = f
     checked(signed.user?.role === 'admin' && signed.user.username === fixture.username && session, 'The review fixture did not receive its own host-local Admin session.');
     const authenticated = { ...headers, cookie: session.split(';', 1)[0] };
     try {
-      const identity = await request(new URL('/api/auth/me', origin), { ...options, headers: authenticated });
+      const identity = await get('/api/auth/me', authenticated);
       checked(identity.status === 200 && (await identity.json()).user?.id === signed.user.id, 'The review session did not resolve to the signed-in fixture.');
       for (const path of ['/admin', '/rota/']) {
-        const page = await request(new URL(path, origin), { ...options, headers: authenticated });
+        const page = await get(path, authenticated);
         await page.body?.cancel();
         checked(page.status === 200 && page.headers.get('content-type')?.includes('text/html'), 'The authenticated review fixture could not open ' + path + '.');
       }
     } finally {
-      const logout = await request(new URL('/api/auth/logout', origin), { ...options, method: 'POST', headers: { ...authenticated, origin } });
+      const logout = await request(new URL('/api/auth/logout', origin), { ...options, signal: AbortSignal.timeout(20000), method: 'POST', headers: { ...authenticated, origin } });
       await logout.body?.cancel();
       checked(logout.ok, 'The fixture session could not be signed out.');
     }
@@ -138,14 +168,15 @@ function accountReader(account, token) {
   return async (path, description, optional = false) => {
     let response;
     try {
-      response = await fetch('https://api.cloudflare.com/client/v4/accounts/' + account + '/workers/' + path,
-        { headers: { authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(15000) });
+      response = await readPreview(fetch, 'https://api.cloudflare.com/client/v4/accounts/' + account + '/workers/' + path,
+        { headers: { authorization: 'Bearer ' + token }, redirect: 'error' });
     } catch (error) {
       throw new Error(`Could not contact Cloudflare to read ${description}.`, { cause: error });
     }
     const data = await response.json().catch(() => null);
     const codes = Array.isArray(data?.errors) ? data.errors.map(error => error?.code).filter(Number.isInteger) : [];
-    if (optional && data?.success === false && (response.status === 404 || codes.some(code => [10025, 10222].includes(code)))) return null;
+    if (optional && data?.success === false && (response.status === 404 ||
+      (response.status === 400 && codes.some(code => [10025, 10222].includes(code))))) return null;
     const detail = 'HTTP ' + response.status + (codes.length ? ', API codes ' + codes.join(', ') : '');
     checked(response.ok && data?.success === true, `Cloudflare could not read ${description} (${detail}). Check the build Worker name, account and token permissions.`);
     checked(!Array.isArray(data.result) || !(data.result_info?.total_count > data.result.length), `Cloudflare returned a partial result for ${description}.`);
@@ -153,8 +184,62 @@ function accountReader(account, token) {
   };
 }
 
+export async function readDeployment(api, preview, previous, sha, pause = delay) {
+  // The read API can briefly return the previous deployment after a successful
+  // upload. Never verify a different commit, even if two pushes overlap.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await pause(1000 * attempt);
+    const [reported, deployment] = await Promise.all([
+      api(preview, 'the branch Preview URL', true), api(preview + '/deployments/latest', 'the uploaded branch deployment', true),
+    ]);
+    checked(!reported?.tail_consumers?.length, 'The reported Worker Preview has unexpected tail consumers.');
+    if (!deployment || (previous?.id && deployment.id === previous.id && deployment.annotations?.['workers/tag'] !== sha)) continue;
+    checked(deployment.annotations?.['workers/tag'] === sha, 'The reported Worker Preview does not match this branch commit.');
+    if (reported?.urls?.length && deployment.urls?.length) return { reported, deployment };
+  }
+  throw new Error('Cloudflare did not report this commit and its active Preview URLs. Check the branch deployment and dedicated review hostname in Worker Domains.');
+}
+
+// Workers Builds publishes a build UUID on the GitHub check, but its logs require
+// a separate user token. Only return fixed messages, never untrusted log lines.
+export async function diagnoseBuild(build, { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_BUILDS_READ_TOKEN: token }, request = fetch) {
+  checked(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(build), 'Pass the build UUID from the Workers Builds check.');
+  checked(/^[\da-f]{32}$/i.test(account) && token, 'Set CLOUDFLARE_ACCOUNT_ID and a user-owned CLOUDFLARE_BUILDS_READ_TOKEN with access to build logs.');
+  const url = new URL(`https://api.cloudflare.com/client/v4/accounts/${account}/builds/builds/${build}/logs`);
+  const hints = [
+    [/Set the Workers Builds Preview command|wrangler versions upload/, 'Select npm run preview:worker as the Preview command in Settings → Builds.'],
+    [/did not provide WORKERS_CI_BRANCH|did not provide the branch|does not match the checked-out Git revision/, 'Check the repository connection, build branch and checked-out commit.'],
+    [/No Worker Preview host|dedicated preview-only|no active branch|dedicated review hostname/, 'Check the dedicated Preview hostname, Preview URL switch and STRANGERS_PREVIEW_HOST_SUFFIX.'],
+    [/Bind a separate D1|references live storage|Only review DB|unexpected secret/, 'Check the Preview base configuration for isolated DB and FILES bindings and review-only secrets.'],
+    [/Cloudflare could not read|Authentication error|Invalid access token/i, 'Check the selected Worker, Cloudflare account and build token permissions.'],
+    [/preview-only SETUP_CODE|fixture could not sign|service token allowed/, 'Check the review database setup, fixture credentials and review-only Access policy.'],
+    [/does not match this branch commit|did not report this commit/, 'Check for a newer push and compare the branch commit with the deployment tag.'],
+  ];
+  for (let page = 0; page < 20; page++) {
+    const response = await readPreview(request, url.href, { headers: { authorization: 'Bearer ' + token }, redirect: 'error' })
+      .catch(() => { throw new Error('Could not contact Cloudflare for the build logs.'); });
+    const data = await response.json().catch(() => null);
+    checked(response.ok && data?.success === true && Array.isArray(data.result?.lines),
+      `Could not read build logs (HTTP ${response.status}). Verify the build ID, account and user token.`);
+    for (const line of data.result.lines) {
+      if (!Array.isArray(line)) continue;
+      const hint = hints.find(([pattern]) => line.some(part => typeof part === 'string' && pattern.test(part)));
+      if (hint) return hint[1];
+    }
+    if (!data.result.truncated) break;
+    if (!data.result.cursor || data.result.cursor === url.searchParams.get('cursor')) break;
+    url.searchParams.set('cursor', data.result.cursor);
+  }
+  return 'No recognised Preview error. Open the build in Cloudflare and inspect the first failing step.';
+}
+
 async function main() {
   const flags = process.argv.slice(2);
+  if (flags[0] === '--diagnose') {
+    checked(flags.length === 2, 'Use npm run preview:diagnose -- BUILD_UUID.');
+    console.log(await diagnoseBuild(flags[1], process.env));
+    return;
+  }
   checked(flags.length === 0 || (flags.length === 1 && flags[0] === '--check'), 'Use npm run preview:worker or npm run preview:worker -- --check.');
   const { branch, sha } = buildIdentity();
   const { config, error } = ts.parseConfigFileTextToJson('wrangler.jsonc', readFileSync('wrangler.jsonc', 'utf8'));
@@ -165,6 +250,7 @@ async function main() {
   const secret = process.env.STRANGERS_PREVIEW_ACCESS_CLIENT_SECRET;
   checked(!!username === !!password && !!id === !!secret, 'Configure both values for each selected Preview test credential.');
   const workerName = process.env.WRANGLER_CI_OVERRIDE_NAME || process.env.STRANGERS_PREVIEW_WORKER_NAME || config.name;
+  console.log(`Checking isolated Preview settings for ${workerName} at ${sha.slice(0, 12)}.`);
   const name = encodeURIComponent(workerName);
   const token = process.env.CLOUDFLARE_API_TOKEN || wranglerJson(['auth', 'token']).token;
   let account = process.env.CLOUDFLARE_ACCOUNT_ID || config.account_id;
@@ -195,20 +281,17 @@ async function main() {
   config.account_id = account;
   config.previews.define.STRANGERS_BRANCH_PREVIEW_VERIFIED = 'true';
   delete config.build;
+  console.log('Preview storage and host verified. Building review assets.');
   execFileSync(process.execPath, ['scripts/build-assets.mjs'], { stdio: 'inherit' });
   const file = '.wrangler.branch-preview-' + process.pid + '.json';
   writeFileSync(file, JSON.stringify(config), { flag: 'wx', mode: 0o600 });
   try {
-    execFileSync('npx', ['wrangler', 'preview', '--worker-name', workerName, '--name', branch, '--tag', sha, '--config', file], { stdio: 'inherit' });
+    execFileSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'preview', '--worker-name', workerName, '--name', branch, '--tag', sha, '--config', file], { stdio: 'inherit' });
   } finally {
     rmSync(file, { force: true });
   }
-  const [reported, deployment] = await Promise.all([
-    api(preview, 'the branch Preview URL'), api(preview + '/deployments/latest', 'the uploaded branch deployment'),
-  ]);
-  checked(!reported.tail_consumers?.length, 'The reported Worker Preview has unexpected tail consumers.');
-  checked(deployment.annotations?.['workers/tag'] === sha, 'The reported Worker Preview does not match this branch commit.');
-  checked(reported.urls?.length && deployment.urls?.length, 'Cloudflare returned no active branch or deployment URL. Enable a dedicated review host in the Worker Domains settings.');
+  console.log('Preview uploaded. Verifying the branch commit and protected endpoints.');
+  const { reported, deployment } = await readDeployment(api, preview, previous, sha);
   const branchOrigins = reported.urls.map(url => reviewOrigin(url, suffix));
   const origins = deployment.urls.map(url => reviewOrigin(url, suffix));
   const access = id && { id, secret };

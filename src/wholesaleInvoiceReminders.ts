@@ -13,6 +13,7 @@ import { paymentApplicationHold } from './quickbooks/paymentApplications';
 import { paymentEvidenceHold } from './quickbooks/paymentReceipts';
 import { refreshObservation } from './quickbooks/observations';
 import type { ExportOperation } from './quickbooks/operationTypes';
+import { followUpList, followUpOptions, saveFollowUp, type FollowUp } from './wholesaleInvoiceCollections';
 import type { Customer } from './wholesaleAccounts';
 import { issuedInvoice, type InvoiceDocument } from './wholesaleInvoices';
 import { object, text, version } from './wholesaleStore';
@@ -25,7 +26,7 @@ const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', y
 const block = (code: string, message: string) => new ApiError(409, code, message);
 const changed = () => block('reminder_changed', 'The balance, recipient or reminder history changed. Check QuickBooks again to review the latest email.');
 type Status = 'sending' | 'accepted' | 'failed' | 'unknown';
-interface Hold { reason: string; version: number; actor: string; updated_at: number }
+interface Hold { collection_case: string | null; reason: string; version: number; actor: string; updated_at: number }
 interface Reminder {
   id: number; review_key: string; invoice_id: number; recipient: string; amount_pence: number;
   due_date: string; actor: string; status: Status; created_at: number; updated_at: number;
@@ -43,13 +44,20 @@ async function collection(env: Env, invoiceId: number) {
   await env.DB.prepare(`UPDATE wholesale_invoice_reminders SET status='unknown',updated_at=?
     WHERE invoice_id=? AND status='sending' AND created_at<=?`).bind(at, invoiceId, at - SENDING_MS).run();
   const [hold, history] = await Promise.all([
-    env.DB.prepare('SELECT reason,version,actor,updated_at FROM wholesale_invoice_reminder_holds WHERE invoice_id=?').bind(invoiceId).first<Hold>(),
+    env.DB.prepare('SELECT reason,version,actor,updated_at,collection_case FROM wholesale_invoice_reminder_holds WHERE invoice_id=?').bind(invoiceId).first<Hold>(),
     env.DB.prepare('SELECT * FROM wholesale_invoice_reminders WHERE invoice_id=? ORDER BY id DESC LIMIT 10').bind(invoiceId).all<Reminder>(),
   ]);
   return {
     hold: { reason: hold?.reason || '', version: hold?.version || 0, by: hold?.actor || '', at: hold?.updated_at || null },
+    ...(hold?.collection_case ? { followUp: JSON.parse(hold.collection_case) as FollowUp } : {}),
     history: history.results.map(result),
   };
+}
+
+async function reminderState(env: Env, invoice: InvoiceDocument) {
+  const [state, incomingReceipt] = await Promise.all([collection(env, invoice.id!),
+    incomingInvoiceReceipt(env, { id: invoice.id!, number: invoice.number!, customerId: invoice.customerId })]);
+  return json({ ...state, ...(incomingReceipt ? { incomingReceipt } : {}) });
 }
 
 async function verifiedDraft(req: Request, env: Env, invoice: InvoiceDocument) {
@@ -60,7 +68,7 @@ async function verifiedDraft(req: Request, env: Env, invoice: InvoiceDocument) {
     env.DB.prepare("SELECT data,version FROM wholesale_preview WHERE kind='customer' AND id=?").bind(invoice.customerId).first<{ data: string; version: number }>(),
     connection(env, 'production'),
   ]);
-  if (state.hold.reason) throw block('reminder_held', 'Payment reminders are on hold for this invoice.');
+  if (state.hold.reason || state.followUp) throw block('reminder_held', 'Payment reminders are on hold for this invoice.');
   if (state.history.some(record => record.status === 'unknown' || record.status === 'sending')) {
     throw block('reminder_unconfirmed', 'Confirm the previous reminder’s outcome before preparing another.');
   }
@@ -157,12 +165,13 @@ async function sendReminder(req: Request, env: Env, invoice: InvoiceDocument, us
         AND EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='customer' AND id=? AND version=?)
         AND EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin' AND active=1)
         AND COALESCE((SELECT version FROM wholesale_invoice_reminder_holds WHERE invoice_id=?),0)=?
+        AND NOT EXISTS(SELECT 1 FROM wholesale_invoice_reminder_holds WHERE invoice_id=? AND (collection_case IS NOT NULL OR reason<>''))
         AND COALESCE((SELECT MAX(id) FROM wholesale_invoice_reminders WHERE invoice_id=?),0)=?
         AND NOT EXISTS(SELECT 1 FROM wholesale_invoice_reminders WHERE invoice_id=? AND status IN ('sending','unknown'))
       ON CONFLICT(review_key) DO NOTHING RETURNING *`)
       .bind(approved.key, invoice.id, preview.to, preview.amountPence, preview.dueDate, user.name, at, at,
         exported.id, invoice.id, exported.remote_id, checked.version, exported.realm_id, company.version, company.generation,
-        invoice.customerId, draft.contactVersion, user.id, invoice.id, approved.holdVersion, invoice.id, approved.lastId, invoice.id)
+        invoice.customerId, draft.contactVersion, user.id, invoice.id, approved.holdVersion, invoice.id, invoice.id, approved.lastId, invoice.id)
       .first<Reminder>();
     if (!claimed) { claimFailed = true; throw changed(); }
   });
@@ -182,16 +191,13 @@ async function sendReminder(req: Request, env: Env, invoice: InvoiceDocument, us
 }
 
 export async function handleInvoiceReminders(req: Request, env: Env, route: string, user: User): Promise<Response | null> {
-  const match = /^invoices\/(\d+)\/reminders(?:\/(preview|send|hold|confirm))?$/.exec(route);
+  if (route === 'invoices/follow-ups' && req.method === 'GET') return followUpList(req, env, user);
+  const match = /^invoices\/(\d+)\/reminders(?:\/(preview|send|hold|confirm|follow-up))?$/.exec(route);
   if (!match) return null;
   const id = Number(match[1]);
   if (!Number.isSafeInteger(id) || id < 1) throw invalid('Choose a valid invoice.');
   const invoice = await issuedInvoice(env, id), action = match[2];
-  if (!action && req.method === 'GET') {
-    const [state, incomingReceipt] = await Promise.all([collection(env, id),
-      incomingInvoiceReceipt(env, { id, number: invoice.number!, customerId: invoice.customerId })]);
-    return json({ ...state, ...(incomingReceipt ? { incomingReceipt } : {}) });
-  }
+  if (!action && req.method === 'GET') return reminderState(env, invoice);
   if (action === 'preview' && req.method === 'POST') {
     await readJson(req, 1024);
     const draft = await verifiedDraft(req, env, invoice);
@@ -202,21 +208,27 @@ export async function handleInvoiceReminders(req: Request, env: Env, route: stri
     return json({ ...draft.preview, token });
   }
   if (action === 'send' && req.method === 'POST') return json(await sendReminder(req, env, invoice, user, object(await readJson(req, 4096))));
+  if (action === 'follow-up' && req.method === 'GET') return followUpOptions(env, id, user);
+  if (action === 'follow-up' && req.method === 'PUT') {
+    await saveFollowUp(req, env, user, id, invoice.number!, await collection(env, id));
+    return reminderState(env, invoice);
+  }
   if (action === 'hold' && req.method === 'PUT') {
     const body = object(await readJson(req, 2048)), expected = version(body.ifVersion);
     if (typeof body.held !== 'boolean') throw invalid('Choose whether to hold reminders.');
     const reason = body.held ? text(body.reason, 'hold reason', 300, true) : '';
     const state = await collection(env, id);
     if (state.hold.version !== expected) throw changed();
+    if (state.followUp) throw block('reminder_held', 'Resolve the payment follow-up before changing the reminder hold.');
     const row = await env.DB.prepare(`INSERT INTO wholesale_invoice_reminder_holds(invoice_id,reason,version,actor,updated_at)
       SELECT ?,?,1,?,? WHERE NOT EXISTS(SELECT 1 FROM wholesale_invoice_reminders WHERE invoice_id=? AND status='sending')
         AND COALESCE((SELECT version FROM wholesale_invoice_reminder_holds WHERE invoice_id=?),0)=?
       ON CONFLICT(invoice_id) DO UPDATE SET reason=excluded.reason,version=version+1,actor=excluded.actor,updated_at=excluded.updated_at
-      WHERE version=? RETURNING version`)
+      WHERE version=? AND collection_case IS NULL RETURNING version`)
       .bind(id, reason, user.name, Date.now(), id, id, expected, expected).first();
     if (!row) throw block('reminder_busy', 'This reminder changed or is sending. Reopen the invoice to continue.');
     await audit(env, 'wholesale_invoice_reminder_hold', user.name, `${user.name} ${reason ? 'held' : 'resumed'} payment reminders for ${invoice.number}.`);
-    return json(await collection(env, id));
+    return reminderState(env, invoice);
   }
   if (action === 'confirm' && req.method === 'POST') {
     const body = object(await readJson(req, 2048));
@@ -229,7 +241,7 @@ export async function handleInvoiceReminders(req: Request, env: Env, route: stri
     if (!row) throw changed();
     await audit(env, 'wholesale_invoice_reminder_review', user.name,
       `${user.name} confirmed the payment reminder for ${invoice.number} was ${body.accepted ? 'accepted' : 'unsent'}.`);
-    return json(await collection(env, id));
+    return reminderState(env, invoice);
   }
   return null;
 }

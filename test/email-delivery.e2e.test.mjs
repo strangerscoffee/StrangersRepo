@@ -43,3 +43,52 @@ test('a delayed health response cannot restore another account’s email address
  await page.route('**/api/admin/wholesale/order-emails/delivery',async route=>{const r=await route.fetch(),data=fixture(await r.json());captured();await gate;await route.fulfill({response:r,json:data});});
  try{await openAlerts(page);await page.locator('[data-sheet="email-health"]').click({noWaitAfter:true});await ready;const[name,value]=staff.split('=');await ctx.addCookies([{name,value,url:srv.base}]);await page.evaluate(()=>{dispatchEvent(new Event('blur'));dispatchEvent(new Event('focus'));});release();await page.waitForFunction(()=>!document.querySelector('#sheet')?.textContent.includes('Synthetic business'));await page.waitForTimeout(200);assert.equal((await page.locator('body').innerText()).includes(longAddress),false);assert.deepEqual(errors,[]);}finally{release?.();await page.unrouteAll({behavior:'wait'});await ctx.close();}
 });
+
+for (const [screen,viewport,scheme] of [
+ ['phone',{width:393,height:852},'dark'], ['desktop',{width:1366,height:860},'light'], ['small',{width:320,height:568},'light']
+]) {
+ test(`New-order alerts keep delivery actions, settings and the save bar usable on ${screen}`, async () => {
+  const ctx=await asAdmin(viewport,scheme), page=await ctx.newPage(), requests=[];
+  const path='**/api/admin/wholesale/order-emails';
+  const delivery={email:{pending:0,failed:2,unknown:0},slack:{pending:1,failed:0,unknown:0},legacyDispatch:[]};
+  await page.route(path,route=>route.fulfill({json:{
+   from:'orders@example.invalid',to:['team@example.invalid'],version:5,enabled:true,confirmCustomers:true,
+   sending:true,emailTestAvailable:true,slack:true,slackTestAvailable:true,delivery
+  }}));
+  await page.route(path+'/*',route=>{
+   requests.push([new URL(route.request().url()).pathname.split('/').at(-1),route.request().postDataJSON()]);
+   return route.fulfill({json:{queued:2,delivery:{...delivery,email:{pending:2,failed:0,unknown:0}}}});
+  });
+  try {
+   await openAlerts(page);
+   const sheet=page.locator('#sheet'), body=sheet.locator('.w-editor-body');
+   await page.getByRole('button',{name:'Retry failed emails'}).waitFor();
+   await page.evaluate(async()=>{await document.fonts.ready;await Promise.all(document.querySelector('#sheet').getAnimations().map(a=>a.finished));});
+   if (process.env.SHOT_DIR) {
+    await mkdir(process.env.SHOT_DIR,{recursive:true});
+    await page.screenshot({path:process.env.SHOT_DIR+`/new-order-alerts-${screen}.png`});
+   }
+   const header=sheet.locator('.w-editor-head'), save=sheet.locator('[data-sheet="save"]'), testButton=sheet.locator('[data-sheet="test"]');
+   const title=await header.boundingBox(), button=await save.boundingBox(), neighbour=await testButton.boundingBox();
+   assert.ok(title.y>=-1 && button.y+button.height<=viewport.height+1);
+   assert.ok(Math.abs(button.width-neighbour.width)<=1 && button.height===neighbour.height && button.y===neighbour.y);
+   await page.locator('#wOrderEmailsTo').fill('draft@example.invalid');
+   await sheet.getByText('Addresses and replies').click();
+   await sheet.getByText('Posting hours').click();
+   await sheet.getByText(/07:45 to 16:45/).scrollIntoViewIfNeeded();
+   assert.ok(await body.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+   // Expanding the details can recenter the desktop dialog. The tools must
+   // stay attached to the edges of the dialog while the contents scroll.
+   const bounds=await sheet.boundingBox(), pinned=await header.boundingBox(), ready=await save.boundingBox();
+   assert.ok(Math.abs(pinned.y-bounds.y)<=1 && ready.y+ready.height<=viewport.height+1);
+   await body.evaluate(e=>{e.scrollTop=0;});
+   assert.deepEqual(await header.boundingBox(),pinned);
+   assert.deepEqual(await save.boundingBox(),ready);
+   assert.deepEqual(requests,[]);
+   await page.getByRole('button',{name:'Retry failed emails'}).click();
+   await page.locator('#wDelivery-email').getByText('2 waiting').waitFor();
+   assert.equal(await page.locator('#wOrderEmailsTo').inputValue(),'draft@example.invalid');
+   assert.deepEqual(requests,[['email-retry',{acknowledgeUnknown:false}]]);
+  } finally {await page.unrouteAll({behavior:'wait'});await ctx.close();}
+ });
+}

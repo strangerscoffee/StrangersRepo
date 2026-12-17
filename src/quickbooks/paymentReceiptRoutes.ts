@@ -5,7 +5,7 @@ import { csvCell } from '../../public/shared/csv.js';
 import { connection, environment, id, type Connection } from './connection';
 import { wakeQuickBooksReceipts } from './paymentReceiptBackground';
 import { heldReservationAmount } from './paymentAllocationEvidence';
-import { receiptAllocationSuggestion } from './paymentAllocationSuggestions';
+import { readRemittance, receiptAllocationSuggestion } from './paymentAllocationSuggestions';
 import { applicationEnabled } from './paymentApplications';
 import { settings } from './settings';
 import { object, version } from '../wholesaleStore';
@@ -20,6 +20,7 @@ import { blockedPaymentEvidence, legacyZeroReceiptReason, pendingPaymentEvidence
 import { allocationDetails, receiptSplitSuggestion, reviewSplit, setEvidenceHold } from './paymentSplit';
 import { pendingSplit, receiptEvidenceHeld, splitReceiptBusy } from './paymentSplitSchema';
 import { internalShopReceipt } from './internalShopPayments';
+import { receiptCustomerSearch } from './customerSearch';
 import { paymentHealth } from './paymentHealth';
 import { paymentDailyReview } from './paymentDailyReview';
 import { allocationIntegrityReview, reservationIntegrityIssue } from './paymentIntegrity';
@@ -140,6 +141,7 @@ function receiptQueries(company: Connection, stale: boolean, paymentId: string |
     : `EXISTS(SELECT 1 FROM ${source})`;
   const allocationIndex = broadTextSearch ? '' : 'INDEXED BY sqlite_autoindex_qb_payment_allocations_1';
   const search = `?8='' OR instr(lower(v.business),?8)>0 OR instr(lower(m.business),?8)>0
+    ${filters.q && company.environment === 'production' && company.status === 'connected' ? `OR ${receiptCustomerSearch}` : ''}
     OR instr(lower(p.customer_name),?8)>0 OR instr(p.customer_id,?8)>0 OR instr(p.payment_id,?8)>0
     OR instr(lower(p.reference),?8)>0 OR (p.effect='cash' AND p.total_pence=?16)
     OR ${referenceMatches('r', `qb_payment_reservations r
@@ -722,7 +724,7 @@ export async function handlePaymentReceiptRoutes(req: Request, env: Env, action:
     if (ownership) return receiptOwnershipGroup(req, env, company, ownership[1]);
     return detail ? receiptDetail(req, env, company, detail[1]) : listReceipts(req, env, company);
   }
-  const review = /^\/receipts\/(\d{1,32})\/(hold-evidence|restore-review|split-preview|split-confirm|split-recheck)$/.exec(action);
+  const review = /^\/receipts\/(\d{1,32})\/(hold-evidence|restore-review|remittance-preview|split-preview|split-confirm|split-recheck)$/.exec(action);
   if (req.method === 'POST' && review && actor) {
     const company = await scopedCompany(req, env);
     if (company.status !== 'connected' || company.country !== 'GB' || company.currency !== 'GBP' ||
@@ -730,6 +732,21 @@ export async function handlePaymentReceiptRoutes(req: Request, env: Env, action:
     const [, paymentId, operation] = review;
     const permission = await staffWritePermission(req, env, actor, 'admin', session);
     const body = object(await readJson(req, 4096));
+    if (operation === 'remittance-preview') {
+      const lines = readRemittance(body.lines);
+      const { stale, sync } = await syncStatus(env, company);
+      if (stale || sync.pending || sync.lastError || sync.activity === 'attention') throw receiptChanged();
+      const { query, params } = receiptQueries(company, stale, paymentId, allReceipts);
+      const receipt = await env.DB.prepare(`${query()} SELECT * FROM selected`).bind(...params).first<DisplayReceipt>();
+      if (!receipt) throw missing();
+      if (receipt.version !== version(body.version) || receipt.account_id !== body.accountId ||
+        receipt.available_pence !== body.availablePence) throw receiptChanged();
+      const draft = await receiptAllocationSuggestion(env, company, receipt, stale, lines);
+      if (!draft) throw receiptChanged();
+      await permission.check(env);
+      await assertCompany(env, company);
+      return json(draft);
+    }
     const receipt = await savedPaymentReceipt(env, company, paymentId);
     if (!receipt) throw missing();
     if (receipt.version !== version(body.version)) throw receiptChanged();

@@ -1,3 +1,5 @@
+import { allSearchWordsSql, searchWords } from "./adminSearchQuery";
+import { confirmedLinks, currentIdentity, identityDirectory, liveCompany, liveReceipts, verifiedAliases } from "./quickbooks/customerSearch";
 import { crmDisabled, crmFeatureSQL, requireCrmFeatures } from "./crmFeatures";
 import { crmExternalId } from "./crmRetail";
 import { crmView, parseCrmCustomer } from "./crmScope";
@@ -75,7 +77,59 @@ export function crmDirectoryCustomerSummary(row: CrmDirectoryProfile) {
     accessStatus: row.access_status, overdue: row.overdue === null ? null : !!row.overdue };
 }
 
-type Cursor = { name: string; source: CrmSource; id: string };
+type Cursor = { name: string; source: CrmSource | "quickbooks"; id: string };
+type AccountingRecord = {
+  source: "quickbooks"; name: string; sort_name: string; external_id: string; realm: string;
+  company: string; display: string; refreshed: number; latest_payment: string | null;
+};
+type DirectoryHit = AccountingRecord | (CrmDirectoryProfile & { matched_name?: string | null });
+const directoryFields = `source,mode,external_id,name,sort_name,email,status,order_count,last_order_at,net_paid_pence,outstanding_pence,
+  synced,access_status,overdue`;
+
+// Use the same completed snapshot and conflict checks as Admin search. Verified
+// links find one local profile. An unlinked accounting ID stays a separate row
+// even if the display names match. No synthetic profile is saved or import run.
+function accountMatches(includeUnlinked: boolean) {
+  const matches = (field: string) => `(instr(lower(${field}),?2)>0 OR
+    (json_array_length(?3)>1 AND ${allSearchWordsSql(field,"?3")}))`;
+  const billing = crmFeatureSQL("account.billing");
+  return `, ${liveCompany},${identityDirectory},${confirmedLinks},${verifiedAliases},
+    accounting AS MATERIALIZED (
+      SELECT i.remote_id,i.display_name,i.company_name,COALESCE(NULLIF(i.qualified_name,''),i.display_name) AS label,
+        d.captured_at,l.realm,u.local_id,
+        CASE WHEN ${matches("a.display_name")} THEN a.display_name WHEN ${matches("i.company_name")} THEN i.company_name
+          WHEN ${matches("i.display_name")} THEN i.display_name ELSE i.qualified_name END AS matched_name
+      FROM qb_directory d CROSS JOIN qb_history_identities i ON i.run_id=d.id CROSS JOIN live l
+      LEFT JOIN unambiguous_links u ON u.remote_id=i.remote_id
+      LEFT JOIN verified_aliases a ON a.remote_id=i.remote_id AND a.local_id=u.local_id
+      WHERE ${billing} AND ${currentIdentity}
+        AND (i.remote_id=?2 OR '#'||i.remote_id=?2 OR ${matches("i.display_name")} OR ${matches("i.company_name")}
+          OR ${matches("i.qualified_name")} OR ${matches("a.display_name")})
+    ), alternate_names AS MATERIALIZED (
+      SELECT local_id,MIN(matched_name) AS matched_name FROM (
+        SELECT local_id,matched_name FROM accounting WHERE local_id IS NOT NULL
+        UNION ALL SELECT c.id,c.data->>'$.quickbooksName' FROM wholesale_preview c
+          WHERE ${billing} AND c.kind='customer' AND ${matches("c.data->>'$.quickbooksName'")}
+      ) GROUP BY local_id
+    ), matches AS (
+      SELECT ${directoryFields},a.matched_name,NULL AS realm,NULL AS company,NULL AS display,NULL AS refreshed
+      FROM with_context w LEFT JOIN alternate_names a ON w.source='wholesale' AND w.mode='live' AND a.local_id=w.external_id
+      WHERE instr(sort_name,?2)>0 OR instr(lower(email),?2)>0 OR instr(lower(external_id),?2)>0
+        OR instr(lower(username),?2)>0 OR a.local_id IS NOT NULL
+      ${includeUnlinked ? `UNION ALL SELECT 'quickbooks','live',remote_id,label,lower(label),NULL,NULL,NULL,NULL,NULL,NULL,
+        NULL,NULL,NULL,NULL,realm,company_name,display_name,captured_at FROM accounting WHERE local_id IS NULL` : ""}
+    )`;
+}
+function directoryHit(row: DirectoryHit) {
+  if (row.source === "quickbooks") {
+    return { id: "quickbooks:" + row.external_id, source: row.source, name: row.name, company: row.company,
+      displayName: row.display, customerId: row.external_id, refreshedAt: row.refreshed,
+      latestReceipt: row.latest_payment ? { payment: row.latest_payment, realmId: row.realm, env: "production" } : null };
+  }
+  return { ...crmDirectoryCustomerSummary(row), ...(row.matched_name && row.matched_name !== row.name
+    ? { matchedName: row.matched_name } : {}) };
+}
+
 function encodeCursor(value: Cursor) {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
   return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
@@ -87,7 +141,7 @@ function decodeCursor(value: string | null): Cursor | null {
       const bytes = Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
       const row = JSON.parse(new TextDecoder().decode(bytes));
       if (row && typeof row.name === "string" && row.name.length <= 480 &&
-        (row.source === "consumer" || row.source === "wholesale") && typeof row.id === "string" && crmExternalId.test(row.id)) return row;
+        (row.source === "consumer" || row.source === "wholesale" || row.source === "quickbooks") && typeof row.id === "string" && crmExternalId.test(row.id)) return row;
     } catch { /* An unreadable cursor is a bad request. */ }
   }
   throw invalid("Check the customer list cursor.");
@@ -102,21 +156,34 @@ export async function crmAccountDirectory(env: Env, query: URLSearchParams) {
   const cursor = decodeCursor(query.get("cursor"));
   const where: string[] = [];
   const values: (string | number)[] = [ukDay(Date.now())];
+  // Only the directory opts into read-only QuickBooks results. Pickers and
+  // consumer-only searches retain their original customer-only contract.
+  const accounting = query.get("includeQuickBooks") === "1" && (q.length >= 2 || /^\d$/.test(q)) && source !== "consumer";
+  const includeUnlinked = accounting && source === "all" && status === "all";
+  if (accounting) values.push(q, searchWords(q));
   if (source !== "all") { where.push("source=?"); values.push(source); }
-  if (q) {
+  if (q && !accounting) {
     where.push("(instr(sort_name,?)>0 OR instr(lower(email),?)>0 OR instr(lower(external_id),?)>0 OR instr(lower(username),?)>0)");
     values.push(q, q, q, q);
   }
   if (status === "overdue") where.push("overdue=1");
   else if (status !== "all") { where.push("access_status=?"); values.push(status); }
   if (cursor) { where.push("(sort_name,source,external_id)>(?,?,?)"); values.push(cursor.name, cursor.source, cursor.id); }
-  const { results } = await env.DB.prepare(`${directory(env)}
-    SELECT source,mode,external_id,name,sort_name,email,status,order_count,last_order_at,net_paid_pence,outstanding_pence,
-      synced,access_status,overdue FROM with_context WHERE ${crmFeatureSQL("customers")} ${where.map(item => "AND " + item).join(" ")}
-    ORDER BY sort_name,source,external_id LIMIT ?`).bind(...values, pageSize + 1).all<CrmDirectoryProfile>();
+  const page = `SELECT ${directoryFields}${accounting ? ",matched_name,realm,company,display,refreshed" : ""}
+    FROM ${accounting ? "matches" : "with_context"} WHERE ${crmFeatureSQL("customers")} ${where.map(item => "AND " + item).join(" ")}
+    ORDER BY sort_name,source,external_id LIMIT ?`;
+  // Look up a receipt only for visible QuickBooks records, after pagination.
+  const select = includeUnlinked ? `, page AS MATERIALIZED (${page})
+    SELECT page.*,CASE WHEN page.source='quickbooks' THEN (
+      SELECT p.payment_id FROM live l CROSS JOIN qb_payment_receipts p
+      WHERE ${liveReceipts} AND p.customer_id=page.external_id AND p.status NOT IN ('void','deleted')
+      ORDER BY p.txn_date DESC,p.payment_id DESC LIMIT 1
+    ) END AS latest_payment FROM page ORDER BY sort_name,source,external_id` : page;
+  const { results } = await env.DB.prepare(`${directory(env)}${accounting ? accountMatches(includeUnlinked) : ""} ${select}`)
+    .bind(...values, pageSize + 1).all<DirectoryHit>();
   const visible = results.slice(0, pageSize);
   const last = visible.at(-1);
-  return { customers: visible.map(crmDirectoryCustomerSummary), nextCursor: results.length > pageSize && last
+  return { customers: visible.map(directoryHit), nextCursor: results.length > pageSize && last
     ? encodeCursor({ name: last.sort_name, source: last.source, id: last.external_id }) : null };
 }
 
