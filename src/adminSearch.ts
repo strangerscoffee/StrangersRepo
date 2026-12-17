@@ -1,12 +1,14 @@
-import { allSearchWordsSql, searchRotaDate, searchTokens, searchWords } from "./adminSearchQuery";
+import { shiftSearchSources } from "./adminSearchShifts";
+import { allSearchWordsSql, parseAdminSearch, searchRotaDate, searchTokens, searchWords, supportsFilters } from "./adminSearchQuery";
+import { roasterySearchSources } from "./adminSearchRoastery";
 import { commerceSearchSources } from "./adminSearchCommerce";
 import { financeSearchSources } from "./adminSearchFinance";
 import { ApiError, invalid, json, readJson, type Env } from "./http";
 import { mondayOf } from "./slackDiaryText";
 
-export type SearchScope = "all" | "orders" | "money" | "people" | "customers";
+export type SearchScope = "all" | "orders" | "money" | "people" | "customers" | "roastery";
 export type SearchHit = {
-  kind: "business" | "order" | "shop" | "invoice" | "payment" | "person" | "parcel" | "quickbooks" | "operation";
+  kind: "business" | "order" | "shop" | "invoice" | "payment" | "person" | "parcel" | "quickbooks" | "operation" | "shift" | "lot" | "batch" | "coffee";
   id: string;
   title: string;
   subtitle: string;
@@ -22,7 +24,14 @@ export type SearchHit = {
 };
 
 export type SearchOptions = {
-  intent: "invoice" | "payment" | "order" | "amount" | "parcel" | "quickbooks" | "rota" | null;
+  intent: "invoice" | "payment" | "order" | "amount" | "parcel" | "quickbooks" | "rota" | "shift" | "batch" | "lot" | "coffee" | null;
+  named?: boolean;
+  minPence?: number;
+  maxPence?: number;
+  resultLimit?: number;
+  dateFrom?: string;
+  dateTo?: string;
+  status?: string;
   amountPence?: number;
 };
 
@@ -36,7 +45,7 @@ export type SearchSource = {
 type AppLinks = { diary: string; rota: string };
 const sites = new Map([["roastery", "Roastery"], ["cafe", "Cafe"], ["asg", "ASG"], ["factory", "Factory"]]);
 const peopleSites = new Map([...sites, ["office", "Office"]]);
-const scopes = new Set<SearchScope>(["all", "orders", "money", "people", "customers"]);
+const scopes = new Set<SearchScope>(["all", "orders", "money", "people", "customers", "roastery"]);
 const roles = new Map([["admin", "Admin"], ["manager", "Manager"], ["staff", "Staff"]]);
 const hitLimit = 8;
 const sourceDeadlineMs = 1200;
@@ -44,7 +53,7 @@ const siteQuery = (value: string) => value.normalize("NFD").replace(/[\u0300-\u0
 const matchName = (value: string, q: string) => value.toLowerCase() === q ? 90 : value.toLowerCase().startsWith(q) ? 70 : 0;
 
 type PersonRow = { id: string; name: string; role: string; primary_site: string | null; sites: string | null; score: number };
-async function searchPeople(env: Env, q: string, _hidden: boolean, site?: string): Promise<SearchHit[]> {
+async function searchPeople(env: Env, q: string, _hidden: boolean, site?: string, options?: SearchOptions): Promise<SearchHit[]> {
   const lower = q.toLowerCase();
   const assignment = siteQuery(q);
   const assignedTo = (parameter: string) => `(r.primary_site=${parameter} OR EXISTS (
@@ -59,7 +68,7 @@ async function searchPeople(env: Env, q: string, _hidden: boolean, site?: string
     WHERE u.active=1 AND u.role IN ('admin','manager','staff') AND score>0
     AND (?5 IS NULL OR ${assignedTo("?5")})
     ORDER BY score DESC,u.name_key LIMIT ?6`)
-    .bind(lower, lower + "\u{10FFFF}", searchWords(q), peopleSites.has(assignment) ? assignment : null, site ?? null, hitLimit)
+    .bind(lower, lower + "\u{10FFFF}", searchWords(q), peopleSites.has(assignment) ? assignment : null, site ?? null, options?.resultLimit ?? hitLimit)
     .all<PersonRow>();
   return results.map(row => {
     let otherSites: unknown = [];
@@ -124,7 +133,7 @@ const hiddenLabels: Partial<Record<SearchHit["kind"], string>> = {
 };
 
 function hideFigures(hit: SearchHit): SearchHit | null {
-  if (hit.kind === "business" || hit.kind === "quickbooks") return null;
+  if (["business", "quickbooks", "lot", "batch", "coffee"].includes(hit.kind)) return null;
   const { amountPence: _amount, details, ...safe } = hit;
   const label = hiddenLabels[hit.kind];
   if (!label) return { ...safe, details };
@@ -143,22 +152,9 @@ const sourcesForIntent: Record<NonNullable<SearchOptions["intent"]>, readonly st
   amount: ["Invoices", "Payments"],
   parcel: ["Parcels"],
   quickbooks: ["QuickBooks customers"],
-  rota: ["Operations"],
+  rota: ["Operations"], shift: ["Shifts"],
+  batch: ["Roastery"], lot: ["Roastery"], coffee: ["Roastery"],
 };
-
-function parseSearch(q: string): { query: string; options: SearchOptions } {
-  if (q.startsWith("£")) {
-    const currency = /^£\s*(\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d{1,2}))?$/.exec(q);
-    const pence = currency && Number(currency[1].replace(/,/g, "")) * 100 + Number((currency[2] ?? "").padEnd(2, "0"));
-    const amountPence = typeof pence === "number" && Number.isSafeInteger(pence) ? pence : undefined;
-    return { query: q, options: { intent: "amount", amountPence } };
-  }
-  const labelled = /^(invoice|payment|receipt|order|parcel|tracking(?: number)?|quickbooks(?: customer)?|rota)(?:\s+|(?=[:#]))[:#\s]*(.*)$/i.exec(q);
-  if (!labelled) return { query: q, options: { intent: null } };
-  const label = labelled[1].toLowerCase().split(" ")[0];
-  const intent = label === "receipt" ? "payment" : label === "tracking" ? "parcel" : label as NonNullable<SearchOptions["intent"]>;
-  return { query: labelled[2], options: { intent } };
-}
 
 async function runSource(source: SearchSource, env: Env, q: string, hidden: boolean, site: string | undefined, options: SearchOptions) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -175,7 +171,7 @@ async function runSource(source: SearchSource, env: Env, q: string, hidden: bool
 
 export async function handleAdminSearch(req: Request, env: Env, links: AppLinks): Promise<Response> {
   if (req.method !== "POST") throw new ApiError(405, "method_not_allowed", "Use POST to search Admin.");
-  const body = await readJson<{ q?: unknown; scope?: unknown; hidden?: unknown; site?: unknown; source?: unknown }>(req, 1024);
+  const body = await readJson<{ q?: unknown; scope?: unknown; hidden?: unknown; site?: unknown; source?: unknown; expand?: unknown; explain?: unknown }>(req, 1024);
   if (!body || typeof body.q !== "string") throw invalid("Enter text to search.");
   const q = body.q.trim();
   if (q.length > 80 || /[\u0000-\u001f\u007f]/.test(q)) throw invalid("Enter up to 80 characters of search text.");
@@ -186,37 +182,55 @@ export async function handleAdminSearch(req: Request, env: Env, links: AppLinks)
   const site = body.site === "" ? undefined : body.site ?? undefined;
   if (site !== undefined && (typeof site !== "string" || !peopleSites.has(site))) throw invalid("Choose a site.");
   const source = body.source;
+  if (body.expand !== undefined && typeof body.expand !== "boolean" || body.expand && !source) {
+    throw invalid("Choose a single source to show more results.");
+  }
   const sources: SearchSource[] = [
     ...commerceSearchSources,
     ...financeSearchSources,
+    ...roasterySearchSources,
+    ...shiftSearchSources,
     { name: "People", scopes: ["all", "people"], supportsSite: true, search: searchPeople },
     { name: "Operations", scopes: ["all", "people"], supportsSite: true,
       search: async (_env, query, _hidden, site, options) => searchOperations(query, site, links, new URL(req.url).origin, options) },
   ];
   const available = sources.filter(value => value.scopes.includes(scope as SearchScope));
   if (source !== undefined && !available.some(value => source === value.name)) throw invalid("Choose a search source.");
-  const { query, options } = parseSearch(q);
-  if ((options.intent ? !query : query.length < 2) ||
-      options.intent === "amount" && (hidden || options.amountPence === undefined)) {
-    return json({ results: [], unavailable: [] });
-  }
+  const privateAmount = hidden && (q.includes("£") || /(?:^|\s)(?:min|max):/i.test(q));
+  const parsed = privateAmount ? null : parseAdminSearch(q, scope as SearchScope);
+  if (!parsed) return json({ results: [], unavailable: [], ...(body.explain === true && !privateAmount && q.length >= 2
+    ? { invalidFilters:true } : {}) });
+  const { query, options } = parsed;
+  const visibleLimit = body.expand ? 30 : hitLimit;
+  // One extra row tells the UI when a larger window would be useful.
+  options.resultLimit = visibleLimit + 1;
   const intended = options.intent && sourcesForIntent[options.intent];
 
   const outcomes = await Promise.all(available
     .filter(value => (source === undefined || source === value.name) &&
-      (!intended || intended.includes(value.name)) &&
+      (value.name !== "Shifts" || options.intent === "shift") &&
+      (!intended || intended.includes(value.name)) && supportsFilters(value.name, options) &&
       // Never scan whole registers whose records lack a known staff site.
-      (!site || value.supportsSite) &&
-      (!hidden || !["Customers", "QuickBooks customers"].includes(value.name)))
+      (!site || value.supportsSite && (value.name !== "Roastery" || site === "roastery")) &&
+      (!hidden || !["Customers", "QuickBooks customers", "Roastery"].includes(value.name)))
     .map(value => runSource(value, env, query, hidden, site, options)));
-  const results = outcomes.flatMap(({ hits }) => (hits ?? [])
-    .filter(hit => !site || hit.site === site || hit.sites?.includes(site))
-    .slice(0, hitLimit)
-    .flatMap(hit => {
-      const safe = hidden ? hideFigures(hit) : hit;
-      return safe ? [safe] : [];
-    }))
-    .sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || a.title.localeCompare(b.title, "en-GB"))
-    .slice(0, 54);
-  return json({ results, unavailable: outcomes.filter(({hits}) => hits === null).map(({name}) => name) });
+  // A stable sort preserves the date and relevance order from each source on ties.
+  const more: string[] = [], capped: string[] = [];
+  const results = outcomes.flatMap(({ name,hits }) => {
+    const visible = (hits ?? []).filter(hit => !site || hit.site === site || hit.sites?.includes(site))
+      .flatMap(hit => {
+        const safe = hidden ? hideFigures(hit) : hit;
+        return safe ? [safe] : [];
+      });
+    if (visible.length > visibleLimit) (body.expand ? capped : more).push(name);
+    return visible.slice(0,visibleLimit);
+  }).sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+  const unavailable = outcomes.filter(({hits}) => hits === null).map(({name}) => name);
+  // Always show the interpreted dates, including any year inferred from a short date.
+  return json({ results, unavailable, ...(more.length ? { more } : {}), ...(capped.length ? { capped } : {}),
+    ...(body.explain === true ? { criteria: { text: query, intent:options.intent, named:options.named, status:options.status,
+      minPence:options.minPence, maxPence:options.maxPence, amountPence:options.amountPence },
+      ...(!outcomes.length && !source ? { incompatible:true } : {}) } : {}),
+    ...(options.dateFrom || options.dateTo
+    ? { dates: { from: options.dateFrom, to: options.dateTo } } : {}) });
 }

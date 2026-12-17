@@ -392,3 +392,39 @@ test("Stock and batch drafts stay with the selected coffee or lot through a dela
   assert.equal((await stock()).stockVersion,saved.stockVersion);
   assert.deepEqual(errors,[]);
 });
+
+test("Admin search opens exact read-only Roastery details on mobile and desktop", { timeout: 60000 }, async t => {
+  const lotId = crypto.randomUUID();
+  await api({ action: "lot", requestId: lotId, coffee: "brazil", code: "ALT-123", supplier: "Summer Hill", grams: 12000 });
+  await api({ action: "batch", requestId: crypto.randomUUID(), lotId, ifVersion: 1, greenGrams: 8000,
+    roastedGrams: 7000, status: "held", note: "Keep on hold" });
+  const plan = await api();
+  const batch = plan.batches.find(b => b.lotId === lotId);
+  const title = plan.rows.find(r => r.coffee === "brazil").title;
+  for (const [width, height, theme] of [[390,844,"dark"], [1440,900,"light"]]) {
+    const { page, errors } = await visit(t, width, height, theme);
+    page.setDefaultTimeout(7500);
+    const posts = [];
+    page.on("request", request => {
+      if (request.url().includes(hub) && request.method() === "POST") posts.push(request.url());
+    });
+    for (const [q, heading, target] of [
+      ["batch " + batch.code, "Batch " + batch.code, "batch=" + batch.code],
+      ["lot ALT-123", "Green lot ALT-123", "lot=" + lotId],
+      ["coffee:brazil", title, "coffee=brazil"],
+    ]) {
+      await page.getByRole("button", {name:"Search Admin", exact:true}).click();
+      await page.fill("#adminPageQuery", q);
+      const results = page.locator("#adminPageResults");
+      await results.getByRole("button").filter({ hasText: heading.replace("Green lot", "Lot") }).first().click();
+      await page.locator('[data-search="open"][href="#roasting?' + target + '"]:visible').click();
+      await page.locator("#sheetTitle").filter({ hasText: heading }).waitFor();
+      assert.equal(new URL(page.url()).hash, "#roasting?" + target);
+      await fits(page, heading + " " + width);
+      await page.keyboard.press("Escape");
+      await page.locator("#scrim").waitFor({ state: "hidden" });
+    }
+    assert.deepEqual(posts, []);
+    assert.deepEqual(errors, []);
+  }
+});

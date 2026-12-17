@@ -193,3 +193,197 @@ test("historical wholesale totals agree across order lists, order links, search 
     assert.equal(Object.hasOwn(hiddenHit, "amountPence"), false, id);
   }
 });
+
+test("order search combines saved clues, London dates, status and exact totals before the result limit", async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await fixture.runtime.getD1Database("DB");
+  const search = async (q, opts = {}) => {
+    const response = await fixture.request(admin, "/api/admin/search", "POST", { q, scope:"orders", ...opts }, fixture.cookie);
+    assert.equal(response.status, 200, q);
+    const data = await response.json();
+    assert.deepEqual(data.unavailable, [], q);
+    return data.results;
+  };
+  const ids = async (q, opts) => (await search(q, opts)).map(hit => hit.id);
+  // British Summer Time starts on 29 March. The London date lasts only 23 hours.
+  const from = Date.parse("2026-03-29T00:00:00Z");
+  const until = Date.parse("2026-03-29T23:00:00Z");
+  const base = {
+    business:"Orchard Café", customerId:"orchard", reference:"PO-4578",
+    locationSnapshot:{id:branch,name:"North Kiosk",postcode:"NR2 1AB"},
+    status:"Preparing", preview:false, createdAt:from, pence:2000, deliveryPence:495,
+  };
+  const insert = db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES(?,?,?,1,?)");
+  const order = (id, extra = {}) => insert.bind("order",id,JSON.stringify({...base,...extra}),extra.createdAt ?? from);
+  await db.batch([
+    ...["workspace","customers","sources.wholesale","sources.consumer","account.access","account.billing","account.people"]
+      .map(id => db.prepare("INSERT INTO crm_features VALUES(?,1,?,1)").bind(id,from)),
+    insert.bind("customer","orchard",JSON.stringify({
+      business:"Orchard Café",status:"Active",contact:"Niamh Green",accountsEmail:"invoices@orchard.example",postcode:"NR5 8RT",
+      locations:[{...base.locationSnapshot, contact:"Paula James"}],
+    }),from),
+    insert.bind("customer","different",JSON.stringify({business:"Different business",contact:"Milo Smith"}),from),
+    db.prepare("INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,status,order_count,orders_json) VALUES('wholesale',0,'orchard','Orchard Café','orchard café','Active',1,'[]')"),
+    ...[["live","Clara Jones",0],["preview","Wrong Mode",0],["live","Old Contact",1]].map(([mode,title,complete]) =>
+      db.prepare("INSERT INTO crm_account_records VALUES('wholesale',?,'orchard',?,'all','contact',?,'','',?,'Secret note',?,1,?)")
+        .bind(mode,title,title,complete,JSON.stringify({email:"office@orchard.example"}),from)),
+    db.prepare("UPDATE quickbooks_connections SET status='connected',generation='active',realm_id='999',country='GB',currency='GBP' WHERE environment='production'"),
+    db.prepare("INSERT INTO qb_history_aliases VALUES('999','active','23','orchard',1,'reviewed','Fruit Supplier','fixture',?,'seed')").bind(from),
+    order(orderId),
+    order(previewId,{preview:true}),
+    order(deletedId,{deletedAt:from}),
+    order(olderOrderId,{createdAt:from-1}),
+    order(otherBranchOrderId,{createdAt:until}),
+    ...Array.from({length:9},(_,i) => order("WS-" + String(i+1).padStart(32,"0"),{createdAt:from+i+1,status:"Dispatched"})),
+    db.prepare("INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,status,order_count,orders_json) VALUES('consumer',0,'shop-customer','Alder Lane','alder lane','Active',2,?)")
+      .bind(JSON.stringify([
+        {reference:shopId,at:until-1,status:"placed",totalPence:3000},
+        {reference:"SC-ABCD1234",at:until,status:"completed",totalPence:0},
+      ])),
+  ]);
+  const query = "orders to-pack on:2026-03-29 £24.95";
+  const [match] = await search(query);
+  assert.equal(match.id,orderId);
+  assert.equal(match.amountPence,2495);
+  assert.equal(match.details.find(item => item.label === "Placed").value,"29 Mar 2026");
+  assert.match(match.details.at(-1).value,/Order total.*Order date.*Order status/);
+  for (const clue of ["Orchard", "cafe north PO-4578", "Fruit Supplier", "NR21AB", orderId, orderId.slice(0,11)]) {
+    assert.deepEqual(await ids(query + " " + clue),[orderId],clue);
+    assert.deepEqual(await ids(query.replace("24.95","24.94") + " " + clue),[],clue);
+    assert.deepEqual(await ids(query.replace("to-pack","ready") + " " + clue),[],clue);
+  }
+  assert.deepEqual(await ids("status:preparing from:29/03/2026 to:29/03/2026"),[orderId]);
+  assert.deepEqual(await ids("order " + orderId + " on:30/03/2026"),[]);
+  assert.deepEqual(await ids("orders to-pack £30 29 Mar 2026"),[shopId]);
+  assert.deepEqual(await ids("orders new Lane BEEF £30 on:29/03/2026"),[shopId]);
+  assert.deepEqual(await ids("orders completed £0 30 Mar 2026"),["SC-ABCD1234"]);
+  assert.deepEqual(await ids("order " + shopId + " status:ready"),[]);
+  assert.deepEqual(await ids("order " + shopId + " £30.01"),[]);
+  assert.deepEqual(await ids("order " + shopId + " 30/03/2026"),[]);
+  assert.deepEqual(await ids(query,{hidden:true}),[]);
+  assert.deepEqual(await ids(query,{site:"roastery"}),[]);
+  assert.deepEqual(await ids("orders to-pack 29 Mar 2026",{source:"Shop orders"}),[shopId]);
+
+  const customers = {scope:"customers"};
+  const branchId = "wholesale:orchard:" + branch;
+  for (const clue of ["North Orchard","NR2 1AB","nr21ab","Orchard James"]) {
+    assert.deepEqual(await ids(clue,customers),[branchId],clue);
+  }
+  for (const clue of ["Orchard Cafe","NR58RT","Niamh Orchard","invoices@orchard.example","Orchard Clara","office@orchard.example"]) {
+    const results = await search(clue,customers);
+    assert.deepEqual(results.map(hit=>hit.id),["wholesale:orchard"],clue);
+    assert.doesNotMatch(JSON.stringify(results),/Niamh|Clara|NR5|@orchard/);
+  }
+  for (const clue of ["NR2","Orchard Milo","Wrong Mode","Old Contact","Secret note"]) {
+    assert.deepEqual(await ids(clue,customers),[],clue);
+  }
+  await db.prepare("UPDATE crm_features SET enabled=0 WHERE id IN ('account.billing','account.people')").run();
+  for (const clue of ["NR21AB","Clara","office@orchard.example","Niamh","invoices@orchard.example","Paula"]) {
+    assert.deepEqual(await ids(clue,customers),[],clue);
+  }
+  assert.deepEqual(await ids("Orchard north",customers),[branchId]);
+  await db.prepare("INSERT INTO qb_history_links VALUES('999','active','different','23',1)").run();
+  assert.deepEqual(await ids("Fruit Supplier",customers),[],"A conflicting alias cannot identify an account");
+  assert.deepEqual(await ids(query + " Fruit Supplier"),[],"A conflicting alias cannot find that account's orders");
+  assert.deepEqual(await ids(query + " " + orderId),[orderId],"The direct order record remains searchable");
+});
+
+test("expanded commerce search keeps per-source limits, permissions and exact total boundaries", async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await fixture.runtime.getD1Database("DB");
+  const {outputFiles:[bundle]} = await build({
+    absWorkingDir:ROOT, entryPoints:["src/adminSearchCommerce.ts"], bundle:true, write:false,
+    format:"esm", platform:"node", logLevel:"silent",
+  });
+  const {commerceSearchSources} = await import("data:text/javascript;base64," + Buffer.from(bundle.contents).toString("base64"));
+  const sources = new Map(commerceSearchSources.map(s => [s.name,s]));
+  const statements = [];
+  const env = {DB:{prepare(sql) { statements.push(sql); return db.prepare(sql); }}, CRM_CONSUMER_LIVE:"0"};
+  const read = async (source,q,options={},hidden=false) =>
+    sources.get(source).search(env,q,hidden,undefined,{intent:null,...options})
+      .catch(error => { throw new Error(source + ": " + error.message); });
+  const now = Date.now();
+  const insert = db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES(?,?,?,1,?)");
+  const profile = db.prepare(`INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,status,order_count,orders_json)
+    VALUES('consumer',0,?,?,?,'Active',1,?)`);
+  const wsId = i => "WS-" + String(100 + i).padStart(32,"0");
+  const scId = i => "SC-" + String(100 + i).padStart(8,"0");
+  const range = {minPence:2000,maxPence:2495,resultLimit:31};
+  await db.batch(["workspace","customers","sources.wholesale","sources.consumer","account.access","account.people","account.billing"]
+    .map(id => db.prepare("INSERT INTO crm_features VALUES(?,1,?,1)").bind(id,now)));
+  // Repeated names, emails and contact values must still return distinct customers. Order ownership comes only from the corresponding ID.
+  const totals = [0,1999,2000,2495,2496,null,-1,"2300",Number.MAX_SAFE_INTEGER + 1];
+  const orders = Array.from({length:43},(_,i) => {
+    const name = "Amber Goods " + i;
+    const pence = i < totals.length ? totals[i] : 2100;
+    const amount = i === 3 ? {pence:2000,deliveryPence:495} : {totalPence:pence};
+    return [
+      insert.bind("customer","client-" + i,JSON.stringify({business:name,email:name,contact:name,accountsEmail:name,
+        quickbooksName:"TradingAlias " + i,status:"Active"}),now+i),
+      insert.bind("order",wsId(i),JSON.stringify({business:"SavedName " + i,customerId:"client-" + i,preview:false,
+        status:"Ready",createdAt:now+i, ...amount}),now+i),
+      profile.bind("shop-" + i,"Coral " + i,"coral " + i,
+        JSON.stringify([{reference:scId(i),at:now+i,status:"ready",totalPence:pence}])),
+    ];
+  });
+  for (let i=0;i<orders.length;i+=15) await db.batch(orders.slice(i,i+15).flat());
+  for (const [source,q] of [["Customers","Amber"],["Wholesale orders","SavedName"],["Shop orders","Coral"]]) {
+    for (const [resultLimit,count] of [[undefined,6],[9,9],[31,31],[501,6]]) {
+      const hits = await read(source,q,{resultLimit});
+      assert.equal(new Set(hits.map(h => h.id)).size,count,source + " " + resultLimit);
+    }
+  }
+  for (const [source,id] of [["Wholesale orders",wsId],["Shop orders",scId]]) {
+    for (const [index,total] of [[1,null],[2,2000],[3,2495],[4,null]]) {
+      const rows = await read(source,id(index),range);
+      assert.deepEqual(rows.map(h => h.amountPence),total === null ? [] : [total]);
+      if (total !== null) assert.match(rows[0].details.at(-1).value,/Order total/);
+    }
+    const zero = await read(source,"",{maxPence:0});
+    assert.deepEqual(zero.map(h => h.id),[id(0)]);
+    const min = await read(source,"",{minPence:2496});
+    assert.deepEqual(min.map(h => h.id),[id(4)]);
+    assert.deepEqual(await read(source,id(3),{...range,status:"dispatched"}),[]);
+    for (const options of [{minPence:2500,maxPence:2400},{maxPence:Number.MAX_SAFE_INTEGER+1},
+      {minPence:2494.99},{minPence:-1},{minPence:2000,amountPence:2495}]) {
+      assert.deepEqual(await read(source,id(3),options),[]);
+    }
+    statements.length=0;
+    for (const options of [range,{minPence:0},{maxPence:0},{amountPence:2000}]) {
+      assert.deepEqual(await read(source,id(2),options,true),[]);
+    }
+    assert.equal(statements.length,0,"No amount lookups with figures hidden");
+  }
+  statements.length=0;
+  const aliasHits = await read("Wholesale orders","TradingAlias",{resultLimit:31});
+  assert.equal(aliasHits.length,31);
+  assert.ok(aliasHits.every(h => h.details.at(-1).value === "QuickBooks name"));
+  assert.equal(statements.length,3,"One direct, one customer and one joined lookup for all alias hits");
+  assert.deepEqual((await read("Wholesale orders","TradingAlias",{minPence:2495,maxPence:2495})).map(h=>h.id),[wsId(3)],
+    "An account outside the first page of names can have the only matching order");
+
+  const search = async body => {
+    const res = await fixture.request(admin,"/api/admin/search","POST",body,fixture.cookie);
+    assert.equal(res.status,200);
+    const data = await res.json();
+    assert.deepEqual(data.unavailable,[]);
+    return data;
+  };
+  for (const [source,scope,q] of [
+    ["Wholesale orders","orders","orders £20-£24.95"],
+    ["Shop orders","orders","orders min:£20 max:£24.95"],
+    ["Customers","customers","Amber"],
+  ]) {
+    const first = await search({q,scope,source});
+    assert.equal(first.results.length,8,source);
+    assert.deepEqual(first.more,[source]);
+    const expanded = await search({q,scope,source,expand:true});
+    assert.equal(expanded.results.length,30,source);
+    assert.deepEqual(expanded.capped,[source]);
+    assert.deepEqual(expanded.results.slice(0,8),first.results);
+    if (scope === "orders") assert.ok(expanded.results.every(row => row.amountPence >= 2000 && row.amountPence <= 2495));
+    assert.deepEqual((await search({q,scope,source,expand:true,hidden:true})).results,[]);
+  }
+});

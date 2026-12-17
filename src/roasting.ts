@@ -35,6 +35,14 @@ async function dailyPlan(req: Request, env: Env) {
     filters.push("b.lot_id=?");
     bindings.push(lotId);
   }
+  // A global search result must locate the selected batch even when newer
+  // batches mention its code in their notes and crowd it out of the latest 100.
+  const batchCode = params.get("batchCode");
+  if (batchCode !== null) {
+    if (!/^RH-\d{6}-[A-F0-9]{8}$/.test(batchCode)) throw invalid("Choose a roast batch.");
+    filters.push("b.code=?");
+    bindings.push(batchCode);
+  }
   if (params.get("held") === "1") filters.push("b.released_at IS NULL");
   if (search) {
     filters.push("instr(lower(b.code||' '||l.code||' '||l.supplier||' '||l.title||' '||b.operator||' '||b.note),lower(?))>0");

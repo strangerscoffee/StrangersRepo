@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { applyAdminSearchFilters } from "./admin-workspace-helpers.mjs";
 import {after, before, test} from "node:test";
 import {mkdir} from "node:fs/promises";
 import {gzipSync} from "node:zlib";
@@ -120,7 +121,7 @@ for (const [device, width, height] of [["phone",390,844], ["desktop",1440,960]])
 
     await page.getByRole("button",{name:"Search Admin",exact:true}).click();
     const global = page.getByRole("dialog",{name:"Search Admin"});
-    await global.getByRole("button",{name:"Pages",exact:true}).click();
+    await applyAdminSearchFilters(global, {scope:"pages"});
     await global.getByRole("searchbox",{name:"Search Admin"}).fill("version build");
     await global.getByRole("button",{name:/^About Strangers/}).click();
     await page.waitForURL(url => url.hash === "#settings/about");

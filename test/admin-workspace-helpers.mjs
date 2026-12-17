@@ -68,3 +68,13 @@ export async function openInvoiceDocument(page, row) {
   await row.click();
   await page.locator(`#iwRegisterPreview [data-act="wh-invoice-document"][data-id="${id}"]`).click();
 }
+
+// Scope and site are a single draft until Apply. Leave an unspecified field untouched.
+export async function applyAdminSearchFilters(dialog, {scope, site}) {
+  await dialog.getByRole("button", {name:"Search filters", exact:true}).click();
+  const target = dialog.getByRole("combobox", {name:"Search in", exact:true});
+  if (scope !== undefined) await target.selectOption(scope);
+  if (site !== undefined) await dialog.getByRole("combobox", {name:"Site", exact:true}).selectOption(site);
+  await dialog.getByRole("button", {name:"Apply filters", exact:true}).click();
+  await target.waitFor({state:"hidden"});
+}

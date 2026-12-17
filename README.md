@@ -41,6 +41,7 @@ Which days a site opens comes from diary Setup and planned closures. Managers an
 
 Admins have their own section at **https://admin.staffstrangerscoffee.com** (account menu → **Admin** in the diary or the rota). It covers both the Kitchen Diary and the Rota, with the same sign-in; managers and staff who open it are sent back to the diary.
 
+- **[Search Admin](docs/admin-search.md)** finds pages, customers, orders, payments, invoices, staff, rotas and Roastery records. Press **⌘ K** or **Ctrl K** to combine a name, amount, status and dates.
 - **Overview**: daily operations first—live unassigned shifts, customer orders to prepare/dispatch, invoice balances, holiday/shift/account reviews, active diary sites and the next rota. Site deadlines use saved weekday hours; missing deadlines are never guessed. Recent server errors and overdue backups surface when relevant. Routine account/setup/error/email notices and test-email actions sit under **System & accounts**. Summary rows open the relevant queue or site details; values refresh while the page is visible.
 - **Reliability and deployment** brings together service checks, scheduled job outcomes, incident references, build comparisons and release verification.
 - **Customer intelligence** sits under Customers → Tools and compares two six-week periods of dispatched wholesale orders. Open any account to review weekly values or assign a follow-up. The [CRM settings and trend rules](docs/runtime-api.md#customer-crm) explain the required switches.

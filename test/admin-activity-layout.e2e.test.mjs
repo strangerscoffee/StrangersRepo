@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { applyAdminSearchFilters } from "./admin-workspace-helpers.mjs";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
@@ -83,7 +84,12 @@ test("More has six aligned shortcuts and tapping its header control returns to t
   await page.waitForFunction(() => scrollY === 0);
   await page.locator("#mobileFindPage").tap();
   const shortcuts = page.locator("[data-search-prefix]");
+  const filters = page.getByRole("button", {name:"Search filters", exact:true});
+  await filters.waitFor();
+  assert.ok(await shortcuts.first().isHidden());
+  await filters.tap();
   await shortcuts.first().waitFor();
+  assert.equal(await shortcuts.count(), 4);
   assert.ok(await shortcuts.evaluateAll(nodes => nodes.every(b => {
     const text = document.createRange();
     text.selectNodeContents(b);
@@ -183,7 +189,8 @@ test("Admin search and Reports point directly to management tools and distinguis
   await page.locator("#sheet").waitFor({state:"hidden"});
   assert.equal(new URL(page.url()).hash, salesHash);
   await page.locator("#desktopFindPage").click();
-  await page.locator('[data-search-scope="pages"]').click();
+  const finder = page.getByRole("dialog", {name:"Search Admin"});
+  await applyAdminSearchFilters(finder, {scope:"pages"});
   const query = page.locator("#adminPageQuery");
   const preview = page.locator('.admin-search-detail a[data-search="open"]');
   for (const [name, target] of [...links,
@@ -196,8 +203,7 @@ test("Admin search and Reports point directly to management tools and distinguis
     await query.fill(name);
     assert.equal(await preview.getAttribute("href"), target, name);
   }
-  const site = page.locator(".admin-search-site select");
-  await site.selectOption("cafe");
+  await applyAdminSearchFilters(finder, {site:"cafe"});
   for (const [name, hash] of [
     ["Fire safety log","#fire"],["Fire safety records","#firelog"],["HACCP","#plans"],["Accident book","#accidents"],
     ["EHO inspection mode","#inspect"],["Last EHO inspection report","#eho"],["4-weekly review","#review"],
@@ -208,15 +214,15 @@ test("Admin search and Reports point directly to management tools and distinguis
     assert.equal(target.hash, hash, name);
     assert.equal(target.search, "?site=cafe", name);
   }
-  await site.selectOption("office");
+  await applyAdminSearchFilters(finder, {site:"office"});
   assert.equal(await preview.count(), 0);
-  await site.selectOption("");
+  await applyAdminSearchFilters(finder, {site:""});
   await query.fill("Coffee catalogue");
   await query.press("Enter");
   await page.locator("#wCatalogueTitle").waitFor();
   assert.equal(new URL(page.url()).hash, "#wholesale/catalogue");
   await page.locator("#desktopFindPage").click();
-  await page.locator('[data-search-scope="pages"]').click();
+  await applyAdminSearchFilters(finder, {scope:"pages"});
   await query.fill("Wholesale");
   await query.press("Enter");
   await page.waitForURL(server.base + "/admin#wholesale/orders/all");
@@ -455,20 +461,25 @@ for (const [width, height] of [[320, 700], [375, 470], [1440, 900]]) {
       await page.getByRole("button", { name: "Search Admin", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Search Admin" });
       const query = dialog.getByRole("searchbox", { name: "Search Admin" });
-      const site = dialog.getByRole("combobox", { name: "Site" });
+      const filters = dialog.getByRole("button", {name:"Search filters", exact:true});
+      const site = dialog.locator('select[aria-label="Site"]');
+      const scope = dialog.locator('select[name="scope"]');
       const reset = dialog.getByRole("button", { name: "Reset filters" });
       const clear = dialog.getByRole("button", { name: "Clear search" });
       const exactTotal = dialog.getByRole("button", { name: "Exact total" });
       assert.equal(await reset.isVisible(), false);
       assert.equal(await clear.isVisible(), false);
+      await query.fill("10483");
+      await filters.click();
       const selectedSite = await site.locator("option").nth(1).getAttribute("value");
       await site.selectOption(selectedSite);
-      await query.fill("10483");
       await dialog.getByRole("button", { name: "Invoice reference" }).click();
       await dialog.getByRole("button", { name: /Invoice 10483/ }).waitFor();
       assert.equal(await query.inputValue(), "invoice 10483");
       assert.equal(await query.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), "10483");
       assert.equal(await site.inputValue(), selectedSite);
+      assert.ok(await scope.isHidden());
+      assert.equal(await scope.inputValue(), "money");
       assert.equal(queries.at(-1).scope, "money");
       assert.equal(queries.at(-1).site, selectedSite);
       const shots = process.env.WS_ADMIN_SEARCH_SHOTS;
@@ -482,6 +493,7 @@ for (const [width, height] of [[320, 700], [375, 470], [1440, 900]]) {
       assert.equal(await site.inputValue(), "");
       await clear.click();
       assert.equal(await query.inputValue(), "");
+      await filters.click();
       await exactTotal.click();
       assert.equal(await query.inputValue(), "£");
       await dialog.getByText("Enter an invoice or payment total, such as £125.50.", { exact: true }).first().waitFor();
@@ -489,15 +501,23 @@ for (const [width, height] of [[320, 700], [375, 470], [1440, 900]]) {
       await dialog.getByRole("button", { name: /Invoice 10483/ }).waitFor();
       assert.equal(queries.at(-1).scope, "money");
       assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+      await filters.click();
+      await exactTotal.waitFor();
       await page.evaluate(() => document.documentElement.setAttribute("data-hide-figures", ""));
       await exactTotal.waitFor({ state: "hidden" });
       assert.equal(await query.inputValue(), "");
+      assert.ok(await scope.isHidden());
+      await filters.click();
+      await dialog.getByRole("button", { name:"Order reference" }).waitFor();
+      assert.ok(await exactTotal.isHidden());
+      await dialog.getByRole("button", {name:"Cancel", exact:true}).click();
       await query.fill("£568.89");
       await dialog.getByRole("status").filter({ hasText: "Search by reference, name or page." }).waitFor();
       assert.equal(queries.some(({ q, hidden }) => hidden && q.startsWith("£")), false);
       assert.equal(await dialog.getByText("£125.50", { exact: false }).count(), 0);
 
       await clear.click();
+      await filters.click();
       await dialog.getByRole("button", { name: "Order reference" }).click();
       const lookup = dialog.getByRole("button", { name: /Look up in Shop orders/ });
       for (const pasted of ["order SC-1234 5678", "order:#SC12345678", "“SC-12345678”"]) {
@@ -510,9 +530,9 @@ for (const [width, height] of [[320, 700], [375, 470], [1440, 900]]) {
           return result.top >= pane.top && result.bottom <= pane.bottom;
         }));
       }
-      assert.equal(await dialog.getByRole("button", { name: "Orders", exact: true }).getAttribute("aria-pressed"), "true");
+      assert.equal(await scope.inputValue(), "orders");
       await dialog.getByRole("button", { name: "Reset filters" }).click();
-      await dialog.getByRole("button", { name: "Pages", exact: true }).click();
+      await applyAdminSearchFilters(dialog, {scope:"pages"});
       await query.fill("15.12.2026");
       const rota = dialog.getByRole("button", { name: /^Rota for/ });
       await rota.waitFor();
@@ -572,7 +592,7 @@ test("Admin search ignores a late query and keeps matches from available types",
       const url = new URL(request.url());
       return url.pathname === "/api/admin/search" && request.postDataJSON()?.scope === "orders";
     });
-    await dialog.getByRole("button", { name: "Orders", exact: true }).click();
+    await applyAdminSearchFilters(dialog, {scope:"orders"});
     const scopedRequest = await scoped;
     assert.equal(scopedRequest.postDataJSON().q, "WS-4821");
     assert.equal(new URL(scopedRequest.url()).search, "", "the search terms stay out of the URL");
