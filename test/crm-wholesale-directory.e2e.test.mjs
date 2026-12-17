@@ -27,19 +27,20 @@ test('legacy Wholesale routes follow the live directory switch and keep company 
   await page.waitForURL('**/'+directory);
   await page.getByText('New Market Coffee',{exact:true}).first().waitFor();
   await page.locator('summary').filter({hasText:'Directory tools'}).click();
-  await page.getByRole('link',{name:'Wholesale customer tools',exact:true}).click();
-  await page.getByRole('heading',{name:'Wholesale customer tools',exact:true}).waitFor();
-  assert.equal(new URL(page.url()).hash,legacy+'/tools');
-  for(const title of ['Add customer','Invite to order online','Import from QuickBooks'])
+  assert.equal(new URL(page.url()).hash,directory);
+  for(const title of ['Invite to order online','Import from QuickBooks'])
     await page.getByRole('button',{name:title,exact:true}).waitFor();
-  const business=page.locator('.w-customer').filter({hasText:'New Market Coffee'});
+  await page.getByRole('link',{name:'Import account emails',exact:true}).waitFor();
+  await page.keyboard.press('Escape');
+  const business=page.getByRole('link',{name:/New Market Coffee/});
   await business.click();
+  await page.getByRole('button',{name:'Edit customer',exact:true}).click();
   await page.getByRole('heading',{name:'Edit customer',exact:true}).waitFor();
-  await page.getByRole('link',{name:'Open customer profile',exact:true}).waitFor();
+  assert.equal(await page.getByRole('link',{name:'Open customer profile',exact:true}).count(),0);
   await page.locator('#wBusiness').fill('New Market Coffee Roasters');
   await page.getByRole('button',{name:'Save customer',exact:true}).click();
-  await page.waitForURL(/#crm\/customers\/wholesale%3A.*source=wholesale/);
-  await page.locator('.ac-workspace').waitFor();
+  await page.getByRole('heading',{name:'New Market Coffee Roasters',exact:true}).waitFor();
+  assert.match(new URL(page.url()).hash,/#crm\/customers\/wholesale%3A.*source=wholesale/);
   // Opening the pending shortcut uses the same permission check as a bookmarked list.
   await page.goto(admin+'/#wholesale/orders');
   const pending=page.locator('#sideNav [data-act="wh-pending"]:visible');
@@ -77,9 +78,13 @@ test('legacy Wholesale routes follow the live directory switch and keep company 
   assert.equal(await page.getByLabel('Status',{exact:true}).inputValue(),'all');
   assert.equal(await reset.isVisible(),false);
   await page.goto(admin+'/'+legacy+'/tools');
-  await page.locator('#wCustomersTitle').waitFor();
-  await page.locator('#sideNav [data-act="wh-tab"][data-id="customers"]:visible').click();
   await page.waitForURL('**/'+directory);
+  await page.getByRole('button',{name:'Invite to order online',exact:true}).waitFor();
+  assert.equal(await page.locator('#wCustomersTitle').count(),0);
+  await page.goto(admin+'/'+legacy+'/new');
+  await page.locator('#wCustomerForm').waitFor();
+  assert.equal(new URL(page.url()).hash,directory);
+  await page.keyboard.press('Escape');
   await set('account.access',false);
   assert.deepEqual(await meta(),{pendingAccounts:1});
   await set('account.access',true);
@@ -88,5 +93,8 @@ test('legacy Wholesale routes follow the live directory switch and keep company 
   await page.goto(admin+'/'+legacy);
   await page.locator('#wCustomersTitle').waitFor();
   assert.equal(new URL(page.url()).hash,legacy);
+  await page.goto(admin+'/#crm/customers/new');
+  await page.locator('#wCustomerForm').waitFor();
+  assert.match(new URL(page.url()).hash, /^#wholesale\/customers/);
   await ctx.close();
 });

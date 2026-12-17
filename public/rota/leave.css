@@ -12,7 +12,7 @@
 .leave-day { min-width:44px;min-height:108px;border:1px solid var(--line);border-radius:var(--workspace-radius-control,10px);padding:8px;display:flex;flex-direction:column;align-items:stretch;gap:4px;background:var(--glass);color:var(--fg);text-align:left;overflow:hidden; }
 .leave-day > b { align-self:flex-start;line-height:24px;font-size:13px; }
 .leave-day.today > b { border-radius:50%;background:var(--accent);color:var(--accent-ink);min-width:24px;text-align:center; }
-.leave-day.outside { opacity:.6; }
+.leave-day.outside { opacity:.75; }
 .leave-day.blackout { background:repeating-linear-gradient(135deg,transparent,transparent 6px,var(--sunk) 6px,var(--sunk) 8px),var(--glass); }
 .leave-day.full { background:var(--bad-bg);border-color:color-mix(in srgb,var(--bad) 45%,transparent); }
 .leave-day.blackout.full { background:repeating-linear-gradient(135deg,transparent,transparent 6px,var(--sunk) 6px,var(--sunk) 8px),var(--bad-bg); }

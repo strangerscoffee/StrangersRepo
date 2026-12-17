@@ -33,8 +33,8 @@ for (const [device, viewport] of [['phone', { width: 393, height: 720 }], ['desk
       const page = await context.newPage();
       await page.goto(server.base + '/wholesale/');
       await page.locator('#products[aria-busy="false"]').waitFor();
-      const grind = page.getByRole('button', { name: 'Choose grind for Anserma' });
-      const pack = page.getByRole('button', { name: 'Choose bag weight for Anserma' });
+      const grind = page.getByRole('button', { name: /^Bean \/ grind .+ Anserma$/ });
+      const pack = page.getByRole('button', { name: /^Bag weight .+ Anserma$/ });
       const menu = page.getByRole('menu', { name: / · Anserma$/ });
       const openPicker = trigger => phone ? trigger.tap() : trigger.click();
       const viewportState = () => page.evaluate(() => ({

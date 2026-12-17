@@ -237,3 +237,21 @@ test("an overnight count form cannot refresh stale stock, but a lost acknowledge
   assert.deepEqual([current.countedDay, current.stockVersion, current.stockGrams, current.lastStockGrams],
     [yesterday, prior.stockVersion, null, 1100]);
 });
+
+test("tracing a green lot uses its ID before filtering or limiting the batch ledger", async () => {
+  const selected = await addLot("brazil", "Shared-01", 24000);
+  const other = await addLot("colombia", "Shared-01", 24000);
+  await expect(send(roast(selected, "held")));
+  await expect(send(roast(other, "released")));
+  const broad = await plan("?q=shared-01");
+  assert.equal(broad.batches.length, 2);
+  const trace = "?lotId=" + selected.id;
+  const result = await plan(trace);
+  assert.deepEqual(result.batches.map(b => b.lotId), [selected.id]);
+  assert.deepEqual(result.rows, broad.rows, "tracing never changes production totals");
+  assert.deepEqual((await plan(trace + "&q=Test+Estate&held=1")).batches, result.batches);
+  assert.deepEqual((await plan(trace + "&q=absent")).batches, []);
+  assert.deepEqual((await plan("?lotId=" + other.id + "&held=1")).batches, []);
+  await expect(call("GET", hub + "?lotId="), 400);
+  await expect(call("GET", hub + "?lotId=Shared-01"), 400);
+});

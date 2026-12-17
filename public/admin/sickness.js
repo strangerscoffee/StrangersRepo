@@ -4,7 +4,7 @@
 // absence out with a reason or join it to the spell before, and see what needs checking. Forms are sent from the
 // rota's Report sickness page (public/rota/sickness.js); this page reads /api/rota/sickness (admins only) and can remove
 // a form, which puts the shift hours back.
-window.AdminSickness = function ({ api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, links }) {
+window.AdminSickness = function ({ api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast }) {
   let data = null, filter = "sick", query = "", timer, generation = 0;
   const date = (d) => new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
   const span = (r) => r.kind === "early" ? `${date(r.from)}, went home at ${r.leftAt}` : r.from === r.to ? date(r.from) : `${date(r.from)} – ${date(r.to)}`;
@@ -15,7 +15,7 @@ window.AdminSickness = function ({ api, html, raw, svg, put, head, openSheet, cl
   const absenceSpan = (a) => a.partial ? `${date(a.from)}, part day${a.fromTime ? ` (${a.fromTime}–${a.toTime || "end"})` : ""}` : a.from === a.to ? date(a.from) : `${date(a.from)} – ${date(a.to)}`;
   const status = (a) => a.partial ? html`<span class="sk-chip">Part day · not counted</span>` : a.excluded ? html`<span class="sk-chip">Left out · ${a.excluded}</span>` : html`<span class="sk-chip on">Counted${a.continues ? " · same spell" : ""}</span>`;
   const when = (e) => e.score ? `${e.nextDrop ? `Goes down to ${e.nextDrop.score} on ${date(e.nextDrop.on)}` : ""}${e.nextDrop && e.clearsOn ? "; " : ""}${e.clearsOn ? `clears on ${date(e.clearsOn)}` : ""}` : "";
-  const rotaLink = (userId) => `${(links().rota || "/rota/").replace(/#.*$/, "")}#sick${userId ? "/" + userId : ""}`;
+  const rotaLink = userId => "#schedule/sick" + (userId ? "/" + encodeURIComponent(userId) : "");
 
   async function view() {
     const started = ++generation;

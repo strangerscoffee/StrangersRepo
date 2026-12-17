@@ -109,8 +109,8 @@ export function applyLinkedProductFields(doc, design, {preview = false, desired,
       if (Object.hasOwn(fields, 'product-description')) set(description, 'text', fields['product-description']);
       if (Object.hasOwn(fields, 'product-title')) {
         set(titleNode, 'text', fields['product-title']);
-        for (const action of card.querySelectorAll('.product-open,.shop-gift-copy a[aria-label],.home-coffee-actions a[aria-label]')) {
-          set(action, 'aria-label', 'View ' + fields['product-title']);
+        for (const action of card.querySelectorAll('.product-open,.home-coffee-actions a[aria-label]')) {
+          set(action, 'aria-label', 'View coffee · ' + fields['product-title']);
         }
         set(card.querySelector('.product-quick-view'), 'aria-label', 'Quick view ' + fields['product-title']);
         if (card.classList.contains('cart-line')) {

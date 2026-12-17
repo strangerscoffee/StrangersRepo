@@ -1243,7 +1243,7 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
     inspectorBody = element('div', { class: 'ce-inspector-body', id:'ce-inspector-body' });
     inspector = element('section', { class: 'glass group ce-inspector', 'aria-label': 'Page inspector' }, tabGroup, inspectorBody);
     const toolsJump = button('Edit page', () => { inspector.scrollIntoView({block:'start'}); tabGroup.querySelector('[aria-pressed=true]')?.focus({preventScroll:true}); }, 'soft sm ce-mobile-action');
-    toolsJump.setAttribute('aria-label','Jump to page inspector');
+    toolsJump.setAttribute('aria-label','Edit page · Jump to page inspector');
     canvasHeading.append(toolsJump);
     const back = button('View page preview', () => { canvasPanel.scrollIntoView({block:'start'}); deviceGroup.querySelector('[aria-pressed=true]')?.focus({preventScroll:true}); }, 'soft sm ce-mobile-action');
     inspector.append(back);

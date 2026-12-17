@@ -98,6 +98,8 @@ test("staff see and change only their own contact details; the start date is the
   assert.deepEqual(sent[0].to, ["owner-admin@example.test"]);
   const mail = JSON.stringify(sent[0]);
   assert.match(mail, /Alex Brown/);
+  assert.match(mail, /Admin → People → Team/);
+  assert.match(mail, /\/admin#people/);
   assert.match(mail, /contact number, contact email and home address/);
   // Exact details only: the unsubscribe link's random token can contain any short run of letters and digits.
   assert.doesNotMatch(mail, /07700 900123|1 Elm Hill|NR3 1HN|alex\.brown@example\.test/, "the email names the fields, not the details");

@@ -9,6 +9,7 @@ import { tradeInsights } from "./insightsTrade";
 import { dispatchEvidence, type DispatchOrder, type OrderCoffee } from "./insightsOperations";
 import { catalogue } from "./wholesaleCatalogue";
 import { reportSnapshot } from "./reporting";
+import { isDay } from "./rota/util";
 import { buildCustomerSummaries, buildInsights, customerKey, type InsightSettings, type Mapping, type OpenLine, type Pack, type SaleLine, suggestMapping, ukDay } from "./insightsMath";
 
 const DEFAULTS: InsightSettings = { batchKg: 10, yieldKg: 8, historyUntil: null };
@@ -44,9 +45,10 @@ interface StoredOrder {
   standing?: { seriesId: string }; standingIssue?: object; skipped?: object;
   lines: { productId: string; title: string; pack: Pack; quantity: number; grams: number; price: number }[];
 }
-export async function siteOrders(env: Env, today: string) {
+export async function siteOrders(env: Env, today: string, mode: "report" | "facts" = "report") {
   // Keep contacts, addresses, free-form notes and tracking history inside D1.
   // These are the only order fields needed by the analytics and roast planners.
+  const sales = mode === "report";
   const rows = await env.DB.prepare(`SELECT o.id,json_object(
       'business',json_extract(o.data,'$.business'),'reference',json_extract(o.data,'$.reference'),
       'customerId',json_extract(o.data,'$.customerId'),
@@ -58,8 +60,8 @@ export async function siteOrders(env: Env, today: string) {
       'locationSnapshot',json_object('name',json_extract(o.data,'$.locationSnapshot.name')),
       'standing',json_extract(o.data,'$.standing'),'standingIssue',json_extract(o.data,'$.standingIssue'),
       'skipped',json_extract(o.data,'$.skipped'),'lines',json_extract(o.data,'$.lines')
-    ) AS data,json_extract(c.data,'$.business') AS accountName FROM wholesale_preview o
-    LEFT JOIN wholesale_preview c ON c.kind='customer' AND c.id=COALESCE(json_extract(o.data,'$.customerId'),json_extract(o.data,'$.customerSnapshot.id'))
+    ) AS data${sales ? ",json_extract(c.data,'$.business') AS accountName" : ""} FROM wholesale_preview o
+    ${sales ? "LEFT JOIN wholesale_preview c ON c.kind='customer' AND c.id=COALESCE(json_extract(o.data,'$.customerId'),json_extract(o.data,'$.customerSnapshot.id'))" : ""}
     WHERE o.kind='order' AND json_extract(o.data,'$.preview')=0 AND json_extract(o.data,'$.deletedAt') IS NULL`)
     .all<{ id: string; data: string; accountName: string | null }>();
   const lines: SaleLine[] = [], open: OpenLine[] = [], facts: DispatchOrder[] = [];
@@ -69,7 +71,6 @@ export async function siteOrders(env: Env, today: string) {
     const placed = o.date || ukDay(o.createdAt), day = (o.previousRunId && o.dispatchDate) || placed;
     const customer = o.business || o.customerSnapshot?.name || "Unknown";
     const account = o.customerId || o.customerSnapshot?.id || null;
-    const identity = account ? "account:" + account : "site-order:" + row.id;
     const futureRun = !!o.previousRunId && day > today;
     const packed = new Set(o.packedLines || []);
     const coffeeLines = (o.lines || []).map((line, index): OrderCoffee => {
@@ -84,6 +85,8 @@ export async function siteOrders(env: Env, today: string) {
     if (o.status === "Cancelled") continue;
     count++;
     if (!futureRun && (!first || day < first)) first = day;
+    if (!sales) continue;
+    const identity = account ? "account:" + account : "site-order:" + row.id;
     for (const { coffee, title, pack, bags, grams, pence, packed } of coffeeLines) {
       if (!futureRun) lines.push({ day, customer: row.accountName || customer, coffee, title, pack, bags, grams, pence, source: "site", order: row.id, identity });
       if (!packed && (o.status === "New" || o.status === "Preparing")) open.push({ coffee, title, grams, bags, customer, identity, ...(o.dispatchDate ? { dispatchDate: o.dispatchDate } : {}) });
@@ -102,15 +105,15 @@ async function mappings(env: Env) {
   return decodeProducts((await products(env).all<ProductRow>()).results);
 }
 
-async function historyLines(env: Env, until: string | null, includeSpan = false) {
-  // Capture the mappings, order lines and optional coverage counts together.
+async function historyLines(env: Env, until: string | null) {
+  // Capture the mappings, order lines and coverage counts together.
   // A simultaneous import must not mix a new mapping with an old set of sales.
   const [saved, rows, coverage] = await env.DB.batch([
     products(env),
     env.DB.prepare(`SELECT date, customer, product, doc, kind, SUM(qty) AS qty, SUM(pence) AS pence
       FROM sales_history${until ? " WHERE date < ?" : ""} GROUP BY date, customer, product, doc, kind`)
       .bind(...(until ? [until] : [])),
-    ...(includeSpan ? [env.DB.prepare("SELECT COUNT(*) AS n, MIN(date) AS first, MAX(date) AS last FROM sales_history")] : []),
+    env.DB.prepare("SELECT COUNT(*) AS n, MIN(date) AS first, MAX(date) AS last FROM sales_history"),
   ]);
   const map = decodeProducts(saved.results as ProductRow[]);
   const span = coverage?.results[0] as { n: number; first: string | null; last: string | null } | undefined;
@@ -131,7 +134,7 @@ async function historyLines(env: Env, until: string | null, includeSpan = false)
 async function calculateInsights(env: Env, today: string, only: string | null) {
   const [s, site] = await Promise.all([settings(env), siteOrders(env, today)]);
   const until = s.historyUntil && site.first && s.historyUntil > site.first ? site.first : s.historyUntil || site.first;
-  const { lines: history, span, unreviewed } = await historyLines(env, until, true);
+  const { lines: history, span, unreviewed } = await historyLines(env, until);
   const all = [...history, ...site.lines];
   // One customer: their own sales, forecast and share of the roast plan; the customer list stays whole for choosing.
   const customers = only ? buildCustomerSummaries({ today, lines: all, open: site.open }) : undefined;
@@ -200,7 +203,7 @@ export async function handleInsights(req: Request, env: Env, route: string, acto
   }
   if (route === "insights/forecast-evidence" && req.method === "GET") {
     const today = ukDay(Date.now());
-    return json(await forecastReview(env, today, (await siteOrders(env, today)).facts));
+    return json(await forecastReview(env, today, async () => (await siteOrders(env, today, "facts")).facts));
   }
   if (route === "insights/forecast-evidence/observation" && req.method === "PUT") return saveForecastObservation(req, env, actor, ukDay(Date.now()));
   if (route === "insights/forecast-evidence" && req.method === "POST") {
@@ -211,8 +214,8 @@ export async function handleInsights(req: Request, env: Env, route: string, acto
   }
   if (req.method === "GET" && (route === "insights/sales-explained" || route === "insights/followups")) {
     const today = ukDay(Date.now());
-    const site = await siteOrders(env, today);
-    return json(await tradeInsights(env, today, site, route.endsWith("followups") ? "followups" : "sales", (await historyLines(env, site.first)).lines));
+    const site = await siteOrders(env, today, "facts");
+    return json(await tradeInsights(env, today, site, route.endsWith("followups") ? "followups" : "sales"));
   }
   if (route === "insights" && req.method === "GET") {
     const only = new URL(req.url).searchParams.get("customer");
@@ -223,10 +226,13 @@ export async function handleInsights(req: Request, env: Env, route: string, acto
   if (route === "insights/settings" && req.method === "PUT") {
     const body = await readJson<Record<string, any>>(req, 4096), current = await settings(env);
     if (body.ifVersion !== current.version) throw new ApiError(409, "conflict", "These settings were changed on another device. Reload and try again.");
-    const batchKg = Number(body.batchKg), yieldKg = Number(body.yieldKg), until = body.historyUntil ?? null;
+    const { batchKg, yieldKg } = body, until = body.historyUntil ?? null;
+    // Roastery and Insights share these weights. Silently rounding a small yield to zero corrupts the plan.
+    if (![batchKg, yieldKg].every(value => typeof value === "number" && Math.round(value * 100) / 100 === value))
+      throw invalid("Enter batch weights in 10 g increments.");
     if (!(batchKg > 0 && batchKg <= 500) || !(yieldKg > 0 && yieldKg <= batchKg)) throw invalid("The roasted weight must be more than 0 and no more than the batch size.");
-    if (until !== null && (typeof until !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(until))) throw invalid("Choose a date for the end of QuickBooks history, or leave it automatic.");
-    const data = JSON.stringify({ batchKg: Math.round(batchKg * 100) / 100, yieldKg: Math.round(yieldKg * 100) / 100, historyUntil: until }), at = Date.now();
+    if (until !== null && !isDay(until)) throw invalid("Choose a date for the end of QuickBooks history, or leave it automatic.");
+    const data = JSON.stringify({ batchKg, yieldKg, historyUntil: until }), at = Date.now();
     const result = current.version === 0
       ? await env.DB.prepare("INSERT INTO insights_settings (id, data, version, updated_at) SELECT 1, ?, 1, ? WHERE NOT EXISTS (SELECT 1 FROM insights_settings WHERE id = 1)").bind(data, at).run()
       : await env.DB.prepare("UPDATE insights_settings SET data = ?, version = version + 1, updated_at = ? WHERE id = 1 AND version = ?").bind(data, at, current.version).run();

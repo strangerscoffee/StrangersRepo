@@ -61,6 +61,8 @@ let srv;
 before(async () => { srv = await startServer({ preSql: OLD }); });
 after(async () => { await srv?.stop(); });
 
+// Read fixture rows directly. Keep query-plan assertions on the Worker’s SQLite engine.
+const readRows = sql => srv.readSql(sql).map(row => ({ ...row }));
 const post = (url, body) => fetch(srv.base + url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
 test("PIN accounts get a username from their name and choose a password at next sign-in", async () => {
@@ -68,7 +70,7 @@ test("PIN accounts get a username from their name and choose a password at next 
   assert.equal(first.status, 200);
   assert.deepEqual(await first.json(), { mustChange: true, name: "Sam Patel" });
   assert.equal(first.headers.get("set-cookie"), null, "not signed in until a password is chosen");
-  assert.ok(srv.sql("SELECT session_ver,pin_hash FROM users").every(row => row.session_ver === 2 && row.pin_hash === pinHash), "privacy cutover invalidates every old session/device, including admin and inactive accounts, without changing credentials");
+  assert.ok(readRows("SELECT session_ver,pin_hash FROM users").every(row => row.session_ver === 2 && row.pin_hash === pinHash), "privacy cutover invalidates every old session/device, including admin and inactive accounts, without changing credentials");
 
   const change = await post("/api/auth/change", { username: "sam.patel", password: "1234", newPassword: "a-real-password" });
   assert.equal(change.status, 200);
@@ -91,12 +93,12 @@ test("rota tables from before day-by-day hours, amended shifts and contract rang
   assert.deepEqual([w.shifts[0].hours, w.shifts[0].adjusted, w.shifts[0].actualStart], [7.5, false, null]);
   const cafe = w.sites.find((s) => s.id === "cafe");
   assert.deepEqual([cafe.opensAt, cafe.minPeople, cafe.dayHours], ["07:00", 2, {}]);
-  assert.deepEqual(srv.sql("SELECT * FROM rota_shift_creations"), [], "existing shifts have no draft creation receipt");
+  assert.deepEqual(readRows("SELECT * FROM rota_shift_creations"), [], "existing shifts have no draft creation receipt");
 });
 
 test("migrations run once each, in order, and are recorded; the list indexes are used", async () => {
   await post("/api/auth/login", { username: "nobody", password: "x" }); // any API call sets the schema up
-  const done = srv.sql("SELECT id, name FROM schema_migrations ORDER BY id");
+  const done = readRows("SELECT id, name FROM schema_migrations ORDER BY id");
   const recent = [
     { id: 94, name: "Bike courier collection hours" },
     { id: 95, name: "Staff rota routines and prepared week approvals" },
@@ -129,42 +131,43 @@ test("migrations run once each, in order, and are recorded; the list indexes are
     { id: 122, name: "Compact CRM order facts and open tasks" },
     { id: 123, name: "Roasting lots, batch releases and stock checks" },
     { id: 124, name: "Assigned invoice payment follow-ups" },
+    { id: 125, name: "Search current QuickBooks receipt names and references" },
   ];
   assert.deepEqual(done.map(({ id }) => id), [...Array.from({ length: 93 }, (_, index) => index + 1), ...recent.map(({ id }) => id)]);
   assert.deepEqual(done.slice(-recent.length), recent);
   const { MIGRATION_LIST } = await loadSchemaModule();
   assert.deepEqual(MIGRATION_LIST(), done, "the declared migration order and names match the recorded sequence");
-  assert.deepEqual(srv.sql("SELECT id FROM rota_routines"), [], "upgrades do not infer any recurring assignments");
-  assert.deepEqual(srv.sql("SELECT v FROM meta WHERE k='rotaPlanning'"), [{ v: 0 }]);
-  assert.deepEqual(srv.sql("SELECT v FROM meta WHERE k='rotaPayroll'"), [{ v: 0 }]);
-  assert.deepEqual(srv.sql("SELECT id FROM rota_payroll_signoffs"), [], "historical work remains unsigned after upgrade");
-  assert.equal(srv.sql("SELECT COUNT(*) AS n FROM crm_features")[0].n, 0, "upgraded databases start with every CRM switch off");
-  assert.equal(srv.sql("SELECT COUNT(*) AS n FROM crm_delivery_outbox")[0].n, 0);
-  assert.deepEqual(srv.sql("SELECT id, lease, lease_until, pause_until, unreadable_count FROM wholesale_royal_mail_public_monitor"),
+  assert.deepEqual(readRows("SELECT id FROM rota_routines"), [], "upgrades do not infer any recurring assignments");
+  assert.deepEqual(readRows("SELECT v FROM meta WHERE k='rotaPlanning'"), [{ v: 0 }]);
+  assert.deepEqual(readRows("SELECT v FROM meta WHERE k='rotaPayroll'"), [{ v: 0 }]);
+  assert.deepEqual(readRows("SELECT id FROM rota_payroll_signoffs"), [], "historical work remains unsigned after upgrade");
+  assert.equal(readRows("SELECT COUNT(*) AS n FROM crm_features")[0].n, 0, "upgraded databases start with every CRM switch off");
+  assert.equal(readRows("SELECT COUNT(*) AS n FROM crm_delivery_outbox")[0].n, 0);
+  assert.deepEqual(readRows("SELECT id, lease, lease_until, pause_until, unreadable_count FROM wholesale_royal_mail_public_monitor"),
     [{id: 1, lease: null, lease_until: 0, pause_until: 0, unreadable_count: 0}]);
-  const [active, idle] = srv.sql("SELECT shipment_id,next_at,lease_until,status_since_at,status,observed_at FROM wholesale_royal_mail_public_tracking ORDER BY shipment_id");
+  const [active, idle] = readRows("SELECT shipment_id,next_at,lease_until,status_since_at,status,observed_at FROM wholesale_royal_mail_public_tracking ORDER BY shipment_id");
   assert.ok(active.next_at > 1000 && active.next_at <= Date.now() + 2 * 60_000 && active.next_at === active.lease_until);
   assert.equal(idle.next_at, 4102444800000, "existing parcel cooldowns survive upgrade");
   assert.equal(idle.lease_until, 0);
   assert.deepEqual([active.status, active.observed_at, active.status_since_at], ["in-transit", 1000, null]);
-  assert.deepEqual(srv.sql("SELECT type,dflt_value FROM pragma_table_info('wholesale_royal_mail_public_tracking') WHERE name='expecting_at'"),
+  assert.deepEqual(readRows("SELECT type,dflt_value FROM pragma_table_info('wholesale_royal_mail_public_tracking') WHERE name='expecting_at'"),
     [{ type: "INTEGER", dflt_value: null }], "legacy statuses do not imply that pre-advice was observed");
-  assert.deepEqual(srv.sql("SELECT type,dflt_value FROM pragma_table_info('wholesale_royal_mail_public_tracking') WHERE name='unavailable_reason'"),
+  assert.deepEqual(readRows("SELECT type,dflt_value FROM pragma_table_info('wholesale_royal_mail_public_tracking') WHERE name='unavailable_reason'"),
     [{ type: "TEXT", dflt_value: null }]);
-  assert.deepEqual(srv.sql("SELECT failure_parcels, pause_reason, lookup_count, matched_count, metered_count, browser_ms_total FROM wholesale_royal_mail_public_monitor"),
+  assert.deepEqual(readRows("SELECT failure_parcels, pause_reason, lookup_count, matched_count, metered_count, browser_ms_total FROM wholesale_royal_mail_public_monitor"),
     [{ failure_parcels: "[]", pause_reason: null, lookup_count: 0, matched_count: 0, metered_count: 0, browser_ms_total: 0 }]);
-  assert.deepEqual(srv.sql("SELECT dflt_value FROM pragma_table_info('wholesale_royal_mail_public_tracking') WHERE name='status_since_at'"),
+  assert.deepEqual(readRows("SELECT dflt_value FROM pragma_table_info('wholesale_royal_mail_public_tracking') WHERE name='status_since_at'"),
     [{ dflt_value: null }], "upgrading an existing observation never fabricates a carrier event time");
-  assert.deepEqual(srv.sql("SELECT count(*) AS n FROM wholesale_royal_mail_collection_samples"), [{ n: 0 }]);
-  assert.deepEqual(srv.sql("SELECT shipment_id,provider_id,booking_connection,number FROM wholesale_royal_mail_reference_bookings ORDER BY shipment_id"), [
+  assert.deepEqual(readRows("SELECT count(*) AS n FROM wholesale_royal_mail_collection_samples"), [{ n: 0 }]);
+  assert.deepEqual(readRows("SELECT shipment_id,provider_id,booking_connection,number FROM wholesale_royal_mail_reference_bookings ORDER BY shipment_id"), [
     {shipment_id:"old-active",provider_id:1,booking_connection:"old-account",number:"AB123456789GB"},
     {shipment_id:"old-idle",provider_id:2,booking_connection:"old-account",number:"AB123456788GB"},
     {shipment_id:"old-limited",provider_id:3,booking_connection:"old-account",number:"AB123456787GB"},
   ], "old public checks reserve their carrier assignments even without a custody receipt or remaining label");
-  assert.deepEqual(srv.sql("SELECT shipment_id,checked_at,last_result,status,customer_name FROM wholesale_royal_mail_tracking_checks_history WHERE shipment_id='old-idle'"),
+  assert.deepEqual(readRows("SELECT shipment_id,checked_at,last_result,status,customer_name FROM wholesale_royal_mail_tracking_checks_history WHERE shipment_id='old-idle'"),
     [{ shipment_id: "old-idle", checked_at: previousCheck, last_result: "observed", status: "awaiting", customer_name: null }],
     "the upgrade retains the actual recent check and does not infer an earlier customer name");
-  assert.deepEqual(srv.sql(`SELECT booking_connection,checked_at,failure_source FROM wholesale_royal_mail_tracking_checks_history
+  assert.deepEqual(readRows(`SELECT booking_connection,checked_at,failure_source FROM wholesale_royal_mail_tracking_checks_history
     WHERE shipment_id='old-limited' ORDER BY booking_connection,checked_at`), [
     {booking_connection:"old-account",checked_at:previousCheck-1000,failure_source:null},
     {booking_connection:"old-account",checked_at:previousCheck,failure_source:"carrier"},
@@ -178,17 +181,17 @@ test("migrations run once each, in order, and are recorded; the list indexes are
   assert.match(reorderLookup[0].detail, /USING INDEX crm_profiles_reorder_due.*<expr>>\?/);
   const custodyLookup = srv.sql("EXPLAIN QUERY PLAN SELECT shipment_id FROM wholesale_royal_mail_custody WHERE number='test'");
   assert.match(custodyLookup[0].detail, /USING INDEX wholesale_royal_mail_custody_number/);
-  assert.deepEqual(srv.sql("SELECT enabled, version, booking_config, tracking_config FROM wholesale_royal_mail_settings"),
+  assert.deepEqual(readRows("SELECT enabled, version, booking_config, tracking_config FROM wholesale_royal_mail_settings"),
     [{ enabled: 0, version: 0, booking_config: null, tracking_config: null }]);
-  assert.deepEqual(srv.sql("SELECT connection_scope, checked_at, rejected FROM wholesale_royal_mail_tracking_access"), [],
+  assert.deepEqual(readRows("SELECT connection_scope, checked_at, rejected FROM wholesale_royal_mail_tracking_access"), [],
     "tracking access has no result until the carrier responds");
-  assert.deepEqual(srv.sql("SELECT version, scope, automated, manual, length(scope_key) AS keyLength FROM wholesale_royal_mail_setup_checks"),
+  assert.deepEqual(readRows("SELECT version, scope, automated, manual, length(scope_key) AS keyLength FROM wholesale_royal_mail_setup_checks"),
     [{ version: 0, scope: null, automated: null, manual: "{}", keyLength: 64 }], "setup checks start unconfirmed");
-  assert.deepEqual(srv.sql("SELECT type,dflt_value FROM pragma_table_info('wholesale_royal_mail_shipments') WHERE name='request_problem'"),
+  assert.deepEqual(readRows("SELECT type,dflt_value FROM pragma_table_info('wholesale_royal_mail_shipments') WHERE name='request_problem'"),
     [{ type: "TEXT", dflt_value: null }], "older attempts retain an unknown original response");
-  const shipmentCols = srv.sql("SELECT name FROM pragma_table_info('wholesale_royal_mail_shipments')").map(row => row.name);
+  const shipmentCols = readRows("SELECT name FROM pragma_table_info('wholesale_royal_mail_shipments')").map(row => row.name);
   assert.ok(shipmentCols.includes("retired_operation"));
-  assert.deepEqual(srv.sql("SELECT type,dflt_value FROM pragma_table_info('wholesale_royal_mail_shipments') WHERE name='candidate_provider_id'"),
+  assert.deepEqual(readRows("SELECT type,dflt_value FROM pragma_table_info('wholesale_royal_mail_shipments') WHERE name='candidate_provider_id'"),
     [{ type: "INTEGER", dflt_value: null }]);
   for (const column of ["requested_at", "checked_at", "refresh_after", "shipping_fingerprint", "destination_address", "destination_postcode", "recovery_attempts", "recovery_due_at", "booking_connection", "booking_account_scope", "label_downloaded_at", "service_code", "label_order_created_at"]) {
     assert.ok(shipmentCols.includes(column), column);
@@ -197,24 +200,24 @@ test("migrations run once each, in order, and are recorded; the list indexes are
     WHERE booking_connection = 'test' AND provider_id > 0 AND review_required = 0 AND state IN ('labelled','dispatched')
     ORDER BY tracking_number IS NULL, updated_at DESC, order_id LIMIT 12`);
   assert.match(evidencePlan.map(row => row.detail).join(" "), /USING INDEX wholesale_royal_mail_setup_evidence/);
-  assert.equal(srv.sql("SELECT dflt_value FROM pragma_table_info('quickbooks_exports') WHERE name='manual_retry'")[0].dflt_value, "0");
-  assert.equal(srv.sql("SELECT dflt_value FROM pragma_table_info('quickbooks_exports') WHERE name='paid_review_version'")[0].dflt_value, "0");
-  assert.equal(srv.sql("SELECT dflt_value FROM pragma_table_info('quickbooks_observations') WHERE name='payment_voided'")[0].dflt_value, "0");
-  assert.equal(srv.sql("SELECT dflt_value FROM pragma_table_info('quickbooks_observations') WHERE name='invoice_issue'")[0].dflt_value, "''");
-  assert.deepEqual(srv.sql("SELECT id FROM wholesale_auto_invoicing"), [], "automatic invoicing starts switched off");
-  const legacy = srv.sql("SELECT path,data,employee_privacy_version FROM docs ORDER BY path");
+  assert.equal(readRows("SELECT dflt_value FROM pragma_table_info('quickbooks_exports') WHERE name='manual_retry'")[0].dflt_value, "0");
+  assert.equal(readRows("SELECT dflt_value FROM pragma_table_info('quickbooks_exports') WHERE name='paid_review_version'")[0].dflt_value, "0");
+  assert.equal(readRows("SELECT dflt_value FROM pragma_table_info('quickbooks_observations') WHERE name='payment_voided'")[0].dflt_value, "0");
+  assert.equal(readRows("SELECT dflt_value FROM pragma_table_info('quickbooks_observations') WHERE name='invoice_issue'")[0].dflt_value, "''");
+  assert.deepEqual(readRows("SELECT id FROM wholesale_auto_invoicing"), [], "automatic invoicing starts switched off");
+  const legacy = readRows("SELECT path,data,employee_privacy_version FROM docs ORDER BY path");
   assert.equal(legacy.length, 2);
   assert.ok(legacy.every(row => row.employee_privacy_version === null), "migration never trusts historical owner/shared JSON claims");
   assert.equal(JSON.parse(legacy.find(row => row.path === "staff/legacy-claimed").data).notes, "retained historical training", "the privacy cutover retains the original private content");
-  assert.equal(srv.sql("SELECT v FROM meta WHERE k='seq'")[0].v, 9, "privacy cutover moves the change counter once so older live pages fetch filtered snapshots");
-  assert.deepEqual(srv.sql("SELECT session_ver FROM users ORDER BY id").map(row => row.session_ver), [3, 2, 2], "cutover runs once; only the admin's subsequent password change increments their version again");
-  assert.deepEqual(srv.sql("SELECT kind, id FROM wholesale_preview"), [], "the new preview table starts empty");
-  assert.deepEqual(srv.sql("SELECT seq FROM wholesale_invoices"), [], "invoice migration does not issue documents");
-  assert.deepEqual(srv.sql("SELECT id FROM wholesale_invoice_settings"), [], "seller and VAT details are not invented by migration");
-  assert.deepEqual(srv.sql("SELECT hash FROM wholesale_resets"), [], "reset storage is created without issuing any reset links");
+  assert.equal(readRows("SELECT v FROM meta WHERE k='seq'")[0].v, 9, "privacy cutover moves the change counter once so older live pages fetch filtered snapshots");
+  assert.deepEqual(readRows("SELECT session_ver FROM users ORDER BY id").map(row => row.session_ver), [3, 2, 2], "cutover runs once; only the admin's subsequent password change increments their version again");
+  assert.deepEqual(readRows("SELECT kind, id FROM wholesale_preview"), [], "the new preview table starts empty");
+  assert.deepEqual(readRows("SELECT seq FROM wholesale_invoices"), [], "invoice migration does not issue documents");
+  assert.deepEqual(readRows("SELECT id FROM wholesale_invoice_settings"), [], "seller and VAT details are not invented by migration");
+  assert.deepEqual(readRows("SELECT hash FROM wholesale_resets"), [], "reset storage is created without issuing any reset links");
   assert.ok(done.every((r) => r.name), "each has a name");
   // The older rota columns were added by migrations 1-3 on this old database.
-  const shiftCols = srv.sql("SELECT name FROM pragma_table_info('rota_shifts')").map((r) => r.name);
+  const shiftCols = readRows("SELECT name FROM pragma_table_info('rota_shifts')").map((r) => r.name);
   assert.ok(shiftCols.includes("actual_start") && shiftCols.includes("adjusted_at"));
   const plan = srv.sql("EXPLAIN QUERY PLAN SELECT doc_id, data, seq FROM docs WHERE collection = 'days' AND deleted = 0 ORDER BY json_extract(data, '$.date') DESC, doc_id DESC LIMIT 400");
   assert.match(plan.map((r) => r.detail).join(" "), /USING INDEX docs_by_date/);

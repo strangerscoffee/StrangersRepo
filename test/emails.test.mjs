@@ -333,6 +333,8 @@ test("the managers' Monday summary: each manager's own sites, what needs them, l
   const managerMail = delivered(giles);
   assert.doesNotMatch(managerMail, /\b(?:Sam|Alex|Pat)\b|time off|requests? to decide|covering|picking up|Training to do|staff fully trained|hours planned|Published · \d+ hours|PRIVATE_|2001-02-03|4\.25|5\.75|09:35|12:40/i, "business summaries contain no other employee's requests, training or rota information");
   assert.match(will.html + will.text, /Sam: time off/, "admin summary retains named pending HR requests");
+  for (const body of [will.html, will.text]) assert.match(body, /\/admin#schedule\/requests/);
+  assert.doesNotMatch(managerMail, /#schedule/, "managers keep their staff rota links");
   assert.match(will.html + will.text, /Training to do/, "admin summary retains workforce training status");
   privateRecipient(giles, "giles@example.com", /sam@example\.com|alex@example\.com|will@example\.com/);
   assert.match(giles.html, /6\/7/, "days signed off");

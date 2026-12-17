@@ -10,7 +10,7 @@ import type {StaffSession,User} from "./auth";
 import {ApiError,type Env,invalid,json,readJson} from "./http";
 import {customerOrdersUrl,handleOrderCollection,ordersToPrint,takeOrderFor,TAKEN_SOURCES,tellCustomerStandingChange,updateOrderStatus,updatePackingLine,switchOrderCourier} from "./wholesale";
 import {deliveryMethodFilter,dispatchFilter,orderSort,packingTotals} from "./wholesalePacking";
-import {wholesaleCustomer} from "./wholesaleAccounts";
+import {wholesaleCustomer,type Customer} from "./wholesaleAccounts";
 import {catalogue,packsOf} from "./wholesaleCatalogue";
 import {catalogueFor} from "./wholesaleWhiteLabel";
 import {customerLocations} from "./wholesaleCustomers";
@@ -104,9 +104,8 @@ function staffView(o:any,account?:PaymentFlags,deliveryProgress?:{ delivered: nu
   };
 }
 /** A customer's contact and delivery details, read-only for staff with orders access. */
-function staffCustomer(row:{id:string;data:string}){
-  const c=JSON.parse(row.data);
-  return {id:row.id,business:c.business,...(c.localBikeDelivery ? {localBikeDelivery:true} : {}),contact:c.contact||'',email:c.email||'',accountsEmail:c.accountsEmail||'',phone:c.phone||'',status:c.status==='On hold'?'On hold':'Active',
+function staffCustomer(c: Customer & {id:string; version:number}){
+  return {id:c.id,version:c.version,business:c.business,...(c.localBikeDelivery ? {localBikeDelivery:true} : {}),contact:c.contact||'',email:c.email||'',accountsEmail:c.accountsEmail||'',phone:c.phone||'',status:c.status==='On hold'?'On hold':'Active',
     locations:customerLocations(c).map(l=>({id:l.id,name:l.name,contact:l.contact,phone:l.phone,address:l.address,postcode:l.postcode,deliveryNotes:l.deliveryNotes})),
     defaultLocationId:c.defaultLocationId||'primary'};
 }
@@ -115,13 +114,69 @@ async function customers(req:Request,env:Env){
   if(q.length>120)throw invalid("Search can be up to 120 characters.");
   const where=["kind='customer'"],values:string[]=[];
   if(q){const pattern='%'+q.replace(/[\\%_]/g,'\\$&')+'%';where.push("(json_extract(data,'$.business') LIKE ? ESCAPE '\\' OR json_extract(data,'$.contact') LIKE ? ESCAPE '\\' OR json_extract(data,'$.postcode') LIKE ? ESCAPE '\\')");values.push(pattern,pattern,pattern)}
-  const rows=await env.DB.prepare(`SELECT id,data FROM wholesale_preview WHERE ${where.join(' AND ')} ORDER BY json_extract(data,'$.business') COLLATE NOCASE,id LIMIT 501`).bind(...values).all<{id:string;data:string}>();
-  return {customers:rows.results.slice(0,500).map(staffCustomer),more:rows.results.length>500};
+  const rows=await env.DB.prepare(`SELECT id,data,version FROM wholesale_preview WHERE ${where.join(' AND ')} ORDER BY json_extract(data,'$.business') COLLATE NOCASE,id LIMIT 501`).bind(...values).all<{id:string;data:string;version:number}>();
+  return {customers:rows.results.slice(0,500).map(row=>staffCustomer({...JSON.parse(row.data),id:row.id,version:row.version})),more:rows.results.length>500};
 }
+/** Only these order-entry operations are shared with Admin. Callers enforce the permissions of their own surface. */
+export async function handleOrderEntry(req: Request, env: Env, route: string, user: User,
+  links: {preview?: string; diary?: string}, ctx?: ExecutionContext, session?: StaffSession): Promise<Response | null> {
+  const closeAttempt=/^attempts\/(WS-[A-F0-9]{32})\/close$/.exec(route);
+  if(closeAttempt&&req.method==="POST"){
+    const body=object(await readJson(req,2048));
+    if(typeof body.customerId!=="string"||!/^[a-f0-9-]{36}$/.test(body.customerId))throw invalid("Choose the original customer.");
+    const at=Date.now(),id=closeAttempt[1];
+    // Competes atomically with the original INSERT. Never cancels an existing
+    // order: a saved order wins and is recovered; otherwise a tombstone prevents
+    // any delayed original request from arriving after the user starts again.
+    const marker={preview:false,customerId:body.customerId,createdBy:user.id,createdName:user.name,takenFor:{source:"Other",at},unplacedAttempt:true,requestKey:"closed-attempt:"+user.id,status:"Cancelled",deletedAt:at,deletedBy:user.name,createdAt:at,date:londonToday(),lines:[],pence:0,grams:0,packs:0};
+    const permission = await staffWritePermission(req, env, user, "staff-orders", session);
+    const inserted = await env.DB.prepare(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at)
+      SELECT 'order',?,?,1,? WHERE 1=1${permission.sql} ON CONFLICT(kind,id) DO NOTHING`)
+      .bind(id, JSON.stringify(marker), at, ...permission.args).run();
+    if (!inserted.meta.changes) await permission.check(env);
+    const order=await get<Record<string,any>>(env,"order",id);
+    if(!order||order.createdBy!==user.id||!order.takenFor||order.preview!==false)throw new ApiError(404,"not_found","This request belongs to another account.");
+    await requireStaffOrders(env,user);
+    if(order.deletedAt==null)return json({closed:false,order:staffView(order)});
+    if(inserted.meta.changes)await audit(env,"staff_order_attempt_closed",user.name,`${user.name} closed unplaced wholesale request ${id}. No customer order was cancelled.`);
+    return json({closed:true});
+  }
+  const receipt=/^orders\/(WS-[A-F0-9]{32})\/receipt$/.exec(route);
+  if(receipt&&req.method==="GET"){
+    const order=await get<Record<string,any>>(env,"order",receipt[1]);
+    if(!order||order.createdBy!==user.id||!order.takenFor||order.preview!==false)throw new ApiError(404,"not_found","No submitted order found for this account.");
+    if(order.deletedAt!=null)throw new ApiError(410,"order_deleted","This order or request is closed. Acknowledge the outcome before starting another order.");
+    await requireStaffOrders(env,user);
+    return json({order:staffView(order)});
+  }
+  // Taking an order for a customer (by email, phone or at the door): the same checks as the ordering site, at
+  // today's catalogue prices, which this page never shows.
+  if(route==="orders"&&req.method==="POST"){
+    const placed=await takeOrderFor(req,env,user,{admin:"",diary:new URL(links.diary||"/",req.url).href,preview:links.preview},ctx);
+    await requireStaffOrders(env,user);
+    return json({order:staffView(placed.order),created:placed.created},placed.created?201:200);
+  }
+  if (req.method !== "GET") return null;
+  // What a customer can order: their own coffees first, then the range; sizes and grinds, no prices.
+  if(route==="catalogue"){
+    const id=new URL(req.url).searchParams.get('customer')||'';
+    const customer=/^[a-f0-9-]{36}$/.test(id)?await wholesaleCustomer(env,id):null;
+    if(!customer)throw new ApiError(404,"not_found","Choose a customer from the list.");
+    const products=catalogueFor((await catalogue(env)).filter(p=>p.active),customer.id).map((p:any)=>({id:p.id,title:p.title,yours:!!p.yours,inStock:!!p.inStock,decaf:(p.categories||[]).includes("decaf"),packs:packsOf(p),
+      grinds:p.grindOptions.filter((g:any)=>g.enabled).map((g:any)=>({id:g.id,label:g.label,hint:g.hint||""}))}));
+    await requireStaffOrders(env,user);
+    return json({products,sources:TAKEN_SOURCES,autoTab:!!customer.autoTab,customer:staffCustomer(customer)});
+  }
+  if(route==="customers"){const result=await customers(req,env);await requireStaffOrders(env,user);return json(result);}
+  return null;
+}
+
 export async function handleStaffOrders(req:Request,env:Env,route:string,user:User,links:{preview?:string;diary?:string}={},ctx?:ExecutionContext,session?:StaffSession):Promise<Response>{
   const validation = route === "orders" && req.method === "GET" ? await staffQueueCheck(req, env, user, session) : null;
   if (validation?.unchanged) return validation.reuse();
   if (!validation) await requireStaffOrders(env,user);
+  const entry = await handleOrderEntry(req, env, route, user, links, ctx, session);
+  if (entry) return entry;
   if(route==="handover"){
     if(req.method==="HEAD")return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
     const response=await handleCollectionHandovers(req,env,user);
@@ -144,31 +199,6 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     const response=await handleWholesaleRoyalMail(req,env,shipping[1],shipping[2],user,"staff");
     await requireStaffOrders(env,user);
     return response;
-  }
-  const closeAttempt=/^attempts\/(WS-[A-F0-9]{32})\/close$/.exec(route);
-  if(closeAttempt&&req.method==="POST"){
-    const body=object(await readJson(req,2048));
-    if(typeof body.customerId!=="string"||!/^[a-f0-9-]{36}$/.test(body.customerId))throw invalid("Choose the original customer.");
-    const at=Date.now(),id=closeAttempt[1];
-    // Competes atomically with the original INSERT. Never cancels an existing
-    // order: a saved order wins and is recovered; otherwise a tombstone prevents
-    // any delayed original request from arriving after the user starts again.
-    const marker={preview:false,customerId:body.customerId,createdBy:user.id,createdName:user.name,takenFor:{source:"Other",at},unplacedAttempt:true,requestKey:"closed-attempt:"+user.id,status:"Cancelled",deletedAt:at,deletedBy:user.name,createdAt:at,date:londonToday(),lines:[],pence:0,grams:0,packs:0};
-    const inserted=await env.DB.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order',?,?,1,?) ON CONFLICT(kind,id) DO NOTHING").bind(id,JSON.stringify(marker),at).run();
-    const order=await get<Record<string,any>>(env,"order",id);
-    if(!order||order.createdBy!==user.id||!order.takenFor||order.preview!==false)throw new ApiError(404,"not_found","This request belongs to another account.");
-    await requireStaffOrders(env,user);
-    if(order.deletedAt==null)return json({closed:false,order:staffView(order)});
-    if(inserted.meta.changes)await audit(env,"staff_order_attempt_closed",user.name,`${user.name} closed unplaced wholesale request ${id}. No customer order was cancelled.`);
-    return json({closed:true});
-  }
-  const receipt=/^orders\/(WS-[A-F0-9]{32})\/receipt$/.exec(route);
-  if(receipt&&req.method==="GET"){
-    const order=await get<Record<string,any>>(env,"order",receipt[1]);
-    if(!order||order.createdBy!==user.id||!order.takenFor||order.preview!==false)throw new ApiError(404,"not_found","No submitted order found for this account.");
-    if(order.deletedAt!=null)throw new ApiError(410,"order_deleted","This order or request is closed. Acknowledge the outcome before starting another order.");
-    await requireStaffOrders(env,user);
-    return json({order:staffView(order)});
   }
   const orderMatch=/^orders\/((?:PREVIEW|WS)-[A-F0-9]{32})$/.exec(route);
   if(orderMatch){
@@ -226,33 +256,26 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   }
   // Customer tabs: kg and bags only here (no money); the same checks as Admin.
   const tabOrder=/^orders\/(WS-[A-F0-9]{32})\/tab$/.exec(route),tabClear=/^tabs\/([a-f0-9-]{36})\/clear$/.exec(route);
-  if(tabOrder&&req.method==="PUT"){const saved=await setOnTab(env,tabOrder[1],await readJson(req,4096),user.name);await requireStaffOrders(env,user);return json({order:staffView(saved)});}
-  if(tabClear&&req.method==="POST"){const cleared=await clearTab(env,tabClear[1],await readJson(req,64*1024),user.name);await startAutoInvoice(env,"tab:"+cleared.id,ctx);await requireStaffOrders(env,user);return json({cleared});}
+  if (tabOrder && req.method === "PUT") {
+    const permission = await staffWritePermission(req, env, user, "staff-orders", session);
+    const saved = await setOnTab(env, tabOrder[1], await readJson(req, 4096), user.name, permission);
+    await permission.check(env);
+    return json({ order: staffView(saved) });
+  }
+  if (tabClear && req.method === "POST") {
+    const permission = await staffWritePermission(req, env, user, "staff-orders", session);
+    const cleared = await clearTab(env, tabClear[1], await readJson(req, 64 * 1024), user.name, permission);
+    await startAutoInvoice(env, "tab:" + cleared.id, ctx);
+    await permission.check(env);
+    return json({ cleared });
+  }
   if(route==="tabs"&&req.method==="GET"){const tabs=await listTabs(env);await requireStaffOrders(env,user);return json(tabs);}
-  // Taking an order for a customer (by email, phone or at the door): the same checks as the ordering site, at
-  // today's catalogue prices, which this page never shows.
-  if(route==="orders"&&req.method==="POST"){
-    const placed=await takeOrderFor(req,env,user,{admin:"",diary:new URL(links.diary||"/",req.url).href,preview:links.preview},ctx);
-    await requireStaffOrders(env,user);
-    return json({order:staffView(placed.order),created:placed.created},placed.created?201:200);
-  }
   if(req.method!=="GET")return json({code:"method_not_allowed",message:"Only order status and notes can be changed here."},405,{Allow:"GET"});
-  // What a customer can order: their own coffees first, then the range; sizes and grinds, no prices.
-  if(route==="catalogue"){
-    const id=new URL(req.url).searchParams.get('customer')||'';
-    const customer=/^[a-f0-9-]{36}$/.test(id)?await wholesaleCustomer(env,id):null;
-    if(!customer)throw new ApiError(404,"not_found","Choose a customer from the list.");
-    const products=catalogueFor((await catalogue(env)).filter(p=>p.active),customer.id).map((p:any)=>({id:p.id,title:p.title,yours:!!p.yours,inStock:!!p.inStock,decaf:(p.categories||[]).includes("decaf"),packs:packsOf(p),
-      grinds:p.grindOptions.filter((g:any)=>g.enabled).map((g:any)=>({id:g.id,label:g.label,hint:g.hint||""}))}));
-    await requireStaffOrders(env,user);
-    return json({products,sources:TAKEN_SOURCES,autoTab:!!customer.autoTab,customer:{id:customer.id,business:customer.business,status:customer.status,email:customer.email||'',...(customer.localBikeDelivery ? {localBikeDelivery:true} : {})}});
-  }
   if(route==="print"){
     const orders=(await ordersToPrint(env,new URL(req.url).searchParams,{customerOnly:true})).map(o=>staffView(o));
     await requireStaffOrders(env,user);
     return json({orders,printedAt:Date.now()});
   }
-  if(route==="customers"){const result=await customers(req,env);await requireStaffOrders(env,user);return json(result);}
   if(route!=="orders")throw new ApiError(404,"not_found","Not available on the staff orders dashboard.");
   const query=new URL(req.url).searchParams,q=(query.get('q')||'').trim(),status=query.get('status')||'open';
   if(q.length>120)throw invalid("Search can be up to 120 characters.");

@@ -33,7 +33,7 @@
     const stageButtons = new Map();
     for (const [key, label] of stages) {
       const badge = el('span', {class:'dq-count','aria-hidden':'true'});
-      const button = el('button', {type:'button','data-queue-stage':key,onclick:() => selectStage(key)}, label, badge);
+      const button = el('button', {type:'button','data-queue-stage':key,onclick:() => selectStage(key)}, label + ' ', badge);
       const option = el('option', {value:key}, label);
       group.append(button);
       select.append(option);
@@ -52,7 +52,7 @@
         badge.textContent = count == null ? '' : String(count);
         button.setAttribute('aria-pressed', String(key === stage));
         const accessible = count == null ? label : label + ' (' + count + ')';
-        button.setAttribute('aria-label', accessible);
+        button.setAttribute('aria-label', count == null ? label : label + ' ' + count);
         option.textContent = accessible;
       }
       select.value = stage;
@@ -89,7 +89,7 @@
       try {
         await handle(row, button);
       } catch (error) {
-        if (active) showMessage(error?.message || 'Could not open this parcel.', true);
+        if (active && button.isConnected) showMessage(error?.message || 'Could not open this parcel.', true);
       } finally {
         opening = false;
         button.removeAttribute('aria-busy');

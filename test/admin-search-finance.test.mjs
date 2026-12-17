@@ -67,6 +67,26 @@ async function fixture(t) {
   return { sqlite, entry, statements, directory: query => crmAccountDirectory({DB}, new URLSearchParams(query)), applyMigrations: () => applySchema({ DB }), search: (source, q, hidden = false, options) => financeSearchSources.find(item => item.name === source).search({ DB }, q, hidden, undefined, options) };
 }
 
+test("receipt names are scored once without merging customers or reviving stale receipts", async t => {
+  const { sqlite, statements, entry, search } = await fixture(t);
+  entry.run("production","101","63815","live",2,"99","abc/123","2026-11-03");
+  entry.run("production","101","63816","live",2,"100","abc/123","2026-11-04");
+  sqlite.exec("UPDATE qb_payment_receipts SET currency='USD' WHERE payment_id='63816'");
+  statements.length = 0;
+  for (const [q, options] of [["foods wren"], ["ABC/123", {intent:"payment"}]]) {
+    const hits = await search("Payments", q, false, options);
+    assert.deepEqual(hits.map(row => row.id), ["63815", "63811"]);
+  }
+  const plans = statements.flatMap(({ sql, params }) => sqlite.prepare("EXPLAIN QUERY PLAN " + sql).all(...params));
+  for (const index of ["qb_receipts_search_name", "qb_receipts_search_reference"]) {
+    assert.ok(plans.some(({detail}) => detail.includes("SEARCH") && detail.includes(index)), index);
+  }
+  const hidden = await search("Payments", "foods wren", true);
+  assert.deepEqual(hidden.map(row => row.id), ["63815", "63811"]);
+  assert.ok(hidden.every(row => !("amountPence" in row) && !row.details.some(item => item.label === "Payment reference")));
+  assert.deepEqual(await search("Payments", "ABC/123", true, {intent:"payment"}), []);
+});
+
 test("a verified alias finds linked money and leaves same-name QuickBooks-only customers distinct", async t => {
   const { search } = await fixture(t);
   const invoices = await search("Invoices", "Wren Coffee");

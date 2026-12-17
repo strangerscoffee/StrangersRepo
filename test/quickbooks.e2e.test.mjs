@@ -163,6 +163,33 @@ for(const [device,viewport]of [['phone',{width:393,height:852}],['ipad',{width:8
  });
 }
 
+test("QuickBooks desktop light keeps the requested invoice open across a live register refresh", { timeout: 45000 }, async () => {
+  const invoice = await issued(), admin = await context(ADMIN, { width: 1440, height: 1000 }, "light");
+  const page = await admin.newPage(), live = Promise.withResolvers(), pending = Promise.withResolvers();
+  try {
+    await page.routeWebSocket("**/api/live*", socket => live.resolve(socket));
+    await page.goto(srv.base + "/admin#payment-hub/invoices");
+    const open = page.locator(`#iwRegisterPreview [data-act="wh-invoice-document"][data-id="${invoice.id}"]`);
+    await open.waitFor();
+    const original = await open.elementHandle();
+    // Hold the document request while the live refresh independently re-reads the same invoice.
+    await page.route(`**/api/admin/wholesale/invoices/${invoice.id}`, route => pending.resolve(route), { times: 1 });
+    await open.click();
+    const documentRequest = await pending.promise;
+    (await live.promise).send(JSON.stringify({ accounts: 999999, rota: 1, docs: 1 }));
+    await page.waitForFunction(button => !button.isConnected, original);
+    await open.waitFor();
+    await documentRequest.continue();
+    const sheet = page.locator("#wiIssuedInvoice");
+    await sheet.getByRole("button", { name: "Open QuickBooks" }).waitFor();
+    assert.match(await sheet.locator("#sheetTitle").textContent(), new RegExp(invoice.number));
+    await sheet.getByRole("button", { name: "Close invoice window" }).click();
+    await open.and(page.locator(":focus")).waitFor();
+  } finally {
+    await admin.close();
+  }
+});
+
 const browserQuickBooks = (environment, path, method = "GET", body) =>
   api(method, root + path + (path.includes("?") ? "&" : "?") + "environment=" + environment, body).then(result => result.data);
 

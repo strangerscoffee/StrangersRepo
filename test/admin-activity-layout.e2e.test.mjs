@@ -162,6 +162,124 @@ test("Admin search returns a real operational route from the authenticated POST 
   assert.equal(operation?.route, "https://staffstrangerscoffee.com/#plans");
 });
 
+test("Admin search and Reports point directly to management tools and distinguish fire checks from records", async t => {
+  const context = await browser.newContext({viewport:{width:1366,height:768}, reducedMotion:"reduce"});
+  t.after(() => context.close());
+  await context.addCookies([auth]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  await page.goto(server.base + "/admin#activity");
+  await page.locator('#sideNav [data-act="admin-reports"]').click();
+  const reports = page.locator("#sheet .admin-reports a");
+  const links = await reports.evaluateAll(items => items.map(a => [a.innerText, a.getAttribute("href")]));
+  assert.ok(links.some(([name]) => name === "Sales reports"));
+  assert.ok(links.some(([name]) => name === "QuickBooks activity"));
+  const sales = reports.filter({hasText:"Sales reports"});
+  const salesHash = await sales.getAttribute("href");
+  await sales.click();
+  await page.waitForURL(url => url.hash === salesHash);
+  await page.locator('#sideNav [data-act="admin-reports"]').click();
+  await sales.click();
+  await page.locator("#sheet").waitFor({state:"hidden"});
+  assert.equal(new URL(page.url()).hash, salesHash);
+  await page.locator("#desktopFindPage").click();
+  await page.locator('[data-search-scope="pages"]').click();
+  const query = page.locator("#adminPageQuery");
+  const preview = page.locator('.admin-search-detail a[data-search="open"]');
+  for (const [name, target] of [...links,
+    ["Coffee catalogue","#wholesale/catalogue"], ["Custom coffees","#wholesale/custom"],
+    ["Site editor","#consumer/editor"], ["Shipping labels","#wholesale/royal-mail/labels"],
+    ["Billing accounts","#payment-hub/invoices?tool=accounts"], ["Rota planner","#schedule/week"], ["Rota","#schedule/week"],
+    ["Customer activity","#crm/activity"], ["Data health","#crm/health"], ["Campaign drafts","#crm/drafts"],
+    ["Training","#schedule/training"], ["Shift requests","#schedule/requests"],
+    ["Leave management","#schedule/leave-admin"], ["Hours","#schedule/hours"]]) {
+    await query.fill(name);
+    assert.equal(await preview.getAttribute("href"), target, name);
+  }
+  const site = page.locator(".admin-search-site select");
+  await site.selectOption("cafe");
+  for (const [name, hash] of [
+    ["Fire safety log","#fire"],["Fire safety records","#firelog"],["HACCP","#plans"],["Accident book","#accidents"],
+    ["EHO inspection mode","#inspect"],["Last EHO inspection report","#eho"],["4-weekly review","#review"],
+    ["Extra checks","#extras"],["Prove it","#prove"],["Diary staff training","#staff"],
+  ]) {
+    await query.fill(name);
+    const target = new URL(await preview.getAttribute("href"));
+    assert.equal(target.hash, hash, name);
+    assert.equal(target.search, "?site=cafe", name);
+  }
+  await site.selectOption("office");
+  assert.equal(await preview.count(), 0);
+  await site.selectOption("");
+  await query.fill("Coffee catalogue");
+  await query.press("Enter");
+  await page.locator("#wCatalogueTitle").waitFor();
+  assert.equal(new URL(page.url()).hash, "#wholesale/catalogue");
+  await page.locator("#desktopFindPage").click();
+  await page.locator('[data-search-scope="pages"]').click();
+  await query.fill("Wholesale");
+  await query.press("Enter");
+  await page.waitForURL(server.base + "/admin#wholesale/orders/all");
+});
+
+test("Admin search converts only verified rota weeks and deduplicates the local date shortcut", async t => {
+  const context = await browser.newContext({viewport:{width:1280,height:800}});
+  t.after(() => context.close());
+  await context.addCookies([auth]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  const app = "https://rota.staffstrangerscoffee.com/";
+  const week = "#week/2026-12-14";
+  const routes = [app + week, "https://other.example/" + week, app + "other" + week, app + "?next=/" + week,
+    app + "#week/2026-02-31", app + week + "/add", "#schedule/week/2026-12-14"];
+  const results = routes.map((route,id) => ({id:String(id),kind:"operation",title:"Week " + id,route,score:100}));
+  results.push({kind:"business",id:"new",title:"New customer",route:"#crm/customers/new"},
+    {kind:"business",id:"tools",title:"Tools",route:"#crm/customers/%74ools"});
+  await page.route("**/api/admin/search", route => route.fulfill({json:{results,unavailable:[]}}));
+  await page.goto(server.base + "/admin#activity");
+  await page.locator("#desktopFindPage").click();
+  await page.fill("#adminPageQuery", "15.12.2026");
+  await page.locator('[data-search-result="operation:0"]').waitFor();
+  assert.equal(await page.locator("[data-search-result]").count(), 1);
+  const open = page.locator('.admin-search-detail a[data-search="open"]');
+  assert.equal(await open.getAttribute("href"), "#schedule/week/2026-12-14");
+  await open.click();
+  await page.waitForURL(server.base + "/admin#schedule/week/2026-12-14");
+});
+
+test("The sidebar and dock agree on the parent hub for staff, payments and online orders", async t => {
+  const context = await browser.newContext({viewport:{width:1366,height:768}, reducedMotion:"reduce"});
+  t.after(() => context.close());
+  await context.addCookies([auth]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  await page.route("**/api/admin/consumer", route => route.fulfill({json:{connected:true}}));
+  await page.route("**/api/admin/consumer/orders**", route => route.fulfill({json:{orders:[], count:0}}));
+  const check = async (parent, label) => {
+    // Hash navigation renders on the next frame. The previous page may still have a ready heading.
+    const section = page.locator("#workspaceSection");
+    await section.filter({ hasText: label }).waitFor({ state: "attached" });
+    assert.equal(await section.textContent(), label);
+    for (const nav of ["#sideNav .primary-hubs","#tabBar"]) {
+      assert.equal(await page.locator(nav + ' [data-go][aria-current="location"]').getAttribute("data-go"), parent);
+    }
+  };
+  for (const [path,parent,title] of [["people","schedule","People · Team"], ["sickness","schedule","People · Sickness"],
+    ["payment-hub/payments","crm","Customers · Payment Hub"], ["payment-hub/reconciliation?tool=payroll","schedule","People · Payroll"]]) {
+    await page.goto(server.base + "/admin#" + path);
+    await check(parent,title);
+    await page.locator("#main[aria-busy=false] h1").first().waitFor();
+  }
+  await page.goto(server.base + "/admin#consumer");
+  await page.locator('.consumer-stat[data-id="orders"]').click();
+  await page.waitForURL(server.base + "/admin#consumer/orders");
+  await check("wholesale","Orders · Online");
+  await page.goBack();
+  await page.locator('.consumer-stat[data-id="orders"]').waitFor();
+  assert.equal(await page.locator("#workspaceSection").textContent(), "Consumer (Preview)");
+  assert.equal(await page.locator('#tabBar [aria-current="location"]').count(), 0);
+});
+
 const businessTitle = "Wren Coffee & Bakery – Norwich Roastery and Wholesale Customer Accounts";
 const orderId = "WS-" + "A".repeat(32);
 const orderRoute = "#wholesale/orders?order=" + orderId;
@@ -399,11 +517,9 @@ for (const [width, height] of [[320, 700], [375, 470], [1440, 900]]) {
       const rota = dialog.getByRole("button", { name: /^Rota for/ });
       await rota.waitFor();
       assert.equal(await rota.count(), 1);
-      await page.route("**/*", route => new URL(route.request().url()).origin === server.base ? route.fallback() :
-        route.fulfill({ status: 200, body: "Synthetic rota destination" }));
-      const rotaDestination = page.waitForURL(url => url.hash === "#week/2026-12-14");
       await rota.click();
-      await rotaDestination;
+      await page.waitForURL(server.base + "/admin#schedule/week/2026-12-14");
+      assert.equal(await page.locator('#tabBar [data-go="schedule"]').getAttribute("aria-current"), "page");
     } finally { await context.close(); }
   });
 }
@@ -734,4 +850,28 @@ test("Compact desktop navigation stays reachable on a long page and tablet tabs 
     const bounds = el.getBoundingClientRect();
     return [bounds.left, bounds.right, el.scrollWidth];
   }), [0, 820, 820]);
+});
+
+test("Activity uses UK calendar days across both clock changes, including older years", async t => {
+  const context = await browser.newContext({viewport:{width:390,height:850},timezoneId:"America/Los_Angeles"});
+  t.after(() => context.close());
+  await context.addCookies([auth]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(12000);
+  const fixed = [
+    ["2026-03-29T23:30:00Z","2026-03-29T12:00:00Z"],
+    ["2026-10-25T23:30:00Z","2026-10-24T12:00:00Z"],
+  ];
+  let dates;
+  await page.route(url => url.pathname === "/api/admin/activity", route => route.fulfill({json:{items:
+    [...dates,"2025-03-29T12:00:00Z"].map((at,i) => ({at:Date.parse(at),text:"Event " + i,kind:"account",where:"People"}))}}));
+  await page.goto(server.base + "/admin#people");
+  await page.locator(".people-workspace").waitFor();
+  for (dates of fixed) {
+    await page.evaluate(iso => {Date.now = () => Date.parse(iso);location.hash = "#activity";}, dates[0]);
+    await page.locator(".activity-day").first().waitFor();
+    assert.deepEqual(await page.locator(".activity-day h3.day").allTextContents(),["Today","Yesterday","Saturday, 29 March 2025"]);
+    await page.goto(server.base + "/admin#people");
+    await page.locator(".people-workspace").waitFor();
+  }
 });

@@ -5,7 +5,8 @@
 // admins only), then the customer starts a fresh tab. Stored in the order JSON (`tab`, `tabClearedId`) and as
 // rows in migration 22's `wholesale_tabs`. Cancelled and removed orders don't count.
 import { ApiError, type Env, invalid } from "./http";
-import { object, version, get, save, decode, type Row, type Versioned } from "./wholesaleStore";
+import type { StaffWritePermission } from "./access";
+import { object, version, get, decode, type Row, type Versioned } from "./wholesaleStore";
 import { MINIMUM_ORDER_GRAMS } from "../public/wholesale/limits.js";
 import { audit } from "./audit";
 import { paymentTermsFor, type Customer } from "./wholesaleAccounts";
@@ -104,26 +105,39 @@ export async function listTabs(env: Env, { admin = false } = {}) {
 }
 
 /** Puts an order on (or takes it off) its customer's open tab. Version-checked; a cleared tab's orders stay put. */
-export async function setOnTab(env: Env, id: string, value: unknown, actor: string): Promise<AnyOrder> {
+export async function setOnTab(env: Env, id: string, value: unknown, actor: string, permission: StaffWritePermission): Promise<AnyOrder> {
   const body = object(value);
   if (typeof body.onTab !== "boolean") throw invalid("Choose whether the order is on the tab.");
   const order = await get<Record<string, any>>(env, "order", id);
   if (!order || order.deletedAt != null || order.preview !== false) throw new ApiError(404, "not_found", "Order not found.");
   if (!order.customerId) throw invalid("Only orders linked to a customer can go on a tab.");
   if (order.tabClearedId) throw new ApiError(409, "tab_cleared", "This order's tab has already been cleared.");
-  if (!!order.tab === body.onTab) return order as AnyOrder;
-  const { id: _id, version: _v, updatedAt: _u, tab, ...rest } = order;
-  const data = body.onTab ? { ...rest, tab: { at: Date.now(), by: actor } } : rest;
-  const saved = await save(env, "order", id, data, version(body.ifVersion));
+  if (!!order.tab === body.onTab) {
+    await permission.check(env);
+    return order;
+  }
+  const conflict = () => new ApiError(409, "conflict", "This record changed on another device. Reload it before saving.");
+  if (version(body.ifVersion) !== order.version) throw conflict();
+  const at = Date.now();
+  const update = body.onTab ? "json_set(data,'$.tab',json(?))" : "json_remove(data,'$.tab')";
+  const args = body.onTab ? [JSON.stringify({ at, by: actor })] : [];
+  const saved = await env.DB.prepare(`UPDATE wholesale_preview SET data=${update},version=version+1,updated_at=?
+    WHERE kind='order' AND id=? AND version=?${permission.sql}
+    RETURNING id,data,version,updated_at`)
+    .bind(...args, at, id, order.version, ...permission.args).first<Row>();
+  if (!saved) {
+    await permission.check(env);
+    throw conflict();
+  }
   await audit(env, "wholesale_tab", actor, `${actor} ${body.onTab ? "put" : "took"} wholesale order ${id} ${body.onTab ? "on" : "off"} ${order.business || "the customer"}'s tab.`);
-  return saved as AnyOrder;
+  return decode<Record<string, any>>(saved);
 }
 
 /** Clears a customer's open tab, or part of it. `seen` is every order on the tab as the person saw it and `orderIds` the
  *  ones they chose to clear; the rest stay on the open tab. If the tab has changed since (an order added, taken off or
  *  cleared elsewhere) nothing is cleared, so nothing is cleared or left behind unseen. Without `seen` (older pages)
  *  `orderIds` must be the whole tab. Each order is version-checked in one batch; the clear is recorded. */
-export async function clearTab(env: Env, customerId: string, value: unknown, actor: string, { admin = false } = {}) {
+export async function clearTab(env: Env, customerId: string, value: unknown, actor: string, permission: StaffWritePermission, { admin = false } = {}) {
   const body = object(value);
   const ids = (v: unknown) => Array.isArray(v) && v.length > 0 && v.length <= 500 && v.every((x) => typeof x === "string");
   if (!ids(body.orderIds)) throw invalid("Send the orders on the tab.");
@@ -151,13 +165,16 @@ export async function clearTab(env: Env, customerId: string, value: unknown, act
   const [claim] = await env.DB.batch([
     env.DB.prepare(`INSERT INTO wholesale_tabs (id,customer_id,cleared_at,data)
       SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM wholesale_preview WHERE ${tab})=?
-      AND (SELECT COUNT(*) FROM wholesale_preview JOIN json_each(?) r ON r.key=wholesale_preview.id AND r.value=wholesale_preview.version WHERE ${tab})=?`)
-      .bind(tabId, customerId, at, JSON.stringify(record), customerId, onTab.length, JSON.stringify(reviewed), customerId, onTab.length),
+      AND (SELECT COUNT(*) FROM wholesale_preview JOIN json_each(?) r ON r.key=wholesale_preview.id AND r.value=wholesale_preview.version WHERE ${tab})=?${permission.sql}`)
+      .bind(tabId, customerId, at, JSON.stringify(record), customerId, onTab.length, JSON.stringify(reviewed), customerId, onTab.length, ...permission.args),
     env.DB.prepare(`UPDATE wholesale_preview SET data=json_set(data,'$.tabClearedId',?),version=version+1,updated_at=?
       WHERE ${tab} AND id IN (SELECT value FROM json_each(?)) AND EXISTS(SELECT 1 FROM wholesale_tabs WHERE id=?)`)
       .bind(tabId, at, customerId, JSON.stringify(record.orderIds), tabId),
   ]);
-  if (!claim.meta.changes) throw changed();
+  if (!claim.meta.changes) {
+    await permission.check(env);
+    throw changed();
+  }
   await audit(env, "wholesale_tab_cleared", actor, `${actor} cleared ${kept.length ? "part of " : ""}${record.business}'s tab: ${orders.length} ${orders.length === 1 ? "order" : "orders"}, ${(record.grams / 1000).toFixed(2)} kg${record.early ? " (before 6 kg)" : ""}${kept.length ? `; ${kept.length} ${kept.length === 1 ? "order stays" : "orders stay"} on the tab` : ""}.`);
   const { pence, ...visible } = record;
   return { id: tabId, ...visible, ...(admin ? { pence } : {}) };

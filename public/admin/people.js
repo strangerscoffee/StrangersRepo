@@ -25,13 +25,13 @@ window.AdminPeople = function ({ html, svg, api, put, openSheet, closeSheet, rel
     const month = start.slice(0, 7) === end.slice(0, 7) ? undefined : "long";
     return fmt(start, { day: "numeric", month, year }) + " – " + fmt(end, { day: "numeric", month: "long", year: "numeric" });
   };
-  const jump = (service, hash) => {
-    const url = new URL(links()[service] || (service === "rota" ? "/rota/" : "/"), location.href);
+  const diary = hash => {
+    const url = new URL(links().diary || "/", location.href);
     if (!["https:", "http:"].includes(url.protocol)) throw new Error("Check the staff workspace address.");
     url.hash = hash;
     return url.href;
   };
-  const rota = hash => jump("rota", hash);
+  const rota = hash => "#schedule/" + hash;
   const editShift = s => rota("week/" + s.day + "/shift/" + encodeURIComponent(s.id));
   const shiftCount = n => n + (n === 1 ? " shift" : " shifts");
   const dayLabel = day => fmt(day, {weekday:"long", day:"numeric", month:"short"});
@@ -42,14 +42,140 @@ window.AdminPeople = function ({ html, svg, api, put, openSheet, closeSheet, rel
     <a href="#people" aria-current="${page === "people" ? "page" : "false"}">Team</a>
     <a href="${rota("leave-admin")}">Leave</a>
     <button type="button" data-act="ps-training" aria-haspopup="dialog">Training</button>
-    <a href="#payment-hub/reconciliation?tool=payroll">Payroll</a>
-    ${page !== "schedule" && html`<a href="#sickness" aria-current="${page === "sickness" ? "page" : "false"}">Sickness</a>`}
+    <a href="#payment-hub/reconciliation?tool=payroll" aria-current="${page === "payroll" ? "page" : "false"}">Payroll</a>
+    <a href="#sickness" aria-current="${page === "sickness" ? "page" : "false"}">Sickness</a>
   </nav>`;
 
   // Keep only display preferences across refreshes. The roster stays in the current
   // page and is removed with it on sign-out, navigation or a change of account.
   let selected = "", filter = "";
-  async function view(read) {
+  // The same planner powers Staff and People. Its document owns shift editors,
+  // keyboard shortcuts and live updates. Admin owns navigation and its session.
+  const plannerViews = [
+    ["week","Week planner"],["fortnight","Two-week planner"],["requests","Requests"],
+    ["leave-admin","Manage leave"],["hours","Rota hours"],["swaps","Open shifts"],
+    ["settings","Rota settings"],["mine","My shifts"],["leave","My leave"],["avail","My availability"],
+    ["sick","Report sickness"],["profile","My profile"],["more","More tools"],
+  ];
+  function planner() {
+    return html`<section id="psPlanner" aria-label="People">
+      <nav class="ps-planner-nav" aria-label="Rota tools">
+        <a class="btn soft" href="#schedule">${svg("chev")}People</a>
+        <select aria-label="Rota view">${plannerViews.map(([id,name]) => html`<option value="${id}">${name}</option>`)}</select>
+      </nav>
+      <div class="ps-planner-content" aria-busy="true">
+        <p class="ps-planner-message" role="status">Loading rota…</p>
+      </div>
+    </section>`;
+  }
+  function mountPlanner(route, replace) {
+    const root = document.getElementById("psPlanner");
+    let frame, attempt, updates;
+    const select = root.querySelector("select");
+    const message = root.querySelector("[role=status]"), content = message.parentElement;
+    const dock = document.getElementById("tabBar");
+    const controller = new AbortController(), {signal} = controller;
+    const current = () => !signal.aborted && root.isConnected && active();
+    let week = monday(selected || londonToday()), timer;
+    function size() {
+      if (!current()) return;
+      const top = Math.round(root.getBoundingClientRect().top + window.scrollY);
+      const bottom = Math.ceil(dock.getBoundingClientRect().height);
+      root.style.setProperty("--ps-inset", (top + bottom) + "px");
+    }
+    const observer = new ResizeObserver(size);
+    for (const el of [dock,document.querySelector(".topbar"),document.getElementById("workspaceContext")]) {
+      if (el) observer.observe(el);
+    }
+    window.addEventListener("resize", size, {signal});
+    size();
+
+    function showView(path) {
+      const [view,date,mode] = path.split("/");
+      if (view === "week" && date) week = monday(date);
+      select.value = mode === "fortnight" ? "fortnight" : view === "day" ? "week" : view;
+      frame.title = select.selectedOptions[0]?.label || "Rota planner";
+      document.title = frame.title + " · People · Strangers Coffee Admin";
+    }
+    select.addEventListener("change", () => {
+      const value = select.value;
+      location.hash = rota(value === "fortnight" ? "week/" + week + "/fortnight" : value === "week" ? "week/" + week :
+        value === "hours" ? "hours/week/" + week : value);
+    }, {signal});
+    function update(event) {
+      if (!current()) return;
+      const detail = event?.detail;
+      if (detail?.week) week = detail.week;
+      const hash = detail?.hash || frame.contentWindow.location.hash;
+      const day = detail?.day;
+      const next = hash === "#week" ? "week/" + (day || week) : hash.slice(1);
+      if (day && monday(day) === week) selected = day === londonToday() ? "" : day;
+      showView(next);
+      replace(next);
+    }
+    function fail() {
+      if (!current()) return;
+      clearTimeout(timer);
+      content.setAttribute("aria-busy","false");
+      updates = undefined;
+      attempt.abort();
+      frame.remove();
+      message.hidden = false;
+      const retry = SC.el("button",{type:"button",class:"btn soft"},"Try again");
+      retry.addEventListener("click", load, {once:true});
+      message.replaceChildren("The rota could not be opened. ", retry);
+    }
+    function load() {
+      content.setAttribute("aria-busy","true");
+      message.textContent = "Loading rota…";
+      timer = setTimeout(fail, 25000);
+      // Retrying the same fragment in a failed frame can skip the network entirely.
+      // Create a new browsing context and discard all listeners from the previous try.
+      attempt = new AbortController();
+      const {signal} = attempt;
+      frame = SC.el("iframe",{id:"psPlannerFrame","aria-hidden":"true"});
+      showView(route);
+      frame.addEventListener("admin-rota-invalid", () => {
+        fail();
+        SC.ensureSession({force:true,afterPending:true});
+      }, {signal});
+      frame.addEventListener("admin-rota-ready", event => {
+        if (!current()) return;
+        clearTimeout(timer);
+        updates = event.detail?.updates;
+        frame.removeAttribute("aria-hidden");
+        message.hidden = true;
+        content.setAttribute("aria-busy","false");
+        frame.contentWindow.addEventListener("hashchange", update, {signal});
+        update(event);
+      }, {signal});
+      frame.addEventListener("admin-rota-route", update, {signal});
+      frame.addEventListener("load", () => {
+        if (!current()) return;
+        try {
+          if (frame.contentWindow.location.pathname === "/admin/rota-planner" &&
+              frame.contentDocument.getElementById("page")) return;
+          if (frame.contentWindow.location.href === "about:blank") return;
+        } catch { /* An expired session may have redirected to sign-in. */ }
+        fail();
+        SC.ensureSession({force:true,afterPending:true});
+      }, {signal});
+      frame.src = "/admin/rota-planner#" + route;
+      content.append(frame);
+    }
+    load();
+    return {
+      canRefresh: () => current() && updates?.canRefresh(),
+      refresh: () => current() && updates?.refresh(),
+      dispose() {
+        updates = undefined;
+        attempt.abort(); controller.abort(); observer.disconnect(); clearTimeout(timer);
+      },
+    };
+  }
+
+  async function view(read, route) {
+    if (route) return planner();
     const today = londonToday(), requested = selected || today;
     const [week, requests, { shiftPresence }] = await Promise.all([
       read("/api/rota/week?start=" + monday(requested)),
@@ -105,7 +231,7 @@ window.AdminPeople = function ({ html, svg, api, put, openSheet, closeSheet, rel
       <header class="ps-intro">
         <div><h1>People</h1><p>${weekRange(days)} · ${summary}</p></div>
         <div class="ps-actions">
-          <a class="btn ps-outline" href="${rota("leave/request")}">${svg("cal")}Request leave</a>
+          <a class="btn ps-outline" id="psPlan" href="${rota("week/" + (filter === "working" ? today : requested))}">${svg("cal")}Plan rota</a>
           <a id="psAdd" class="btn" href="${rota("week/" + (filter === "working" ? today : requested) + "/add")}">${svg("plus")}Add shift</a>
         </div>
       </header>
@@ -118,14 +244,15 @@ window.AdminPeople = function ({ html, svg, api, put, openSheet, closeSheet, rel
       <div class="ps-layout">
       <section class="ps-panel" aria-labelledby="psTitle">
         <header><h2 id="psTitle">Weekly rota</h2>
-          ${settled ? html`<a class="btn soft" href="${scheduleURL}">${svg("cal")}Open rota</a>` :
+          ${settled ? html`<a class="btn soft" href="${rota("week/" + week.week + "/fortnight")}">${svg("cal")}Two weeks</a>` :
             html`<a class="btn soft" href="${rota("week/" + week.week + "/publish")}">${svg("ok")}${published ? "Publish changes" : "Publish rota"}</a>`}
         </header>
         <div class="ps-week" role="group" aria-label="Choose day">${byDay.map(({day, daily, gaps}) => html`
           <button type="button" data-act="ps-day" data-id="${day}" tabindex="${day === requested ? 0 : -1}" aria-controls="psDays"
-            aria-label="${dayLabel(day) + ", " + shiftCount(daily.length) + (gaps ? ", " + gaps + " to check" : "")}"
+            aria-label="${fmt(day, {weekday:"short"})} ${Number(day.slice(-2))}, ${shiftCount(daily.length)}${gaps ? ", " + gaps + " to check" : ""}"
+            aria-description="${dayLabel(day)}"
             aria-pressed="${String(requested === day && !filter)}" aria-current="${day === today ? "date" : "false"}">
-            <span>${fmt(day, { weekday: "short" })}</span><b>${Number(day.slice(-2))}</b>
+            <span>${fmt(day, { weekday: "short" })}</span> <b>${Number(day.slice(-2))}</b>
             <small>${shiftCount(daily.length)}</small>${gaps > 0 && html`<i></i>`}
           </button>`)}</div>
         <div id="psDays" data-filter="${filter}">
@@ -164,12 +291,14 @@ window.AdminPeople = function ({ html, svg, api, put, openSheet, closeSheet, rel
             <span class="ps-txt"><b>${fmt(s.day,{weekday:"short",day:"numeric"})} · ${start} – ${end}</b>
             <small>${siteNames.get(s.site) || s.site} · ${s.userId ? "Absence" : "Open shift"}</small></span>${svg("chev")}
           </a>`)}
-          ${review.length > 3 && html`<a class="ps-extra" href="${scheduleURL}">See all in rota ${svg("external")}</a>`}`}
+          ${review.length > 3 && html`<a class="ps-extra" href="${scheduleURL}">See all in rota ${svg("chev")}</a>`}`}
         <nav class="ps-links" aria-label="Rota tools">
-          ${!settled && html`<a href="${scheduleURL}">Full rota${svg("external")}</a>`}
-          <a href="${rota("requests")}">Review requests${svg("external")}</a>
-          <a href="${rota("hours")}">Hours${svg("external")}</a>
-          <a href="#sickness">Sickness${svg("chev")}</a>
+          <a href="${rota("leave/request")}">Request leave${svg("chev")}</a>
+          <a href="${rota("requests")}">Requests${svg("chev")}</a>
+          <a href="${rota("hours/week/" + week.week)}">Rota hours${svg("chev")}</a>
+          <a href="${rota("week/" + week.week + "/fortnight")}">Two-week planner${svg("chev")}</a>
+          <a href="${rota("settings")}">Rota settings${svg("chev")}</a>
+          <a href="${rota("swaps")}">Open shifts${svg("chev")}</a>
         </nav>
       </aside>
       </div>
@@ -196,7 +325,7 @@ window.AdminPeople = function ({ html, svg, api, put, openSheet, closeSheet, rel
       })).sort((a, b) => a.completed - b.completed || Number(!!a.p.training.signedAt) - Number(!!b.p.training.signedAt) || a.p.name.localeCompare(b.p.name));
       const outstanding = rows.filter(r => r.completed < topics.length || !r.p.training.signedAt).length;
       put(body, html`<p>${outstanding} of ${rows.length} active staff have incomplete or unsigned training records.</p>
-        <a class="btn soft" href="${jump("diary","staff")}">Kitchen Diary records${svg("external")}</a>
+        <a class="btn soft" href="${diary("staff")}">Kitchen Diary records${svg("external")}</a>
         ${rows.length > 0 && html`<div class="ps-training-filters">
           <label class="search">${svg("search")}<input type="search" placeholder="Search team" aria-label="Search team" autocomplete="off"></label>
           <label><input type="checkbox">Needs attention</label>
@@ -255,8 +384,10 @@ window.AdminPeople = function ({ html, svg, api, put, openSheet, closeSheet, rel
     root.querySelectorAll("[data-act='ps-day'],[data-act='ps-filter']").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.id === (filter || date))));
     for (const b of root.querySelectorAll("[data-act='ps-day']")) b.tabIndex = b.dataset.id === date ? 0 : -1;
     root.querySelector("#psDays").dataset.filter = filter;
-    root.querySelector("#psAdd").href = rota("week/" + (filter === "working" ? today : date) + "/add");
+    const plan = rota("week/" + (filter === "working" ? today : date));
+    root.querySelector("#psPlan").href = plan;
+    root.querySelector("#psAdd").href = plan + "/add";
     if (name === "ps-clear") root.querySelector(".ps-week [tabindex='0']").focus();
   }
-  return { tabs, view, action };
+  return { tabs, view, action, mountPlanner };
 };

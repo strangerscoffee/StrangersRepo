@@ -114,7 +114,17 @@ async function authApi(req: Request, env: Env, action: string, ctx?: ExecutionCo
 
   const current = cookie(req, SESSION_COOKIE);
   const signedOut = () => json({ signedIn: false }, 200, { "set-cookie": setCookie(SESSION_COOKIE, "", 0) });
-  if (action === "logout" && !proof(current)) return signedOut();
+  if (action === "logout") {
+    // Earlier storefronts have no profile header. Once supplied, it must
+    // still match the session behind the sign-out button, even across tabs.
+    const expected = req.headers.get("x-retail-profile-session");
+    if (expected !== null) {
+      if (!proof(current)) return json({ signedIn: false });
+      if (expected !== await profileBinding(current)) {
+        return json({ error: "account_changed", message: "The signed-in account changed. Check the current account before signing out." }, 409);
+      }
+    } else if (!proof(current)) return signedOut();
+  }
   let result;
   try {
     const upstream = await retailServiceRequest(env, "/consumer-auth-service/" + action, {

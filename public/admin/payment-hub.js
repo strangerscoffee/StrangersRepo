@@ -64,9 +64,9 @@ window.AdminPaymentHub = function ({ trade, isActive, navigationPath, onPendingA
     return () => controller.abort();
   }
 
-  function toolPane(title, body, back, backLabel) {
+  function toolPane(title, body, back, backLabel, caption = "Back") {
     return html`<section class="group glass iw-panel ph-record-detail ph-tool-pane" aria-labelledby="phToolTitle">
-      <header><a class="btn soft sm ph-tool-pane-back" href="${back}" aria-label="${backLabel}">${svg("chev")}Back</a><h3 id="phToolTitle">${title}</h3></header>
+      <header><a class="btn soft sm ph-tool-pane-back" href="${back}" aria-label="${backLabel}">${svg("chev")}${caption}</a><h3 id="phToolTitle">${title}</h3></header>
       <div class="iw-panel-body">${body}</div></section>`;
   }
   const quickBooksRoot = "/api/admin/wholesale/quickbooks";
@@ -146,13 +146,21 @@ window.AdminPaymentHub = function ({ trade, isActive, navigationPath, onPendingA
     return html`<div class="iw-register ph-register ph-reports-register${tool === "reports" ? "" : " ph-detail-open"}">
       <div class="ph-register-queue">${reports}</div><div class="iw-register-context ph-register-detail">${pane}</div></div>`;
   }
-  async function paymentHub(read, route, {refresh, saved, payroll}) {
+  async function paymentHub(read, route, {refresh, saved, payroll, peopleTabs}) {
     if (!await useInvoices()) return unavailable("Payment Hub");
     document.documentElement.toggleAttribute("data-w-sensitive", true);
     const params = new URLSearchParams(route.query);
     const tool = params.get("tool");
     let content, title;
     const accountTools = hubHref("invoices", {tool:"accounts"});
+    const origin = history.state?.customerReturn;
+    function accountTool(title, body, customer) {
+      const source = customer ? "#crm/customers/" + encodeURIComponent("wholesale:" + customer) : "#crm/customers";
+      if (typeof origin === "string" && origin.split("?")[0] === source) {
+        return toolPane(title, body, origin, customer ? "Back to customer account" : "Back to Directory", customer ? "Customer" : "Directory");
+      }
+      return trade.invoices.billingAccounts(read, {customer, tool, selection:toolPane(title, body, accountTools, "Back to billing accounts")});
+    }
     if (tool === "account-emails") {
       const entry = history.state?.adminEntry, route = location.hash;
       if (accountsEmailVisit?.entry !== entry || accountsEmailVisit?.route !== route) {
@@ -188,7 +196,7 @@ window.AdminPaymentHub = function ({ trade, isActive, navigationPath, onPendingA
     } else if (route.view === "invoices" && tool === "policy") {
       const customer = params.get("customer");
       const policy = await billingPolicyView(read, customer);
-      content = await trade.invoices.billingAccounts(read, {customer, tool, selection:toolPane("Billing policy", policy, accountTools, "Back to billing accounts")});
+      content = await accountTool("Billing policy", policy, customer);
     } else if (route.view === "invoices" && tool === "settings") {
       content = await trade.invoices.invoiceSettingsView(read);
     } else if (route.view === "invoices" && tool === "legacy-account") {
@@ -201,7 +209,7 @@ window.AdminPaymentHub = function ({ trade, isActive, navigationPath, onPendingA
     } else if (route.view === "invoices" && tool === "account-emails") {
       if (!await loadFeature("wh-customers")) return html``;
       const body = window.SCCustomerImport ? html`<div id="phAccountsEmailImport"></div>` : unavailable("Accounts email import");
-      content = await trade.invoices.billingAccounts(read, {tool, selection:toolPane("Accounts email import", body, accountTools, "Back to billing accounts")});
+      content = await accountTool("Accounts email import", body);
     } else {
       if (!refresh) {
         if (saved?.invoice) trade.invoices.restore(saved.invoice);
@@ -215,6 +223,17 @@ window.AdminPaymentHub = function ({ trade, isActive, navigationPath, onPendingA
         onPendingAccounts(meta.pendingAccounts);
       }
       if (paymentSummary) content = html`${content}${paymentSummary}`;
+    }
+    // Retain payroll bookmarks and the protected sign-off workflow. Its
+    // navigation belongs to People and has no QuickBooks sync dependency.
+    if (route.view === "reconciliation" && tool === "payroll" && peopleTabs) {
+      return html`<div class="w-workspace w-operations w-invoicing" data-ph-view="payroll">
+        <div class="ph-shell-head">
+          <header class="ph-mast"><div class="ph-brand"><h1>Payroll</h1></div>${privacyToggle(true)}</header>
+          ${peopleTabs}
+        </div>
+        <div class="w-content ph-content w-sensitive wi-workspace iw-workspace">${content}</div>
+      </div>`;
     }
     const customer = params.get("customer");
     const back = hubHref(route.view, route.view === "invoices" && customer ? {customer, branch:params.get("branch") || "all"} : null);
@@ -386,6 +405,14 @@ window.AdminPaymentHub = function ({ trade, isActive, navigationPath, onPendingA
     paymentHub,
     mountPaymentHubReceiptSync(host) {
       mountAccountsEmails(host);
+      const origin = host.querySelector('.ph-tool-pane-back[href^="#crm/customers"]');
+      origin?.addEventListener("click", event => {
+        if (event.button === 0 && !event.defaultPrevented && !event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey &&
+            history.length > 1 && history.state?.customerReturn === origin.hash) {
+          event.preventDefault();
+          history.back();
+        }
+      });
       const disposeMast = mountHubSync(host);
       const disposeReceipts = trade.invoices?.mountReceiptCoverage(host);
       const disposeBilling = trade.invoices?.mountBillingAccountDetails?.(host);

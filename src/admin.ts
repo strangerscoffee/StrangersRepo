@@ -199,7 +199,7 @@ export async function handleAdmin(req: Request, env: Env, route: string, session
   if (route === "email/test" && req.method === "POST") {
     if (!emailReady(env)) throw new ApiError(409, "email_off", "Rota emails aren't set up yet: add the RESEND_API_KEY secret in Cloudflare first.");
     const me = await env.DB.prepare("SELECT id, name, email, email_prefs, active FROM users WHERE id = ?").bind(admin.id).first<{ id: string; name: string; email: string | null; email_prefs: string; active: number }>();
-    if (!me?.email) throw new ApiError(409, "no_email", "Add your own email address first (People → you → Edit).");
+    if (!me?.email) throw new ApiError(409, "no_email", "Add your own email address first (People → Team → your name → Edit).");
     const url = new URL(req.url), links = appLinks(url, env.ROTA_HOST, env.ADMIN_HOST);
     const base = { rota: new URL(links.rota, url.origin).href, diary: new URL(links.diary, url.origin).href };
     const l = await linksFor(env, base, me.id, "test");
@@ -212,7 +212,7 @@ export async function handleAdmin(req: Request, env: Env, route: string, session
   if (route === "email/weekly-test" && req.method === "POST") {
     if (!emailReady(env)) throw new ApiError(409, "email_off", "Rota emails aren't set up yet: add the RESEND_API_KEY secret in Cloudflare first.");
     const me = await env.DB.prepare("SELECT id, name, email, email_prefs, active, role FROM users WHERE id = ?").bind(admin.id).first<{ id: string; name: string; email: string | null; email_prefs: string; active: number; role: string }>();
-    if (!me?.email) throw new ApiError(409, "no_email", "Add your own email address first (People → you → Edit).");
+    if (!me?.email) throw new ApiError(409, "no_email", "Add your own email address first (People → Team → your name → Edit).");
     const url = new URL(req.url), links = appLinks(url, env.ROTA_HOST, env.ADMIN_HOST);
     const r = await sendSummary(env, { rota: new URL(links.rota, url.origin).href, diary: new URL(links.diary, url.origin).href }, me);
     if (r !== "sent") throw new ApiError(502, "email_failed", r === "limit" ? "Today's email limit has been reached." : "Resend didn't accept it. See Activity for why.");

@@ -66,7 +66,7 @@ for (const viewport of [{ width: 393, height: 852 }, { width: 1440, height: 900 
           && node.scrollWidth <= node.offsetWidth;
       }), true);
 
-      const details = table.getByRole('link', { name: 'View House Blend', exact: true });
+      const details = table.getByRole('link', { name: 'View coffee · House Blend', exact: true });
       const url = new URL(await details.getAttribute('href'), server.base);
       await details.press('Enter');
       await page.waitForURL(url.href);
@@ -81,7 +81,7 @@ for (const viewport of [{ width: 393, height: 852 }, { width: 1440, height: 900 
       assert.equal(await active(toggle('house-blend')), true);
 
       const card = page.locator('.product[data-catalogue-id="house-blend"]');
-      const cardHref = await card.getByRole('link', { name: 'View House Blend' }).getAttribute('href');
+      const cardHref = await card.getByRole('link', { name: 'View coffee · House Blend' }).getAttribute('href');
       const photo = card.locator('.product-image');
       await photo.scrollIntoViewIfNeeded();
       const area = await photo.boundingBox();

@@ -20,6 +20,22 @@
   max-width: 100%;
 }
 
+/* Keep existing businesses and recent invitations identifiable on a phone. */
+@media (max-width: 600px) {
+  body:has(#crmWorkspace) #sheet .w-import-row {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr);
+    row-gap: 5px;
+  }
+  body:has(#crmWorkspace) #sheet .w-import-row .end:not(:empty) {
+    display: block;
+    grid-column: 2;
+  }
+  body:has(#crmWorkspace) #sheet .w-import-row .pill {
+    white-space: normal;
+  }
+}
+
 .crm-directory-search {
   display: flex;
   flex: 1 1 205px;
@@ -220,6 +236,11 @@
 }
 .crm-quickbooks-dialog .btn { white-space: normal; text-align: center; }
 
+.crm-phone-lookup { overflow-wrap: anywhere; }
+.crm-phone-lookup .crm-field { margin-block: 16px 10px; }
+.crm-phone-lookup .crm-list { max-height: 44dvh; overflow-y: auto; overscroll-behavior: contain; }
+.crm-phone-lookup .crm-sub { font-size: 1rem; font-variant-numeric: tabular-nums; }
+
 .crm-directory-arrow {
   display: flex;
   align-items: center;
@@ -345,9 +366,15 @@
   box-shadow: 0 10px 32px rgb(0 0 0 / .19), 0 2px 6px rgb(0 0 0 / .1);
 }
 .crm-directory-dropdown.above { top: auto; bottom: calc(100% + 6px); }
-.crm-directory-dropdown > a > svg { width: 17px; height: 17px; flex: none; color: var(--accent); }
-.crm-directory-dropdown > a {
+.crm-directory-dropdown > :is(a,button) > svg { width: 17px; height: 17px; flex: none; color: var(--accent); }
+.crm-directory-dropdown > :is(a,button) {
   display: flex;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  font-family: inherit;
   gap: 9px;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -360,7 +387,7 @@
   font-weight: 600;
   align-items: center;
 }
-.crm-directory-dropdown > a:is(:hover,:focus-visible) { background: var(--tint); color: var(--accent); }
+.crm-directory-dropdown > :is(a,button):is(:hover,:focus-visible) { background: var(--tint); color: var(--accent); }
 
 .crm-today-grid .crm-attention .crm-row-body > strong {
   letter-spacing: -.018em;
@@ -382,6 +409,8 @@
   min-width: 0;
   gap: 8px 14px;
 }
+
+.crm-account-page .ac-top > button { margin-inline-start: auto; }
 
 .crm-account-page .ac-top > a {
   display: inline-flex;
@@ -612,6 +641,10 @@
   justify-content: flex-start;
   max-width: 100%;
   padding-top: 9px;
+}
+
+@container crm (max-width: 460px) {
+  .crm-account-page .ac-access-actions .ac-button { width: 100%; }
 }
 
 .ac-temporary-password {
@@ -1074,6 +1107,12 @@
 
   .crm-account-page .ac-top .ac-field {
     max-width: min(66%, 16rem);
+  }
+
+  .crm-account-page .ac-top > button + .ac-field,
+  .crm-account-page .ac-top > button + .ac-field select {
+    width: 100%;
+    max-width: none;
   }
 }
 

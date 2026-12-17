@@ -6,7 +6,7 @@
 import { audit } from "../audit";
 import { daySignatureNeedsReview } from "../slackDiaryText";
 import { Env } from "../http";
-import { EmailKind, Outgoing, emailReady, linksFor, prefsOf, send, weeklySitesOf } from "./send";
+import { EmailKind, Outgoing, adminEmailBase, emailReady, linksFor, prefsOf, send, weeklySitesOf } from "./send";
 import { deliverStaffEmails, enqueueStaffEmails, type StaffEmail } from "./staffOutbox";
 import { Built, Links, addDays, esc } from "./templates";
 
@@ -70,7 +70,7 @@ export async function weeklyData(env: Env, siteIds: string[], today: string, bas
   const dayDocs = bySite(dayRows.results as Row[], (r) => [r.doc_id, parse(r.data, {})] as [string, any]);
 
   const urgent: Item[] = [], thisWeek: Item[] = [], toPlan: Item[] = [], also: [string, string][] = [];
-  const diary = (h: string) => base.diary.replace(/\/$/, "/") + h, rota = (h: string) => base.rota.replace(/\/$/, "/") + h;
+  const diary = (h: string) => base.diary + h;
   const grid: Weekly["grid"] = [];
   const reviewsLate: { site: string; due: string }[] = [];
   const st = { signed: 0, open: 0, signedPrev: 0, openPrev: 0, out: 0, outPrev: 0, deliveries: 0, rejected: 0, rejectedNote: "" };
@@ -156,12 +156,13 @@ export async function weeklyData(env: Env, siteIds: string[], today: string, bas
 
   // Private employee planning and requests are for admins only.
   if (admin) {
+    const schedule = adminEmailBase(env, base) + "#schedule/";
     const rq = reqs.results as { kind: string; site: string; day: string; asker: string; taker: string | null }[];
     const to = offs.results as { from_day: string; to_day: string; name: string }[];
     if (rq.length || to.length) {
       const bits = [...to.slice(0, 2).map((t) => `${t.name.split(" ")[0]}: time off ${short(t.from_day)}`),
         ...rq.slice(0, 2).map((r) => r.kind === "cover" ? `${(r.taker || "Someone").split(" ")[0]} covering ${(r.asker || "").split(" ")[0]}, ${short(r.day)}` : `${(r.asker || "Someone").split(" ")[0]} picking up ${short(r.day)}`)];
-      thisWeek.push({ tag: "Rota", title: `${plural(rq.length + to.length, "request")} to decide`, detail: bits.join(" · "), action: "Decide in the rota", href: rota("#requests") });
+      thisWeek.push({ tag: "Rota", title: `${plural(rq.length + to.length, "request")} to decide`, detail: bits.join(" · "), action: "Review requests", href: schedule + "requests" });
     }
     const pub = new Map((weeks.results as { week: string; published_at: number | null }[]).map((w) => [w.week, !!w.published_at]));
     const sh = shifts.results as { site: string; day: string; start: string; end: string; break_mins: number; user_id: string | null }[];
@@ -169,9 +170,9 @@ export async function weeklyData(env: Env, siteIds: string[], today: string, bas
     const planned = (from: string) => (hours(from) ? `${hours(from)} hours planned` : "Nothing planned yet");
     const openIn = (from: string) => sh.filter((x) => x.day >= from && x.day <= addDays(from, 6) && !x.user_id && x.day >= today);
     const openText = (xs: typeof sh) => xs.length === 1 ? `1 open shift: ${SITES.find((s) => s.id === xs[0].site)?.name}, ${short(xs[0].day)} ${xs[0].start}–${xs[0].end}` : `${xs.length} open shifts`;
-    if (sh.some((x) => x.day <= addDays(thisMon, 6)) && !pub.get(thisMon)) thisWeek.push({ tag: "Rota", title: "This week's rota isn't published", detail: `${planned(thisMon)}${openIn(thisMon).length ? ` · ${openText(openIn(thisMon))}` : ""}`, action: "Publish it", href: rota(`#week/${thisMon}`) });
-    else if (openIn(thisMon).length) thisWeek.push({ tag: "Rota", title: plural(openIn(thisMon).length, "open shift") + " this week", detail: openText(openIn(thisMon)), action: "Fill them", href: rota(`#week/${thisMon}`) });
-    if (!pub.get(nextMon)) toPlan.push({ tag: "Rota", title: "Next week's rota isn't published", detail: `${planned(nextMon)}${openIn(nextMon).length ? ` · ${openText(openIn(nextMon))}` : ""}`, action: "Finish and publish", href: rota(`#week/${nextMon}`) });
+    if (sh.some((x) => x.day <= addDays(thisMon, 6)) && !pub.get(thisMon)) thisWeek.push({ tag: "Rota", title: "This week's rota isn't published", detail: `${planned(thisMon)}${openIn(thisMon).length ? ` · ${openText(openIn(thisMon))}` : ""}`, action: "Review for publication", href: schedule + `week/${thisMon}/publish` });
+    else if (openIn(thisMon).length) thisWeek.push({ tag: "Rota", title: plural(openIn(thisMon).length, "open shift") + " this week", detail: openText(openIn(thisMon)), action: "Fill them", href: schedule + `week/${thisMon}` });
+    if (!pub.get(nextMon)) toPlan.push({ tag: "Rota", title: "Next week's rota isn't published", detail: `${planned(nextMon)}${openIn(nextMon).length ? ` · ${openText(openIn(nextMon))}` : ""}`, action: "Finish and publish", href: schedule + `week/${nextMon}` });
     else also.unshift(["Next week's rota", `Published · ${hours(nextMon)} hours`]);
   }
 
@@ -262,7 +263,7 @@ ${alsoRows ? `<tr><td style="padding:20px 22px 0;"><div style="font:800 12px ${F
 <tr><td style="border-top:1px solid ${LINE};padding:14px 22px 18px;font-size:12.5px;line-height:1.5;color:${MUTED};">Every Monday at 07:30, to managers of ${esc(where)}.<br>
 <a href="${esc(links.prefs)}" style="color:${MUTED};">Choose which emails you get</a> · <a href="${esc(links.unsubscribe)}" style="color:${MUTED};">Unsubscribe</a></td></tr>
 </table></td></tr></table></body></html>`;
-  const textItems = (label: string, xs: Item[]) => xs.length ? `\n${label}\n${xs.map((i) => `- ${i.title} (${i.detail})`).join("\n")}\n` : "";
+  const textItems = (label: string, xs: Item[]) => xs.length ? `\n${label}\n${xs.map((i) => `- ${i.title} (${i.detail})\n  ${i.action}: ${i.href}`).join("\n")}\n` : "";
   const text = `${n ? `${plural(n, "thing")} need${n === 1 ? "s" : ""} you` : "All clear"}: week of ${dayMonth(w.week)} at ${where}.\n${textItems("URGENT", w.urgent)}${textItems("THIS WEEK", w.thisWeek)}${textItems("TO PLAN", w.toPlan)}
 Last week: ${s.signed} of ${s.open} days signed off, ${plural(s.out, "reading")} out of range, ${plural(s.deliveries, "delivery", "deliveries")} (${s.rejected} rejected).
 ${w.also.map(([k, v]) => `${k}: ${v}`).join("\n")}
@@ -307,6 +308,7 @@ export async function sendWeeklySummaries(env: Env, base: { rota: string; diary:
 async function summaryMail(env: Env, base: { rota: string; diary: string }, m: Manager & { email: string }, today: string): Promise<Outgoing> {
   const kind: EmailKind = "weekly";
   const links = await linksFor(env, base, m.id, kind);
+  if (m.role === "admin") links.rota = adminEmailBase(env, base) + "#schedule";
   const data = await weeklyData(env, weeklySitesOf(m.email_prefs), today, base, m.name, { admin: m.role === "admin" });
   return { to: m, kind, links, mail: weeklyEmail(data, links, base.diary), about: "the Monday summary" };
 }

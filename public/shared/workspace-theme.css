@@ -147,7 +147,7 @@
     .addbtn, .drop .pick, .alg label, .access-status > a
   ):not(:where(
     .activity-type-rail > button, .lp-rows > button.lp-row,
-    .iw-tabs > a, .settings-tabs > a, .rgrid > .offcell,
+    .iw-tabs > a, .settings-tabs > a, .rgrid .offcell,
     .item:not(.btn), .lrow:not(.btn), .ph-row:not(.btn), .ov-row, .ov-metric,
     .order-row:not(.btn), .w-order:not(.btn), .more-link, .as-setting, .link
   )) {
@@ -556,14 +556,14 @@
   }
 
   /* The cell supplies straight grid dividers. Its inset action has rounded corners. */
-  :root[data-sc-staff] .rgrid > button.offcell {
+  :root[data-sc-staff] .rgrid button.offcell {
     position: relative;
     isolation: isolate;
     border-radius: 0;
     background: transparent;
   }
 
-  :root[data-sc-staff] .rgrid > button.offcell::before {
+  :root[data-sc-staff] .rgrid button.offcell::before {
     position: absolute;
     z-index: -1;
     inset: 3px;
@@ -574,15 +574,15 @@
     content: "";
   }
 
-  :root[data-sc-staff] .rgrid > button.offcell.hol {
+  :root[data-sc-staff] .rgrid button.offcell.hol {
     --workspace-offcell-fill: repeating-linear-gradient(135deg, var(--sunk) 0 6px, var(--surface) 6px 12px);
   }
 
-  :root[data-sc-staff] .rgrid > button.offcell.cant {
+  :root[data-sc-staff] .rgrid button.offcell.cant {
     --workspace-offcell-fill: var(--sunk);
   }
 
-  :root[data-sc-staff] .rgrid > button.offcell:is(:hover, :focus-visible)::before {
+  :root[data-sc-staff] .rgrid button.offcell:is(:hover, :focus-visible)::before {
     border-color: var(--focus-ink);
   }
 

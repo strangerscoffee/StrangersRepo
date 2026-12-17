@@ -1,10 +1,11 @@
 import { upcomingDeliveries } from "./wholesale/upcomingDeliveries";
 import { ukDay } from "./insightsMath";
-import { crmFeatureSQL, crmFeaturesEnabled } from "./crmFeatures";
+import { crmFeatureSQL, crmFeaturesEnabled, requireCrmFeatures } from "./crmFeatures";
 import { agreedCatalogue } from "./wholesaleAgreements";
 import { handleBikeConnection } from "./bikeCourier/connection";
 import { ROYAL_MAIL_CUSTOMER_SERVICES, isCustomerRoyalMailService } from "./royalMailServices";
 import { handleQuickBooks } from "./quickbooks/index";
+import { digest } from "./quickbooks/crypto";
 import { chosenBilling } from "./invoicing/billingAddress";
 // Wholesale beta: real customer orders and isolated staff test orders. Payments and fulfilment are managed by the team.
 import { validGrindId } from "../public/wholesale/grinds.js";
@@ -255,15 +256,20 @@ async function placeOrder(req: Request, env: Env, user: OrderingUser, links: Lin
   }
   // Retrying a customer request still finds its original snapshot if business details changed meanwhile.
   const request = takenFor ? { ...body, business: takenFor.customerId, takenBy: user.id, source: takenFor.source, onTab: takenFor.onTab } : user.role === "wholesale" ? { ...body, business: user.customerId } : body;
-  const requestKey = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(request))))].map((n) => n.toString(16).padStart(2, "0")).join("");
+  const requestKey = await digest(JSON.stringify(request));
   const existing = await get<Order>(env, "order", body.id);
   if (existing) {
     if (existing.createdBy !== user.id || existing.requestKey !== requestKey) throw new ApiError(409, "conflict", "That requestId has already been used for another order.");
     if (existing.deletedAt != null) throw new ApiError(410, "order_deleted", "This order was removed by Strangers. Close this review and review your basket before placing a new order.");
     return { order: existing, created: false };
   }
-  if (body.standingRequest && (takenFor || !customer)) throw invalid("Only a wholesale customer can ask for a standing order when ordering. An admin sets one up in Admin → Wholesale → Orders.");
-  if (customer?.status === "On hold") throw new ApiError(403, "account_on_hold", takenFor ? `${customer.business} is on hold. An admin can take them off hold in Admin → Wholesale → Customers.` : "Your account is on hold. Contact Strangers before placing an order.");
+  // New staff and Admin forms submit the customer snapshot reviewed with the catalogue.
+  // A retry of a confirmed order above still recovers its original receipt after an edit.
+  if (takenFor && customer && submitted.customerVersion !== undefined && submitted.customerVersion !== customer.version) {
+    throw new ApiError(409, "account_changed", "This customer changed. Close the unplaced request and review the customer’s latest details before ordering.");
+  }
+  if (body.standingRequest && (takenFor || !customer)) throw invalid("Only a wholesale customer can ask for a standing order when ordering. An admin can set one up by opening the order in Admin → Orders.");
+  if (customer?.status === "On hold") throw new ApiError(403, "account_on_hold", takenFor ? `${customer.business} is on hold. Ask an admin to open Customers and change the business status to Active.` : "Your account is on hold. Contact Strangers before placing an order.");
   if (body.delivery === LOCAL_BIKE_DELIVERY && !customer?.localBikeDelivery) throw invalid("Local bike delivery is unavailable for this business.");
   const delivery = customerDeliveryMethod(body.delivery, customer?.localBikeDelivery);
   const location = customer ? customerLocations(customer).find((location) => location.id === (body.locationId || (takenFor ? customer.defaultLocationId || "primary" : "primary"))) || (takenFor && !body.locationId ? customerLocations(customer)[0] : null) : null;
@@ -794,6 +800,17 @@ async function adminCustomerLinks(env: Env, customers: (Customer & Versioned)[])
   return customers.map(customer=>({...locationDefaults(customer), ...(synced.has(customer.id)?{crmProfile:true}:{})}));
 }
 
+// Scope a create request to its admin. The database's existing customer key
+// arbitrates simultaneous retries without letting the caller pick an account ID.
+async function newCustomerId(actor: string, requestId: unknown) {
+  if (requestId === undefined) return crypto.randomUUID(); // Older forms.
+  if (typeof requestId !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(requestId)) throw invalid("Check the customer request ID.");
+  const hash = await digest(JSON.stringify(["create-customer", actor, requestId]));
+  // UUIDv8 with a SHA-256 payload.
+  const variant = (8 | (parseInt(hash[16], 16) & 3)).toString(16);
+  return `${hash.slice(0,8)}-${hash.slice(8,12)}-8${hash.slice(13,16)}-${variant}${hash.slice(17,20)}-${hash.slice(20,32)}`;
+}
+
 export async function handleWholesaleAdmin(req: Request, env: Env, route: string, user: User, links: Links, ctx?:ExecutionContext, session?: StaffSession): Promise<Response> {
   const quickbooks = await handleQuickBooks(req, env, route, user, ctx, session); if (quickbooks) return quickbooks;
   if (user.role !== "admin") throw denied();
@@ -869,6 +886,39 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
   }
   if ((route === "orders" || route === "customers") && req.method === "GET") {
     const query = new URL(req.url).searchParams;
+    // Bulk tools cover the full directory. Send only the fields used by the
+    // preview, independent of the filters and page currently on screen.
+    if (route === "customers" && query.get("batch") === "import") {
+      const {results} = await env.DB.prepare(`SELECT data->>'$.business' AS business, data->>'$.quickbooksName' AS quickbooksName
+        FROM wholesale_preview WHERE kind='customer'`).all();
+      return json({customers:results});
+    }
+    if (route === "customers" && query.get("batch") === "invite") {
+      const {results} = await env.DB.prepare(`SELECT id, data->>'$.business' AS business, data->>'$.email' AS email, data->>'$.status' AS status
+        FROM wholesale_preview c WHERE c.kind='customer'
+          AND NOT EXISTS (SELECT 1 FROM wholesale_accounts a WHERE a.customer_id=c.id)`).all();
+      return json({customers:results});
+    }
+    if (route === "customers" && query.get("editor") === "1") {
+      // Opening the editor from Customers needs neither the order queue nor
+      // the first 200 businesses. Read the exact account at its live version.
+      await requireCrmFeatures(env, "account.access");
+      const options = { minimumOrderGrams:standardMinimum(env), paymentTermChoices:PAYMENT_TERMS, royalMailServiceChoices:ROYAL_MAIL_CUSTOMER_SERVICES };
+      const id = query.get("customer");
+      if (id === null) return json(options);
+      if (!/^[a-f0-9-]{36}$/.test(id)) throw invalid("Choose a wholesale customer to edit.");
+      const customer = await wholesaleCustomer(env, id);
+      if (!customer) throw new ApiError(404, "not_found", "Customer not found.");
+      const [accounts, products, invite] = await Promise.all([
+        wholesaleAccounts(env, [id]), catalogue(env, true),
+        env.DB.prepare("SELECT created_at AS invitedAt, expires_at AS expiresAt, used_at AS used FROM wholesale_invites WHERE customer_id=? ORDER BY created_at DESC LIMIT 1")
+          .bind(id).first<{invitedAt:number; expiresAt:number; used:number|null}>(),
+      ]);
+      return json({ ...options, customer:locationDefaults(customer), accounts,
+        products:products.filter(coffee => coffee.whiteLabel?.includes(id)).map(coffee => ({...coffee, whiteLabel:[id]})),
+        invites:invite ? {[id]:{ invitedAt:invite.invitedAt, used:!!invite.used, expired:!invite.used && invite.expiresAt <= Date.now() }} : {},
+      });
+    }
     if (route === "orders") {
       const attention = query.get("status") === "attention" ? await attentionWorkSteps(env, "admin") : undefined;
       const [page, workspace] = await Promise.all([
@@ -900,13 +950,22 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
   // Customer tabs (also on the staff orders page): list, put an order on or off, clear.
   if (route === "tabs" && req.method === "GET") return json(await listTabs(env, { admin: true }));
   const tabOrder = /^orders\/(WS-[A-F0-9]{32})\/tab$/.exec(route), tabClear = /^tabs\/([a-f0-9-]{36})\/clear$/.exec(route);
-  if (tabOrder && req.method === "PUT") return json({ order: visibleOrder(await setOnTab(env, tabOrder[1], await readJson(req, 4096), user.name) as Order & Versioned, true) });
+  if (tabOrder && req.method === "PUT") {
+    const permission = await staffWritePermission(req, env, user, "admin", session);
+    const order = await setOnTab(env, tabOrder[1], await readJson(req, 4096), user.name, permission);
+    return json({ order: visibleOrder(order as Order & Versioned, true) });
+  }
   const courierOrder = /^orders\/(WS-[A-F0-9]{32})\/courier$/.exec(route);
   if (courierOrder && req.method === "PUT") {
     const { order, cancellation } = await switchOrderCourier(env, courierOrder[1], await readJson(req, 4096), user.name, { ctx });
     return json({ order: visibleOrder(order, true), cancellation });
   }
-  if (tabClear && req.method === "POST") { const cleared = await clearTab(env, tabClear[1], await readJson(req, 64 * 1024), user.name, { admin: true }); await startAutoInvoice(env, "tab:" + cleared.id, ctx); return json({ cleared }); }
+  if (tabClear && req.method === "POST") {
+    const permission = await staffWritePermission(req, env, user, "admin", session);
+    const cleared = await clearTab(env, tabClear[1], await readJson(req, 64 * 1024), user.name, permission, { admin: true });
+    await startAutoInvoice(env, "tab:" + cleared.id, ctx);
+    return json({ cleared });
+  }
   // Find a business in QuickBooks before its first invoice (the owner's request, 16 Dec 2026; src/quickbooks/customerLookup.ts).
   if (route === "customers/quickbooks" && req.method === "GET") {
     const params = new URL(req.url).searchParams;
@@ -1022,8 +1081,24 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
     if (oldCustomer?.billingAddress) data.billingAddress = oldCustomer.billingAddress;
     data.paymentNote = body.paymentNote === undefined ? oldCustomer?.paymentNote || "" : text(body.paymentNote, "payment instructions", 500);
     if (paymentTerms === "custom" && !data.paymentNote.trim()) throw invalid("Add the agreed custom payment terms in payment instructions.");
-    const customer = await save(env, "customer", customerMatch?.[1] || crypto.randomUUID(), editedCustomerLocations(data, body, { previousBusiness: oldCustomer?.business }), expected,
-      [email !== oldCustomer?.email ? email : "", accountsEmail !== oldCustomer?.accountsEmail ? accountsEmail : ""]);
+    const permission = await staffWritePermission(req, env, user, "admin", session);
+    const id = customerMatch?.[1] || await newCustomerId(user.id, body.requestId);
+    const next = editedCustomerLocations(data, body, { previousBusiness: oldCustomer?.business });
+    let customer;
+    try {
+      customer = await save(env, "customer", id, next, expected,
+        [email !== oldCustomer?.email ? email : "", accountsEmail !== oldCustomer?.accountsEmail ? accountsEmail : ""], permission);
+    } catch (error) {
+      if (customerMatch || body.requestId === undefined || !(error instanceof ApiError) || error.code !== "conflict") throw error;
+      const existing = await get<Customer>(env, "customer", id);
+      if (!existing || existing.version !== 1) throw error;
+      // Only the server-issued location IDs may differ on a replay. Reuse
+      // the original IDs, compare every saved field and skip a second audit.
+      const replay = { ...next, locations: next.locations?.map((loc, i) => ({ ...loc, id: existing.locations?.[i]?.id })) };
+      const { id: _id, version: _version, updatedAt: _at, ...original } = existing;
+      if (JSON.stringify(replay) !== JSON.stringify(original)) throw new ApiError(409, "conflict", "This request already saved different customer details. Check the directory before making changes.");
+      return json({ customer: locationDefaults(existing) });
+    }
     await audit(env, "wholesale_preview_customer", user.name, `${user.name} ${customerMatch ? "updated" : "added"} wholesale customer ${business}.`);
     return json({ customer: locationDefaults(customer) }, customerMatch ? 200 : 201);
   }

@@ -236,9 +236,8 @@ for (const desktop of [false, true]) {
           await page.getByRole('button', { name: 'Discard unsaved changes?' }).click();
           await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
         }
-        if (reopen) {
-          await page.route('**/api/db/poll', async route => { await releasePoll.promise; await route.continue(); });
-        }
+        // A confirmed edit must be visible even when the next snapshot is delayed.
+        await page.route('**/api/db/poll', async route => { await releasePoll.promise; await route.continue(); });
         const field = reopen ? notes : summary;
         if (!editAfterAcknowledgment) {
           if (reopen) await authority.fill('Later authority');
@@ -280,8 +279,8 @@ for (const desktop of [false, true]) {
           await save.click();
           assert.equal((await thirdSave).status(), 200);
         }
+        await page.getByText('New text still being written', { exact: true }).waitFor({ timeout: 5000 });
         releasePoll.resolve();
-        await page.getByText('New text still being written', { exact: true }).waitFor();
         await page.reload();
         await page.getByText('New text still being written', { exact: true }).waitFor();
       } finally { send.resolve(); release.resolve(); releasePoll.resolve(); }

@@ -17,7 +17,7 @@ export function shelfProducts(shown, known, filters = new URLSearchParams()) {
         ${product.shortCopy ? `<p class="notes">${html(product.shortCopy)}</p>` : ''}
         ${unavailable || !bag ? '' : `<span class="product-from"><span>From ${money(price)}</span><span class="product-bag-size"> · ${html(sizeNames[bag] ?? bag)}</span></span>`}
         <div class="product-actions">
-          <a class="product-open" href="${html(productPath(product) + query)}" aria-label="View ${html(product.name)}"><span class="product-open-full">View coffee</span><span class="product-open-short">View</span><span aria-hidden="true"></span></a>
+          <a class="product-open" href="${html(productPath(product) + query)}" aria-label="View coffee · ${html(product.name)}"><span class="product-open-full">View coffee</span><span class="product-open-short">View</span><span aria-hidden="true"></span></a>
           ${known && !unavailable ? `<button class="product-quick-view" type="button" data-product="${html(product.id)}" aria-label="Quick view ${html(product.name)}">Quick view</button>` : ''}
         </div>
         ${known ? `<button class="product-compare" type="button" data-compare-coffee="${html(product.id)}" aria-pressed="false" aria-label="Compare ${html(product.name)}"><span aria-hidden="true"></span>Compare</button>` : ''}
@@ -59,17 +59,17 @@ export function coffeeComparison(coffees, { filters, brew, forFinder } = {}) {
       </th>`).join('')}</tr></thead>
       ${rows.map(([label, value]) => `<tbody><tr><th scope="rowgroup" colspan="2">${label}</th></tr>
         <tr>${coffees.map(coffee => `<td>${value(coffee)}</td>`).join('')}</tr></tbody>`).join('')}
-      <tbody><tr>${coffees.map(coffee => `<td><a class="button outline" data-comparison-product="${html(coffee.id)}" aria-label="View ${html(coffee.name)}" href="${html(link(coffee))}">View coffee</a></td>`).join('')}</tr></tbody>
+      <tbody><tr>${coffees.map(coffee => `<td><a class="button outline" data-comparison-product="${html(coffee.id)}" aria-label="View coffee · ${html(coffee.name)}" href="${html(link(coffee))}">View coffee</a></td>`).join('')}</tr></tbody>
     </table>
     ${forFinder ? '<button type="button" class="button outline" data-finder-back="match">Back to my match</button>' : ''}
   </div>`;
 }
 
-export function quantityMarkup(qty, label, key) {
+export function quantityMarkup(qty, label, key, unavailable = false) {
   const line = key === undefined ? '' : ` data-line="${html(key)}"`;
   return `<div class="qty" role="group" aria-label="Quantity for ${html(label)}">
     <button type="button" data-qty="-1"${line} aria-label="Decrease quantity for ${html(label)}" ${qty === 1 ? 'disabled' : ''}>−</button>
-    <output aria-live="polite">${qty}</output><button type="button" data-qty="1"${line} aria-label="Increase quantity for ${html(label)}" ${qty === 99 ? 'disabled' : ''}>+</button></div>`;
+    <output aria-live="polite">${qty}</output><button type="button" data-qty="1"${line} aria-label="Increase quantity for ${html(label)}" ${qty === 99 || unavailable ? 'disabled' : ''}>+</button></div>`;
 }
 
 export function cartView(store, retailCheckout, message, method = 'delivery', stock = '') {
@@ -93,6 +93,7 @@ export function cartView(store, retailCheckout, message, method = 'delivery', st
   const totals = store.totals(method);
   const { shipping } = store.totals('delivery');
   const checkoutPath = '/checkout/?fulfilment=' + method;
+  const unavailable = !stock && cart.some(line => line.product.available === false);
   const stockNotice = stock ? `<div class="cart-notice">
     <p role="status">${stock === 'failed' ? 'We couldn’t check coffee availability.' : 'Checking current prices and availability…'}</p>
     ${stock === 'checking' ? '' : `<button type="button" class="text-button" data-retry-cart-stock${stock === 'retrying' ? ' aria-disabled="true"' : ''}>Try again</button>`}
@@ -101,11 +102,12 @@ export function cartView(store, retailCheckout, message, method = 'delivery', st
     content: `<div class="drawer-content">
       ${notice}
       ${stockNotice}
+      ${unavailable ? '<p class="drawer-error" role="status">Remove unavailable items before checking out.</p>' : ''}
       ${awaiting ? `<p role="status">${awaiting} saved ${awaiting === 1 ? 'item' : 'items'} will appear after we check the current catalogue.</p>` : ''}
       ${cart.length ? `<ul class="cart-lines" aria-label="Cart items">${cart.map(line => `<li class="cart-line" data-catalogue-id="${html(line.id)}"><img data-norwich-size="${html(/^\d{1,5}(?:g|kg)$/i.test(line.size) ? line.size : '')}" src="${html(line.product.image)}" alt="" width="76" height="76" loading="lazy" decoding="async">
         <div><div class="cart-line-head"><div><h3>${html(line.product.name)}</h3><p>${html(lineOptions(line))}</p></div>${stock ? '' : `<strong class="line-price">${money(line.unitPrice * line.qty)}</strong>`}</div>
         ${!stock && line.product.available === false ? '<p class="cart-line-unavailable">Currently unavailable</p>' : ''}
-        <div class="cart-controls">${quantityMarkup(line.qty, [line.product.name, lineOptions(line)].join(', '), line.key)}<button type="button" class="remove" data-remove="${html(line.key)}"><span data-cart-remove-label>Remove</span><span class="sr-only"> ${html(line.product.name)}, ${html(lineOptions(line))}</span></button></div></div></li>`).join('')}</ul>` : ''}
+        <div class="cart-controls">${quantityMarkup(line.qty, [line.product.name, lineOptions(line)].join(', '), line.key, !stock && line.product.available === false)}<button type="button" class="remove" data-remove="${html(line.key)}"><span data-cart-remove-label>Remove</span><span class="sr-only"> ${html(line.product.name)}, ${html(lineOptions(line))}</span></button></div></div></li>`).join('')}</ul>` : ''}
       ${stock ? '' : `<section class="cart-summary" aria-labelledby="cart-summary-title">
         <h3 id="cart-summary-title">Order summary</h3>
         <fieldset class="fulfilment-options">
@@ -119,7 +121,7 @@ export function cartView(store, retailCheckout, message, method = 'delivery', st
       </section>`}
     </div>`,
     actions: stock ? '' : `<div class="cart-dock-total" aria-hidden="true"><span>Total</span><strong>${money(totals.total)}</strong></div>
-      <div class="drawer-actions">${retailCheckout ? '<button class="button" type="button" data-checkout data-return-checkout>Resume checkout</button>' : `<a class="button" href="${checkoutPath}" data-checkout>Checkout</a>`}
+      <div class="drawer-actions">${retailCheckout ? '<button class="button" type="button" data-checkout data-return-checkout>Resume checkout</button>' : unavailable ? '<button class="button" type="button" disabled>Checkout</button>' : `<a class="button" href="${checkoutPath}" data-checkout>Checkout</a>`}
         <button class="button outline" type="button" data-keep-shopping>Keep shopping</button></div>`,
   };
 }
@@ -130,6 +132,6 @@ export function giftProducts(gifts) {
     <div class="shop-gift-copy"><h3>${html(product.name)}</h3>
       <p class="gift-price">${product.available === false ? 'Unavailable' : money(Math.min(...Object.values(product.prices)))}</p>
       <div class="shop-gift-description"><p>${html(product.shortCopy || product.story)}</p></div>
-      <a class="button outline" href="${html(productPath(product))}" aria-label="View ${html(product.name)}">View details</a>
+      <a class="button outline" href="${html(productPath(product))}" aria-label="View details · ${html(product.name)}">View details</a>
     </div></article>`).join('');
 }

@@ -50,7 +50,11 @@ async function docsByPath(env: Env, paths: string[]): Promise<Map<string, Doc>> 
   return new Map(r.results.map((x) => [x.path, parse(x.data, {})]));
 }
 const weekdayOf = (day: string) => new Date(day + "T00:00:00Z").getUTCDay();
-const shortDate = (day: string) => new Date(day + "T00:00:00Z").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+const activityDate = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+const shortDate = (day: string) => {
+  const stamp = Date.parse(day + "T00:00:00Z");
+  return Number.isFinite(stamp) ? activityDate.format(stamp) : "date unavailable";
+};
 
 interface UserRow {
   id: string; name: string; username: string; role: string; active: number; must_change: number; locked_until: number;
@@ -189,7 +193,7 @@ export async function overview(env: Env, links: { rota: string; diary: string },
     attention.push({ tone: "warn", icon: "house", title: `The ${s.name} was marked closed today`, detail: `By ${who}${c.at ? ` at ${new Date(c.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" })}` : ""}: ${String(c.reason || "no reason given").slice(0, 120)}`, action: { label: "Open diary", href: links.diary }, dismiss: `closed:${s.id}:${today}` });
   }
   for (const s of diaryToday.filter((s) => !s.setUp)) {
-    attention.push({ tone: "warn", icon: "house", title: `The ${s.name} isn't set up`, detail: "It needs a diary Setup before it's counted in the diary or can have shifts.", action: { label: "Set up", go: "sites" } });
+    attention.push({ tone: "warn", icon: "house", title: `The ${s.name} isn't set up`, detail: "It needs a diary Setup before it's counted in the diary or can have shifts.", action: { label: "Set up", href: `#settings/sites?site=${s.id}` } });
   }
   if (errs && errs.n) {
     attention.push({ tone: "warn", icon: "warn", title: `${errs.n} error${errs.n === 1 ? "" : "s"} on the site in the last day`,
@@ -400,14 +404,25 @@ export async function activity(env: Env, kind: string, query = new URLSearchPara
   };
   const fromAt = from ? atStart(from) : 0, until = to ? atStart(addDays(to, 1)) : Date.now() + 600000;
   const want = (k: string) => kind !== "errors" && (!kind || kind === "all" || kind === k);
-  type ActivityDoc = { path: string; collection: string; doc_id: string; data: string | null; deleted: number; updated_at: number; updated_by: string };
+  type ActivityDoc = { path: string; collection: string; doc_id: string; entry_title: string; deleted: number; updated_at: number; updated_by: string };
   const list = <T>(sql: string, at: string, fields: string[]) => {
     const filter = q ? " AND (" + fields.map(field => `instr(lower(COALESCE(${field},'')),?)>0`).join(" OR ") + ")" : "";
     return env.DB.prepare(`${sql} AND ${at}>=? AND ${at}<?${filter} ORDER BY ${at} DESC LIMIT 120`).bind(fromAt, until, ...(q ? fields.map(() => q) : [])).all<T>();
   };
   const diarySite = "(CASE WHEN path LIKE 'sites/cafe/%' THEN 'Cafe' WHEN path LIKE 'sites/asg/%' THEN 'ASG' WHEN path LIKE 'sites/factory/%' THEN 'Factory' WHEN path LIKE 'config/%' THEN 'all sites' ELSE 'Roastery' END)";
+  // The timeline needs a short label, never the contents of a record. Apply the
+  // same redactions when filtering so a search cannot match a hidden field.
+  const diaryTitle = `CASE
+    WHEN collection IN ('staff','accidents','settings','days','weeks') OR collection LIKE '%/staff'
+      OR collection LIKE '%/accidents' OR collection LIKE '%/settings' OR collection LIKE '%/days'
+      OR collection LIKE '%/weeks' OR NOT json_valid(data) THEN ''
+    WHEN json_type(data,'$.title')='text' THEN substr(data->>'$.title',1,60)
+    WHEN json_type(data,'$.name')='text' THEN substr(data->>'$.name',1,60)
+    WHEN json_type(data,'$.supplier')='text' THEN substr(data->>'$.supplier',1,60)
+    ELSE '' END`;
   const [docs, people, weeks, offs, reqs, adjusted, log] = await Promise.all([
-    want("diary") ? list<ActivityDoc>("SELECT path, collection, doc_id, data, deleted, updated_at, updated_by FROM docs WHERE source='web' AND updated_by IS NOT NULL", "updated_at", ["updated_by", "collection", "doc_id", diarySite, "json_extract(data,'$.title')"]) : null,
+    want("diary") ? list<ActivityDoc>(`SELECT path, collection, doc_id, ${diaryTitle} AS entry_title, deleted, updated_at, updated_by
+      FROM docs WHERE source='web' AND updated_by IS NOT NULL`, "updated_at", ["updated_by", "collection", "doc_id", diarySite, diaryTitle]) : null,
     want("diary") ? docData(env, "config/people") : null,
     want("rota") ? list<{ week: string; published_at: number; name: string | null }>("SELECT w.week, w.published_at, u.name FROM rota_weeks w LEFT JOIN users u ON u.id=w.published_by WHERE w.published_at IS NOT NULL","w.published_at",["u.name","w.week"]) : null,
     want("rota") ? list<{ from_day: string; to_day: string; status: string; decided_at: number; who: string; by: string | null }>("SELECT t.from_day, t.to_day, t.status, t.decided_at, u.name AS who, d.name AS by FROM rota_time_off t JOIN users u ON u.id=t.user_id LEFT JOIN users d ON d.id=t.decided_by WHERE t.decided_at IS NOT NULL AND t.status IN ('approved','declined')","t.decided_at",["u.name","d.name","t.from_day","t.to_day"]) : null,
@@ -420,8 +435,7 @@ export async function activity(env: Env, kind: string, query = new URLSearchPara
   for (const d of docs?.results || []) {
     const site = SITES.find((s) => s.prefix && d.path.startsWith(s.prefix)) || SITES[0];
     const col = d.collection.split("/").pop()!;
-    const data = parse(d.data, {});
-    const title = typeof data.title === "string" ? data.title : typeof data.name === "string" ? data.name : typeof data.supplier === "string" ? data.supplier : "";
+    const title = d.entry_title;
     let what = d.path === "config/shared" ? "the shared setup" : COLLECTION_LABEL[col] || col;
     if (col === "days" && isDay(d.doc_id)) what = `the diary for ${shortDate(d.doc_id)}`;
     else if (col === "weeks" && isDay(d.doc_id)) what = `the end-of-week checks for the week of ${shortDate(d.doc_id)}`;
@@ -441,6 +455,9 @@ export async function activity(env: Env, kind: string, query = new URLSearchPara
       : l.kind === "backup" ? "Backups" : l.kind === "setup_copied" ? "Kitchen Diary"
       : l.kind === "clock_off" ? "Devices" : l.kind.startsWith("profile_") ? "Staff profiles" : "Accounts";
     let text = redactErrorText(l.text);
+    // Stored audit entries may predate credential redaction. A match against
+    // their original text must still match a safe field before it is returned.
+    if (q && !text.toLowerCase().includes(q) && !l.kind.toLowerCase().includes(q)) continue;
     if (l.kind === "wholesale_preview_status") text = text.replace(/ No fulfilment action was sent\.$/, "");
     if (l.kind === "email_sent") text = text.replace(/^Emailed (.+?): /, "Resend accepted email for $1 — ");
     items.push({ kind: "account", at: l.at, text, where });
@@ -448,7 +465,7 @@ export async function activity(env: Env, kind: string, query = new URLSearchPara
   // Errors: only on their own tab (they're for whoever looks after the site, not the day's activity).
   if (kind === "errors") {
     const APP: Record<string, string> = { diary: "Kitchen Diary", rota: "Rota", admin: "Admin", signin: "Staff Login", wholesale: "Strangers Wholesale", worker: "Server" };
-    const uk = (ms: number) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(ms));
+    const uk = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format;
     const floor = Math.max(fromAt, Date.now() - 30 * 86400000);
     let codes: string[] = [];
     const reference = /^e-[a-z0-9]{6}$/i.test(q);
@@ -462,6 +479,7 @@ export async function activity(env: Env, kind: string, query = new URLSearchPara
     for (const row of result.results) {
       // Existing reports may predate credential redaction. Preserve their original reference codes.
       const e = { ...row, ...safeErrorReport(row) };
+      if (q && !reference && ![e.message, e.app, e.page, e.who, e.ua].join(" ").toLowerCase().includes(q)) continue;
       const code = errorCode(e.key), at = e.detail === FILE_SERVED ? "" : whereOf(e.detail), device = e.ua ? deviceOf(e.ua) : "";
       const browserMessage = e.source === "page" && browserMessagingNoise(e.message, e.detail);
       // Everything needed to find and fix it, laid out to be read from a screenshot or pasted as text.
@@ -476,7 +494,7 @@ export async function activity(env: Env, kind: string, query = new URLSearchPara
         e.detail === FILE_SERVED ? `Note:   ${FILE_RECHECK_NOTE}` : e.detail ? `${e.source === "server" ? "Detail" : "Stack"}:\n${e.detail.split("\n").map((l) => "  " + l.trim()).join("\n")}` : "",
       ].filter(Boolean).join("\n");
       items.push({ kind: "error", at: e.last_at, text: e.message, code, at_line: at,
-        where: [code, APP[e.app] || e.app, e.page, e.count > 1 ? `${e.count} times since ${shortDate(new Date(e.first_at).toISOString().slice(0, 10))}` : "", e.who || (e.source === "page" ? "signed out" : ""), device, e.detail === FILE_SERVED ? "file available on recheck" : browserMessage ? "browser extension" : ""].filter(Boolean).join(" · "),
+        where: [code, APP[e.app] || e.app, e.page, e.count > 1 ? `${e.count} times since ${shortDate(londonToday(new Date(e.first_at)))}` : "", e.who || (e.source === "page" ? "signed out" : ""), device, e.detail === FILE_SERVED ? "file available on recheck" : browserMessage ? "browser extension" : ""].filter(Boolean).join(" · "),
         detail: e.detail === FILE_SERVED ? FILE_RECHECK_NOTE : e.detail, report } as any);
     }
   }

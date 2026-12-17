@@ -302,7 +302,7 @@ test('the mobile menu puts shopping first and keeps the finder and page links ac
       page.getByRole('link', { name: /Free (UK delivery|shipping) on orders/ }),
       toggle,
       page.getByRole('link', { name: 'Search for coffee' }),
-      page.getByRole('banner').getByRole('link', { name: 'Strangers Coffee home' }),
+      page.getByRole('banner').getByRole('link', { name: 'Strangers Coffee Company home' }),
       page.getByRole('switch', { name: 'Dark mode' }),
       page.getByRole('button', { name: /^Cart\b/ }),
     ]) {
@@ -1598,6 +1598,42 @@ test('retail account keeps the saved name when an older account check finishes a
   }
 });
 
+test('retail sign-out clears the old profile and never signs out a replacement session automatically', async () => {
+  const context = await browser.newContext();
+  try {
+    const first = { identity: { email: 'alice@example.test' }, profileSession: 'a'.repeat(64), profile: { name: 'Alice' }, orders: [] };
+    const second = { identity: { email: 'bob@example.test' }, profileSession: 'b'.repeat(64), profile: { name: 'Bob' }, orders: [] };
+    let current = first;
+    const bindings = [];
+    await context.route('**/api/account', route => route.fulfill(current ? { json: current } : { status: 401, json: {} }));
+    await context.route('**/consumer-auth/logout', route => {
+      bindings.push(route.request().headers()['x-retail-profile-session']);
+      if (bindings.length === 1) {
+        current = second;
+        return route.fulfill({ status: 409, json: { error: 'account_changed', message: 'The signed-in account changed.' } });
+      }
+      current = null;
+      return route.fulfill({ json: { signedIn: false } });
+    });
+    const page = await context.newPage();
+    await page.goto(server.base + '/account/#details');
+    const signOut = page.getByRole('button', { name: 'Sign out', exact: true });
+    await page.waitForFunction(() => document.querySelector('#account-profile [name="name"]').value === 'Alice');
+    await signOut.click();
+    await page.getByText('The signed-in account changed.').waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    assert.equal(await page.locator('#account-dashboard').isVisible(), false);
+    assert.equal(await page.locator('#account-profile [name="name"]').inputValue(), '');
+    assert.equal(await page.locator('#account-profile [name="email"]').inputValue(), '');
+    assert.deepEqual(bindings, [first.profileSession]);
+    await page.locator('#account-retry').click();
+    await page.waitForFunction(() => document.querySelector('#account-profile [name="name"]').value === 'Bob');
+    await signOut.click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+    assert.deepEqual(bindings, [first.profileSession, second.profileSession]);
+  } finally { await context.close(); }
+});
+
 test('retail account restores sign-in after retrying a failed signed-out check', async () => {
   const context = await browser.newContext();
   try {
@@ -1966,7 +2002,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     });
   }
 
-  for (const focusTarget of ['Back to sign in', 'Strangers Coffee home']) {
+  for (const focusTarget of ['Back to sign in', 'Strangers Coffee Company home']) {
     test(`reset email confirmation keeps ${focusTarget} focused (${viewport.width}px)`, async () => {
       const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
       const release = Promise.withResolvers();
@@ -3154,7 +3190,7 @@ for (const width of [393, 1440]) {
       await ctx.route('**/coffee/p/roasters-tasting-flight/', route => route.fulfill({ contentType: 'text/html', body: template }));
       const page = await ctx.newPage();
       await page.goto(server.base + '/coffee/');
-      const productLink = page.getByRole('link', { name: 'View Roaster’s Tasting Flight' });
+      const productLink = page.getByRole('link', { name: 'View details · Roaster’s Tasting Flight' });
       if (mobile) await productLink.tap();
       else await productLink.press('Enter');
       const form = page.locator('#retail-product-options');
@@ -3395,7 +3431,7 @@ test('closing the refreshed quick-view cart returns to the same coffee on the sh
       await original.dispose();
       await page.keyboard.press('Escape');
       await cart.waitFor({ state: 'hidden' });
-      const target = soldOut ? page.getByRole('link', { name: /^View Ethiopia Rocko Mountain/ }) : quickView;
+      const target = soldOut ? page.getByRole('link', { name: /^View coffee · Ethiopia Rocko Mountain/ }) : quickView;
       assert.equal(await target.evaluate(node => node === document.activeElement), true);
     }
   } finally { await ctx.close(); }

@@ -74,7 +74,9 @@ function hubSub(id){
       const next=xs.filter(a=>a.due).sort((a,b)=>a.due.localeCompare(b.due))[0];
       return next?`All up to date · next ${next.x.name}, ${nice(next.due)}`:`${n(xs.length,id==="cleaning"?"job":"check")}, all up to date`;
     }
-    case "firelog":{const xs=SITES.flatMap(x=>(S.sum[x.id]&&S.sum[x.id].fire||[]).map(f=>({f,site:x.id}))).filter(c=>taskState(c.f).overdue);
+    case "firelog":{
+      if(SITES.some(x=>!S.sum[x.id]?.ready))return diaryOffline?"Waiting for connection":"Loading fire safety checks…";
+      const xs=SITES.flatMap(x=>(S.sum[x.id].fire||[]).map(f=>({f,site:x.id}))).filter(c=>taskState(c.f).overdue);
       return xs.length?`Overdue: ${xs.slice(0,2).map(c=>`${c.f.name} (${siteOf(c.site).name})`).join(", ")}${xs.length>2?` and ${xs.length-2} more`:""}`:"All sites up to date"}
     case "accidents":{const l=[...S.accidents].sort((a,b)=>(b.date||"").localeCompare(a.date||"")||(b.at||0)-(a.at||0))[0];
       return l?`${n(S.accidents.length,"entry").replace("entrys","entries")}${S.role==="admin"?"":" you recorded"} · last ${short(l.date)}`:S.role==="admin"?"Nothing recorded":"Nothing you've recorded";
@@ -302,7 +304,7 @@ window.addEventListener("diary:connection",e=>{
   }
 });
 window.addEventListener("diary:dropped",e=>{S.droppedSince=(S.droppedSince||0)+1;toast("A change couldn't be saved: "+(e.detail.message||"refused by the diary"))});
-function renderMe(){ $("#avatarBtn").textContent=initials(S.myName); }
+function renderMe(){ $("#avatarBtn").replaceChildren(el("span",{class:"sc-sr-only",text:"Account "}),initials(S.myName)); }
 /* Sheets and menus keep interaction inside the window and restore the invoking control. */
 let diaryOverlay=null,peopleRequest=0;
 const overlayTabstops=panel=>[...panel.querySelectorAll("button:not(:disabled),a[href],[tabindex]:not([tabindex='-1'])")].filter(n=>n.getClientRects().length);

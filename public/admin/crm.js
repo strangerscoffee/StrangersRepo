@@ -108,9 +108,11 @@
   }
   const message = () => el('p', { class: 'crm-feedback', role: 'status' });
 
-  function mount(host, { request, route = {}, replaceRoute, setSidebar, icon, settingsOnly = false }) {
+  function mount(host, { request, route = {}, replaceRoute, setSidebar, icon, openCustomerTool, settingsOnly = false }) {
     const controller = new AbortController();
     const current = () => !controller.signal.aborted;
+    const directoryAction = route.section === 'customers' && ['new', 'tools'].includes(route.customerId) ? route.customerId : null;
+    if (directoryAction) route = {...route, customerId:undefined};
     const fetchData = (path, { method = 'GET', body, signal = controller.signal } = {}) => request(`${base}${path}`, { method, body, signal });
     const requested = sections.find(([id]) => id === route.section) || sections[0];
     const features = new Map();
@@ -167,9 +169,6 @@
       if (selected) compactNav.scrollLeft = Math.max(0, selected.offsetLeft + selected.offsetWidth + 16 - compactNav.clientWidth);
       menuButton.hidden = !groups.length;
       tools.replaceChildren(menuButton);
-      if (section === 'customers' && !route.customerId && enabled('account.access')) {
-        tools.append(el('a',{class:'btn','data-crm-add-customer':'',href:'#wholesale/customers/new'},icon('plus'),'Add customer'));
-      }
       menu.replaceChildren(el('header', { class: 'crm-menu-head' }, el('h2', {id:'customerMenuTitle'}, 'Customer menu'),
         button(icon('x'), () => menu.close(), {'aria-label':'Close customer menu', autofocus:true})),
         ...groups.map(([name, entries]) => el('section', {class:'crm-menu-group'},
@@ -203,6 +202,10 @@
         const data = await fetchData('/features');
         if (!current()) return;
         updateFeatures(data);
+        if (directoryAction && !enabled('account.access')) {
+          location.replace('#wholesale/customers/' + directoryAction);
+          return;
+        }
         const allowed = visible(entry);
         section = allowed ? entry[0] : 'settings';
         if (!allowed) replaceRoute?.('settings');
@@ -463,7 +466,67 @@
       }
     }
 
+    // Saved phone numbers belong to the storefront. Search them only on
+    // request and never infer a profile link from a shared name or number.
+    function savedPhones(opener) {
+      const input=el('input',{type:'search',maxlength:120,autocomplete:'off',spellcheck:'false',autofocus:true});
+      const feedback=message();
+      const matches=list('Saved phone numbers');
+      const retry=button('Try again',()=>{ input.focus(); search(); },{hidden:true});
+      const dialog=el('dialog',{class:'crm-menu-dialog crm-phone-lookup','aria-labelledby':'crmPhoneTitle'},
+        el('header',{class:'crm-menu-head'},el('h2',{id:'crmPhoneTitle'},'Saved contact lookup'),
+          button(icon('x'),()=>dialog.close(),{'aria-label':'Close contact lookup'})),
+        field('Search by name or phone',input),feedback,retry,matches);
+      let timer, loading;
+      const dispose=()=>{
+        clearTimeout(timer);
+        loading?.abort();
+        controller.signal.removeEventListener('abort',dispose);
+        dialog.remove();
+      };
+      dialog.addEventListener('close',()=>{
+        dispose();
+        if(current()) opener.focus({preventScroll:true});
+      },{once:true});
+      controller.signal.addEventListener('abort',dispose,{once:true});
+      function search() {
+        clearTimeout(timer);
+        loading?.abort();
+        matches.replaceChildren();
+        retry.hidden=true;
+        const q=input.value.trim();
+        const digits=q.replace(/\D/g,'');
+        const national=/^(?:\+|00)44/.test(q)?digits.replace(/^(?:00)?440?/,'0'):digits;
+        if (/^[+\d().\s-]+$/.test(q)?national.length<4:(q.match(/\p{L}/gu)||[]).length<2) {
+          setMessage(feedback,'Enter at least two letters of a name or four phone digits.');
+          return;
+        }
+        setMessage(feedback,'Searching saved contacts…');
+        const {signal}=loading=new AbortController();
+        timer=setTimeout(async()=>{
+          try {
+            const {contacts,more}=await request('/api/admin/consumer/contacts?'+new URLSearchParams({q}),{method:'GET',signal});
+            if(signal.aborted || !dialog.open)return;
+            setMessage(feedback,more?'Showing the first 20 matches. Enter more details to narrow the search.':
+              contacts.length?contacts.length+(contacts.length===1?' match':' matches'):'No saved phone numbers match your search.');
+            matches.replaceChildren(...contacts.map(person=>el('li',{},row(null,rowBody(person.name||'Name not provided',sub(person.phone))))));
+          } catch(error) {
+            if(signal.aborted || !dialog.open)return;
+            setMessage(feedback,error.message||'Saved contacts could not be searched. Try again.',true);
+            retry.hidden=false;
+          }
+        },220);
+      }
+      input.addEventListener('input',search);
+      document.body.append(dialog);
+      dialog.showModal();
+      search();
+    }
+
     function customers() {
+      // Bookmarked actions open once over the directory. Closing a sheet or
+      // going back after a save must not launch the same action again.
+      if (directoryAction) replaceRoute('customers', route);
       let returning = directoryReturn?.href === location.hash &&
         (directoryReturn.entry === history.state?.adminEntry || directoryReturn.explicit) ? directoryReturn : null;
       directoryReturn = undefined;
@@ -508,14 +571,27 @@
       const labels=el('div',{class:'crm-directory-columns','aria-hidden':'true'},
         ...['Account','Source','Latest activity','Status'].map(name=>el('span',{},name)));
       const supportNotice=message();
+      const toolStatus=message();
+      const addCustomer=el('a',{class:'btn','data-crm-add-customer':'',href:'#crm/customers/new','aria-haspopup':'dialog',
+        onclick:event=>{
+          if (!normalLinkClick(event)) return;
+          event.preventDefault();
+          void launch('new');
+        }},icon('plus'),'Add customer');
+      if (access) tools.append(addCustomer);
       const toolsButton=el('summary',{},'Directory tools',icon('chev'));
+      const toolButton=(name,label,symbol)=>el('button',{type:'button','aria-haspopup':'dialog',onclick:()=>launch(name)},icon(symbol),label);
       const dropdown=el('div',{class:'crm-directory-dropdown'},
-        access?el('a',{href:'#wholesale/customers/tools'},icon('people'),'Wholesale customer tools'):null,
-        enabled('sources.consumer')?el('a',{href:'#consumer/contacts','aria-label':'Find a saved consumer phone number'},
+        access?toolButton('import','Import from QuickBooks','dl'):null,
+        access?el('a',{href:'#payment-hub/invoices?tool=account-emails',onclick:event=>{
+          if (normalLinkClick(event)) directoryReturn={href:location.hash,entry:history.state?.adminEntry,search:input.value,pages,tool:true};
+        }},icon('mail'),'Import account emails'):null,
+        access?toolButton('invite','Invite to order online','people'):null,
+        enabled('sources.consumer')?el('button',{type:'button','aria-haspopup':'dialog','aria-label':'Find a saved consumer phone number',onclick:()=>savedPhones(toolsButton)},
           icon('search'),'Find consumer by phone'):null);
-      const tools=el('details',{class:'crm-directory-tools','data-admin-dropdown':''},toolsButton,dropdown);
+      const menu=el('details',{class:'crm-directory-tools','data-admin-dropdown':''},toolsButton,dropdown);
       const directory = card(form, el('div',{class:'crm-directory-heading'},feedback,reset,
-        access || enabled('sources.consumer') ? tools : null), labels,results,supportNotice,actions(next,again));
+        access || enabled('sources.consumer') ? menu : null), toolStatus,labels,results,supportNotice,actions(next,again));
       directory.classList.add('crm-directory');
       content.replaceChildren(directory);
       let nextCursor = null;
@@ -525,6 +601,25 @@
       let enquiryChecks = new AbortController();
       let timer;
       const seen = new Set();
+      async function launch(tool) {
+        if (!access || toolStatus.hasAttribute('aria-busy')) return;
+        const opener = tool === 'new' ? addCustomer : toolsButton;
+        opener.focus({preventScroll:true});
+        toolStatus.setAttribute('aria-busy','true');
+        setMessage(toolStatus, 'Opening ' + ({new:'customer editor',import:'customer import',invite:'invitations'})[tool] + '…');
+        try {
+          await openCustomerTool(tool, {opener, signal:controller.signal, onSaved(saved) {
+            if (!current()) return;
+            if (tool !== 'new') { read(); return; }
+            const customerId='wholesale:'+saved.id;
+            directoryReturn = {href:location.hash,entry:history.state?.adminEntry,customerId,search:input.value,pages,created:true};
+            location.hash=profileUrl(customerId,{source:sourceValue!=='all'?sourceValue:null,status:status.value!=='all'?status.value:null});
+          }});
+          setMessage(toolStatus);
+        } catch (error) {
+          if (current()) setMessage(toolStatus,error.message || 'Couldn’t open the customer tool. Try again.',true);
+        } finally { toolStatus.removeAttribute('aria-busy'); }
+      }
       controller.signal.addEventListener('abort', () => {
         clearTimeout(timer);
         loading?.abort();
@@ -654,8 +749,12 @@
           if (returning) {
             const active = document.activeElement;
             if (active === document.body || active === content.closest('main') || active === again) {
-              (returnRow || input).focus({preventScroll:true});
-              if (returnRow) window.scrollBy(0, returnRow.getBoundingClientRect().top - returning.top);
+              if (returning.tool && access) toolsButton.focus({preventScroll:true});
+              else if (returning.created && access) addCustomer.focus({preventScroll:true});
+              else {
+                (returnRow || input).focus({preventScroll:true});
+                if (returnRow) window.scrollBy(0, returnRow.getBoundingClientRect().top - returning.top);
+              }
             }
             returning = null;
           }
@@ -693,6 +792,8 @@
         if (destination) { event.preventDefault(); destination.focus(); }
       });
       read({restore:true});
+      if (directoryAction==='new') void launch('new');
+      if (directoryAction==='tools') { menu.open=true; toolsButton.focus(); }
     }
 
     function profile({ customer }) {
@@ -749,7 +850,8 @@
           const [data] = await Promise.all([accountRequest(), window.SCAdminAssets.load('crm-account')]);
           if (!current()) return;
           content.closest('.admin-crm').classList.add('crm-account-page');
-          window.AdminCrmAccount.mount(content, { customer, data, accountRequest, signal: controller.signal,
+          window.AdminCrmAccount.mount(content, { customer, data, accountRequest, signal: controller.signal, openCustomerTool,
+            onAccountView: view => replaceRoute('customers', {...route,task:undefined,item:undefined,...view}),
             item: route.item, route, back, onAccountLocationChange, history: kids(orderActivity, forecast, customerActivity, delivery) });
           if (route.task) replaceRoute?.('customers', {...route,task:undefined});
         } catch (error) {
@@ -1180,7 +1282,7 @@
               rowBody(segment.name, sub(sourceChoice(segment.source), ' · ', ruleName(segment.rule))),
               rowEnd(count, sub('matched'))),
             actions(enabled('drafts') ? link('Use for draft', `#crm/drafts/${encodeURIComponent(segment.id)}`,
-              { class: 'btn soft sm', 'aria-label': `Use ${segment.name} for draft` }) : null,
+              { class: 'btn soft sm', 'aria-label': `Use for draft · ${segment.name}` }) : null,
             !segment.system ? el('details', { class: 'crm-history crm-delete' }, el('summary', {}, 'Remove'),
               el('p', { class: 'crm-inline-note' }, `Remove ${segment.name} from saved segments?`),
               button('Remove segment', () => remove(segment.id, item), { class: 'btn soft danger sm' })) : null));

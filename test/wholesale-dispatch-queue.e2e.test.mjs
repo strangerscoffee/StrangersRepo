@@ -431,6 +431,54 @@ test("a two-box order can be weighed in Admin and booked from the staff packing 
   assert.equal([...purchased.values()].reduce((sum, { item }) => sum + Math.round(item.total * 100), 0), 64800);
 });
 
+test("a parcel lookup cannot reopen a discarded queue row or replace a newer Admin menu", async t => {
+  const { open, adminCookie, staffCookie } = await shippingWorkspace(t, () => {
+    assert.fail("Looking up a parcel must not contact the carrier");
+  });
+  for (const [url, cookie, endpoint] of [
+    ["/admin#wholesale/orders/postal",adminCookie,"/api/admin/wholesale/orders?q="+id],
+    ["/orders#dispatch",staffCookie,"/api/staff-orders/orders/"+id],
+  ]) {
+    const page = await open(url,cookie,{viewport:{width:1440,height:900}});
+    const queue = page.getByRole("region",{name:"Dispatch queue"});
+    const parcel = queue.locator('[data-queue-order="' + id + '"] button').first();
+    const shipping = [];
+    page.on("request",req => {
+      if (new URL(req.url()).pathname.endsWith("/"+id+"/shipping")) shipping.push(req.method());
+    });
+    for (const menu of cookie === adminCookie ? [true, false] : [false]) {
+      const release = Promise.withResolvers();
+      const match = request => request.url().endsWith(endpoint);
+      await page.route(url => url.href.endsWith(endpoint), async route => {
+        await release.promise;
+        await route.continue();
+      },{times:1});
+      try {
+        const started = page.waitForRequest(match);
+        await parcel.click();
+        await started;
+        const original = await parcel.elementHandle();
+        const close = page.getByRole("button",{name:"Close account menu"});
+        if (menu) {
+          await page.locator("#whoBtn").click();
+          await close.waitFor();
+        } else {
+          await queue.locator('[data-queue-stage="checking"]').click();
+          await parcel.waitFor({state:"detached"});
+        }
+        const finished = page.waitForEvent("requestfinished",match);
+        release.resolve();
+        await finished;
+        await page.waitForFunction(button => !button.hasAttribute("aria-busy"), original);
+        assert.equal(await page.locator("#wRoyalMailForm,#shippingDialog[open]").count(), 0);
+        if (menu) await close.click();
+      } finally { release.resolve(); }
+    }
+    assert.deepEqual(shipping,[]);
+    await page.context().close();
+  }
+});
+
 test("a pending shipping sheet leaves a newer account menu alone and can be reopened from the queue", async t => {
   const { open, adminCookie } = await shippingWorkspace(t, () => {
     assert.fail("Looking at a parcel must not contact the carrier");

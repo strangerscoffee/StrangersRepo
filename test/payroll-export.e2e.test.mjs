@@ -49,6 +49,8 @@ for (const [label, viewport, scheme] of [["phone", { width: 393, height: 852 }, 
     await page.waitForURL(url => url.hash === "#payment-hub/reconciliation?tool=payroll");
     const month = page.locator("#hoursMonth");
     await month.waitFor();
+    assert.equal(await page.locator('.ps-tabs [aria-current="page"]').innerText(), "Payroll");
+    assert.equal(await page.locator('.ph-mast-sync').count(), 0);
     assert.equal(await page.locator("#hoursWeekPick").isHidden(), true, "Month is the default");
     const today = londonToday(), thisMonth = today.slice(0, 7);
     const last = new Date(Date.UTC(Number(thisMonth.slice(0, 4)), Number(thisMonth.slice(5)) - 2, 1)).toISOString().slice(0, 7);
@@ -89,15 +91,21 @@ for (const [label, viewport, scheme] of [["phone", { width: 393, height: 852 }, 
     assert.equal(await page.locator("#hoursMonthPick").isHidden(), true);
     await page.locator("#hoursWeek").waitFor();
     assert.match(await page.locator("#hoursHint").innerText(), /for a week/);
+    await page.locator("#hoursWeek").selectOption({index:2});
     const week = await page.locator("#hoursWeek").inputValue();
     await page.locator('[data-act="hours"]').click();
     await page.waitForURL(url => url.hash === `#payment-hub/reconciliation?tool=payroll&mode=week&period=${week}`);
     d = await signAndDownload(page);
     assert.equal(d.suggestedFilename(), `payroll-hours-week-of-${week}.csv`);
     await page.getByRole("link", { name: "Weekly rota hours" }).click();
-    const roster = page.getByRole("link", { name: "Download rota hours CSV" });
+    await page.waitForURL(url => url.hash === "#schedule/hours/week/" + week);
+    const roster = page.frameLocator("#psPlannerFrame").getByRole("link", { name: "Download rota hours CSV" });
     await roster.waitFor();
-    assert.match(await roster.getAttribute("href"), /start=\d{4}-\d{2}-\d{2}&format=csv/);
+    assert.equal(await roster.getAttribute("href"), "/api/rota/hours?start=" + week + "&format=csv");
+    await page.frameLocator("#psPlannerFrame").getByRole("link", { name: "Review this week for payroll" }).click();
+    await page.waitForURL(url => url.hash === "#payment-hub/reconciliation?tool=payroll&mode=week&period=" + week);
+    await page.locator("#paymentHubPayroll").waitFor();
+    assert.equal(await page.locator("#hoursWeek").inputValue(), week);
     assert.deepEqual(errors, []);
   } finally { await ctx.close(); }
 });

@@ -596,13 +596,18 @@ async function addHandover(){
   finally{handSaves.delete(key);if(handVisible(key))renderHandoverForm()}
 }
 async function tickItem(n,it,on){
-  const site=S.site,key=handKey(),route=diaryRouteGeneration,k=handNoteKey(n.id),done=on?stamp():null;
+  const ref=D("handover",n.id),me=S.me,key=handKey(),route=diaryRouteGeneration,k=handNoteKey(n.id),done=on?stamp():null;
   const ticks=handPending.get(k)||{count:0,items:new Map()};
-  const pending={done};
+  // Serialize taps on the same item so a slow tick cannot overtake its
+  // untick. Different items still save independently.
+  const previous=ticks.items.get(it.id)?.write;
   const current=()=>handVisible(key)&&diaryRouteGeneration===route;
+  const write=Promise.resolve(previous).then(()=>!diarySessionEnded&&S.me===me&&
+    save(()=>ref.update({items:{[it.id]:{done}}}),e=>{if(current())fail(e)}));
+  const pending={done,write};
   ticks.count++;ticks.items.set(it.id,pending);handPending.set(k,ticks);renderDay();
   try{
-    await save(()=>D("handover",n.id,site).update({items:{[it.id]:{done}}}),e=>{if(current())fail(e)});
+    await write;
   }finally{
     if(ticks.items.get(it.id)===pending)ticks.items.delete(it.id);
     if(--ticks.count===0)handPending.delete(k);

@@ -32,17 +32,18 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   let accountingYear = "", accountingAccount = "", accountingMonth = "", viewRevision = 0, sessionRevision = 0;
   let salesSelection = "overview", salesCoffee = "", salesDetailOpen = false;
   const roastExpanded = new Set();
-  // Switching period or £/kg redraws from what's loaded; anything older than a minute, or changed here, loads afresh.
-  async function load(force, read = path => api("GET", path)) {
-    if (force || !data || loadedFor !== customer || Date.now() - loadedAt > 60000) {
+  // Cache period and unit changes only while the report remains open. Roastery can change its inputs elsewhere.
+  async function load(read) {
+    if (!$(".ins-workspace") || !data || loadedFor !== customer || Date.now() - loadedAt > 60000) {
       const running = ++generation, requested = customer;
       try {
         const result = await read(root + (requested ? "?customer=" + encodeURIComponent(requested) : ""));
         if (running !== generation) return null;
         data = result;
       } catch (error) {
-        if (!requested) throw error;
         if (running !== generation) return null;
+        // A failed scoped read is not evidence that the customer disappeared.
+        if (!requested || error.status !== 404 || error.code !== "not_found") throw error;
         const result = await read(root);
         if (running !== generation) return null;
         customer = null; data = result; toast(error.message);
@@ -742,7 +743,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
               row.falling && row.standing.length ? "Ask whether the regular standing quantity still suits this account." :
               row.falling ? "Check whether the change reflects a branch closure, holiday or buying change." :
               row.reorder ? "Check if the account needs its usual coffee order." : "Check whether the most recent week was a one-off."}</p>
-            <a class="btn sm soft" href="#crm/customers/${encodeURIComponent("wholesale:" + row.id)}?source=wholesale">Open customer history</a>
+            <a class="btn sm soft" href="#crm/customers/${encodeURIComponent("wholesale:" + row.id)}?source=wholesale&tab=history">Open customer history</a>
             <dl class="ins-facts"><div><dt>Last purchase</dt><dd>${longDay(row.last)}</dd></div>
               <div><dt>Expected reorder</dt><dd>${row.due ? longDay(row.due) : "More evidence needed"}</dd></div>
               <div><dt>Latest week vs typical</dt><dd>${kg(row.recentWeek)} vs ${kg(row.typical)}</dd></div>
@@ -908,7 +909,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     workspace = finance || operationsView;
     const reading = ++viewRevision;
     const [loaded, options] = await Promise.all([
-      load(false, read),
+      load(read),
       read(accountingRoot + "/status").catch(() => null),
     ]);
     if (!loaded || reading !== viewRevision) return html``;
@@ -992,21 +993,36 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       ${ui.row("Historical product mappings", "Match imported products to coffees and bag sizes.", html`<a class="btn sm soft" href="#payment-hub/reconciliation?tool=sales">Open Sales reports</a>`)}`)}`;
   }
   function openBatch(s) {
+    const session = sessionRevision;
     openSheet(html`<div class="w-sheet"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Roasting and history</h2><p class="hint">Used for the roast plan and to stop QuickBooks history overlapping site orders.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
-      <form class="w-form" id="insBatchForm" novalidate>
-        <label class="field"><span class="fl">Green coffee per batch (kg)</span><input id="insBatchKg" type="number" inputmode="decimal" min="1" max="500" step="0.5" value="${s.batchKg}"></label>
-        <label class="field"><span class="fl">Roasted weight per batch (kg)</span><input id="insYieldKg" type="number" inputmode="decimal" min="0.5" max="500" step="0.1" value="${s.yieldKg}"></label>
+      <form class="w-form" id="insBatchForm">
+        <p class="hint">Enter both weights in 10 g steps. Roasted weight cannot exceed green weight.</p>
+        <label class="field"><span class="fl">Green coffee per batch (kg)</span><input id="insBatchKg" type="number" inputmode="decimal" min="0.01" max="500" step="0.01" required value="${s.batchKg}"></label>
+        <label class="field"><span class="fl">Roasted weight per batch (kg)</span><input id="insYieldKg" type="number" inputmode="decimal" min="0.01" max="500" step="0.01" required value="${s.yieldKg}"></label>
         <label class="field"><span class="fl">Use QuickBooks history up to (not including)</span><input id="insUntil" type="date" value="${s.historyUntil || ""}"></label>
         <p class="hint">Leave the date empty to use history until the first site order${data?.sources.firstSiteOrder ? ` (${longDay(data.sources.firstSiteOrder)})` : ""}, so orders exported to QuickBooks from the site aren't counted twice.</p>
-        <p class="err" id="insBatchErr" role="alert" hidden></p></form>
-      <div class="row w-actions"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="button" data-sheet="save">Save</button></div></div>`,
-    async (action) => {
-      if (action !== "save") return;
+        <p class="err" id="insBatchErr" role="alert" hidden></p>
+        <div class="row w-actions"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Save</button></div></form></div>`,
+    async (action, form) => {
+      if (action !== "submit") return;
+      const problem = form.querySelector("#insBatchErr");
+      problem.hidden = true;
       try {
-        await api("PUT", root + "/settings", { ifVersion: s.version, batchKg: Number($("#insBatchKg").value), yieldKg: Number($("#insYieldKg").value), historyUntil: $("#insUntil").value || null });
-        closeSheet(); toast("Saved"); await refresh();
-      } catch (error) { const e = $("#insBatchErr"); e.textContent = error.message; e.hidden = false; }
+        await api("PUT", root + "/settings", { ifVersion: s.version, batchKg: green.valueAsNumber, yieldKg: roasted.valueAsNumber, historyUntil: $("#insUntil").value || null });
+        if (session !== sessionRevision) return;
+        loadedAt = 0;
+        if (!form.isConnected) return;
+        closeSheet(); toast("Saved"); await reload();
+      } catch (error) {
+        if (session !== sessionRevision || !form.isConnected) return;
+        problem.textContent = error.message;
+        problem.hidden = false;
+      }
     });
+    const green = $("#insBatchKg"), roasted = $("#insYieldKg");
+    const limit = () => { roasted.max = Math.min(500, green.valueAsNumber || 500); };
+    green.addEventListener("input", limit);
+    limit();
   }
 
   /* ---------- import ---------- */

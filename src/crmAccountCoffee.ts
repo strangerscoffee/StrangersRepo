@@ -1,7 +1,8 @@
+import { staffWritePermission, type StaffWritePermission } from "./access";
 import { startAutoInvoice } from "./autoInvoice";
 import { audit } from "./audit";
 import type { AccountScope } from "./crmAccountWorkspace";
-import { crmDisabled, getCrmFeatures, requireCrmFeatures } from "./crmFeatures";
+import { crmDisabled, crmFeatureSQL, getCrmFeatures, requireCrmFeatures } from "./crmFeatures";
 import { crmInsights } from "./crmInsights";
 import { ApiError, invalid, json, readJson, type Env } from "./http";
 import { ukDay } from "./insightsMath";
@@ -10,7 +11,7 @@ import { minimumOrderGrams } from "./wholesale";
 import type { CustomerRecord } from "./wholesaleAccounts";
 import { catalogue, handleCatalogueAdmin } from "./wholesaleCatalogue";
 import { customerLocations } from "./wholesaleCustomers";
-import { decode, object, save, version, type Row } from "./wholesaleStore";
+import { decode, object, version, type Row } from "./wholesaleStore";
 import { clearTab, tabItems, TAB_GRAMS } from "./wholesaleTabs";
 import { isCustomCoffee } from "./wholesaleWhiteLabel";
 
@@ -133,19 +134,42 @@ async function openTab(env: Env, customer: CustomerRecord) {
 
 type Actor = { id: string; name: string };
 
+// A settings change or tab settlement must still be enabled when its write runs,
+// even if the admin's session survives a change to the CRM feature switches.
+async function commercePermission(req: Request, env: Env, actor: Actor, feature: "account.tab" | "account.rules"): Promise<StaffWritePermission> {
+  const admin = await staffWritePermission(req, env, { ...actor, role: "admin" }, "admin");
+  return {
+    sql: admin.sql + " AND " + crmFeatureSQL(feature),
+    args: admin.args,
+    async check(db) {
+      await admin.check(db);
+      await requireCrmFeatures(db, feature);
+    },
+  };
+}
+
 type Setting = "noMinimumOrder" | "hidePrices" | "autoTab";
-async function changeSettings(env: Env, customer: CustomerRecord, raw: unknown, fields: Setting[], actor: Actor) {
-  const body = object(raw);
+async function changeSettings(req: Request, env: Env, customer: CustomerRecord, fields: Setting[], actor: Actor) {
+  const tab = fields.includes("autoTab");
+  const feature = tab ? "account.tab" : "account.rules";
+  await requireCrmFeatures(env, feature);
+  const body = object(await readJson(req, 2048));
   const expected = version(body.revision);
   if (expected !== customer.version) throw stale();
-  const { id, version: _version, updatedAt: _updatedAt, ...data } = customer;
+  const patch: Partial<Record<Setting, true | null>> = {};
   for (const field of fields) {
     if (typeof body[field] !== "boolean") throw invalid("Choose a setting for every option.");
-    if (body[field]) data[field] = true;
-    else delete data[field];
+    patch[field] = body[field] ? true : null;
   }
-  await save(env, "customer", id, data, expected);
-  await audit(env, "crm_account_commerce", actor.name, `Updated ${fields.includes("autoTab") ? "automatic tabs" : "ordering rules"} for wholesale account ${id}.`);
+  const permission = await commercePermission(req, env, actor, feature);
+  const result = await env.DB.prepare(`UPDATE wholesale_preview SET data=json_patch(data,?),version=version+1,updated_at=?
+    WHERE kind='customer' AND id=? AND version=?${permission.sql}`)
+    .bind(JSON.stringify(patch), Date.now(), customer.id, expected, ...permission.args).run();
+  if (!result.meta.changes) {
+    await permission.check(env);
+    throw stale();
+  }
+  await audit(env, "crm_account_commerce", actor.name, `Updated ${tab ? "automatic tabs" : "ordering rules"} for wholesale account ${customer.id}.`);
   return json({ saved: true });
 }
 
@@ -194,16 +218,14 @@ export async function handleAccountCoffee(req: Request, env: Env, scope: Account
     return json({ buying: await buyingPatterns(env, customer, new URL(req.url)) });
   }
   if (path === "rules" && req.method === "PUT") {
-    await requireCrmFeatures(env, "account.rules");
-    return changeSettings(env, customer, await readJson(req, 2048), ["noMinimumOrder", "hidePrices"], actor);
+    return changeSettings(req, env, customer, ["noMinimumOrder", "hidePrices"], actor);
   }
   if (path === "private-label" && req.method === "PUT") {
     await requireCrmFeatures(env, "account.rules");
     return assignPrivateLabel(req, env, customer, actor);
   }
   if (path === "tab" && req.method === "PUT") {
-    await requireCrmFeatures(env, "account.tab");
-    return changeSettings(env, customer, await readJson(req, 2048), ["autoTab"], actor);
+    return changeSettings(req, env, customer, ["autoTab"], actor);
   }
   if (path === "tab-clear" && req.method === "POST") {
     await requireCrmFeatures(env, "account.tab");
@@ -213,7 +235,8 @@ export async function handleAccountCoffee(req: Request, env: Env, scope: Account
         body.seen.some((id: unknown) => typeof id !== "string" || !Number.isSafeInteger(revisions[id]) || revisions[id] < 1)) {
       throw invalid("Review the whole current tab before clearing selected orders.");
     }
-    const cleared = await clearTab(env, customer.id, { orderIds: body.orderIds, seen: body.seen, seenVersions: revisions }, actor.name, { admin: true });
+    const permission = await commercePermission(req, env, actor, "account.tab");
+    const cleared = await clearTab(env, customer.id, { orderIds: body.orderIds, seen: body.seen, seenVersions: revisions }, actor.name, permission, { admin: true });
     await startAutoInvoice(env, "tab:" + cleared.id, ctx);
     return json({ saved: true });
   }

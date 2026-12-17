@@ -28,6 +28,7 @@
 <template data-sc-group="reliability"><link rel="stylesheet" href="/admin/reliability.css"></template>
 <template data-sc-group="overview"><link rel="stylesheet" href="/admin/overview.css"></template>
 <template data-sc-group="wholesale"><link rel="stylesheet" href="/shared/wholesale-preparation.css"></template>
+<template data-sc-group="wh-order-entry"><link rel="stylesheet" href="/shared/wholesale-order-entry.css"></template>
 <template data-sc-group="wholesale wh-confirm"><link rel="stylesheet" href="/shared/wholesale-packing.css"></template>
 <template data-sc-group="wh-shipping"><link rel="stylesheet" href="/shared/wholesale-boxes.css"></template>
 <template data-sc-group="wh-queue"><link rel="stylesheet" href="/shared/dispatch-queue.css"></template>
@@ -61,8 +62,8 @@
     <nav class="side-foot" aria-labelledby="sideStaffLabel">
       <p class="side-label" id="sideStaffLabel">Staff workspaces</p>
       <a class="nav app-link" id="sideDiary" href="/" aria-label="Kitchen Diary" title="Kitchen Diary"><span data-icon="cal"></span><span><span class="staff-long">Kitchen </span>Diary</span></a>
-      <a class="nav app-link" id="sideRota" href="/rota/"><span data-icon="clock"></span>Rota</a>
-      <a class="nav app-link" id="sideOrders" href="/orders" aria-label="Staff Wholesale" title="Staff Wholesale"><span data-icon="coffee"></span><span class="staff-long">Staff Wholesale</span><span class="staff-short">Orders</span></a>
+      <a class="nav app-link" id="sideRota" href="/rota/" aria-label="Staff rota" title="Staff rota"><span data-icon="clock"></span><span class="staff-long">Staff rota</span><span class="staff-short">Rota</span></a>
+      <a class="nav app-link" id="sideOrders" href="/orders" aria-label="Staff Wholesale orders" title="Staff Wholesale orders"><span data-icon="coffee"></span><span class="staff-long">Staff Wholesale</span><span class="staff-short">Orders</span></a>
     </nav>
     <button class="who" type="button" id="whoBtn" aria-haspopup="dialog"><span class="me" id="whoInit" aria-hidden="true"></span><span class="nm"><b id="whoName"></b><span>Admin</span></span><span data-icon="chev" aria-hidden="true"></span></button>
   </aside>
@@ -80,7 +81,7 @@
       <button class="workspace-toggle" id="sidebarToggle" type="button" aria-controls="adminSide" aria-expanded="true" aria-label="Hide sidebar" title="Hide sidebar"><span data-icon="sidebar"></span></button>
       <p class="workspace-location"><a id="workspaceHome" href="#overview" aria-label="Admin overview">Admin</a><span data-icon="chev"></span><b id="workspaceSection"></b></p>
       <time id="workspaceDate"></time>
-      <button class="admin-find-trigger" id="desktopFindPage" type="button" data-act="find-page" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search Admin"><span data-icon="search"></span><span>Search anything…</span><kbd>Ctrl K</kbd></button>
+      <button class="admin-find-trigger" id="desktopFindPage" type="button" data-act="find-page" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search Admin"><span data-icon="search"></span><span>Search Admin</span><kbd aria-hidden="true" data-shortcut="Ctrl K"></kbd></button>
       <button class="admin-find-trigger" id="focusFindPage" type="button" data-act="find-page" aria-label="Search Admin" aria-haspopup="dialog"><span data-icon="search"></span>Search Admin</button>
       <button type="button" class="admin-tool" data-act="admin-theme" aria-label="Choose theme" aria-haspopup="dialog"><span data-icon="moon"></span></button>
       <button type="button" class="admin-tool admin-bell" aria-label="Notifications" aria-haspopup="dialog" data-act="admin-notifications"><span data-icon="bell"></span><span class="admin-unread" hidden></span></button>
@@ -96,6 +97,7 @@
 <script type="application/x-sc-script" data-sc-module="SC" data-sc-required src="/shared/core.js"></script>
 <script type="application/x-sc-script" data-sc-module="SCPayroll" data-sc-needs="SC" data-sc-group="hub-payroll" src="/shared/payroll-review.js"></script>
 <script type="application/x-sc-script" data-sc-module="SCWholesalePreparation" data-sc-group="wholesale" src="/shared/wholesale-preparation.js"></script>
+<script type="application/x-sc-script" data-sc-module="SCWholesaleOrderEntry" data-sc-needs="SC" data-sc-group="wh-order-entry" src="/shared/wholesale-order-entry.js"></script>
 <script type="application/x-sc-script" data-sc-module="WholesaleBikeCourier" data-sc-group="wh-bike" src="/admin/bike-courier.js"></script>
 <script type="application/x-sc-script" data-sc-module="WholesaleQuickBooks" data-sc-group="wh-invoices" src="/admin/quickbooks.js"></script>
 <script type="application/x-sc-script" data-sc-module="WholesaleQuickBooksHistory" data-sc-group="qb-customer-history" src="/admin/quickbooks-history.js"></script>

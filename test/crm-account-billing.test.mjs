@@ -247,7 +247,9 @@ test("Payment Hub links to Customers and opens account billing in the correct wo
   const hub = "#payment-hub/invoices";
   const location = { hash: hub };
   const window = {};
-  runInNewContext(source, { window, location, URLSearchParams, encodeURIComponent, clearTimeout });
+  let accountSearch = null;
+  const document = { getElementById: id => id === "iwAccountSearch" ? accountSearch : null };
+  runInNewContext(source, { window, document, location, URLSearchParams, encodeURIComponent, clearTimeout });
   const html = (strings, ...values) => strings.reduce((result, chunk, index) => result + chunk + String(values[index] ?? ""), "");
   const legacy = {
     id: unindexed, business: "Legacy Business", terms: { label: "30 days" }, address: "Norwich", postcode: "NR1 1AA",
@@ -309,5 +311,13 @@ test("Payment Hub links to Customers and opens account billing in the correct wo
   const disabled = await workspace.accountsView();
   assert.doesNotMatch(disabled, /#crm\/customers/);
   assert.match(disabled, /Search billing accounts/);
+  assert.deepEqual(calls.splice(0), [["GET", directoryPath]]);
+
+  accountSearch = { id: "iwAccountSearch" };
+  assert.equal(await workspace.accountsView(), disabled);
+  assert.deepEqual(calls, [], "keep the current directory while inspecting an account");
+  accountSearch = null;
+  page = { customerDirectory: true, legacyAccounts: false, accounts: [], next: null };
+  assert.equal(await workspace.accountsView(), directory, "refresh the directory on a new visit");
   assert.deepEqual(calls, [["GET", directoryPath]]);
 });

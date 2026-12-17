@@ -63,9 +63,10 @@ export function buildOrderEmail(order: MailOrder, orderUrl: string) {
   const taken = order.takenFor && !nextRun ? `${order.createdName || "Strangers"}${order.takenFor.source ? ` (${order.takenFor.source.toLowerCase()})` : ""}` : "";
   const schedule = order.standing ? `Standing order, ${everyText(order.standing.every)}${order.dispatchDate ? ` · dispatch ${longDay(order.dispatchDate)}` : ""}` : order.dispatchDate ? `Dispatch ${longDay(order.dispatchDate)}` : "";
   const kind = nextRun ? "Next standing order delivery" : "New wholesale order";
-  const asks = order.standingRequest?.status === "requested" && !order.standing ? `Asks for a standing order, ${everyText(order.standingRequest.every)}: approve it in Admin (choose the dispatch day) or decline it` : "";
+  const asks = order.standingRequest?.status === "requested" && !order.standing ? `Asks for a standing order, ${everyText(order.standingRequest.every)}: choose the dispatch day or decline the request in Admin → Orders` : "";
   const subject = `${kind}${taken ? " (entered by staff)" : ""}: ${business} · ${bags.all} ${bags.all === 1 ? "bag" : "bags"} · ${money(total)}${nextRun && order.dispatchDate ? ` · dispatch ${shortDay(order.dispatchDate)}` : ""}`;
   const lineText = (l: Line) => `${l.quantity} × ${l.title}, ${packName[l.pack] || l.packLabel || l.pack}, ${l.grindLabel || ""}${l.grindHint ? ` (${l.grindHint})` : ""}${l.decaf ? ", decaf" : ""}`;
+  const settings = "Change who receives new order emails in Admin → Settings → Wholesale notifications.";
   const text = [
     `${kind} ${nextRun ? "for" : "from"} ${business}`, `${order.id} · ${when(order.createdAt)}`, ...(schedule ? [schedule] : []), ...(asks ? [asks] : []), "",
     ...order.lines.map(lineText), "",
@@ -73,7 +74,7 @@ export function buildOrderEmail(order: MailOrder, orderUrl: string) {
     `Coffee ${money(order.pence)} · Delivery ${order.deliveryPence ? money(order.deliveryPence) : "free"} · Total ${money(total)}`, "",
     `${deliveryLabel}: ${where}`, ...(place.deliveryNotes ? [`Delivery notes: ${place.deliveryNotes}`] : []),
     ...(contact ? [`Contact: ${contact}`] : []), ...(order.reference ? [`Reference: ${order.reference}`] : []), ...(taken ? [`Entered by: ${taken}`] : []),
-    ...(order.customerNote ? ["", "Customer comments:", order.customerNote] : []), "", `Open the order: ${orderUrl}`,
+    ...(order.customerNote ? ["", "Customer comments:", order.customerNote] : []), "", `Open the order: ${orderUrl}`, "", settings,
   ].join("\n");
   const cell = "padding:8px 10px;border-bottom:1px solid #e3e6eb;text-align:left;vertical-align:top;font-size:14px;";
   const kv = (label: string, value: string) => `<tr><td style="padding:3px 12px 3px 0;color:#5d6675;font-size:14px;white-space:nowrap;vertical-align:top;">${esc(label)}</td><td style="padding:3px 0;font-size:14px;white-space:pre-line;">${esc(value)}</td></tr>`;
@@ -92,7 +93,7 @@ ${kv(deliveryLabel, where)}${place.deliveryNotes ? kv("Delivery notes", place.de
 </table></td></tr>
 ${order.customerNote ? `<tr><td style="padding:14px 24px 0;"><div style="border:1px solid #14181f;border-radius:10px;padding:10px 12px;"><div style="font-size:12px;font-weight:700;color:#5d6675;text-transform:uppercase;letter-spacing:.05em;">Customer comments</div><div style="font-size:14px;white-space:pre-line;margin-top:3px;">${esc(order.customerNote)}</div></div></td></tr>` : ""}
 <tr><td style="padding:18px 24px 22px;"><a href="${esc(orderUrl)}" style="display:inline-block;background:#0062cc;color:#fff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:10px;">Open the order</a></td></tr>
-</table><div style="font-size:12px;color:#5d6675;padding:12px;">Sent by the Strangers staff site for each new wholesale order. Change who gets these in Admin → Wholesale → Orders → Order emails.</div></td></tr></table></body></html>`;
+</table><div style="font-size:12px;color:#5d6675;padding:12px;">Sent by the Strangers staff site for each new wholesale order. ${settings}</div></td></tr></table></body></html>`;
   return { subject, html, text };
 }
 

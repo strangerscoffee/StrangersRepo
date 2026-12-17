@@ -117,6 +117,63 @@ test("checkout cart: a confirmed order clears stale tabs and survives reload eve
   } finally { await context.close(); }
 });
 
+test("a stale wholesale review cannot overwrite another tab's basket or interrupted submission", { timeout: 90000 }, async () => {
+  const { context, page, customer } = await buyer("cart.review", "colombia", "ORIGINAL-REVIEW");
+  const lookup = Promise.withResolvers(), release = Promise.withResolvers();
+  try {
+    const key = await cartKey(page), peer = await context.newPage();
+    const posts = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith("/api/wholesale/orders")) posts.push(request.postDataJSON());
+    });
+    await peer.goto(srv.base + "/wholesale/");
+    await peer.locator("#products article").first().waitFor();
+    await openWholesaleBasket(peer);
+    await peer.locator("#order-items [data-step='1']").click();
+    await page.locator("#submit-preview-order").click();
+    await page.locator("#preview-submit-error").getByText(/basket changed in another tab/).waitFor();
+    assert.equal(posts.length, 0);
+    await page.getByRole("button", { name:"Close order review" }).click();
+    await page.waitForFunction(() => document.querySelector("#order-items input")?.value === "2");
+    await page.locator("#review-order").click();
+    await page.locator('#review-form [value="collection"]').check();
+
+    let original;
+    await peer.route("**/api/wholesale/orders", route => {
+      if (route.request().method() !== "POST") return route.continue();
+      original = route.request().postDataJSON();
+      return route.abort("failed");
+    });
+    await peer.locator("#review-order").click();
+    await peer.locator('#review-form [value="collection"]').check();
+    await peer.locator('#review-form [name="reference"]').fill("OTHER-TAB");
+    await peer.locator("#submit-preview-order").click();
+    await peer.locator("#preview-submit-error:visible").waitFor();
+    await page.locator("#submit-preview-order").click();
+    await page.locator("#preview-submit-error").getByText(/Another tab started an order/).waitFor();
+    assert.equal(posts.length, 0);
+    assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key + ".pending-order")).payload.requestId, key), original.requestId);
+    await page.getByRole("button", { name:"Close order review" }).click();
+    await page.route("**/api/wholesale/orders/WS-*", async route => {
+      lookup.resolve();
+      await release.promise;
+      await route.fulfill({ status:404, json:{ message:"No order found." } });
+    }, { times:1 });
+    await page.locator("#review-order").click();
+    await lookup.promise;
+    await page.locator("#basket-dialog [data-close]").click();
+    release.resolve();
+    await page.locator("#review-order[aria-busy]").waitFor({ state:"detached" });
+    assert.equal(await page.locator("#review-dialog").isVisible(), false);
+    await openWholesaleBasket(page);
+    await page.locator("#review-order").click();
+    await page.getByRole("button", { name:"Retry same order" }).click();
+    await page.locator("#preview-complete").waitFor();
+    assert.deepEqual(posts, [original]);
+    assert.equal((await ownOrders(customer.id)).length, 1);
+  } finally { release.resolve(); await context.close(); }
+});
+
 test("checkout cart: confirmation preserves a newer different cart saved while its reviewed order was in flight", { timeout: 90000 }, async () => {
   const { context, page, customer } = await buyer("cart.newer", "colombia", "CART-OLDER-REVIEW");
   let release = () => {};
@@ -290,6 +347,43 @@ test("beta checkout: switching business sessions cannot send another customer's 
     assert.equal((await ownOrders(customer.id)).length, 0);
     assert.equal((await ownOrders(other.customer.id)).length, 0, "a pending request from a previous business can never be submitted as the newly signed-in business");
   } finally { await context.close(); }
+});
+
+test("beta account: closing the account discards passwords and isolates a late response", { timeout: 60000 }, async () => {
+  const { username, password } = await buyerAccount("account.draft");
+  const context = await browser.newContext({ viewport: { width: 393, height: 852 }, isMobile: true });
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  try {
+    const signedIn = await context.request.post(srv.base + "/api/wholesale/auth/login", { data: { username, password } });
+    assert.equal(signedIn.status(), 200);
+    const page = await context.newPage();
+    await page.route("**/api/wholesale/auth/change-password", async route => {
+      started.resolve();
+      await release.promise;
+      await route.fulfill({ status: 422, json: { message: "Earlier password error" } });
+    });
+    await page.goto(srv.base + "/wholesale/");
+    await openWholesaleAccount(page);
+    const disclosure = page.locator(".password-settings summary");
+    const form = page.locator("#account-password-form");
+    await disclosure.click();
+    await form.locator('[name="password"]').fill(password);
+    await form.locator('[name="newPassword"]').fill("first-change-password");
+    await form.locator('[name="confirmPassword"]').fill("first-change-password");
+    await form.locator("button").click();
+    await started.promise;
+    await page.locator("#account-dialog [data-close]").click();
+    await page.waitForFunction(() => !document.querySelector(".password-settings").open);
+    assert.deepEqual(await form.locator("input").evaluateAll(inputs => inputs.map(input => input.value)), ["", "", ""]);
+    await openWholesaleAccount(page);
+    await disclosure.click();
+    await form.locator('[name="password"]').fill("next-draft-password");
+    release.resolve();
+    await form.locator("button[aria-busy]").waitFor({ state: "detached" });
+    assert.equal(await form.locator('[name="password"]').inputValue(), "next-draft-password");
+    assert.equal(await form.getByRole("alert").count(), 0);
+    assert.ok(await form.locator("button").isEnabled());
+  } finally { release.resolve(); await context.close(); }
 });
 
 for (const restored of [true, false]) {

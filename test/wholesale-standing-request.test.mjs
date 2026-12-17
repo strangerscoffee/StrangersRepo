@@ -65,6 +65,10 @@ test("a customer asks for a standing order at checkout; the order stays a one-of
   assert.match(confirm.text, /You asked for this to be a standing order, every 2 weeks/);
   const alert = await settle((m) => /^New wholesale order:/.test(m.subject));
   assert.match(alert.text, /Asks for a standing order, every 2 weeks/);
+  for (const body of [alert.text, alert.html]) {
+    assert.match(body, /Admin → Orders/);
+    assert.match(body, /Admin → Settings → Wholesale notifications/);
+  }
 
   // An exact retry returns the same order; asking without it is a different request (so it can't reuse the ID).
   const session = (await call("GET", "/api/wholesale/session", undefined, A)).body;
@@ -86,6 +90,7 @@ test("a customer asks for a standing order at checkout; the order stays a one-of
 test("staff previews and orders taken by staff can't carry a request", async () => {
   const preview = await call("POST", "/api/wholesale/orders", { requestId: crypto.randomUUID(), lines, delivery: "Delivery", reference: "", business: "Test", standingRequest: { every: 1 } }, ADMIN);
   assert.equal(preview.status, 400, preview.text);
+  assert.match(preview.text, /Admin → Orders/);
 });
 
 test("an admin approves by setting the standing order up with a dispatch day; the customer is emailed", async () => {

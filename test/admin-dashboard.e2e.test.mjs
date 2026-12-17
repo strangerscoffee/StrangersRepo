@@ -76,7 +76,7 @@ test("Admin 2.0 connects preferences, notifications and the existing editors acr
     assert.equal(await p.locator('#tabBar [aria-current=page]').getAttribute('data-go'),key);
   }
   await click(".admin-new:visible");
-  assert.match(await p.locator('#sheet a[href*="/orders"]').getAttribute('href'),/\/orders#new$/);
+  assert.match(await p.locator('#sheet a[href*="/orders"]').getAttribute('href'),/^#wholesale\/orders\/new$/);
   await click('#sheet [data-sheet=roast]');
   await p.locator('#sheet form').first().waitFor();
   assert.equal(new URL(p.url()).hash,'#roasting');

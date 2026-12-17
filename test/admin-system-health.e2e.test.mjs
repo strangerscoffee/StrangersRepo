@@ -164,6 +164,12 @@ for (const [device, width, height] of [["desktop", 1440, 940], ["phone", 390, 84
     await page.getByText("Fixture job did not complete.", { exact: true }).first().waitFor();
     await page.goBack();
     await card(page, "Royal Mail tracking").waitFor();
+    await card(page, "Notifications").getByRole("link", { name: "Staff notification settings" }).click();
+    await page.getByRole("heading", { name: "Rota emails" }).waitFor();
+    assert.equal(new URL(page.url()).hash, "#settings/notifications");
+    await page.locator(".as-content").getByRole("link", { name: /System health/ }).click();
+    await card(page, "Notifications").waitFor();
+    assert.equal(new URL(page.url()).hash, "#system-health");
     await page.getByRole("button", { name: "Search Admin", exact: true }).click();
     const search = page.getByRole("dialog", { name: "Search Admin" });
     await search.getByRole("button", { name: "Pages", exact: true }).click();

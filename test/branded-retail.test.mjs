@@ -652,7 +652,44 @@ describe("first-party retail authentication through the actual local Worker", ()
     assert.deepEqual(await refused.json(), { error: "invalid_credentials", message: "Check your email and password." });
   });
 
-  test("logout revokes only a valid retail session and clears only the host-only retail cookie", async () => {
+  test("a retail tab signs out only the session that rendered its account", async () => {
+    const binding = createHash("sha256").update("retail-profile:" + retailToken).digest("hex");
+    const replacement = Buffer.alloc(32, 42).toString("base64url");
+    serviceCalls = [];
+    responder = () => RuntimeResponse.json({ signedIn: false });
+    const logout = (token, expected) => send("logout", {}, {
+      cookie: retailCookie + "=" + token, "x-retail-profile-session": expected,
+    });
+    // Empty headers can be dropped in transit. Exercise that case at the
+    // gateway too, and use the explicit missing-session value sent by the UI.
+    const empty = await callGateway("/consumer-auth/logout", {
+      method: "POST", body: "{}", headers: {
+        origin: brandedOrigin, "content-type": "application/json",
+        cookie: retailCookie + "=" + replacement, "x-retail-profile-session": "",
+      },
+    });
+    assert.equal(empty.status, 409);
+    assert.equal(empty.headers.has("set-cookie"), false);
+    for (const expected of [binding, "unverified"]) {
+      const stale = await logout(replacement, expected);
+      assert.equal(stale.status, 409);
+      assert.equal((await stale.json()).error, "account_changed");
+      assert.deepEqual(stale.headers.getSetCookie(), []);
+      assert.match(stale.headers.get("cache-control"), /no-store/);
+    }
+    const ended = await logout("", binding);
+    assert.deepEqual(await ended.json(), { signedIn: false });
+    assert.deepEqual(ended.headers.getSetCookie(), []);
+    assert.equal(serviceCalls.length, 0);
+    const current = await logout(retailToken, binding);
+    assert.deepEqual(await current.json(), { signedIn: false });
+    assert.match(cookieFrom(current, retailCookie), /Max-Age=0/);
+    assert.equal(serviceCalls.length, 1);
+    assert.equal(serviceCalls[0].headers.get("authorization"), "Bearer " + retailToken);
+    assert.equal(serviceCalls[0].headers.get("x-retail-profile-session"), null);
+  });
+
+  test("legacy logout revokes only a valid retail session and clears only the host-only retail cookie", async () => {
     serviceCalls = []; responder = record => {
       assert.equal(record.path, "/consumer-auth-service/logout");
       assert.equal(record.headers.get("authorization"), "Bearer " + retailToken);

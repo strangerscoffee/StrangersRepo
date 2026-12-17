@@ -198,3 +198,144 @@ test("Admin sickness Back returns to the same row and retains an unsaved absence
     } finally { await c.close(); }
   }
 });
+
+async function answerSickness(form, details) {
+  await form.locator(".sick-choice", { hasText: "I'm off sick" }).click();
+  await form.locator(".sick-chip", { hasText: "Cold or flu" }).click();
+  await form.locator(".sick-field textarea").fill(details);
+  for (let i = 0; i < 3; i++) await form.locator(".sick-q").nth(i).getByRole("button", { name: "No" }).click();
+  await form.locator(".sick-declare input").check();
+}
+
+test("Admin → Sickness → Record sickness opens the selected person in Admin and switching starts a separate form", { timeout: 90000 }, async () => {
+  const first = await staff(), second = await staff();
+  const record = await call("POST", "/api/rota/sickness", {
+    userId: first.id, requestKey: crypto.randomUUID(), kind: "off", from: london(-5), to: london(-5),
+    category: "Cold or flu", details: "Earlier fixture", vomiting: false, doctor: false, workAccident: false, declared: true,
+  });
+  assert.equal(record.status, 200, record.text);
+  const { c, page, errors } = await context({ width: 393, height: 852 }, "dark", ADMIN);
+  const writes = [];
+  try {
+    await page.route("**/api/rota/sickness", route => {
+      if (route.request().method() !== "POST") return route.continue();
+      writes.push(route.request().postDataJSON());
+      if (writes.length === 1) return route.fulfill({ status: 500, json: { message: "Couldn't save this form." } });
+      return route.continue();
+    });
+    await page.goto(srv.base + "/admin#sickness");
+    await page.locator('.sk-person[data-id="' + first.id + '"]').click();
+    await page.getByRole("dialog").getByRole("link", { name: "Record sickness" }).click();
+    await page.waitForURL(srv.base + "/admin#schedule/sick/" + first.id);
+    const planner = page.frameLocator("#psPlannerFrame");
+    const person = planner.locator(".sick-who select");
+    await person.waitFor();
+    assert.equal(await person.inputValue(), first.id);
+    assert.equal(await person.evaluate(node => location.hash), "#sick/" + first.id);
+    assert.equal(await page.getByRole("dialog").isVisible(), false);
+    await answerSickness(planner, "First person's private details");
+    assert.ok((await planner.locator(".sick-declare").innerText()).includes(first.name));
+    await planner.locator(".sick-submit").click();
+    await planner.getByText("Couldn't save this form.").waitFor();
+
+    await person.selectOption(second.id);
+    await planner.getByRole("button", { name: "Keep editing" }).click();
+    assert.equal(await person.inputValue(), first.id);
+    assert.equal(await planner.locator(".sick-field textarea").inputValue(), "First person's private details");
+    assert.ok(await planner.locator(".sick-declare input").isChecked());
+    await person.selectOption(second.id);
+    await planner.getByRole("button", { name: "Discard and switch" }).click();
+    await page.waitForURL(srv.base + "/admin#schedule/sick/" + second.id);
+    assert.equal(await person.inputValue(), second.id);
+    assert.equal(await planner.locator(".sick-submit").count(), 0);
+    await planner.locator(".sick-choice", { hasText: "I'm off sick" }).click();
+    assert.equal(await planner.locator(".sick-field textarea").inputValue(), "");
+    assert.equal(await planner.locator(".sick-chip.on", { hasText: "Cold or flu" }).count(), 0);
+    assert.equal(await planner.locator('.sick-q [aria-pressed="true"]').count(), 0);
+    assert.equal(await planner.locator(".sick-declare input").isChecked(), false);
+    await answerSickness(planner, "Second person's private details");
+    // A browser-restored select without a change event must never send to a different person.
+    await person.evaluate((select, id) => { select.value = id; select.form.requestSubmit(); }, first.id);
+    await planner.locator(".sick-err", { hasText: "Check who" }).waitFor();
+    assert.equal(writes.length, 1);
+    assert.equal(await person.inputValue(), second.id);
+    await planner.locator(".sick-declare input").check();
+    await planner.locator(".sick-submit").click();
+    await planner.locator(".sick-done", { hasText: second.name }).waitFor();
+    assert.deepEqual(writes.map(w => [w.userId, w.details]), [
+      [first.id, "First person's private details"], [second.id, "Second person's private details"],
+    ]);
+    assert.notEqual(writes[0].requestKey, writes[1].requestKey);
+    assert.deepEqual(errors, []);
+  } finally { await c.close(); }
+});
+
+test("An unavailable staff list or unlisted person cannot silently select a sickness recipient", { timeout: 60000 }, async () => {
+  const u = await staff();
+  const { c, page, errors } = await context({ width: 320, height: 740 }, "light", ADMIN);
+  const requests = [];
+  try {
+    page.on("request", req => { if (new URL(req.url()).pathname.startsWith("/api/rota/sickness")) requests.push(req.url()); });
+    await page.route("**/api/rota/week?*", route => route.fulfill({ status: 500, json: {} }), { times: 1 });
+    await page.goto(srv.base + "/rota/#sick/missing-person");
+    await page.getByRole("alert").filter({ hasText: "Couldn't load the staff list" }).waitFor();
+    assert.equal(await page.locator(".sick-form").count(), 0);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await page.getByRole("alert").filter({ hasText: "active staff list" }).waitFor();
+    assert.equal(await page.locator(".sick-form").count(), 0);
+    const person = page.locator(".sick-who select");
+    assert.equal(await person.inputValue(), "");
+    await person.selectOption(u.id);
+    await page.locator(".sick-form").waitFor();
+    assert.equal(new URL(page.url()).hash, "#sick/" + u.id);
+    assert.equal(await person.inputValue(), u.id);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(errors, []);
+  } finally { await c.close(); }
+});
+
+test("Late sickness preview and save responses never update another person's form", { timeout: 60000 }, async () => {
+  const first = await staff(), second = await staff();
+  const { c, page, errors } = await context({ width: 1180, height: 820 }, "light", ADMIN);
+  const preview = Promise.withResolvers(), send = Promise.withResolvers();
+  try {
+    await page.route("**/api/rota/sickness/preview?*", route => preview.resolve(route), { times: 1 });
+    await page.route("**/api/rota/sickness", route => send.resolve(route), { times: 1 });
+    await page.goto(srv.base + "/rota/#sick/" + first.id);
+    await answerSickness(page, "First private fixture");
+    await page.locator(".sick-submit").click();
+    const [oldPreview, oldSend] = await Promise.all([preview.promise, send.promise]);
+    assert.equal(new URL(oldPreview.request().url()).searchParams.get("userId"), first.id);
+    assert.equal(oldSend.request().postDataJSON().userId, first.id);
+    assert.ok(await page.locator(".sick-who select").isDisabled());
+    await page.evaluate(id => { location.hash = "sick/" + id; }, second.id);
+    await page.locator('.sick-who option[value="' + second.id + '"]:checked').waitFor({ state: "attached" });
+    await answerSickness(page, "Second private fixture");
+    const empty = page.locator(".sick-shift-preview", { hasText: "No shifts" });
+    await empty.waitFor();
+    const responses = [oldPreview, oldSend].map(route => page.waitForResponse(route.request().url()));
+    await oldPreview.fulfill({ status: 400, json: { message: "First preview error" } });
+    await oldSend.fulfill({ json: { saved: true, changes: [] } });
+    await Promise.all(responses);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(await empty.isVisible());
+    assert.equal(await page.locator(".sick-done").count(), 0);
+    assert.equal(await page.locator(".sick-who select").inputValue(), second.id);
+    assert.equal(await page.locator(".sick-field textarea").inputValue(), "Second private fixture");
+    assert.deepEqual(errors, []);
+  } finally { await c.close(); }
+});
+
+test("Staff can retry a sickness preview after a temporary outage by tapping Try again", { timeout: 60000 }, async () => {
+  const { c, page, errors } = await context({ width: 390, height: 844 }, "light", (await staff()).cookie);
+  try {
+    await page.route("**/api/rota/sickness/preview?*", route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+    await page.goto(srv.base + "/rota/#sick");
+    await page.locator(".sick-choice", { hasText: "I'm off sick" }).click();
+    await page.locator(".sick-field textarea").fill("Keep my answers");
+    await page.locator(".sick-shift-preview").getByRole("button", { name: "Try again" }).click({ timeout: 5000 });
+    await page.locator(".sick-shift-preview", { hasText: "No shifts" }).waitFor();
+    assert.equal(await page.locator(".sick-field textarea").inputValue(), "Keep my answers");
+    assert.deepEqual(errors, []);
+  } finally { await c.close(); }
+});

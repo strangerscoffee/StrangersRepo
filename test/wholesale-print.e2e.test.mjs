@@ -189,7 +189,7 @@ test("Orders shows live totals and opens the packing and filtering tools from a 
     await tabs.waitFor();
     assert.deepEqual(await tabs.getByRole("link").allTextContents(), ["Fulfilment","Online","Tracking","History"]);
     assert.deepEqual(await page.locator(".w-order-metrics strong").allTextContents(), ["2","0","0"]);
-    assert.match(await page.locator(".w-orders-actions a").getAttribute("href"), /\/orders#new$/);
+    assert.equal(await page.locator(".w-orders-actions a").getAttribute("href"), "#wholesale/orders/new");
     await page.getByRole("button", {name:"Packing list", exact:true}).click();
     await page.locator('.w-print-options [data-act="wh-print-new"]').waitFor();
     await page.locator(".w-print-menu summary").click();

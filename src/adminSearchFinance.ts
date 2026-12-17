@@ -101,7 +101,12 @@ async function searchReceipts(env: Env, q: string, hidden: boolean, _site?: stri
       JOIN ${receiptSyncJoin}
       WHERE ${liveReceipts} AND p.total_pence=?3 AND ${visibleReceiptAmount}
       ORDER BY p.txn_date DESC,p.payment_id DESC LIMIT ${limit}
-    )` : `${byReference ? "" : `${confirmedLinks},${verifiedAliases},${matchingBusinesses},`}
+    )` : `${byReference ? "" : `${confirmedLinks},${verifiedAliases},${matchingBusinesses},
+    receipt_names AS MATERIALIZED (
+      SELECT DISTINCT p.customer_name FROM live l CROSS JOIN qb_payment_receipts p WHERE ${liveReceipts}
+    ), scored_names AS MATERIALIZED (
+      SELECT customer_name,${nameScore("customer_name")} AS score FROM receipt_names
+    ),`}
     receipt_keys AS MATERIALIZED (
       SELECT p.payment_id,100 AS score,'QuickBooks payment ID' AS reason FROM live l CROSS JOIN qb_payment_receipts p
         WHERE ${liveReceipts} AND p.payment_id=?3
@@ -109,8 +114,9 @@ async function searchReceipts(env: Env, q: string, hidden: boolean, _site?: stri
         FROM live l CROSS JOIN qb_payment_receipts p WHERE ${liveReceipts}
           AND p.reference=?3 COLLATE NOCASE AND p.reference<>''
       `}
-      ${byReference ? "" : `UNION ALL SELECT p.payment_id,${nameScore("p.customer_name")},'QuickBooks receipt name'
-        FROM live l CROSS JOIN qb_payment_receipts p WHERE ${liveReceipts} AND ${nameScore("p.customer_name")}>0
+      ${byReference ? "" : `UNION ALL SELECT p.payment_id,n.score,'QuickBooks receipt name'
+        FROM live l CROSS JOIN scored_names n CROSS JOIN qb_payment_receipts p
+        WHERE n.score>0 AND ${liveReceipts} AND p.customer_name=n.customer_name
       UNION ALL SELECT p.value,b.score,b.match_reason FROM live l CROSS JOIN business_matches b
         JOIN unambiguous_links v ON v.local_id=b.id
         JOIN json_each((SELECT json_group_array(payment_id) FROM (

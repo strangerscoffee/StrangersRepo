@@ -744,7 +744,7 @@
   .staff-diary #daySteps .steprow { gap: 8px; }
   .staff-diary #daySteps .step { padding: 6px; border-radius: var(--workspace-radius-control, 10px); }
   .staff-diary #daySteps .step i { height: 3px; order: 1; }
-  .staff-diary #daySteps .step.now { background: var(--workspace-selected, var(--tint)); font-weight: 700; }
+  .staff-diary #daySteps .step.now { background: var(--tint); font-weight: 700; }
   .staff-diary #main #dayTask > .scard { border-radius: 0; }
   .staff-diary #main .checks label { min-height: 44px; align-items: center; }
   .staff-diary #main .checks label > input { margin-block-start: 0; }

@@ -31,6 +31,34 @@ async function screenshot(page, name) {
   await page.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/${name}.png` });
 }
 
+test("a live change between billing fields cannot reset the selected payment terms", async () => {
+  const { body: { customer } } = await api("POST", "/api/admin/wholesale/customers", { business: "Terms review", status: "Active" });
+  const context = await browser.newContext();
+  try {
+    const [name, value] = ADMIN.split("=");
+    await context.addCookies([{name, value, url:srv.base}]);
+    const page = await context.newPage(), live = Promise.withResolvers();
+    await page.routeWebSocket("**/api/live*", socket => live.resolve(socket));
+    await page.goto(srv.base + "/admin#payment-hub/invoices?tool=policy&customer=" + customer.id);
+    const form = page.locator("#wBillingPolicy");
+    const terms = form.locator('[name="paymentTerms"]');
+    await terms.selectOption("net-30");
+    await terms.blur();
+    let reloads = 0;
+    page.on("request", request => {
+      if (request.method() === "GET" && request.url().endsWith("/billing")) reloads++;
+    });
+    (await live.promise).send(JSON.stringify({ accounts:999999, docs:1, rota:1 }));
+    // Allow the debounced live notification to reach a form with no focused input.
+    await page.waitForTimeout(400);
+    assert.equal(reloads, 0);
+    assert.equal(await terms.inputValue(), "net-30");
+    await form.locator('[name="paymentNote"]').fill("Please include the invoice number.");
+    assert.equal((await saveBillingPolicy(page, form)).paymentTerms, "net-30");
+    assert.equal(await terms.inputValue(), "net-30");
+  } finally { await context.close(); }
+});
+
 for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad", { width: 1180, height: 820 }]]) for (const color of ["light", "dark"]) {
   test(`catalogue ${device} ${color}: add/edit coffee, upload/remove photos, stock enforcement and customer payment terms`, { timeout: 120000 }, async () => {
     const contextOptions = { viewport, colorScheme: color, hasTouch: true, isMobile: viewport.width < 600 };
@@ -81,7 +109,9 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
         await policy.locator('[name="paymentTerms"]').selectOption(term);
         await policy.locator('[name="paymentNote"]').fill(note);
         await screenshot(admin, `payment-settings-${device}-${color}`);
-        await saveBillingPolicy(admin, policy);
+        const saved = await saveBillingPolicy(admin, policy);
+        assert.equal(saved.paymentTerms, term);
+        assert.equal(saved.paymentNote, note);
         await admin.goBack();
       }
       async function stock(inStock) {

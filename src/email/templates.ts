@@ -281,14 +281,14 @@ export function holidayReminderEmail(o: { name: string; stage: "half" | "three" 
 }
 
 /** For admins: people with holiday left to take who've reached a reminder stage, and a quarter ready to review. */
-export function holidayAdminEmail(o: { name: string; people: { name: string; left: number; stage: string; deadline: string; cutoff: string }[]; quarter: string | null; links: Links }): Built {
+export function holidayAdminEmail(o: { name: string; people: { name: string; left: number; stage: string; deadline: string; cutoff: string }[]; quarter: string | null; manageUrl: string; links: Links }): Built {
   const first = o.name.split(" ")[0];
   const subject = o.people.length ? `${o.people.length} ${o.people.length === 1 ? "person has" : "people have"} holiday left to take` : `Holiday for extra hours: ${o.quarter} is ready to review`;
   const peopleRows = o.people.map((p) => `<tr><td style="padding:8px 0;border-top:1px solid ${LINE};font-size:14px;"><b>${esc(p.name)}</b><br><span style="color:${MUTED};">${esc(p.stage)}</span></td><td style="padding:8px 0;border-top:1px solid ${LINE};text-align:right;font-size:14px;"><b>${esc(daysText(p.left))}</b><br><span style="color:${MUTED};">require by ${esc(shortDay(p.cutoff))}</span></td></tr>`).join("");
   const html = layout({ preheader: subject, heading: `Hi ${first}, holiday needs a look`, links: o.links,
     body: (o.people.length ? row(`These people still have holiday to book before the leave year ends. You can require someone to take holiday by giving notice of twice the length of the holiday; the date on the right is the last day to do that comfortably.`) + `<tr><td style="padding:14px 22px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${peopleRows}</table></td></tr>` : "") +
-      (o.quarter ? row(`Holiday for extra hours worked in <b>${esc(o.quarter)}</b> is ready to review and approve.`) : "") + row(button(o.links.rota + "#leave-admin", "Open Holiday management"), "14px 22px 22px") });
-  const text = `Hi ${first},\n\n${o.people.length ? `These people still have holiday to book before the leave year ends:\n${o.people.map((p) => `- ${p.name}: ${daysText(p.left)} (${p.stage}; require by ${shortDay(p.cutoff)})`).join("\n")}\n\n` : ""}${o.quarter ? `Holiday for extra hours worked in ${o.quarter} is ready to review and approve.\n\n` : ""}Open Holiday management: ${o.links.rota}#leave-admin\n${textFooter(o.links)}`;
+      (o.quarter ? row(`Holiday for extra hours worked in <b>${esc(o.quarter)}</b> is ready to review and approve.`) : "") + row(button(o.manageUrl, "Open Holiday management"), "14px 22px 22px") });
+  const text = `Hi ${first},\n\n${o.people.length ? `These people still have holiday to book before the leave year ends:\n${o.people.map((p) => `- ${p.name}: ${daysText(p.left)} (${p.stage}; require by ${shortDay(p.cutoff)})`).join("\n")}\n\n` : ""}${o.quarter ? `Holiday for extra hours worked in ${o.quarter} is ready to review and approve.\n\n` : ""}Open Holiday management: ${o.manageUrl}\n${textFooter(o.links)}`;
   return { subject, html, text };
 }
 
@@ -298,8 +298,8 @@ export function profileChangedEmail(o: { name: string; who: string; fields: stri
   const list = o.fields.length < 2 ? o.fields.join("") : `${o.fields.slice(0, -1).join(", ")} and ${o.fields[o.fields.length - 1]}`;
   const subject = `${o.who} updated their ${list}`;
   const html = layout({ preheader: subject, heading: `Hi ${first}, a profile was updated`, links: o.links,
-    body: row(`<b>${esc(o.who)}</b> changed their <b>${esc(list)}</b> on their staff profile.`) + row(`<span style="color:${MUTED};font-size:14px;">The new details are in Admin → People. They aren't included in this email.</span>`) + row(button(o.adminUrl, "Open People in Admin"), "14px 22px 22px") });
-  const text = `Hi ${first},\n\n${o.who} changed their ${list} on their staff profile.\nThe new details are in Admin → People; they aren't included in this email.\n\nOpen People in Admin: ${o.adminUrl}\n${textFooter(o.links)}`;
+    body: row(`<b>${esc(o.who)}</b> changed their <b>${esc(list)}</b> on their staff profile.`) + row(`<span style="color:${MUTED};font-size:14px;">Open Admin → People → Team to see the new details. They aren't included in this email.</span>`) + row(button(o.adminUrl, "Open the team directory"), "14px 22px 22px") });
+  const text = `Hi ${first},\n\n${o.who} changed their ${list} on their staff profile.\nOpen Admin → People → Team to see the new details. They aren't included in this email.\n\nOpen the team directory: ${o.adminUrl}\n${textFooter(o.links)}`;
   return { subject, html, text };
 }
 

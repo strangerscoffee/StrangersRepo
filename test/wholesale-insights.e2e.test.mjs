@@ -124,7 +124,7 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   await p.locator('[data-act="wh-ins-view"][data-id="forecast"]').click();
   await p.locator("#insFc").waitFor();
   await p.locator('#sideNav [data-go="overview"]').click();
-  await p.getByRole("button", { name: /Next roast plan/ }).click();
+  await p.getByRole("button", { name: /Dispatch roast plan/ }).click();
   await p.locator("#insRoast").waitFor();
   await p.getByText("Weekly forecast and batch calculation", { exact: true }).click();
   const campo = p.locator('[data-roast="campo"]');

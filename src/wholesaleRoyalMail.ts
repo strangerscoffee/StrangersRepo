@@ -103,7 +103,7 @@ function checkedPackedWeight(value: unknown, coffeeGrams: number) {
 
 function checkBookingPolicy(current: { enabled: number; version: number }, reviewedVersion = current.version) {
   if (!current.enabled) {
-    throw new ApiError(409, "royal_mail_booking_paused", "New Royal Mail bookings are off. An admin can turn them on in Wholesale → Royal Mail.");
+    throw new ApiError(409, "royal_mail_booking_paused", "New Royal Mail bookings are off. An admin can turn them on in Admin → Settings → Royal Mail.");
   }
   if (current.version !== reviewedVersion) {
     throw new ApiError(409, "royal_mail_booking_policy_changed", "Royal Mail setup changed. Review the parcel and request the label again.");

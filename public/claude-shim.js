@@ -106,7 +106,7 @@
   const seen = (path, v) => { if (typeof v === "number" && v > (vers.get(path) || 0)) vers.set(path, v); };
   // Day and week pages normally merge without a version. Checklist requests use the guard in send().
   const isPage = (path) => /(^|\/)(days|weeks)\/[^/]+$/.test(path);
-  const isPlanSet = (op, path) => op === "set" && /^(?:sites\/[^/]+\/)?plans\/[^/]+$/.test(path);
+  const isEditorSet = (op, path) => op === "set" && /^(?:sites\/[^/]+\/)?(?:plans|inspections)\/[^/]+$/.test(path);
   const isHandoverCreate = (op, body) => op === "set" && (body.ifVersion === undefined || body.ifVersion === 0) &&
     /^(?:sites\/[^/]+\/)?handover\/[^/]+$/.test(body.path) && body.data?.cleared === null &&
     typeof body.data.by === "string" && typeof body.data.at === "number" && typeof body.data.day === "string";
@@ -294,7 +294,7 @@
         queue = queue.filter(entry => entry.id !== w.id);
         syncQueue();
         announce();
-        if (isPage(w.path) || isPlanSet(w.op, w.path) || isTaskFormWrite(w.op, w) || isHandoverCreate(w.op, w)) redeliver();
+        if (isPage(w.path) || isEditorSet(w.op, w.path) || isTaskFormWrite(w.op, w) || isHandoverCreate(w.op, w)) redeliver();
         settleChecklistReport(w.id, refused ? { status: "refused" } :
           { status: "saved", version: result?.ver, baseVersion: result?.checklistBaseVersion });
       }
@@ -358,7 +358,7 @@
         // Discard needs the latest note immediately. Temperature amendments wait for the next snapshot.
         const edit = op === "set" ? body.data : body.patch;
         const note = isPage(body.path) && (edit?.problems || edit?.notes);
-        if (note || isPlanSet(op, body.path) || isTaskFormWrite(op, body)) redeliver();
+        if (note || isEditorSet(op, body.path) || isTaskFormWrite(op, body)) redeliver();
         refresh();
         return;
       } catch (e) {
@@ -494,7 +494,7 @@
   // A poll may have started before a save or queue replay finished. Keep the acknowledged edit on top of
   // each active snapshot until that snapshot actually contains the saved version or a later one.
   function retainConfirmedWrite(op, body, ver) {
-    if (!isPage(body.path) && !isPlanSet(op, body.path) && !isTaskFormWrite(op, body)) return;
+    if (!isPage(body.path) && !isEditorSet(op, body.path) && !isTaskFormWrite(op, body)) return;
     const parent = parentOf(body.path);
     const write = { ...body, op, ver };
     for (const s of subs.values()) {

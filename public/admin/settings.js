@@ -23,8 +23,8 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
   function account() {
     const me = getAccount();
     const signin = new URL("/signin", new URL(getLinks().diary, location.origin));
+    signin.searchParams.set("next", location.origin + location.pathname + "#settings/account");
     const passkeys = new URL(signin);
-    passkeys.searchParams.set("next", location.origin + location.pathname + "#settings/account");
     passkeys.hash = "passkeys";
     signin.hash = "change";
     return html`${card("Signed-in account", row(me.name, "Administrator"))}
@@ -95,9 +95,12 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
       const members = topic === "access" ? people : people.filter(member => member.role !== "staff");
       const directory = teamDirectory(topic, members);
       if (topic === "access") return directory;
-      return html`${card("Rota emails", row(emailReady ? "Email delivery is configured" : "Email delivery needs setup",
+      const delivery = row(emailReady ? "Email delivery is configured" : "Email delivery needs setup",
         `${people.filter(member => member.hasEmail).length} of ${people.length} active accounts have an email address.`,
-        emailReady ? html`${action("Test email", "testemail")} ${action("Test weekly summary", "weeklytest")}` : ""))}${directory}`;
+        emailReady ? html`${action("Test email", "testemail")} ${action("Test weekly summary", "weeklytest")}` : "");
+      const health = html`<a class="item as-link" href="#system-health"><span class="tx"><b>System health</b>
+        <span>Check for delayed or failed notifications</span></span>${svg("chev")}</a>`;
+      return html`${card("Rota emails", html`${delivery}${health}`)}${directory}`;
     }
     return nativeDetail(topic, read, {row, card, action});
   }

@@ -42,7 +42,11 @@ const changed = () => new ApiError(409, "conflict", "This sign-in changed. Reloa
 function directory(env: Env) {
   const accessGate = crmFeatureSQL("account.access");
   return `WITH directory AS (
-    SELECT p.source,s.mode,p.external_id,p.name,p.sort_name,p.email,p.status,p.order_count,
+    SELECT p.source,s.mode,p.external_id,
+      CASE WHEN c.id IS NULL THEN p.name ELSE ${liveBusinessName} END AS name,
+      CASE WHEN c.id IS NULL THEN p.sort_name ELSE lower(${liveBusinessName}) END AS sort_name,
+      CASE WHEN c.id IS NULL THEN p.email ELSE ${liveBusinessEmail} END AS email,
+      COALESCE(c.data->>'$.status',p.status) AS status,p.order_count,
       p.last_order_at,p.net_paid_pence,p.outstanding_pence,p.orders_json,1 AS synced,
       CASE WHEN c.id IS NOT NULL THEN ${accessStatus} END AS access_status, a.username
     ${crmView(env)}

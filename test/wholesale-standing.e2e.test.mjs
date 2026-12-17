@@ -163,6 +163,46 @@ test("on a phone and an iPad, light and dark", async () => {
   }
 });
 
+test("Admin bag totals follow edits and a late save leaves a newer sheet untouched", async t => {
+  const id = await placeOrder();
+  const { ctx, p, errors } = await page(ADMIN, {width:1440,height:900});
+  t.after(() => ctx.close());
+  await p.goto(srv.base + "/admin#wholesale/orders?order=" + id);
+  await p.locator('#sheet [data-sheet="edit-lines"]').click();
+  const form = p.locator("#sheet .w-lines-sheet");
+  const quantity = form.locator('[data-line-qty="0"]');
+  await quantity.fill("2.5");
+  assert.match(await form.locator("#wLinesTotal").innerText(),/whole bags/);
+  await quantity.fill("9");
+  assert.equal(await form.locator("#wLinesTotal").innerText(),"9 bags · 9 kg");
+  const path = "/api/admin/wholesale/orders/"+id+"/lines";
+  await p.route("**"+path,route => route.fulfill({json:{}}),{times:1});
+  const save = form.getByRole("button",{name:"Save bags"});
+  await save.click();
+  await form.getByRole("alert").filter({hasText:"could not be confirmed"}).waitFor();
+  assert.equal(await quantity.inputValue(),"9");
+  const release = Promise.withResolvers();
+  await p.route("**"+path,async route => {
+    await release.promise;
+    await route.continue();
+  },{times:1});
+  try {
+    const original = await form.elementHandle();
+    await Promise.all([p.waitForRequest("**"+path), save.click()]);
+    assert.equal(await quantity.isDisabled(),true);
+    await p.keyboard.press("Escape");
+    await p.locator("#whoBtn").click();
+    const close = p.getByRole("button",{name:"Close account menu"});
+    await close.waitFor();
+    const reply = p.waitForResponse("**"+path);
+    release.resolve();
+    assert.equal((await reply).status(),200);
+    await p.waitForFunction(node => !node.dataset.whBusy, original);
+    assert.ok(await close.isVisible());
+    assert.deepEqual(errors,[]);
+  } finally { release.resolve(); }
+});
+
 test("Admin: Every month, Never invoice and Free delivery (the owner's request, 26 Nov 2026)", async () => {
   const id = await placeOrder();
   for (const [name, viewport] of [["phone", { width: 390, height: 844 }], ["ipad", { width: 820, height: 1180 }]]) for (const colorScheme of ["light", "dark"]) {

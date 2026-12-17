@@ -59,10 +59,38 @@ for (const width of [375, 1280]) test(`curated shopping and café cards render a
     assert.ok(await selection.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     const height = await links.first().evaluate(el => Math.round(el.getBoundingClientRect().height));
     assert.ok(height >= 44);
+    const coffeeLink = page.locator('.home-coffee-actions a').first();
     assert.equal(await page.locator('.home-coffee h3').first().textContent(), 'Norwich morning');
+    assert.equal(await coffeeLink.getAttribute('aria-label'), 'View coffee · Norwich morning');
     await page.evaluate(() => window.controller.update({schema:1,theme:'heritage',pages:{}}));
     assert.equal(await page.locator('.home-coffee h3').first().textContent(), original);
+    assert.equal(await coffeeLink.getAttribute('aria-label'), 'View coffee · ' + original);
     assert.equal(await page.locator('[data-consumer-widget]').count(), 0);
+  } finally { await page.close(); }
+});
+
+test('gift links retain their visible action and product name across edits and undo', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route('**/*', route => route.abort());
+    await page.setContent(await readFile(new URL('../public/consumer-preview/coffee/index.html', import.meta.url), 'utf8'));
+    await page.addScriptTag({content: script});
+    const card = page.locator('.shop-gift[data-catalogue-id="strangers-coffee-tea-towel"]');
+    const name = async () => (await card.locator('a').textContent()) + ' · ' + (await card.locator('h3').textContent());
+    const original = await name();
+    await page.evaluate(() => {
+      window.controller = window.demo.mountEditorCanvas(document, {scope:'shop', document:{
+        schema:1, theme:'heritage', pages:{
+          shop:{fields:{'text-8ce8178db7c1':'Learn more'}},
+          'product:strangers-coffee-tea-towel':{fields:{'product-title':'Illustrated tea towel'}},
+        },
+      }});
+    });
+    assert.equal(await name(), 'Learn more · Illustrated tea towel');
+    assert.equal(await card.getByRole('link', {name:await name(), exact:true}).count(), 1);
+    await page.evaluate(() => window.controller.update({schema:1,theme:'heritage',pages:{}}));
+    assert.equal(await name(), original);
+    assert.equal(await card.getByRole('link', {name:original, exact:true}).count(), 1);
   } finally { await page.close(); }
 });
 

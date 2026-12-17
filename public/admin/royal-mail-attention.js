@@ -28,8 +28,8 @@
         action = el('button',{...attrs,type:'button',onclick:async () => {
           if (action.disabled) return;
           action.disabled = true;
-          try { await open(entry); }
-          catch { if (!disposed) feedback.textContent = 'Could not open this delivery. Refresh and try again.'; }
+          try { await open(entry, action); }
+          catch { if (!disposed && action.isConnected) feedback.textContent = 'Could not open this delivery. Refresh and try again.'; }
           finally { action.disabled=false; }
         }},entry.actionLabel);
       }

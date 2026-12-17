@@ -27,7 +27,7 @@ test('People reads authorised rota data, switches days locally and opens the rea
   await api("shifts", {day:today, site:"office", start:"08:00", end:"12:00", breakMins:0, userId:user.id});
   const {shift} = await api("shifts", {day:another, site:"office", start:"12:00", end:"16:00", breakMins:0});
   browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
-  const context = await browser.newContext({viewport:{width:393,height:850},colorScheme:"dark"});
+  const context = await browser.newContext({viewport:{width:393,height:850},colorScheme:"dark",locale:"en-GB"});
   const [name,value] = cookie.split("=");
   await context.addCookies([{name,value,url:server.base}]);
   const page = await context.newPage(), errors = [], writes = [], weeks = [];
@@ -42,11 +42,19 @@ test('People reads authorised rota data, switches days locally and opens the rea
     await page.goto(server.base + "/admin#schedule");
     await page.locator("#peopleSchedule").waitFor();
   };
+  const embedded = page.frameLocator('#psPlannerFrame');
   const waitSheet = async title => {
-    await page.locator('#sheet:not([hidden]) #sheetTitle').filter({hasText:title}).waitFor();
+    await embedded.locator('#sheet:not([hidden]) #sheetTitle').filter({hasText:title}).waitFor();
+  };
+  const checkDayNames = async buttons => {
+    const names = await buttons.evaluateAll(days => days.map(button => {
+      const words = text => text.toLowerCase().replace(/[\s,]/g, "");
+      return [words(button.getAttribute("aria-label")), words(button.innerText)];
+    }));
+    assert.equal(names.length, 7);
+    for (const [name, visible] of names) assert.ok(name.startsWith(visible), name + " includes " + visible);
   };
   await schedule();
-  assert.equal(await page.locator(".ps-week button").count(), 7);
   assert.match(await page.locator(".ps-day:not(.ps-hide)").innerText(), /Example Admin/);
   for (const width of [320,393,690,820,1024,1180,1440]) {
     await page.setViewportSize({width,height:850});
@@ -56,12 +64,27 @@ test('People reads authorised rota data, switches days locally and opens the rea
     const summary = await page.locator(".ps-summary").boundingBox();
     if (width === 1440) assert.ok(summary.x >= panel.x + panel.width);
     if (width < 820) assert.ok(summary.y >= panel.y + panel.height);
+    await checkDayNames(page.locator(".ps-week button"));
     assert.equal(await page.locator(".ps-week button[tabindex='0']").count(),1);
     assert.equal(await page.locator(".ps-summary progress").getAttribute("value"),"1");
     assert.equal(await page.locator(".ps-summary progress").getAttribute("max"),"2");
-    assert.ok((await page.locator(".ps-gap").getAttribute("href")).endsWith("#week/"+another+"/shift/"+shift.id));
+    assert.ok((await page.locator(".ps-gap").getAttribute("href")).endsWith("#schedule/week/"+another+"/shift/"+shift.id));
     if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS + "/people-" + width + ".png"});
   }
+  await page.setViewportSize({width:393,height:850});
+  const lastDay = days[6];
+  await page.locator('.ps-week [data-id="' + lastDay + '"]').click();
+  await page.locator("#psPlan").click();
+  const selectedDate = embedded.locator('[data-move-day][aria-pressed=true]');
+  await selectedDate.waitFor();
+  assert.equal(await selectedDate.getAttribute("data-move-day"),lastDay);
+  await checkDayNames(embedded.locator(".wday[data-move-day]"));
+  await embedded.locator('[data-move-day="' + today + '"]').click();
+  await page.waitForURL(url => url.hash === "#schedule/week/" + today);
+  await page.reload();
+  await selectedDate.waitFor();
+  assert.equal(await selectedDate.getAttribute("data-move-day"),today);
+  await schedule();
   const reads = weeks.length;
   await page.locator(".ps-week [aria-pressed=true]").focus();
   for (const [key, day] of [["Home",days[0]],["ArrowLeft",days[6]],["ArrowRight",days[0]],["End",days[6]]]) {
@@ -71,7 +94,7 @@ test('People reads authorised rota data, switches days locally and opens the rea
   }
   const empty = days.find(day => day !== today && day !== another);
   await page.locator('.ps-week [data-id="' + empty + '"]').click();
-  assert.ok((await page.locator(".ps-day:not(.ps-hide) .ps-empty a").getAttribute("href")).endsWith("#week/"+empty+"/add"));
+  assert.ok((await page.locator(".ps-day:not(.ps-hide) .ps-empty a").getAttribute("href")).endsWith("#schedule/week/"+empty+"/add"));
   await page.locator("[data-act=ps-filter][data-id=working]").click();
   assert.ok(await page.locator(".ps-filter-bar").isVisible());
   await page.locator("[data-act=ps-clear]").click();
@@ -86,25 +109,49 @@ test('People reads authorised rota data, switches days locally and opens the rea
   await page.locator('.ps-week [data-id="' + another + '"]').click();
   assert.match(await page.locator(".ps-day:not(.ps-hide)").innerText(), /Open shift/);
   assert.equal(weeks.length, reads);
-  assert.ok((await page.locator("#psAdd").getAttribute("href")).endsWith("#week/"+another+"/add"));
-  assert.equal(new URL(await page.locator("#psAdd").getAttribute("href")).origin,server.base);
+  assert.ok((await page.locator("#psAdd").getAttribute("href")).endsWith("#schedule/week/"+another+"/add"));
+  assert.equal(new URL(await page.locator("#psAdd").getAttribute("href"),page.url()).origin,server.base);
   await page.locator(".ps-day:not(.ps-hide) .ps-row").click();
   await waitSheet("Open shift");
-  assert.equal(new URL(page.url()).hash,"#week");
+  assert.equal(new URL(page.url()).hash,"#schedule/week/" + another);
 
   await schedule();
+  let attempts = 0;
+  await page.route("**/admin/rota-planner", async route => {
+    if (++attempts === 1) return route.fulfill({status:503,contentType:"text/plain",body:"Unavailable"});
+    await route.continue();
+  });
   await page.locator("#psAdd").click();
+  await page.getByRole("button",{name:"Try again",exact:true}).click();
   await waitSheet("New shift");
+  assert.equal(attempts,2);
+  await page.unroute("**/admin/rota-planner");
+  await page.locator("#psPlannerFrame:not([aria-hidden])").waitFor();
+  assert.equal(await page.locator("#sc-session-shield").isVisible(),false);
+  assert.equal(await embedded.locator("#appbar").isVisible(),false);
+  assert.equal(await embedded.locator("#tabbar").isVisible(),false);
+  for (const width of [1440,1024,393,320]) {
+    await page.setViewportSize({width,height:814});
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const rect = await page.locator("#psPlannerFrame").boundingBox();
+    const dock = await page.locator("#tabBar").boundingBox();
+    assert.ok(rect.y + rect.height <= (dock?.y ?? 814) + 1, "Planner fits above the dock at "+width);
+    assert.ok(await embedded.locator("html").evaluate(el=>el.scrollWidth<=el.clientWidth+1), "No overflow at "+width);
+    if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS + "/planner-shift-" + width + ".png"});
+  }
+  await page.goBack();
+  await page.locator("#peopleSchedule").waitFor();
+  assert.equal(await page.locator("#psPlannerFrame").count(),0);
 
   await schedule();
   await page.locator("a[href$='/publish']").click();
-  await page.locator("#sheet .week-review .sfoot").waitFor();
-  assert.match(await page.locator("#sheetTitle").innerText(),/Publish/);
+  await embedded.locator("#sheet .week-review .sfoot").waitFor();
+  assert.match(await embedded.locator("#sheetTitle").innerText(),/Publish/);
 
   await schedule();
   await page.locator("a[href$='leave/request']").click();
   await waitSheet("Request leave");
-  assert.equal(new URL(page.url()).hash,"#leave");
+  assert.equal(new URL(page.url()).hash,"#schedule/leave");
 
   await schedule();
   await page.locator("[data-act='ps-training']").click();
@@ -138,4 +185,67 @@ test('People reads authorised rota data, switches days locally and opens the rea
   assert.equal(await page.locator("#sheet").isVisible(),false,"staff cannot open an admin editor through an anchor");
   assert.deepEqual(writes, []);
   assert.deepEqual(errors, []);
+});
+
+test("Admin planner keeps a draft across search and safely retries a saved shift when the reply is lost", {timeout:90000}, async t => {
+  const {startEditorFixture, openLocalBrowser, admin} = await import("./editor-integration-fixture.mjs");
+  const fixture = await startEditorFixture({bindings:{ROTA_HOST:{type:"text",value:"rota.staffstrangerscoffee.com"}}});
+  let browser;
+  t.after(async () => {await browser?.close(); await fixture.stop();});
+  browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
+  const context = await openLocalBrowser(fixture, browser, {width:1440,height:940}, true);
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  const errors = [], attempts = [], sockets = [];
+  await page.routeWebSocket("**/api/live*", socket => sockets.push(socket));
+  page.on("pageerror", error => errors.push(error.message));
+  await page.route("**/api/rota/shifts", async route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const body = route.request().postDataJSON();
+    attempts.push(body);
+    if (attempts.length > 1) return route.fallback();
+    const saved = await fixture.request(admin,"/api/rota/shifts","POST",body,fixture.cookie);
+    assert.ok(saved.ok, await saved.text());
+    await route.fulfill({status:503,json:{message:"Lost reply"}});
+  });
+  await page.goto(admin + "/#schedule");
+  await page.locator("#psAdd").click();
+  const planner = page.frameLocator("#psPlannerFrame");
+  const note = planner.locator("#f_note");
+  await note.fill("Coffee training");
+  assert.equal(sockets.length,1,"the planner shares the Admin live connection");
+  const day = await planner.locator("#f_day").inputValue();
+  await page.locator("#desktopFindPage").click();
+  await page.locator("#adminPageQuery").waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await note.inputValue(),"Coffee training");
+  const save = planner.getByRole("button",{name:"Add open shift",exact:true});
+  await save.click();
+  await planner.getByText("The rota didn't respond. Try again.").waitFor();
+  await planner.getByRole("button",{name:"Check connection",exact:true}).click();
+  assert.equal(await note.inputValue(),"Coffee training");
+  await save.click();
+  await planner.locator("#sheet").waitFor({state:"hidden"});
+  assert.equal(attempts.length,2);
+  assert.ok(attempts[0].requestKey);
+  assert.deepEqual(attempts[1],attempts[0]);
+  await planner.locator("button[data-shift-id]").first().waitFor();
+  const change = page.waitForRequest(req => new URL(req.url()).pathname === "/api/rota/week");
+  sockets[0].send(JSON.stringify({accounts:1,rota:212,docs:14}));
+  await change;
+  await planner.locator('#page[aria-busy="false"]').waitFor();
+  for (const width of [1440,393]) {
+    await page.setViewportSize({width,height:width===1440 ? 940 : 852});
+    await planner.locator(width===1440 ? "button[data-shift-id]" : "[data-rota-day-content]").first().waitFor();
+    const setup = planner.getByRole("link", {name:"Open site settings"});
+    assert.equal(await setup.getAttribute("target"), "_top");
+    assert.equal(await setup.getAttribute("href"), admin + "/#settings/sites");
+    if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS + "/planner-" + width + ".png"});
+  }
+  await page.locator("#psPlanner a[href='#schedule']").click();
+  await page.locator("#peopleSchedule .ps-day:not(.ps-hide) a.ps-row").first().waitFor();
+  assert.equal(await page.locator('#peopleSchedule .ps-day:not(.ps-hide)').getAttribute("data-ps-day"),day);
+  assert.equal(await page.locator('.ps-day a.ps-row').count(),1);
+  assert.equal(new URL(page.url()).origin,admin);
+  assert.deepEqual(errors,[]);
 });

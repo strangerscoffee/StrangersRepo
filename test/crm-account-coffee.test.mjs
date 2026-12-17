@@ -181,6 +181,8 @@ test('wholesale Coffee & orders tools scope reads and protect canonical settings
   assert.equal(remaining.automatic,true);
   assert.deepEqual(remaining.lastClear,{at:settledData.clearedAt,by:settledData.clearedBy,orders:1,grams:settledData.grams});
   assert.deepEqual(remaining.items.map(item => item.bags),[2,1]);
+  await ok('/tab','PUT',{revision:remaining.revision,autoTab:false});
+  assert.deepEqual(await getRecord('customer',business),revised,'turning automatic tabs off restores the original account and leaves other fields alone');
   await toggle('account.rules',false);
   assert.equal((await ok()).rules,null);
   assert.equal((await call('/private-label','PUT',{productId:label.id,revision:3,assigned:true})).status,409);

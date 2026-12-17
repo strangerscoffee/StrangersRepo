@@ -70,18 +70,18 @@ export const listOf = (xs: string[]) => xs.length < 2 ? xs.join("") : `${xs.slic
 
 /** Emails every active admin with an address (their "requests" emails) that someone changed their details. */
 export async function tellAdmins(env: Env, exec: ExecutionContext | undefined, base: { rota: string; diary: string }, who: { id: string; name: string }, changed: ProfileField[]) {
-  const { emailReady, linksFor, prefsOf, recipients, sendAll } = await import("./email/send");
+  const { adminEmailBase, emailReady, linksFor, recipients, sendAll, wants } = await import("./email/send");
   const { profileChangedEmail } = await import("./email/templates");
   if (!emailReady(env) || !changed.length) return;
   const ids = (await env.DB.prepare("SELECT id FROM users WHERE active = 1 AND role = 'admin' AND id <> ?").bind(who.id).all<{ id: string }>()).results.map((r) => r.id);
   const people = await recipients(env, ids);
-  const adminUrl = env.ADMIN_HOST ? `https://${env.ADMIN_HOST}/#people` : base.diary.replace(/\/?$/, "/") + "admin#people";
+  const adminUrl = adminEmailBase(env, base) + "#people";
   const out = [];
   for (const id of ids) {
     const r = people.get(id);
-    if (!r || !r.active || !r.email || !prefsOf(r.email_prefs).requests) continue;
+    if (!wants(r, "requests") || r.role !== "admin") continue;
     const links = await linksFor(env, base, id, "requests");
-    out.push({ to: r as typeof r & { email: string }, kind: "requests" as const, links, about: `profile updated by ${who.name}`, mail: profileChangedEmail({ name: r.name, who: who.name, fields: changed.map((k) => PROFILE_LABELS[k]), adminUrl, links }) });
+    out.push({ to: r, kind: "requests" as const, links, about: `profile updated by ${who.name}`, mail: profileChangedEmail({ name: r.name, who: who.name, fields: changed.map((k) => PROFILE_LABELS[k]), adminUrl, links }) });
   }
   sendAll(env, exec, out);
 }

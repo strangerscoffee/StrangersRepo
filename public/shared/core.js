@@ -380,8 +380,25 @@
   const addDays = (s, n) => { const d = dOf(s); d.setUTCDate(d.getUTCDate() + n); return isoOf(d); };
   const dow = (s) => (dOf(s).getUTCDay() + 6) % 7; // Monday 0 … Sunday 6
   const monday = (s) => addDays(s, -dow(s));
-  const londonToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-  const londonNow = () => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date());
+  const londonDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" });
+  const londonTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const londonToday = () => londonDate.format(new Date());
+  const londonNow = () => londonTime.format(new Date());
+
+  // A partial or redirected response cannot confirm a write. In particular, keep
+  // identity errors raised while reading the body instead of returning an empty result.
+  async function apiBody(response, method) {
+    let body;
+    try { body = await response.json(); }
+    catch (error) {
+      if (error.name === "AbortError" || error.code === "session_changed" || error.code === "session_unverified") throw error;
+    }
+    if (!response.redirected && body && typeof body === "object" && !Array.isArray(body)) return body;
+    if (!response.ok && response.type !== "opaqueredirect") return {};
+    throw Object.assign(new Error(method === "GET"
+      ? "The response was incomplete. Reload and try again."
+      : "Couldn’t confirm the change. Check the latest record before trying again."), {code:"unconfirmed_response"});
+  }
 
   /* ---------- the session ---------- */
 
@@ -737,7 +754,9 @@
     quietResume = options.quietResume === true;
     sessionEnabled = true; sessionSignedOut = signedOut || goSignIn; sessionShield();
   }
+  let plannerFocusTransfer = false;
   function pauseSession() {
+    plannerFocusTransfer = false;
     if (!sessionEnabled || sessionInvalid) return;
     // A pending reply or heartbeat must never uncover a suspended page, even in workspaces
     // that show the progress indicator immediately (Diary, Rota, Orders and Wholesale).
@@ -780,8 +799,41 @@
   addEventListener("pagehide", pauseSession);
   document.addEventListener("freeze", pauseSession);
   document.addEventListener("resume", checkVisibleSession);
-  addEventListener("blur", event => { if (event.target === window) pauseSession(); });
-  addEventListener("focus", event => { if (event.target === window) activateSession(); });
+  // Moving focus between the Admin shell and its own planner is still the
+  // same active tab. A real tab or window blur must shield both documents.
+  const adminPlanner = () => {
+    if (typeof location === "undefined" || location.pathname !== "/admin/rota-planner" || typeof parent === "undefined" || parent === window) return false;
+    try { return window.frameElement?.id === "psPlannerFrame" && parent.location.origin === location.origin; }
+    catch { return false; }
+  };
+  addEventListener("blur", event => {
+    if (event.target !== window) return;
+    if (event.isTrusted && !document.hidden) {
+      if ((document.activeElement?.id === "psPlannerFrame" && document.hasFocus()) ||
+          (adminPlanner() && parent.document.hasFocus())) {
+        plannerFocusTransfer = true;
+        return;
+      }
+    }
+    pauseSession();
+    if (adminPlanner() && !parent.document.hasFocus()) parent.dispatchEvent(new Event("blur"));
+  });
+  if (adminPlanner()) {
+    // When focus returns directly to the planner the outer window may not
+    // receive its own focus event. Never leave its privacy screen suspended.
+    addEventListener("focus", event => {
+      if (event.target === window && event.isTrusted && !document.hidden && parent.document.hasFocus() &&
+          parent.document.documentElement.hasAttribute("data-sc-session-locked")) {
+        parent.dispatchEvent(new Event("focus"));
+      }
+    });
+  }
+  addEventListener("focus", event => {
+    if (event.target !== window) return;
+    const transfer = plannerFocusTransfer && event.isTrusted && !sessionAway && !sessionLocked && !document.hidden;
+    plannerFocusTransfer = false;
+    if (!transfer) activateSession();
+  });
   addEventListener("pageshow", event => { if (event.persisted) checkVisibleSession(); });
   document.addEventListener("visibilitychange", checkVisibleSession);
   addEventListener("online", () => {
@@ -982,7 +1034,7 @@
 
   window.SC = Object.freeze({
     $, el, kids, svgi, initials, makeToast, tabTimings, pageTimer: () => timer("page"),
-    dOf, isoOf, addDays, dow, monday, londonToday, londonNow,
+    dOf, isoOf, addDays, dow, monday, londonToday, londonNow, apiBody,
     goSignIn, signOut, switchStaffAccount, recheckOnPageshow, bindSession, startSession, loadingView, skeleton, reveal, ensureSession, sessionHeaders, notifyAuthChange, readChanges, watchChanges, live, clockOffset,
   });
 })();
