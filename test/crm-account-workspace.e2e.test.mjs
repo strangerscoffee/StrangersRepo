@@ -265,7 +265,7 @@ test('a wholesale buyer sees the agreed bag price in checkout and a live consume
   const request=(path,method,body)=>f.request(admin,path,method,body,f.cookie);
   const shop=(path,method,body,session)=>f.request(wholesale,'/api/wholesale/'+path,method,body,session);
   const credentials={username:'quay.reviewer',password:'local-wholesale-password'};
-  assert.ok((await shop('auth/register','POST',{...credentials,business:'Quay Espresso',contact:'Alex',email:'orders@quay.example'})).ok);
+  assert.ok((await shop('auth/register','POST',{...credentials,address:'1 Quay Street, Norwich',postcode:'NR1 1AA',business:'Quay Espresso',contact:'Alex',email:'orders@quay.example'})).ok);
   const a=await db.prepare('SELECT customer_id,version FROM wholesale_accounts WHERE username=?').bind(credentials.username).first();
   assert.ok((await request('/api/admin/wholesale/customers/'+a.customer_id+'/account','PUT',{username:credentials.username,ifVersion:a.version,active:true,approvalStatus:'approved'})).ok);
   const login=await shop('auth/login','POST',credentials);

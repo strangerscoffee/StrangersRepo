@@ -23,9 +23,11 @@ before(async () => {
   b = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   ADMIN = (await call("POST", "/api/auth/setup", { name: "Wholesale Admin", username: "owner", password: "owner-password", code: SETUP_CODE }, null)).cookie;
   const credentials = buyerCredentials;
-  await call("POST", "/api/wholesale/auth/register", { ...credentials, business: "Collect Café", contact: "Cal", email: "cal@collect.example" }, null);
+  await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", ...credentials, business: "Collect Café", contact: "Cal", email: "cal@collect.example" }, null);
   const account = (await call("GET", "/api/admin/wholesale")).body.accounts.find((row) => row.username === credentials.username);
   await call("PUT", `/api/admin/wholesale/customers/${account.customerId}/account`, { username: credentials.username, ifVersion: account.version, active: true, approvalStatus: "approved" });
+  // Starts with no address, as businesses that applied before 17 Dec 2026 did, for the no-delivery-address case.
+  srv.sql(`UPDATE wholesale_preview SET data=json_set(data,'$.address','','$.postcode','') WHERE kind='customer' AND id='${account.customerId}'`);
   BUYER = (await call("POST", "/api/wholesale/auth/login", credentials, null)).cookie;
 });
 after(async () => { await b?.close(); await srv?.stop(); });

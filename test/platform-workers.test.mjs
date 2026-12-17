@@ -72,7 +72,7 @@ test("five front Workers preserve host routing and one application's access and 
   await t.test("trade registration, approval and retry use the same writer and buyer scope", async () => {
     const buyers = [];
     for (const name of ["east", "west"]) {
-      const account = { username: `lab.${name}`, password: `lab-${name}-passphrase`, business: `Lab ${name} Café`, contact: "Example Buyer", email: `${name}@example.invalid`, phone: "01603 000000" };
+      const account = { address: "1 Test Street, Norwich", postcode: "NR1 1AA", username: `lab.${name}`, password: `lab-${name}-passphrase`, business: `Lab ${name} Café`, contact: "Example Buyer", email: `${name}@example.invalid`, phone: "01603 000000" };
       await expect(201, "trade", "/api/wholesale/auth/register", { method: "POST", body: account });
       await expect(403, "trade", "/api/wholesale/auth/login", { method: "POST", body: account });
       const { accounts } = await (await expect(200, "admin", "/api/admin/wholesale", { cookie: adminCookie })).json();

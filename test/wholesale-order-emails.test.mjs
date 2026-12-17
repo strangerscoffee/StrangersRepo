@@ -64,7 +64,8 @@ before(async () => {
   srv = await startServer({ scheduled: true, writeLimit: 2000, vars: { RESEND_API_KEY: "re_test_key", RESEND_API_URL: `http://127.0.0.1:${mock.address().port}/emails` } });
   ADMIN = (await call("POST", "/api/auth/setup", { name: "Admin", username: "owner", password: "owner-password", code: SETUP_CODE }, null)).cookie;
   const credentials = { username: "mail.buyer", password: "mail-buyer-password" };
-  await call("POST", "/api/wholesale/auth/register", { ...credentials, business: "Café <Lune> & Co", contact: "Sam Buyer", email: "buyer@lune.example" }, null);
+  await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", ...credentials, business: "Café <Lune> & Co", contact: "Sam Buyer", email: "buyer@lune.example" }, null);
+  await settle(1); take(); // the application email (tested on its own below)
   const account = (await call("GET", "/api/admin/wholesale")).body.accounts.find((row) => row.username === credentials.username);
   await call("PUT", `/api/admin/wholesale/customers/${account.customerId}/account`, { username: credentials.username, ifVersion: account.version, active: true, approvalStatus: "approved" });
   A = (await call("POST", "/api/wholesale/auth/login", credentials, null)).cookie;
@@ -558,4 +559,41 @@ test("a refused standing-order alert survives rollover and is sent once on the n
   } finally {
     refusedOrder = "";
   }
+});
+
+test("a new trade account application emails the Order alerts addresses, Reply-To the applicant; nothing private, and off when alerts are off", async () => {
+  take();
+  const { body: settings } = await call("GET", EMAIL_SETTINGS);
+  assert.equal((await call("PUT", EMAIL_SETTINGS, { ifVersion: settings.version, enabled: true, to: ["sales@strangerscoffee.com", "will@strangers.example"] })).status, 200);
+  const applied = await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", username: "new.trade", password: "applicant-password-1", business: "Pip & <Pot>", contact: "Robin Ray", email: "robin@pip.example", accountsEmail: "accounts@pip.example", phone: "01603 222222" }, null);
+  assert.equal(applied.status, 201, applied.text);
+  assert.equal(await settle(2), 2, "one email to each Order alerts address");
+  const mails = take();
+  assert.deepEqual(mails.map(m => m.to[0]).sort(), ["sales@strangerscoffee.com", "will@strangers.example"]);
+  const [mail] = mails;
+  assert.equal(mail.subject, "New trade account application: Pip & <Pot>");
+  assert.equal(mail.from, "Strangers Wholesale <orders@staffstrangerscoffee.com>");
+  assert.equal(mail.reply_to, "robin@pip.example");
+  assert.match(mail.text, /Contact: Robin Ray/); assert.match(mail.text, /Email: robin@pip\.example/);
+  assert.match(mail.text, /Accounts email: accounts@pip\.example/); assert.match(mail.text, /Phone: 01603 222222/);
+  assert.match(mail.text, /Approve or decline it in Admin/);
+  assert.match(mail.text, /Address: 1 Test Street, Norwich, NR1 1AA/);
+  assert.match(mail.html, /Pip &amp; &lt;Pot&gt;/); assert.doesNotMatch(mail.html, /<Pot>/, "applicant text is escaped");
+  assert.match(mail.html, />Review in Admin</);
+  assert.doesNotMatch(mail.text + mail.html, /new\.trade|applicant-password/, "never the username or password");
+
+  // An address and postcode are needed to apply (the owner's request, 17 Dec 2026); they become the main location.
+  const noAddress = await call("POST", "/api/wholesale/auth/register", { username: "no.address", password: "applicant-password-3", business: "Nowhere Cafe", contact: "Nat", email: "nat@nowhere.example", postcode: "NR1 1AA" }, null);
+  assert.deepEqual([noAddress.status, noAddress.body.message], [400, "Add your business address."]);
+  const noPostcode = await call("POST", "/api/wholesale/auth/register", { username: "no.postcode", password: "applicant-password-4", business: "Nowhere Cafe", contact: "Nat", email: "nat@nowhere.example", address: "1 Road" }, null);
+  assert.deepEqual([noPostcode.status, noPostcode.body.message], [400, "Add your postcode."]);
+  const pip = (await call("GET", "/api/admin/wholesale")).body.accounts.find(row => row.username === "new.trade");
+  const saved = srv.sql(`SELECT json_extract(data,'$.address') a, json_extract(data,'$.postcode') p FROM wholesale_preview WHERE kind='customer' AND id='${pip.customerId}'`)[0];
+  assert.deepEqual([saved.a, saved.p], ["1 Test Street, Norwich", "NR1 1AA"], "the address becomes the business's main location");
+  assert.equal(await settle(1, 1000), 0, "refused applications send nothing");
+
+  const { body: now } = await call("GET", EMAIL_SETTINGS);
+  assert.equal((await call("PUT", EMAIL_SETTINGS, { ifVersion: now.version, enabled: false, to: now.to })).status, 200);
+  assert.equal((await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", username: "quiet.trade", password: "applicant-password-2", business: "Quiet Cafe", contact: "Sol", email: "sol@quiet.example" }, null)).status, 201);
+  assert.equal(await settle(1, 1500), 0, "no email while Order alerts are switched off");
 });

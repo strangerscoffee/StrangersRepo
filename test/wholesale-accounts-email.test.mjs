@@ -20,10 +20,10 @@ after(async () => { await srv?.stop(); });
 
 test("applying for an account can give a separate accounts email", async () => {
   const base = { username: "lune.orders", password: "lune-password", business: "Lune House", contact: "Sam", email: "orders@lune.example" };
-  assert.equal((await call("POST", "/api/wholesale/auth/register", { ...base, accountsEmail: "not an email" }, null)).status, 400);
-  assert.equal((await call("POST", "/api/wholesale/auth/register", { ...base, accountsEmail: "accounts@lune.example" }, null)).status, 201);
-  assert.equal((await call("POST", "/api/wholesale/auth/register", { ...base, username: "same.email", business: "Same Email Cafe", accountsEmail: "ORDERS@other.example".toLowerCase().replace("other", "same"), email: "orders@same.example" }, null)).status, 201);
-  assert.equal((await call("POST", "/api/wholesale/auth/register", { ...base, username: "no.accounts", business: "Plain Cafe", email: "hello@plain.example" }, null)).status, 201);
+  assert.equal((await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", ...base, accountsEmail: "not an email" }, null)).status, 400);
+  assert.equal((await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", ...base, accountsEmail: "accounts@lune.example" }, null)).status, 201);
+  assert.equal((await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", ...base, username: "same.email", business: "Same Email Cafe", accountsEmail: "ORDERS@other.example".toLowerCase().replace("other", "same"), email: "orders@same.example" }, null)).status, 201);
+  assert.equal((await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", ...base, username: "no.accounts", business: "Plain Cafe", email: "hello@plain.example" }, null)).status, 201);
   const rows = await customers();
   assert.equal(rows.find((c) => c.business === "Lune House").accountsEmail, "accounts@lune.example");
   assert.equal(rows.find((c) => c.business === "Same Email Cafe").accountsEmail ?? "", "", "the same address as the order email isn't kept twice");

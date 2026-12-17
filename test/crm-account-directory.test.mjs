@@ -25,8 +25,8 @@ test('Admin finds live wholesale applications, reviews access and preserves sour
     return snapshot.bind('consumer', 'person-' + index, name, name.toLowerCase(), businessEmail);
   }));
   const registrations = [
-    {username: 'crane-coffee', business: 'Crane Coffee', email: businessEmail, contact: 'Charlie', password: 'pending-fixture-password'},
-    {username: 'crane-catering', business: 'Crane Catering', email: 'separate@example.test', contact: 'Avery', password: 'catering-fixture-password'},
+    {address: '1 Test Street, Norwich', postcode: 'NR1 1AA', username: 'crane-coffee', business: 'Crane Coffee', email: businessEmail, contact: 'Charlie', password: 'pending-fixture-password'},
+    {address: '1 Test Street, Norwich', postcode: 'NR1 1AA', username: 'crane-catering', business: 'Crane Catering', email: 'separate@example.test', contact: 'Avery', password: 'catering-fixture-password'},
   ];
   for (const body of registrations) {
     assert.equal((await fixture.request(wholesale, '/api/wholesale/auth/register', 'POST', body)).status, 201);

@@ -23,7 +23,7 @@ before(async () => {
   const staff = await call("POST", "/api/admin/users", { name: "Shop Staff", username: "shop.staff", role: "staff" });
   STAFF = (await call("POST", "/api/auth/login", { username: "shop.staff", password: staff.body.temporaryPassword }, null)).cookie;
   const credentials = { username: "standing.buyer", password: "standing-buyer-password" };
-  await call("POST", "/api/wholesale/auth/register", { ...credentials, business: "Café Standing", contact: "Sam", email: "standing@example.com" }, null);
+  await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", ...credentials, business: "Café Standing", contact: "Sam", email: "standing@example.com" }, null);
   const account = (await call("GET", "/api/admin/wholesale")).body.accounts.find((r) => r.username === credentials.username);
   await call("PUT", `/api/admin/wholesale/customers/${account.customerId}/account`, { username: credentials.username, ifVersion: account.version, active: true, approvalStatus: "approved" });
   A = (await call("POST", "/api/wholesale/auth/login", credentials, null)).cookie;

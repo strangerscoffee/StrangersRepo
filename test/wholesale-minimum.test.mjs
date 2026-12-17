@@ -30,7 +30,7 @@ before(async () => {
   srv = await startServer({ writeLimit: 2000, vars: { WHOLESALE_MINIMUM_ORDER_GRAMS: "" } });
   ADMIN = (await call("POST", "/api/auth/setup", { name: "Wholesale Admin", username: "owner", password: "owner-password", code: SETUP_CODE }, null)).cookie;
   const credentials = { username: "minimum.buyer", password: "minimum-buyer-password" };
-  assert.equal((await call("POST", "/api/wholesale/auth/register", { ...credentials, business: "Minimum Café", contact: "Buyer", email: "buyer@example.com" }, null)).status, 201);
+  assert.equal((await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", ...credentials, business: "Minimum Café", contact: "Buyer", email: "buyer@example.com" }, null)).status, 201);
   const account = (await call("GET", "/api/admin/wholesale")).body.accounts.find((row) => row.username === credentials.username);
   customerId = account.customerId;
   assert.equal((await call("PUT", `/api/admin/wholesale/customers/${customerId}/account`, { username: credentials.username, ifVersion: account.version, active: true, approvalStatus: "approved" })).status, 200);

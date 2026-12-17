@@ -78,8 +78,8 @@
     $('#wholesale-login').hidden = !loginForm;
     $('#registration-fields').hidden = next !== 'register';
     // Hidden email inputs still participate in native validation unless disabled.
-    for (const input of document.querySelectorAll('#registration-fields input')) input.disabled = next !== 'register';
-    for (const name of ['business', 'contact', 'email']) $('#wholesale-login').elements[name].required = next === 'register';
+    for (const input of document.querySelectorAll('#registration-fields input, #registration-fields textarea')) input.disabled = next !== 'register';
+    for (const name of ['business', 'contact', 'email', 'address', 'postcode']) $('#wholesale-login').elements[name].required = next === 'register';
     $('#password-change').hidden = next !== 'changing';
     $('#new-password').required = $('#confirm-password').required = next === 'changing';
     $('#invite-confirm').hidden = next !== 'invite';
@@ -169,7 +169,7 @@
     const form = $('#wholesale-login');
     const payload = { username: $('#username').value, password: $('#password').value,
       ...(mode === 'invite' ? { token: invite } : {}), ...(mode === 'changing' ? { newPassword: $('#new-password').value } : {}),
-      ...(mode === 'register' ? Object.fromEntries(['business', 'contact', 'email', 'accountsEmail', 'phone'].map(name => [name, form.elements[name].value])) : {}),
+      ...(mode === 'register' ? Object.fromEntries(['business', 'contact', 'email', 'accountsEmail', 'phone', 'address', 'postcode'].map(name => [name, form.elements[name].value])) : {}),
     };
     const route = mode === 'invite' ? 'invite' : mode === 'register' ? 'register' : mode === 'changing' ? 'change-password' : 'login';
     busy = true; updateBusy();

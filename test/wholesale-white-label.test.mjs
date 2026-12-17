@@ -14,7 +14,7 @@ async function call(method, path, body, cookie = ADMIN) {
 }
 async function customer(username, business) {
   const credentials = { username, password: username + "-password" };
-  assert.equal((await call("POST", "/api/wholesale/auth/register", { ...credentials, business, contact: "Buyer", email: username + "@example.com" }, null)).status, 201);
+  assert.equal((await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", ...credentials, business, contact: "Buyer", email: username + "@example.com" }, null)).status, 201);
   const account = (await call("GET", "/api/admin/wholesale")).body.accounts.find((row) => row.username === username);
   assert.equal((await call("PUT", `/api/admin/wholesale/customers/${account.customerId}/account`, { username, ifVersion: account.version, active: true, approvalStatus: "approved" })).status, 200);
   return { id: account.customerId, cookie: (await call("POST", "/api/wholesale/auth/login", credentials, null)).cookie };

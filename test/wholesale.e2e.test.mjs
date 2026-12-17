@@ -248,7 +248,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       admin.on("pageerror", (error) => errors.push(error.message));
       await page.goto(srv.base + "/wholesale/signin");
       await page.locator('#registration-toggle').click();
-      for (const [name, value] of Object.entries({ business, contact: "Coffee Buyer", email: username + "@example.com", username, password })) await page.locator(`#wholesale-login [name="${name}"]`).fill(value);
+      for (const [name, value] of Object.entries({ business, contact: "Coffee Buyer", email: username + "@example.com", address: "2 Applicant Road, Norwich", postcode: "NR2 2AA", username, password })) await page.locator(`#wholesale-login [name="${name}"]`).fill(value);
       await page.locator('#login-submit').click();
       await page.locator('#registration-complete').waitFor();
       assert.equal((await page.request.get(srv.base + '/api/wholesale/catalogue')).status(), 401);

@@ -437,6 +437,20 @@ export async function notifyCourierReply(env: Env, reply: { orderId: string | nu
   for (const to of settings.to) await send(env, { to: { id: "orders", name: to, email: to, email_prefs: "{}", active: 1 }, kind: "order", mail: { subject, text, html }, about: `bike courier reply${reply.orderId ? " about " + reply.orderId : ""}`, from: FROM(env) });
 }
 
+/** A new trade account application (the owner's request, 17 Dec 2026): emailed to the Order alerts addresses, with
+ * Reply-To the applicant, so it doesn't wait unseen for someone to open Admin. No password or username. */
+export async function notifyApplication(env: Env, app: { business: string; contact: string; email: string; accountsEmail?: string; phone: string; address?: string; at: number }, adminUrl: string) {
+  if (!emailReady(env)) return;
+  const settings = await orderEmailSettings(env);
+  if (!settings.enabled) return;
+  const when = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" }).format(new Date(app.at));
+  const rows: [string, string][] = [["Business", app.business], ["Contact", app.contact], ["Email", app.email], ...(app.accountsEmail ? [["Accounts email", app.accountsEmail] as [string, string]] : []), ...(app.phone ? [["Phone", app.phone] as [string, string]] : []), ...(app.address ? [["Address", app.address.replace(/\n/g, ", ")] as [string, string]] : []), ["Applied", when + " UK time"]];
+  const subject = `New trade account application: ${app.business}`;
+  const text = [`${app.business} has applied for a trade account on the ordering site.`, "", ...rows.map(([k, v]) => `${k}: ${v}`), "", "Approve or decline it in Admin (Overview → Wholesale applications):", adminUrl, "", "They can't sign in or order until it's approved. Reply to this email to contact them."].join("\n");
+  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:20px 0;"><tr><td align="center"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;"><tr><td style="padding:22px 24px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">New trade account application</div><h1 style="margin:4px 0 12px;font-size:20px;">${esc(app.business)}</h1><table role="presentation" cellpadding="0" cellspacing="0" style="font-size:14px;margin:0 0 14px;">${rows.map(([k, v]) => `<tr><td style="padding:3px 16px 3px 0;color:#5d6675;vertical-align:top;">${esc(k)}</td><td style="padding:3px 0;">${esc(v)}</td></tr>`).join("")}</table><p style="font-size:14px;margin:0 0 14px;color:#5d6675;">They can't sign in or order until it's approved. Reply to this email to contact them.</p><a href="${esc(adminUrl)}" style="display:inline-block;background:#0062cc;color:#fff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:10px;">Review in Admin</a></td></tr></table></td></tr></table></body></html>`;
+  for (const to of settings.to) await send(env, { to: { id: "orders", name: to, email: to, email_prefs: "{}", active: 1 }, kind: "order", mail: { subject, text, html }, about: `trade account application (${app.business})`, from: FROM(env), replyTo: app.email });
+}
+
 /** Admin: GET/PUT order-emails ({ifVersion, enabled, to}) and POST order-emails/test. */
 export async function handleOrderEmailsAdmin(req: Request, env: Env, route: string, actor: string, diaryBase: string, ctx?: ExecutionContext): Promise<Response | null> {
   if (route === "order-emails/delivery/dns" && req.method === "GET") return json(await emailDns(env,req.url));

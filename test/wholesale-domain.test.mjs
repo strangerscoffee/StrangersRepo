@@ -109,7 +109,7 @@ test("wholesale domain: customer-only sign-in and approval work without exposing
   const target = new URL(staff.response.headers.get("location"));
   assert.equal(target.origin, "https://staffstrangerscoffee.com"); assert.equal(target.pathname, "/signin"); assert.equal(target.searchParams.get("next"), "https://staffstrangerscoffee.com/wholesale/");
   assert.equal((await call("POST", "/api/auth/setup", { name: "Owner", username: "owner", password: "owner-password", code: SETUP_CODE })).response.status, 404);
-  const credentials = { username: "trade.buyer", password: "trade-buyer-password", business: "Trade café", contact: "Buyer", email: "buyer@example.com" };
+  const credentials = { address: "1 Test Street, Norwich", postcode: "NR1 1AA", username: "trade.buyer", password: "trade-buyer-password", business: "Trade café", contact: "Buyer", email: "buyer@example.com" };
   assert.equal((await call("POST", "/api/wholesale/auth/register", credentials)).response.status, 201);
   assert.equal((await call("POST", "/api/wholesale/auth/login", credentials)).data.code, "approval_pending");
   // Only this isolated test database: emulate the existing Admin approval on the staff host.

@@ -656,7 +656,7 @@ html[data-sc-session-locked] #orders-dialog, html[data-sc-session-locked] #order
 .wholesale-login #login-intro { margin:9px 0 23px; color:var(--muted); font-size:14px; line-height:1.6; overflow-wrap:anywhere; }
 .wholesale-login .form-field { margin-top:18px; font-size:13px; }
 #wholesale-login>#registration-fields[hidden]+.form-field,#registration-fields>.form-field:first-child,#forgot-form>.form-field:first-child { margin-top:0; }
-.wholesale-login .form-field input { min-height:50px; border-radius:15px; font-size:16px; }
+.wholesale-login .form-field input, .wholesale-login .form-field textarea { min-height:50px; border-radius:15px; font-size:16px; }
 .wholesale-login .form-field label>span { color:var(--muted); font-weight:400; }
 .password-entry { display:flex; align-items:center; margin-top:8px; border:1px solid transparent; border-radius:15px; background:var(--sunk); }
 .wholesale-login .password-entry input { flex:1; width:0; min-height:48px; margin:0; border:0; background:transparent; }
