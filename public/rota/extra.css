@@ -43,3 +43,6 @@
 @media (max-width:520px){.xh-choices,.xh-row,.xh-three{grid-template-columns:1fr}.xh-claim{flex-direction:column}.xh-claim-end{display:flex;flex-wrap:wrap;justify-content:flex-start;align-items:center}}
 .rota-workspace .xh-step{gap:8px;padding:var(--workspace-inset,16px);background:var(--surface);box-shadow:none;border:1px solid var(--line);border-radius:var(--workspace-radius-panel,16px)}
 .rota-workspace .xh-step h2{font-size:var(--workspace-section-font,15px)}
+/* iPhone Safari gives date and time boxes a minimum width of their own, which pushed them past the card. */
+.xh-field input:is([type=date],[type=time]){-webkit-appearance:none;appearance:none;display:block;inline-size:100%;min-inline-size:0;max-inline-size:100%}
+.xh-field input:is([type=date],[type=time])::-webkit-date-and-time-value{text-align:left;min-height:1.25em}
