@@ -1,5 +1,5 @@
 /* ---------- EHO inspections ---------- */
-const pendingInspectionSaves=new Set();
+const pendingInspectionSaves=new Map();
 const acknowledgedInspections=new Map();
 const EHO_AREAS=["Hygienic food handling","Cleanliness and structure","Management of food safety","Allergens","Other"];
 const EHO_PRI=[["must","Must do","bad"],["should","Should do","warn"],["advice","Advice","ok"]];
@@ -244,7 +244,7 @@ async function saveInsp(){
   d.updatedBy=S.me;d.updatedAt=now;
   d.history=[{by:S.me,at:now,what:"Edited"},...(d.history||[])].slice(0,20);
   P.baseAt=now;
-  pendingInspectionSaves.add(ref.path);
+  pendingInspectionSaves.set(ref.path,now);
   ehoSaveBar();
   let saved=false;
   try{saved=(await ref.set(d))!==false}
@@ -279,6 +279,9 @@ function onInspSnapshot(){
   const P=S.insp;if(!P)return;
   const record=S.inspections.find(x=>x.id===P.id);
   if(!record){if(!P.dirty){closeInsp();toast("That inspection was deleted.")}return}
+  // The subscription can deliver our confirmed write before saveInsp resumes.
+  // Let that save rebase a reopened draft without losing focus or newer edits.
+  if(record.updatedAt && pendingInspectionSaves.get(D("inspections",P.id).path)===record.updatedAt)return;
   const p=acknowledgedInspection(record)||record;
   if(p.updatedAt!==P.baseAt){
     if(!P.dirty){S.insp={id:P.id,doc:clone(p),baseAt:p.updatedAt,dirty:false,remote:false};renderInspEditor()}
