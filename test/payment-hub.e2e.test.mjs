@@ -712,6 +712,7 @@ test('receipt pages append one cursor at a time and preserve the desktop and pho
     const cursors = [];
     const calls = [];
     let failOnce = !hasTouch;
+    const firstActivation = Promise.withResolvers();
     let heldPage;
     await page.route(url => url.pathname.startsWith(receiptPath), async route => {
       const url = new URL(route.request().url());
@@ -730,6 +731,8 @@ test('receipt pages append one cursor at a time and preserve the desktop and pho
       }
       if (failOnce && url.searchParams.get('cursor')) {
         failOnce = false;
+        // Focus prefetch can otherwise finish before Enter, causing a successful retry on activation.
+        await firstActivation.promise;
         return route.fulfill({status:503,json:{message:'Could not load receipts. Try again.'}});
       }
       return route.fallback();
@@ -747,7 +750,8 @@ test('receipt pages append one cursor at a time and preserve the desktop and pho
     const activate = () => hasTouch ? more.tap() : more.press('Enter');
 
     if (!hasTouch) {
-      await activate();
+      try { await activate(); }
+      finally { firstActivation.resolve(); }
       await page.getByText('Could not load receipts. Try again.', {exact:true}).waitFor();
       assert.equal(await rows.count(),50);
       assert.equal(await more.evaluate(node => document.activeElement === node),true);
