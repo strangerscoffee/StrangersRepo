@@ -30,6 +30,7 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
     "rota_payroll_signoffs", "rota_staffing_inputs",
     "rota_leave_state", "rota_leave_settings", "rota_leave_allowances", "rota_leave_days", "rota_leave_blocks",
     "rota_leave_events", "rota_sickness", "rota_leave_notices", "rota_contract_history", "rota_bradford_review",
+    "rota_extra_hours",
   ];
   // D1 batches run in one transaction: every table and sequence belongs to the same snapshot.
   const reads = [

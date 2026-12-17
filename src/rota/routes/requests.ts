@@ -10,6 +10,7 @@ import { toShift } from "../shift";
 import { ReqRow, RotaRequest, Shift, ShiftRow } from "../types";
 import { addDays, conflict, denied, londonToday, mondayOf, notFound, nowMs, siteName, text } from "../util";
 import { actor, requestDecided } from "../../email/rota";
+import { pendingClaims } from "../extraHours";
 
 export async function requestRoutes(r: RotaRequest): Promise<Response | null> {
   const { env, exec, user, route, seg, m, mgr, needMgr, body, mailLinks } = r;
@@ -23,6 +24,8 @@ export async function requestRoutes(r: RotaRequest): Promise<Response | null> {
     return json({
       requests: requestsOf(pending.results, user),
       timeOff: (offs?.results ?? []).map((t: any) => ({ id: t.id, userId: t.user_id, name: t.name, from: t.from_day, to: t.to_day, reason: t.reason, status: t.status, kind:t.kind, version:t.version, createdAt: t.created_at })),
+      // Extra hours claims waiting for an admin (src/rota/extraHours.ts); admins only.
+      ...(mgr ? { extraHours: await pendingClaims(env) } : {}),
     });
   }
 

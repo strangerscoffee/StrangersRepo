@@ -583,9 +583,9 @@ body[data-page="mine"] .pagehead{max-width:1120px}
 .shc:not(.cmp) .nm .pci{margin-right:6px}
 .avatar.pc{background:var(--pcs);color:var(--pcf)}
 
-.sick-link{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--workspace-radius-control,12px);color:inherit;text-decoration:none}
-.sick-link:hover{background:var(--surface);border-color:var(--accent)}
-.sick-link b{display:block;font-size:15px}.sick-link span span{display:block;color:var(--muted);font-size:13px}
+:is(.sick-link,.extra-link){display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--workspace-radius-control,12px);color:inherit;text-decoration:none}
+:is(.sick-link,.extra-link):hover{background:var(--surface);border-color:var(--accent)}
+:is(.sick-link,.extra-link) b{display:block;font-size:15px}:is(.sick-link,.extra-link) span span{display:block;color:var(--muted);font-size:13px}
 .sick-link-ic{display:grid;place-items:center;width:34px;height:34px;border-radius:var(--workspace-radius-control,12px);background:var(--tint);color:var(--accent);flex:none}.sick-link-ic svg{width:18px;height:18px}
 .sick-link-go{margin-left:auto;color:var(--muted)}
 .sick-link-go svg{width:18px;height:18px}
