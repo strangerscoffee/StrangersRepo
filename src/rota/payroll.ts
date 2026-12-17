@@ -150,9 +150,11 @@ async function readPayroll(env: Env, period: string) {
     env.DB.prepare(`SELECT id, review_version AS version, data_version AS dataVersion, signed_at AS at, signed_name AS by,
       acknowledged_warnings AS acknowledgedWarnings FROM rota_payroll_signoffs WHERE period = ? ORDER BY id DESC`).bind(period),
     env.DB.prepare("SELECT snapshot, csv FROM rota_payroll_signoffs WHERE period = ? ORDER BY id DESC LIMIT 1").bind(period),
+    // Extra hours claims still waiting for an admin on days in this period (src/rota/extraHours.ts).
+    env.DB.prepare("SELECT COUNT(*) AS n FROM rota_extra_hours WHERE status = 'pending' AND day BETWEEN ? AND ?").bind(from, to),
   ]);
-  const [revision, accounts, shiftRows, offs, charges, published, revisions, receipts, saved] = reads.map(r => r.results) as [
-    { v: number }[], PayrollPerson[], ShiftRow[], PayrollLeave[], LeaveCharge[], { week: string }[], ContractRevision[], Receipt[], SavedPayroll[],
+  const [revision, accounts, shiftRows, offs, charges, published, revisions, receipts, saved, claims] = reads.map(r => r.results) as [
+    { v: number }[], PayrollPerson[], ShiftRow[], PayrollLeave[], LeaveCharge[], { week: string }[], ContractRevision[], Receipt[], SavedPayroll[], { n: number }[],
   ];
   if (!revision.length) throw new Error("The payroll revision is missing.");
   const people = new Map(accounts.map(p => [p.id, p]));
@@ -275,6 +277,7 @@ async function readPayroll(env: Env, period: string) {
     draftWeeks, toCome: to >= today ? (from > today ? from : today) : null, overtimeWeeks: weeks, missing,
     upcoming: worked.filter(s => !s.adjusted && s.day >= today).length,
     unconfirmed: worked.filter(s => !s.adjusted).length,
+    pendingClaims: claims[0]?.n ?? 0,
   };
 
   const peopleEvidence = await Promise.all(rows.map(async (row) => {
@@ -309,7 +312,7 @@ async function readPayroll(env: Env, period: string) {
   const changed = new Set(previous ? evidence.people.filter(p => previousVersions.get(p.userId) !== p.version).map(p => p.userId) : []);
   const signoff = {
     version, status: signed ? "signed" : latest ? "changed" : "review",
-    warnings: report.unconfirmed > 0 || open.length > 0 || draftWeeks.length > 0 || report.otherDays > 0
+    warnings: report.unconfirmed > 0 || open.length > 0 || draftWeeks.length > 0 || report.otherDays > 0 || report.pendingClaims > 0
       || report.estimatedHolidayDays > 0 || rows.some(r => r.overtimeReview.length),
     history: receipts.map(({ id, at, by, acknowledgedWarnings }) => ({ id, at, by, acknowledgedWarnings: !!acknowledgedWarnings })),
     changed: [...changed],

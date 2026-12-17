@@ -183,7 +183,8 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
     const available = x.sources || { orders: true, approvals: true, invoices: true, staffHandovers: true };
     const overdueCount = x.invoices.overdueCount;
     const paymentChecks = x.invoices.reviewCount;
-    const pendingApprovals = x.leave.annual + x.leave.other + x.shiftRequests + x.pendingAccounts + (x.orders.standingRequests || 0);
+    const extraClaims = Math.max(0, ...attention.filter(notice => String(notice.id || "").startsWith("extra:")).map(notice => notice.claims || 0));
+    const pendingApprovals = x.leave.annual + x.leave.other + x.shiftRequests + x.pendingAccounts + (x.orders.standingRequests || 0) + extraClaims;
     const amount = (source, value) => available[source] ? value : "—";
     const approvalAt = x.approvalDates || {};
     const todayAt = Date.parse(d.today + "T00:00:00Z");
@@ -221,6 +222,8 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
       .map(notice => ({...notice, action:leaveManagement}));
     // New sickness forms sit with the people reviews, each with its own dismiss (src/rota/sickness.ts).
     const sicknessNotices = attention.filter(notice => notice.dismiss?.startsWith("sickness:"));
+    // Extra hours claims waiting for an admin (src/rota/extraHours.ts), until each is approved or declined.
+    const extraNotices = attention.filter(notice => String(notice.id || "").startsWith("extra:"));
     const backgroundNotices = attention.filter(notice => !notice.dismiss?.startsWith("closed:") && !notice.dismiss?.startsWith("sickness:") &&
       (notice.dismiss || notice.icon === "user" || notice.icon === "lock" || notice.action.go === "sites" || notice.action.href?.startsWith("#settings/sites?")));
     const due = [
@@ -264,6 +267,7 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
       x.shiftRequests > 0 && {
         ...shiftRequests, value: undefined, total: x.shiftRequests, priority: 3, at: approvalAt.oldestShiftRequest, status: "Approval", tone: "acc",
       },
+      ...extraNotices.map(notice => ({ ...notice, id: "ov-" + notice.id.replace(":", "-"), priority: 3, status: "Approval", tone: "acc" })),
       x.pendingAccounts > 0 && {
         title: "Wholesale applications", detail: "Review new customer account requests", total: x.pendingAccounts,
         priority: 3, at: approvalAt.oldestApplication, status: "Approval", tone: "acc", action: wholesale("pending-applications"),
@@ -283,20 +287,21 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
     // assignment and deadline ordering within each group.
     if (focus) priorityRows.sort((a, b) => Number(urgent(b)) - Number(urgent(a)) ||
       Number(!urgent(b) && b.hub === focus) - Number(!urgent(a) && a.hub === focus));
-    return { available, overdueCount, pendingApprovals, amount, shiftRequests, timedSites, peopleNotices, sicknessNotices, backgroundNotices, priorityRows };
+    return { available, overdueCount, pendingApprovals, amount, shiftRequests, timedSites, peopleNotices, sicknessNotices, extraNotices, backgroundNotices, priorityRows };
   }
 
   function priorities(d) {
     return d?.daily ? overviewModel(d).priorityRows : [];
   }
 
-  function reviewQueues(x, available, shiftRequests) {
+  function reviewQueues(x, available, shiftRequests, extraNotices = []) {
     const requests = [
       { title: "Holiday requests", icon: "cal", value: x.leave.annual, action: leaveManagement },
       shiftRequests,
       { title: "Other absence requests", icon: "cal", value: x.leave.other, action: leaveManagement },
       { title: "Wholesale applications", icon: "people", value: x.pendingAccounts, action: { act: "wh-pending" } },
       { title: "Standing order requests", icon: "coffee", value: x.orders.standingRequests || 0, action: wholesale("standing-requests") },
+      { title: "Extra hours claims", icon: "clock", value: Math.max(0, ...extraNotices.map(notice => notice.claims || 0)), action: { href: "#schedule/requests" } },
     ];
     if (!available) return html`<p class="ov-empty">Counts are unavailable. Open a queue to check its requests.</p>
       ${requests.map(request => row({ ...request, value: "—" }))}`;
@@ -353,7 +358,7 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
   function view(d) {
     const pins = shortcuts();
     const x = d.daily;
-    const { available, overdueCount, pendingApprovals, amount, shiftRequests, timedSites, peopleNotices, sicknessNotices, backgroundNotices, priorityRows } = overviewModel(d);
+    const { available, overdueCount, pendingApprovals, amount, shiftRequests, timedSites, peopleNotices, sicknessNotices, extraNotices, backgroundNotices, priorityRows } = overviewModel(d);
     const shown = filterRows(priorityRows);
     const roast = x.roast?.next;
     const roastDetail = roast
@@ -412,7 +417,7 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
           ${schedule(x, timedSites)}
           <section id="ov-reviews" class="ov-section ov-reviews ov-surface glass" aria-labelledby="ov-review-title">
             <header><h2 id="ov-review-title" tabindex="-1">Awaiting review</h2><span>${available.approvals ? count(pendingApprovals, "request") : "Unavailable"}</span></header>
-            ${reviewQueues(x, available.approvals, shiftRequests)}
+            ${reviewQueues(x, available.approvals, shiftRequests, extraNotices)}
             ${peopleNotices.map(notice => row({ ...notice, status: "Review" }))}
             ${sicknessNotices.map(notice => row({ ...notice, status: "New" }))}
           </section>

@@ -6,6 +6,7 @@ import { dailyHealth } from "./adminOverview";
 import { quickbooksSql, receiptsSql, type QuickbooksRow, type ReceiptsRow } from "./systemHealth";
 import { scheduledJobsSql, type ScheduledJobRow } from "./scheduledJobHealth";
 import { sicknessNotices, sicknessNoticesSql, type NoticeRow } from "./rota/sickness";
+import { extraNotices, extraNoticesSql, type ExtraNoticeRow } from "./rota/extraHours";
 import { balance, type AllowanceRow, type LeaveDay } from "./rota/leave/model";
 import { riskOf } from "./rota/leave/accrualMath";
 
@@ -19,7 +20,7 @@ type Failure = { n: number; t: string };
 type Fresh = {
   users: UserStatus; docs: { path: string; data: string }; timeOff: RequestInfo;
   allowances: AllowanceRow; days: LeaveDay & { user_id: string };
-  dismissed: { key: string }; profiles: Notice; clocks: Notice; sickness: NoticeRow;
+  dismissed: { key: string }; profiles: Notice; clocks: Notice; sickness: NoticeRow; extraHours: ExtraNoticeRow;
   heldInvoices: { n: number; source: string; business: string; reason: string };
   sentToday: { n: number }; errs: { n: number; times: number }; serverErrors: { n: number };
   mailFails: Failure; slackFails: Failure; invoice: QuickbooksRow; receipt: ReceiptsRow; jobs: ScheduledJobRow;
@@ -58,6 +59,7 @@ const reads: Record<Key, Read> = {
   profiles: { columns: "id text", sql: auditSql },
   clocks: { columns: "id text", sql: auditSql },
   sickness: { columns: "id name kind from_day to_day left_at user_id created_by", sql: sicknessNoticesSql },
+  extraHours: { columns: "id name day site kind start end break_mins planned total", sql: extraNoticesSql },
   heldInvoices: { columns: "n source business reason",
     sql: "SELECT COUNT(*) OVER() AS n,source,business,reason FROM wholesale_auto_invoices WHERE state='held' ORDER BY updated_at DESC,source LIMIT 1" },
   sentToday: { columns: "n", sql: "SELECT COUNT(*) AS n FROM email_delivery_messages WHERE stream='rota' AND accepted_at>?" },
@@ -132,7 +134,7 @@ export async function overviewLive(env: Env, now: number, today: string, paths: 
   const { rows, missing } = await readLive(env.DB, {
     users: [], docs: [JSON.stringify(paths)], timeOff: [], allowances: [today, today], days: [today, today],
     dismissed: [JSON.stringify(dismissals)], profiles: ["profile_changed", week, "profile:"], clocks: ["clock_off", since, "clock:"],
-    sickness: [week], heldInvoices: [], sentToday: [since], errs: [since, FILE_SERVED], serverErrors: [now - 3600000],
+    sickness: [week], extraHours: [], heldInvoices: [], sentToday: [since], errs: [since, FILE_SERVED], serverErrors: [now - 3600000],
     mailFails: [since, "email_failed"], slackFails: [since, "slack_failed"], invoice: [], receipt: [], jobs: [],
   });
   const health = dailyHealth(env, now, rows.invoice[0], rows.receipt[0], missing.has("jobs") ? null : rows.jobs);
@@ -146,7 +148,7 @@ export async function overviewLive(env: Env, now: number, today: string, paths: 
   });
   return {
     users: rows.users, documents: rows.docs, timeOff: rows.timeOff, takeBy, health,
-    dismissed: new Set(rows.dismissed.map(d => d.key)), profiles: rows.profiles, clocks: rows.clocks, sickness: sicknessNotices(rows.sickness),
+    dismissed: new Set(rows.dismissed.map(d => d.key)), profiles: rows.profiles, clocks: rows.clocks, sickness: sicknessNotices(rows.sickness), extraHours: extraNotices(rows.extraHours),
     errs: rows.errs[0], mailFails: rows.mailFails[0], slackFails: rows.slackFails[0], heldInvoices: rows.heldInvoices[0],
     sentToday: rows.sentToday[0], serverErrors: rows.serverErrors[0],
   };

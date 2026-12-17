@@ -3,6 +3,7 @@
 // (checked in index.ts before anything here runs). Reads the diary's documents and the rota's tables directly.
 import { quarterAwaiting } from "./rota/leave/accrual";
 import { newSicknessCount } from "./rota/sickness";
+import { pendingClaimCount } from "./rota/extraHours";
 import { audit } from "./audit";
 import { browserMessagingNoise, deviceOf, errorCode, type ErrorReport, FILE_RECHECK_NOTE, FILE_SERVED, redactErrorText, safeErrorReport, whereOf } from "./errors";
 import { emailReady, prefsOf, weeklySitesOf } from "./email/send";
@@ -148,7 +149,7 @@ export async function overview(env: Env, links: { rota: string; diary: string },
     import("./crmAccountAttention").then(m => m.accountAttention(env, today, user.name)).catch(() => null),
   ]);
   const { overview: { quarter, thisW, nextW, cover, rota, sites }, overviewTrade: business, backup } = views;
-  const { users, timeOff, takeBy, health, dismissed, errs, profiles, clocks, sickness, mailFails, heldInvoices, slackFails, sentToday, serverErrors } = live;
+  const { users, timeOff, takeBy, health, dismissed, errs, profiles, clocks, sickness, extraHours, mailFails, heldInvoices, slackFails, sentToday, serverErrors } = live;
   const docs = new Map(live.documents.map(x => [x.path, parse(x.data, {})]));
   const active = users.filter((u) => u.active);
   const diaryToday = SITES.map((s) => ({ id: s.id, name: s.name, ...dayProgress(docs.get(`${s.prefix}settings/main`) ?? null, docs.get(`${s.prefix}days/${today}`) ?? null, today) }));
@@ -203,6 +204,9 @@ export async function overview(env: Env, links: { rota: string; diary: string },
   for (const c of profiles) attention.push({ dismiss: `profile:${c.id}`, tone: "info", icon: "user", title: c.text.replace(/\.$/, ""), detail: "Their new details are on their profile in People.", action: { label: "See people", go: "people" } });
   // New sickness forms (src/rota/sickness.ts): who and when, until an admin dismisses it.
   for (const c of sickness) attention.push({ dismiss: `sickness:${c.id}`, tone: "info", icon: "heart", title: c.title, detail: c.detail, action: { label: "Open Sickness", go: "sickness" } });
+  // Extra hours claims waiting for approval (src/rota/extraHours.ts): each until it's approved or declined.
+  for (const c of extraHours) attention.push({ id: `extra:${c.id}`, claims: c.total, tone: "warn", icon: "clock", title: c.title, detail: c.detail, action: { label: "Review", href: "#schedule/requests" } });
+  if (extraHours[0]?.total > extraHours.length) attention.push({ id: "extra:more", claims: extraHours[0].total, tone: "warn", icon: "clock", title: `${extraHours[0].total - extraHours.length} more extra hours claims waiting`, detail: "All claims are in People → Requests.", action: { label: "Review", href: "#schedule/requests" } });
   // Devices whose clock needs correcting (src/index.ts flagClock).
   for (const c of clocks) attention.push({ dismiss: `clock:${c.id}`, tone: "warn", icon: "clock", title: c.text.split(". ")[0], detail: "The site uses the right UK time anyway. On the device: Settings → General → Date & Time → Set Automatically.", action: { label: "See activity", go: "activity" } });
   if (mailFails && mailFails.n) {
@@ -607,6 +611,7 @@ export async function handleAdminView(req: Request, env: Env, route: string, use
     return json(body, 200, headers);
   }
   if (route === "sickness/new" && m === "GET") return json({ count: await newSicknessCount(env, user.id, Date.now()) });
+  if (route === "extra-hours/pending" && m === "GET") return json({ count: await pendingClaimCount(env) });
   if (route === "overview/dismiss" && m === "POST") return json(await dismiss(env, user, await readJson<any>(req, 1024)));
   if (route === "settings/team" && m === "GET") {
     if (env.ADMIN_HOST && new URL(req.url).hostname !== env.ADMIN_HOST) throw new ApiError(404, "not_found", "Open Settings on the Admin site.");

@@ -12,6 +12,7 @@ import { migrateHolidayReminders, migrateLeave } from "./rota/leave/schema";
 import { migrateRoutineOccurrences, migrateRoutines, migrateRoutineTemplateIndex, migrateWeekReviews } from "./rota/routineSchema";
 import { migratePayroll } from "./rota/payrollSchema";
 import { migrateSickness } from "./rota/sickness";
+import { migrateExtraHours } from "./rota/extraHours";
 import { migrateStaffingPlanning } from "./rota/staffingPlanningSchema";
 import { migrateInvites } from "./wholesaleImport";
 import { migrateCataloguePhotoLookup } from "./wholesale/photoLookup";
@@ -1198,6 +1199,7 @@ const MIGRATIONS: Migration[] = [
         WHERE environment='production' AND currency='GBP'`),
     ]);
   } },
+  { id: 126, name: "Extra hours claims", run: migrateExtraHours },
 ];
 
 async function migrate(env: Env): Promise<void> {

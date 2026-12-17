@@ -112,7 +112,7 @@
   const DAYS = [["mon", "Mo", "Monday"], ["tue", "Tu", "Tuesday"], ["wed", "We", "Wednesday"], ["thu", "Th", "Thursday"], ["fri", "Fr", "Friday"], ["sat", "Sa", "Saturday"], ["sun", "Su", "Sunday"]];
   const TOPIC_NAMES = { hygiene: "Hygiene", cross: "Cross-contamination", cleaning: "Cleaning", chilling: "Chilling", cooking: "Cooking", allergens: "Allergens", diary: "Opening & closing", l2: "Level 2" };
   const ROLE = { admin: "Admin", manager: "Manager", staff: "Staff" };
-  const S = { me: null, links: { diary: "/", rota: "/rota/", admin: "/" }, staffOrdersUrl: "/orders", page: "overview", open: null, filter: "all", q: "", feed: "all", fq: "", activityFrom: "", activityTo: "", locked: 0, sickNew: 0 };
+  const S = { me: null, links: { diary: "/", rota: "/rota/", admin: "/" }, staffOrdersUrl: "/orders", page: "overview", open: null, filter: "all", q: "", feed: "all", fq: "", activityFrom: "", activityTo: "", locked: 0, sickNew: 0, extraPending: 0 };
 
   const ini = (n) => String(n || "").split(/\s+/).filter(Boolean).map((p) => p[0]).join("").slice(0, 2).toUpperCase();
   const LON = { timeZone: "Europe/London" };
@@ -1577,7 +1577,7 @@
   let bellRequest, inboxPrivacy, seenAlerts = new Set();
   function resetDashboard() {
     bellRequest?.abort(); seenAlerts.clear();
-    S.sickNew = 0;
+    S.sickNew = 0; S.extraPending = 0;
     for (const bell of document.querySelectorAll(".admin-bell")) bell.setAttribute("aria-label","Notifications");
     $("#adminMenu").title = "";
     $("#adminMenu").removeAttribute("aria-description");
@@ -1609,6 +1609,10 @@
     }
     if (S.sickNew && !rows.some(r => r.action.go === "sickness" || r.dismiss?.startsWith("sickness:"))) {
       notices.set("sick", {title:plural(S.sickNew,"new sickness form"),icon:"heart",action:{go:"sickness"},key:"sick-"+S.sickNew});
+    }
+    // Extra hours claims waiting (src/rota/extraHours.ts), when the Overview hasn't listed them yet.
+    if (S.extraPending && !rows.some(r => String(r.id || "").startsWith("ov-extra-"))) {
+      notices.set("extra", {title:plural(S.extraPending,"extra hours claim")+" to approve",icon:"clock",action:{href:"#schedule/requests"},key:"extra-"+S.extraPending});
     }
     if (S.locked && !rows.some(r => r.action.go === "security" || r.action.href === "#settings/security")) {
       notices.set("locked", {title:plural(S.locked,"locked account"),icon:"lock",action:{href:"#settings/security"},key:"locked-"+S.locked});
@@ -1802,9 +1806,9 @@
 
 
   function navBadge(id) {
-    const count = id === "settings" ? S.locked : id === "sickness" && S.page !== "sickness" ? S.sickNew : 0;
+    const count = id === "settings" ? S.locked : id === "sickness" && S.page !== "sickness" ? S.sickNew : id === "schedule" ? S.extraPending : 0;
     if (!count) return html``;
-    const description = id === "settings" ? plural(count, "account") + " locked" : plural(count, "new sickness form");
+    const description = id === "settings" ? plural(count, "account") + " locked" : id === "schedule" ? plural(count, "extra hours claim") + " to approve" : plural(count, "new sickness form");
     return html`<span class="badge" aria-label="${description}">${count > 99 ? "99+" : count}</span>`;
   }
   function renderNav() {
@@ -1856,11 +1860,11 @@
     }
     updateNav($("#tabBar"), html`${TABS.map(([id, title, icon]) => html`
       <button type="button" data-go="${id}" aria-current="${currentFor(id)}">
-        ${svg(icon)}<span class="tab-label">${title}</span>
+        ${svg(icon)}<span class="tab-label">${title}</span>${id === "schedule" ? navBadge(id) : ""}
       </button>`)}`);
     const sick = S.page === "sickness" ? 0 : S.sickNew;
-    const menuTotal = S.locked + sick;
-    const summary = [S.locked && plural(S.locked,"locked account"), sick && plural(sick,"new sickness form")].filter(Boolean).join(", ");
+    const menuTotal = S.locked + sick + S.extraPending;
+    const summary = [S.locked && plural(S.locked,"locked account"), sick && plural(sick,"new sickness form"), S.extraPending && plural(S.extraPending,"extra hours claim") + " to approve"].filter(Boolean).join(", ");
     put($("#menuCount"), html`${menuTotal ? html`<span class="badge" aria-label="${summary}">${menuTotal > 99 ? "99+" : menuTotal}</span>` : ""}`);
     if (summary) $("#adminMenu").setAttribute("aria-description",summary);
     else $("#adminMenu").removeAttribute("aria-description");
@@ -1887,8 +1891,19 @@
       updateBadge("sickness");
     } catch (e) { /* keep the last count */ }
   }
+  // Extra hours claims waiting for approval: a count beside People until each is decided.
+  async function refreshExtra() {
+    const owner = S.me;
+    try {
+      const count = (await api("GET", "/api/admin/extra-hours/pending")).count;
+      if (!owner || S.me !== owner || count === S.extraPending) return;
+      S.extraPending = count;
+      updateBadge("schedule");
+    } catch (e) { /* keep the last count */ }
+  }
   async function refreshBadge() {
     refreshSick();
+    refreshExtra();
     const owner = S.me;
     try {
       const count = (await api("GET", "/api/admin/security")).locked.length;
@@ -2846,7 +2861,7 @@
     const owner = S.me;
     const d = await read(pageReadPaths.overview);
     if (S.me !== owner) return;
-    cache.overview = d; S.locked = d.stats.people.locked; renderNav(); refreshSick();
+    cache.overview = d; S.locked = d.stats.people.locked; renderNav(); refreshSick(); refreshExtra();
     return overviewUI.view(d);
   };
 
@@ -4094,7 +4109,7 @@
         !$('#paymentHubPayroll [aria-busy="true"], #paymentHubPayroll .payroll-signoff:focus-within') &&
         !typing() && $("#main").getAttribute("aria-busy") !== "true", () => {
         if (S.scheduleRoute) return plannerState?.refresh();
-        if (S.page !== "overview") refreshSick(); // Overview already refreshes this badge.
+        if (S.page !== "overview") { refreshSick(); refreshExtra(); } // Overview already refreshes these badges.
         return reload();
       });
   }

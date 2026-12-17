@@ -199,6 +199,42 @@ export function leaveDatesEmail(o: { name: string; kind: string; pending: boolea
   return { subject, html, text };
 }
 
+/** Extra hours claims (src/rota/extraHours.ts). Times as "07:30–17:00, 30 min break". */
+type ClaimTimes = { start: string; end: string; breakMins: number };
+const timesText = (t: ClaimTimes) => `${t.start}–${t.end}${t.breakMins ? `, ${t.breakMins} min break` : ", no break"}`;
+const hm = (h: number) => { const m = Math.round(h * 60), hh = Math.floor(m / 60), mm = m % 60; return hh && mm ? `${hh}h ${mm}m` : hh ? `${hh}h` : `${mm}m`; };
+
+/** For admins: someone claimed extra hours, waiting for approval. */
+export function extraHoursClaimEmail(o: { name: string; who: string; day: string; siteName: string; kind: string; claimed: ClaimTimes; planned: ClaimTimes | null; extraHours: number; reason: string; reviewUrl: string; links: Links }): Built {
+  const first = o.name.split(" ")[0];
+  const subject = `${o.who} claimed ${hm(o.extraHours)} extra hours on ${longDay(o.day)}`;
+  const what = o.kind === "extra" ? `a shift that wasn't on the rota at the <b>${esc(o.siteName)}</b>` : `longer on their shift at the <b>${esc(o.siteName)}</b>`;
+  const html = layout({ preheader: subject, heading: `Hi ${first}, extra hours to approve`, links: o.links,
+    body: row(`<b>${esc(o.who)}</b> says they worked ${what} on <b>${esc(longDay(o.day))}</b>.`) +
+      row(`${o.planned ? `<b>On the rota:</b> ${esc(timesText(o.planned))}<br>` : ""}<b>Worked:</b> ${esc(timesText(o.claimed))}<br><b>Extra:</b> ${esc(hm(o.extraHours))}<br><b>Why:</b> ${esc(o.reason)}`) +
+      row(`<span style="color:${MUTED};font-size:14px;">Nothing changes on the rota or for payroll until an admin approves it. You can change the times before approving.</span>`) +
+      row(button(o.reviewUrl, "Review the claim"), "14px 22px 22px") });
+  const text = `Hi ${first},\n\n${o.who} says they worked ${o.kind === "extra" ? `a shift that wasn't on the rota at the ${o.siteName}` : `longer on their shift at the ${o.siteName}`} on ${longDay(o.day)}.\n${o.planned ? `On the rota: ${timesText(o.planned)}\n` : ""}Worked: ${timesText(o.claimed)}\nExtra: ${hm(o.extraHours)}\nWhy: ${o.reason}\n\nNothing changes on the rota or for payroll until an admin approves it.\n\nReview the claim: ${o.reviewUrl}\n${textFooter(o.links)}`;
+  return { subject, html, text };
+}
+
+/** For the person: their extra hours claim was approved (perhaps with different times) or declined. */
+export function extraHoursDecidedEmail(o: { name: string; day: string; siteName: string; approved: boolean; claimed: ClaimTimes; final: ClaimTimes | null; extraHours: number | null; note: string; by: string; links: Links }): Built {
+  const first = o.name.split(" ")[0];
+  const changed = !!o.final && (o.final.start !== o.claimed.start || o.final.end !== o.claimed.end || o.final.breakMins !== o.claimed.breakMins);
+  const subject = o.approved ? `Extra hours approved: ${longDay(o.day)}` : `Extra hours not approved: ${longDay(o.day)}`;
+  const say = o.approved
+    ? (changed ? `Your extra hours for <b>${esc(longDay(o.day))}</b> at the ${esc(o.siteName)} were approved with different times: <b>${esc(timesText(o.final!))}</b> (you claimed ${esc(timesText(o.claimed))}).`
+      : `Your extra hours for <b>${esc(longDay(o.day))}</b> at the ${esc(o.siteName)} were approved: <b>${esc(timesText(o.claimed))}</b>.`) +
+      (o.extraHours != null && o.extraHours > 0 ? ` That's ${esc(hm(o.extraHours))} extra, now on the rota and in your hours for payroll.` : " The rota and your hours for payroll now show this.")
+    : `Your extra hours claim for <b>${esc(longDay(o.day))}</b> at the ${esc(o.siteName)} (${esc(timesText(o.claimed))}) wasn't approved.`;
+  const html = layout({ preheader: subject, heading: o.approved ? `Hi ${first}, your extra hours are approved` : `Hi ${first}, about your extra hours`, links: o.links,
+    body: row(say) + (o.note ? row(`<b>${o.approved ? "Note" : "Why"}:</b> ${esc(o.note)}`) : "") +
+      row(`<span style="color:${MUTED};font-size:14px;">Decided by ${esc(o.by)}. If this isn't right, speak to them.</span>`) + row(button(o.links.rota + "#extra", "See your claims"), "14px 22px 22px") });
+  const text = `Hi ${first},\n\n${say.replace(/<[^>]+>/g, "")}\n${o.note ? `${o.approved ? "Note" : "Why"}: ${o.note}\n` : ""}Decided by ${o.by}. If this isn't right, speak to them.\n\nSee your claims: ${o.links.rota}#extra\n${textFooter(o.links)}`;
+  return { subject, html, text };
+}
+
 /** Open shifts this person could take (only for those who turned these emails on). */
 export function openShiftsEmail(o: { name: string; shifts: MailShift[]; links: Links }): Built {
   const first = o.name.split(" ")[0];

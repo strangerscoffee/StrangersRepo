@@ -222,7 +222,7 @@ function validate(backup) {
   requireValid(backup.kind === 'strangers-kitchen-diary-backup' && backup.version === 1 &&
     count(backup.at) && backup.at > 0 && backup.at <= Date.now() + 300_000 && text(backup.by) && count(backup.documentSequence) &&
     text(backup.staffAuthenticationRestorePolicy) && text(backup.notificationRestorePolicy));
-  group('rota.', backup.rota, 'rota_shifts rota_shift_creations rota_weeks rota_sites rota_people rota_time_off rota_requests rota_routines rota_routine_occurrences rota_prepare_receipts rota_payroll_signoffs rota_staffing_inputs rota_leave_state rota_leave_settings rota_leave_allowances rota_leave_days rota_leave_blocks rota_leave_events rota_sickness rota_leave_notices rota_contract_history rota_bradford_review');
+  group('rota.', backup.rota, 'rota_shifts rota_shift_creations rota_weeks rota_sites rota_people rota_time_off rota_requests rota_routines rota_routine_occurrences rota_prepare_receipts rota_payroll_signoffs rota_staffing_inputs rota_leave_state rota_leave_settings rota_leave_allowances rota_leave_days rota_leave_blocks rota_leave_events rota_sickness rota_leave_notices rota_contract_history rota_bradford_review rota_extra_hours');
   group('sales.', backup.salesHistory, 'settings stockCounts forecastDecisions forecastObservations imports products rows');
   if (hasRoasting) {
     group('roasting.', backup.roasting, 'lots batches events stockState');

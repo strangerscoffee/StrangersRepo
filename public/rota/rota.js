@@ -91,6 +91,7 @@
     if (/^off sick/i.test(n)) return { key: "sick", small: "Off sick", text: "Off sick" };
     if (/^went home sick/i.test(n)) return { key: "sick", small: "Home sick", text: n.replace(/\s*\(self-certified\)/i, "") };
     if (/^(late|came in late)\b/i.test(n)) return { key: "late", small: "Late", text: "Late" };
+    if (/^extra hours:/i.test(n)) return { key: "amended", small: "Extra hours", text: n };
     return { key: "amended", small: "Amended", text: n ? `Amended: ${n}` : "Amended" };
   };
   // A shift nobody worked (off sick): show the planned times struck through, not "08:00–08:00".
@@ -193,6 +194,7 @@
     mine: { t: "My shifts", ic: "mine" },
     leave: { t: "Holidays", ic: "plane" },
     sick: { t: "Report sickness", ic: "sick", parent: "mine" },
+    extra: { t: "Claim extra hours", ic: "hours", parent: "mine" },
     "leave-admin": {t: "Holiday management", ic:"plane", mgr:true, parent:"leave"},
     swaps: { t: "Open shifts", nav: "Open shifts", ic: "swap" },
     avail: { t: "When I can work", ic: "avail" },
@@ -248,10 +250,10 @@
     if (mgr()) {
       sn.append(link("week", "Week", "week"), link("mine", "My shifts", "mine"), link("leave", "Holidays", "plane"), link("requests", "Requests", "requests", R.badge),
         link("swaps", "Open shifts", "swap"), link("avail", "When I can work", "avail"),
-        link("sick", "Report sickness", "sick"), link("profile", "My profile", "profile"),
+        link("sick", "Report sickness", "sick"), link("extra", "Extra hours", "hours"), link("profile", "My profile", "profile"),
         el("div", { class: "h", text: "Manage" }), link("leave-admin", "Holiday management", "plane"), link("hours", "Hours", "hours"), link("settings", "Rota settings", "setup"));
     } else {
-      sn.append(link("mine", "My shifts", "mine"), link("leave", "Holidays", "plane"), link("swaps", "Open shifts", "swap"), link("avail", "When I can work", "avail"), link("sick", "Report sickness", "sick"), link("profile", "My profile", "profile"));
+      sn.append(link("mine", "My shifts", "mine"), link("leave", "Holidays", "plane"), link("swaps", "Open shifts", "swap"), link("avail", "When I can work", "avail"), link("sick", "Report sickness", "sick"), link("extra", "Extra hours", "hours"), link("profile", "My profile", "profile"));
       if (siteManager()) sn.append(el("div", { class: "h", text: "Manage" }), link("settings", "Site rota settings", "setup"));
     }
     const tb = $("#tabbar"); tb.replaceChildren();
@@ -290,7 +292,7 @@
 
   let badgeRequest = 0;
   function updateBadge(r) {
-    R.badge = r.timeOff.length + r.requests.filter((q) => (q.kind === "claim" && q.status === "open") || (q.kind === "cover" && q.status === "accepted")).length;
+    R.badge = r.timeOff.length + (r.extraHours || []).length + r.requests.filter((q) => (q.kind === "claim" && q.status === "open") || (q.kind === "cover" && q.status === "accepted")).length;
     renderNav();
   }
   async function refreshBadge() {
@@ -406,7 +408,7 @@
   let shiftPointer = null;
   // A sheet can still be loading from its button. The sickness form and its
   // confirmation stay in place until the person chooses to leave them.
-  const busy = () => R.tab === "sick" || (R.tab === "profile" && profileInUse()) || !!$('#page[aria-busy="true"], #main button[data-busy], #main button:active') ||
+  const busy = () => R.tab === "sick" || R.tab === "extra" || (R.tab === "profile" && profileInUse()) || !!$('#page[aria-busy="true"], #main button[data-busy], #main button:active') ||
     shiftPointer !== null || R.savingShiftMove || !!$("#page .shift-dragging") || !$("#sheet").hidden || ($("#peopleSheet") && !$("#peopleSheet").hidden) || ($("#acctMenu") && !$("#acctMenu").hidden) ||
     (document.activeElement && document.activeElement.closest?.("#page") && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) || !!$("#page [data-dirty]");
   // An admin can pick up a card while a live read is in flight. Keep this board
@@ -783,10 +785,10 @@
       setHead("mine", "My shifts", d.published ? "Published rota" : "Draft rota · visible to admins", {
         actions: weekNav(d.week, (week) => { R.everyoneWeek = week; render({ animate: week !== d.week }); }),
       });
-      if (!d.shifts.length) return [toggle, empty(d.published ? "No shifts this week." : "This week's rota hasn't been published yet."), sicknessLink()];
+      if (!d.shifts.length) return [toggle, empty(d.published ? "No shifts this week." : "This week's rota hasn't been published yet."), sicknessLink(), extraLink()];
       if (R.pday > 6) R.pday = 0;
       const body = el("div", { class: "stack" }, ...(wide.matches ? [planner.siteGrid(d, true)] : planner.phoneDay(d, true)));
-      return [toggle, body, sicknessLink()];
+      return [toggle, body, sicknessLink(), extraLink()];
     }
     const today = londonToday(), now = londonNow();
     const { wk, lo, hi, from, to } = mineDateRange(today);
@@ -938,7 +940,7 @@
     const sitesText = me.primarySite ? `${siteName(me.primarySite)} (primary)${(me.sites || []).length ? ", also " + joinAnd(me.sites.map(siteName)) : ""}` : (me.sites || []).length ? joinAnd(me.sites.map(siteName)) : "Any site";
     right.push(el("section", { class: "panel mavail" }, el("dl", { class: "avail" }, ...DAYS.map(chip)), el("p", { class: "note", text: `${sitesText} · set by an admin` })));
 
-    left.push(sicknessLink());
+    left.push(sicknessLink(), extraLink());
     return [toggle, el("div", { class: "mgrid" }, el("div", { class: "mcol" }, ...left), el("div", { class: "mcol" }, ...right))];
   }
 
@@ -1326,6 +1328,16 @@
         return leaveAction(trigger, ui => ui.review({...t, days: t.days || []}, trigger, hadFocus));
       }, "btn request-review", { "data-rota-focus": "review-absence:" + t.id })))))
       : noRequests("No leave requests waiting", "New requests will appear here for review."));
+    // Extra hours claims (src/rota/extraHours.ts): approve as claimed, with other times, or decline with a reason.
+    const claims = r.extraHours || [];
+    out.push(el("h2", { class: "rota-section-heading", text: "Extra hours" + (claims.length ? ` · ${claims.length}` : "") }),
+      claims.length ? el("div", { class: "list glass request-list" }, ...claims.map((c) => el("div", { class: "lrow request-card", "data-extra-claim": c.id }, avatar(c.name),
+        el("span", { class: "t" }, el("b", { text: `${c.name} claimed ${claimHm(c.extraHours)} extra` }),
+          el("span", { class: "pill request-kind", text: c.kind === "extra" ? "Not on the rota" : "Longer shift" }),
+          el("span", { class: "s", text: `${shortM(c.day)} · ${c.siteName} · ${c.planned ? `rota ${c.planned.start}–${c.planned.end}, ` : ""}worked ${claimTimes(c.claimed)}` }),
+          el("span", { class: "request-note", text: c.reason })),
+        el("span", { class: "acts" }, btn("Review claim", (event) => reviewExtraClaim(c, event.currentTarget), "btn request-review", { "data-rota-focus": "review-extra:" + c.id })))))
+        : noRequests("No extra hours waiting", "Claims staff send for extra hours will appear here for approval."));
     const isReady = q => q.kind === "claim" || q.status === "accepted";
     const ready = r.requests.filter(isReady), waiting = r.requests.filter(q => !isReady(q));
     const requestRow = (q) => {
@@ -1385,6 +1397,69 @@
     if (ready) footer.append(btn("Approve", () => decide("approve")));
   }
 
+  const claimHm = (h) => { const m = Math.round(Math.abs(h) * 60), hh = Math.floor(m / 60), mm = m % 60; return hh && mm ? `${hh}h ${mm}m` : hh ? `${hh}h` : `${mm}m`; };
+  const claimTimes = (t) => `${t.start}–${t.end}${t.breakMins ? ` (${t.breakMins} min break)` : ""}`;
+
+  // An extra hours claim: the times can be changed before approving; declining needs a reason the person sees.
+  function reviewExtraClaim(claim, trigger) {
+    const account = R.auth;
+    const error = el("p", { class: "smsg", role: "alert" });
+    const footer = el("div", { class: "sfoot" });
+    const start = el("input", { type: "time", id: "xh_start", step: 300, value: claim.claimed.start });
+    const end = el("input", { type: "time", id: "xh_end", step: 300, value: claim.claimed.end });
+    const brk = el("input", { type: "number", id: "xh_break", min: 0, max: 180, step: 5, inputmode: "numeric", value: String(claim.claimed.breakMins) });
+    const note = el("input", { type: "text", id: "xh_note", maxlength: 300, placeholder: "Optional when approving; needed to decline" });
+    const sum = el("p", { class: "note", "aria-live": "polite" });
+    const fld = (id, t, input) => el("div", { class: "field" }, el("label", { class: "label", for: id, text: t }), input);
+    const minsOf = (t) => /^\d\d:\d\d$/.test(t) ? Number(t.slice(0, 2)) * 60 + Number(t.slice(3)) : null;
+    const approve = btn("Approve", () => decide("approve"));
+    function draw() {
+      const s = minsOf(start.value), e = minsOf(end.value), b = Number(brk.value);
+      const changed = start.value !== claim.claimed.start || end.value !== claim.claimed.end || b !== claim.claimed.breakMins;
+      approve.textContent = changed ? "Approve with these times" : "Approve";
+      if (s == null || e == null || e <= s || !Number.isInteger(b) || b < 0 || b >= e - s) { sum.textContent = "Enter a start before the finish and a break shorter than the time worked."; approve.disabled = true; return; }
+      approve.disabled = false;
+      const paid = (e - s - b) / 60, extra = paid - claim.plannedHours;
+      sum.textContent = `${claimHm(paid)} paid${claim.planned ? ` (${extra >= 0 ? "+" : "−"}${claimHm(extra)} on the rota's ${claimHm(claim.plannedHours)})` : ""}`;
+    }
+    start.oninput = draw; end.oninput = draw; brk.oninput = draw;
+    const body = el("div", { class: "sbody" },
+      el("p", { class: "rota-review-title", text: `${claim.name}: ${claim.kind === "extra" ? "a shift that wasn't on the rota" : "longer on their shift"}` }),
+      el("p", { class: "note", text: `${longD(claim.day)} · ${claim.siteName}${claim.planned ? ` · on the rota ${claimTimes(claim.planned)}` : ""}` }),
+      el("blockquote", { class: "quote", text: claim.reason }),
+      el("div", { class: "sfields" }, fld("xh_start", "Started", start), fld("xh_end", "Finished", end), fld("xh_break", "Unpaid break (minutes)", brk),
+        el("div", { class: "field wide" }, el("label", { class: "label", for: "xh_note", text: "Note to them" }), note)),
+      sum, error, footer);
+    openSheet("Review extra hours", body, { left: cancelLink(), trigger });
+    const showing = sheetContext();
+    let saving = false;
+    async function decide(action) {
+      if (saving) return;
+      if (action === "decline" && !note.value.trim()) { error.textContent = "Say why it's declined. They'll see this."; note.focus(); return; }
+      saving = true;
+      for (const button of footer.children) button.disabled = true;
+      error.textContent = "";
+      try {
+        const times = action === "approve" ? { start: start.value, end: end.value, breakMins: Number(brk.value) } : {};
+        await api("POST", `/api/rota/extra-hours/${encodeURIComponent(claim.id)}/decide`, { ifVersion: claim.version, action, note: note.value.trim(), ...times });
+        if (R.auth !== account) return;
+        if (R.weekData) R.weekData._at = 0;
+        if (showing()) closeSheets();
+        if (R.tab === "requests") refreshAfterSheet();
+        else refreshBadge();
+        toast(action === "approve" ? `Approved. ${first(claim.name)}'s hours are on the rota.` : "Declined. They'll get an email.");
+      } catch (e) {
+        if (showing()) error.textContent = e.message;
+      } finally {
+        saving = false;
+        for (const button of footer.children) button.disabled = false;
+        if (showing()) draw();
+      }
+    }
+    footer.append(btn("Decline", () => decide("decline"), "btn ghost danger"), approve);
+    draw();
+  }
+
   /* ---------- more, private hours and business site settings ---------- */
 
   function renderMore() {
@@ -1400,6 +1475,7 @@
       tools("Your work", row("Open shifts", "Shifts you could pick up", "swap", "teal", () => go("swaps")),
         row("When I can work", "Your weekly pattern and time off", "avail", "indigo", () => go("avail")),
         row("Report sickness", "Record sickness or an early finish", "sick", "red", () => go("sick")),
+        row("Claim extra hours", "Hours you worked beyond the rota, for approval", "hours", "green", () => go("extra")),
         row("My profile", "Your contact details and start date", "profile", "blue", () => go("profile"))),
       !inAdmin && tools("Account", ...accountItems().map(([t, ic, fn, danger]) => el("button", { class: "lrow" + (danger ? " danger" : ""), type: "button", onclick: fn },
         el("span", { class: "tile " + (danger ? "red" : "grey") }, svgi(ICON[ic])), el("span", { class: "t" }, el("b", { text: t }), danger ? el("span", { class: "s", text: "Signed in as " + R.auth.user.name }) : null)))));
@@ -1569,6 +1645,10 @@
   const sicknessLink = () => el("a", { href: "#sick", class: "sick-link" }, el("span", { class: "sick-link-ic", "aria-hidden": "true" }, svgi(ICON.sick)),
     el("span", {}, el("b", { text: "Report sickness" }), el("span", { text: "Off sick or went home early" })), el("span", { class: "sick-link-go", "aria-hidden": "true" }, svgi(ICON.chevR)));
 
+  /** The card on My shifts that opens Claim extra hours (public/rota/extra.js). */
+  const extraLink = () => el("a", { href: "#extra", class: "extra-link" }, el("span", { class: "sick-link-ic", "aria-hidden": "true" }, svgi(ICON.hours)),
+    el("span", {}, el("b", { text: "Claim extra hours" }), el("span", { text: "Worked longer than the rota? Send it for approval" })), el("span", { class: "sick-link-go", "aria-hidden": "true" }, svgi(ICON.chevR)));
+
   // The template's asset URLs are fingerprinted with this page. Load code and styles together,
   // and let the same route retry if a download fails while the device is offline.
   function rotaFeature(name, create) {
@@ -1613,6 +1693,9 @@
   const Sick = rotaFeature('sickness', create => create({
     el, svgi, btn, api, get, setHead, go, toast, fmt, addDays, monday, londonToday, londonNow, isAdmin, me: () => R.auth.user,
   }));
+  const Extra = rotaFeature('extra', create => create({
+    el, svgi, btn, api, get, setHead, go, toast, fmt, londonToday, me: () => R.auth.user,
+  }));
   const Planner = rotaFeature('planner', create => create({
     R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide, replaceRoute, workspaceTarget, inAdmin, notifyAdmin,
     api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus, refreshAfterSheet, refreshPage, sheetContext,
@@ -1625,10 +1708,11 @@
   SCStaffNavigation.preloadOnPress(control => {
     if (!R.auth || R.offline) return;
     const page = control.dataset.rotaFocus?.match(/^(?:tab|side):([a-z-]+)$/)?.[1] ||
-      (control.matches('.sick-link[href="#sick"]') && "sick");
+      (control.matches('.sick-link[href="#sick"]') && "sick") || (control.matches('.extra-link[href="#extra"]') && "extra");
     if (!page || !allowed(page)) return;
     if (page === "leave" || page === "leave-admin") return Leave.files();
     if (page === "sick") return Sick.files();
+    if (page === "extra") return Extra.files();
     if (page === "week") return Planner.files();
   });
 
@@ -1662,7 +1746,7 @@
   }
 
   const PAGE_RENDER = {
-    sick: featurePage(Sick, 'page'), leave: featurePage(Leave, 'dashboard', readHolidays), "leave-admin": featurePage(Leave, 'admin'),
+    sick: featurePage(Sick, 'page'), extra: featurePage(Extra, 'page'), leave: featurePage(Leave, 'dashboard', readHolidays), "leave-admin": featurePage(Leave, 'admin'),
     week: featurePage(Planner, 'week', ([day, mode]) => mode === 'fortnight' ? undefined : readWeek(planningWeek(day))),
     day: featurePage(Planner, 'day'),
     mine: renderMine, swaps: renderSwaps, avail: renderAvail, profile: renderProfile,
@@ -1697,7 +1781,7 @@
   async function start() {
     try {
       const auth = await SC.startSession({ clear: () => {
-        renderSeq++; Leave.clear(); Sick.clear(); Planner.clear();
+        renderSeq++; Leave.clear(); Sick.clear(); Extra.clear(); Planner.clear();
         R.auth = null; renderedDayOwner = undefined; R.weekData = null; R.leaveMonth = ""; R.approvers = []; R.everyone = false;
         R.focusPerson = null; R.peopleQuery = ""; R.waitingRequestsOpen = undefined;
         for (const key of Object.keys(HUE.id)) delete HUE.id[key]; for (const key of Object.keys(HUE.name)) delete HUE.name[key];

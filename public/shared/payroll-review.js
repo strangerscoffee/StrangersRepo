@@ -55,6 +55,9 @@
     if (r.people.some((p) => p.overtimeReview?.length)) notes.push(el("div", { class: "alert rp warn", role: "note" }, el("span", { class: "ic" }, warn()), el("span", { class: "t" },
       el("b", { text: "Basic and overtime hours to check" }),
       el("span", { text: "Some completed weeks have no dated maximum or one that changed midweek. Check the marked rows before running payroll. Total hours are unchanged." }))));
+    if (r.pendingClaims) notes.push(el("div", { class: "alert rp warn", role: "note" }, el("span", { class: "ic" }, warn()), el("span", { class: "t" },
+      el("b", { text: `${plural(r.pendingClaims, "extra hours claim")} waiting` }),
+      el("span", { text: "Staff have claimed extra hours on days in this period. Approve or decline them in Requests first: they aren't in these figures until approved." }))));
     if (r.draftWeeks.length) notes.push(el("div", { class: "alert rp warn", role: "note" }, el("span", { class: "ic" }, warn()), el("span", { class: "t" }, el("b", { text: `${plural(r.draftWeeks.length, "week")} not published` }),
       el("span", { text: `${r.draftWeeks.length === 1 ? "Week" : "Weeks"} of ${r.draftWeeks.map((w) => fmt(w, { day: "numeric", month: "short" })).join(", ")}: hours as they stand on the rota now.` }))));
     if (r.toCome) notes.push(el("div", { class: "alert rp info", role: "note" }, el("span", { class: "ic" }, warn()), el("span", { class: "t" }, el("b", { text: "This period is still open" }),

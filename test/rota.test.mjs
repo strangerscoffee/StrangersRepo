@@ -1024,7 +1024,7 @@ test("the rota host: / is the rota, diary pages go there, diary APIs are refused
     assert.match(payroll.headers.get("content-type"), /javascript/);
     assert.equal(payroll.headers.get("cache-control"), "private, max-age=31536000, immutable");
     const deferred = [...html.matchAll(/<template id="rota-[^"]+-assets"><script type="module" src="([^"]+)"/g)].map(match => assetPath(match[1]));
-    assert.deepEqual(deferred, ["/rota/leave.js", "/rota/sickness.js", "/rota/planner.js"]);
+    assert.deepEqual(deferred, ["/rota/leave.js", "/rota/sickness.js", "/rota/extra.js", "/rota/planner.js"]);
     assert.ok(deferred.every(path => !startup.includes(path)), "optional features load on their own route");
     const db = await fetch(host.base + "/api/db/get", { method: "POST", headers: { "content-type": "application/json", cookie: c }, body: JSON.stringify({ path: "days/x" }) });
     assert.equal(db.status, 404, "the diary's data API isn't on the rota host");

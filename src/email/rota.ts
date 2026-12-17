@@ -11,7 +11,7 @@ import { Ctx, ROTA_SITES, ReqRow, Shift } from "../rota/types";
 import { shiftEndTimestamp } from "../../public/rota/staffing.js";
 import { EmailKind, Outgoing, Recipient, emailReady, linksFor, prefsOf, recipients, sendAll, wants } from "./send";
 import { deliverStaffEmails, enqueueStaffEmails, type StaffEmail } from "./staffOutbox";
-import { Change, MailShift, changedEmail, openShiftsEmail, publishedEmail, requestEmail, shiftsCalendar, shortDay, timeOffEmail, leaveDatesEmail } from "./templates";
+import { Change, MailShift, changedEmail, openShiftsEmail, publishedEmail, requestEmail, shiftsCalendar, shortDay, timeOffEmail, leaveDatesEmail, extraHoursClaimEmail, extraHoursDecidedEmail } from "./templates";
 
 type Base = { rota: string; diary: string };
 type Snap = { id: string; day: string; start: string; end: string; site: string; job: string; hours: number };
@@ -162,6 +162,37 @@ export async function leaveDatesChanged(env: Env, exec: ExecutionContext | undef
   const links = await linksFor(env, base, r.id, "requests");
   sendAll(env, exec, [{ to: r, kind: "requests", links, about: `absence dates changed to ${after.from}`,
     mail: leaveDatesEmail({ name: r.name, kind: t.kind, pending: t.status === "requested", before, after, by: by.name, links }) }]);
+}
+
+type ClaimMail = { id: string; day: string; siteName: string; kind: string; claimed: { start: string; end: string; breakMins: number }; planned: { start: string; end: string; breakMins: number } | null;
+  extraHours: number; reason: string; final: { start: string; end: string; breakMins: number } | null; approvedExtra: number | null; decisionNote: string; status: string };
+
+/** A new extra hours claim: every active admin with an address and requests emails on (not the person themselves). */
+export async function extraHoursClaimed(env: Env, exec: ExecutionContext | undefined, base: Base, who: { id: string; name: string }, c: ClaimMail) {
+  if (!emailReady(env)) return;
+  const { adminEmailBase } = await import("./send");
+  const ids = (await env.DB.prepare("SELECT id FROM users WHERE active = 1 AND role = 'admin' AND id <> ?").bind(who.id).all<{ id: string }>()).results.map((r) => r.id);
+  const people = await recipients(env, ids);
+  const reviewUrl = adminEmailBase(env, base) + "#schedule/requests";
+  const out: Outgoing[] = [];
+  for (const id of ids) {
+    const r = people.get(id);
+    if (!wants(r, "requests") || r.role !== "admin") continue;
+    const links = await linksFor(env, base, id, "requests");
+    out.push({ to: r, kind: "requests", links, about: `extra hours claimed by ${who.name}`,
+      mail: extraHoursClaimEmail({ name: r.name, who: who.name, day: c.day, siteName: c.siteName, kind: c.kind, claimed: c.claimed, planned: c.planned, extraHours: c.extraHours, reason: c.reason, reviewUrl, links }) });
+  }
+  sendAll(env, exec, out);
+}
+
+/** The person hears whether their claim was approved (and with which times) or declined. */
+export async function extraHoursDecided(env: Env, exec: ExecutionContext | undefined, base: Base, userId: string, c: ClaimMail, by: string) {
+  if (!emailReady(env)) return;
+  const r = (await recipients(env, [userId])).get(userId);
+  if (!wants(r, "requests")) return;
+  const links = await linksFor(env, base, r.id, "requests");
+  sendAll(env, exec, [{ to: r, kind: "requests", links, about: `extra hours ${c.status} for ${c.day}`,
+    mail: extraHoursDecidedEmail({ name: r.name, day: c.day, siteName: c.siteName, approved: c.status === "approved", claimed: c.claimed, final: c.final, extraHours: c.approvedExtra, note: c.decisionNote, by, links }) }]);
 }
 
 /** The person acting, for attribution only. A private account email is never a shared reply address. */
