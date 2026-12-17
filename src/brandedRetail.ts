@@ -250,23 +250,13 @@ async function receiptPage(req: Request, env: Env, url: URL, reference: string, 
   if (!receipt) return retry();
   if (!pdf) return html(renderConsumerReceipt(receipt));
 
-  return receiptPdfResponse(env, url, receipt, headers, head).catch(() => retry());
+  return receiptPdfResponse(receipt, headers, head).catch(() => retry());
 }
 
 async function receiptPdfResponse(
-  env: Env, url: URL, receipt: NonNullable<ReturnType<typeof consumerReceiptFromOrder>>, headers: Headers, head = false,
+  receipt: NonNullable<ReturnType<typeof consumerReceiptFromOrder>>, headers: Headers, head = false,
 ): Promise<Response> {
-  let bytes: Uint8Array | null = null;
-  if (!head) {
-    let logo: string | undefined;
-    try {
-      const asset = await env.ASSETS.fetch(new Request(new URL("/consumer-preview/assets/mark.svg", url)));
-      if (asset.ok && asset.headers.get("content-type")?.startsWith("image/svg+xml")) {
-        logo = decode(await readBytes(asset, 16 * 1024, "The receipt logo was too large."));
-      } else await asset.body?.cancel();
-    } catch { /* A missing logo does not prevent the receipt from being downloaded. */ }
-    bytes = consumerReceiptPdf(receipt, logo);
-  }
+  const bytes = head ? null : consumerReceiptPdf(receipt);
   headers.set("content-type", "application/pdf");
   headers.set("content-disposition", `attachment; filename="strangers-receipt-${receipt.reference}.pdf"`);
   return new Response(bytes ? new Uint8Array(bytes).buffer : null, { headers });
@@ -304,7 +294,7 @@ async function guestReceiptPdf(req: Request, env: Env, url: URL, reference: stri
     }
     if (result?.status !== 200) return retry();
     const receipt = consumerReceiptFromOrder(result.data.order, reference);
-    return receipt ? await receiptPdfResponse(env, url, receipt, headers) : retry();
+    return receipt ? await receiptPdfResponse(receipt, headers) : retry();
   } catch {
     return retry();
   }

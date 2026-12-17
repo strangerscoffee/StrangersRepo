@@ -1327,6 +1327,12 @@ html[data-hide-figures] .w-invoicing .ph-private-mask>span[aria-hidden=true]{fon
 }
 .ph-invoice-paper .wi-document-meta,.ph-invoice-paper .wi-document-totals{box-shadow:none}
 .ph-invoice-paper .wi-address{overflow-wrap:anywhere}
+.wi-files .wi-file-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px;min-width:0}
+.wi-files .wi-file-actions .btn,.wi-files .wi-workflow-log .btn{min-height:44px;text-align:center}
+.wi-files .wi-workflow-log>li{display:flex;align-items:center;gap:8px 14px}
+.wi-files .wi-workflow-log>li>div{flex-basis:145px}
+.wi-files .wi-workflow-log>li .hint{margin-top:3px}
+.wi-files .wi-workflow-log .num{font-variant-numeric:tabular-nums}
 .ph-billing-sheet .wi-foot .row>.btn{min-height:44px}
 .ph-billing-sheet .wi-foot .row>.btn.soft{background:transparent}
 .ph-billing-sheet .wi-head h2{font-size:17px;letter-spacing:-.2px}

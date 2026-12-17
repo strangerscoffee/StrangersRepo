@@ -1539,7 +1539,7 @@ function historyStatus(order) {
   const description = returned ? "Royal Mail has returned your parcel. Contact Strangers for help with your order." : delivered ? "Delivery confirmed by Royal Mail." : descriptions[status] || "Contact Strangers for an update.";
   const badge = `<span class="order-state status-${status.toLowerCase().replaceAll(" ", "-")}">${escape(statusLabel(status))}</span>`;
   if (status === "Cancelled" && order.skipped) return `<span class="order-state status-cancelled">Skipped</span><p class="history-cancelled">${order.skipped.customer ? "You skipped this delivery." : "Strangers skipped this delivery."} ${hasStandingFollowUp(order) ? "A follow-up order was created. Check its current status in My orders." : "Your next delivery isn’t confirmed yet."}</p>`;
-  if (status === "Cancelled") return `${badge}<p class="history-cancelled">This order was cancelled. No further preparation updates are expected.</p>`;
+  if (status === "Cancelled") return `${badge}<p class="history-cancelled">This order was cancelled.${order.invoice ? " Cancelling an order doesn’t automatically cancel its invoice or issue a refund. Contact Strangers if you need help with your balance." : " No further preparation updates are expected."}</p>`;
   return `<div class="history-status">${badge}<p>${description}</p></div>${current >= 0 ? `<ol class="history-progress" aria-label="Order progress">${states.map((step, i) => `<li ${i < current ? 'class="done"' : ""} ${i === current ? 'aria-current="step"' : ""}><span class="progress-marker" aria-hidden="true">${i < current ? "✓" : i + 1}</span><span>${escape(step === "New" ? "Received" : statusLabel(step))}<span class="sr-only">${i < current ? ", completed" : i === current ? ", current stage" : ", not reached"}</span></span></li>`).join("")}</ol>` : ""}`;
 }
 function historyTrackingUrl(order, link = order.trackingUrl) {
@@ -1748,7 +1748,7 @@ async function loadOrders({ append = false, refresh = false } = {}) {
 }
 // Admin can switch invoices off for customers: then My orders has no Invoices tab, balance note or invoice loading.
 let invoiceAccessRevision = 0;
-const invoicesShown = () => !!session?.customer && session.invoices !== false;
+const invoicesShown = () => !!session?.customer && pricesShown() && session.invoices === true;
 const upcomingShown = () => session?.me.role === "wholesale" && !!session.customer;
 const calendarDate = (day, options) => new Date(day + "T12:00:00Z").toLocaleDateString("en-GB", { ...options, timeZone: "UTC" });
 function renderDeliveryCalendar({ events, through, today, capped, laterOrders }) {
@@ -1805,6 +1805,7 @@ function applyInvoiceSwitch() {
   document.querySelector(".history-sections").hidden = !shown && !upcomingShown();
   if (!shown) {
     invoiceAccessRevision++;
+    showInvoiceAdjustments(false);
     customerInvoices = []; invoiceCursor = null; invoiceTotal = 0; invoicePages = 0;
     for (const id of ["#customer-invoices-list", "#customer-invoice-summary", "#invoice-count", "#history-invoice-note"]) $(id).replaceChildren();
     $("#history-invoice-note").hidden = true;
@@ -1834,7 +1835,7 @@ async function refreshInvoiceSwitch(retrying = false) {
     if (!currentCheck()) return;
     if (current.me.id !== identity || current.customer?.id !== customerId) { location.reload(); return; }
     if (typeof current.invoices !== "boolean") throw new Error("Missing invoice visibility");
-    allowed = current.invoices;
+    allowed = current.invoices && current.showPrices !== false;
   } catch (error) {
     if (!currentCheck()) return;
     if (error.status === 401) { goSignIn(); return; }
@@ -2319,6 +2320,7 @@ function clearOrderingSession() {
   for (const timer of addedTimers.values()) clearTimeout(timer); addedTimers.clear();
   ready = false; session = null; basket = []; history = []; staleStandingVersions.clear(); pendingAttempt = null; $("#announcement").hidden = true;
   accountLocations = []; accountBase = null; accountUnconfirmed = []; renderAccountConflicts([]); customerInvoices = []; STORAGE_KEY = null;
+  showInvoiceAdjustments(false);
   setCatalogue([]); photoIndexes.clear();
   for (const id of ["#products","#order-items","#review-items","#order-history","#upcoming-calendar","#upcoming-status","#customer-invoices-list","#customer-invoice-summary","#history-invoice-note","#account-locations","#signed-in-name","#account-business","#account-payment-terms","#account-payment-note","#review-business","#review-location-name","#delivery-summary","#review-payment-terms","#review-total","#review-grand","#complete-message","#complete-total","#complete-note","#complete-location","#complete-payment-terms","#reorder-items","#reorder-skipped-items","#reorder-summary","#reorder-existing","#location-choices","#location-remove-summary","#grind-product-name",".grind-choices"]) $(id)?.replaceChildren();
   renderAccountIdentity();
@@ -2331,55 +2333,224 @@ start();
 // Issued invoices remain available in My orders even after their source order is removed.
 let customerInvoices = [], invoiceCursor = null, invoiceTotal = 0, invoicePages = 0, invoiceLoading = false;
 function customerInvoiceCard(invoice, expanded) {
-  const review = invoice.accounting?.status === "review", paid = !!invoice.payment?.paid, overdue = !paid && (invoice.payment?.status === "overdue" || !!invoice.payment?.overdue), partial = invoice.payment?.status === "part-paid";
-  const voided = invoice.payment?.status === "voided", settled = invoice.payment?.status === "settled";
+  const { payment, cancellationReview } = invoice;
+  const status = customerPaymentStatus(invoice);
+  const voided = payment.status === "voided", settled = payment.status === "settled";
   const changed = !!invoice.accounting?.invoiceChanged;
-  const label = voided ? "Voided" : review ? "Balance unconfirmed" : settled ? "No payment due" : paid ? "Paid" : partial ? (overdue ? "Part paid · Overdue" : "Part paid") : overdue ? "Overdue" : "Unpaid";
-  const showPaymentInstructions = !paid && !voided && !review && !settled && invoice.payment.outstandingPence > 0;
-  const date = value => value ? new Date(value + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Europe/London" }) : "Not set";
-  const href = "/api/wholesale/invoices/" + encodeURIComponent(invoice.id) + "/pdf";
-  const checked = invoice.payment.checkedAt ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" }).format(new Date(invoice.payment.checkedAt)) : "";
-  const dueDate = invoice.payment.dueDate ?? invoice.dueDate;
-  const due = voided ? "Voided in QuickBooks" : review ? "Contact Strangers to confirm the current balance" : settled ? "Settled in QuickBooks" : paid ? (invoice.payment.paidDate ? "Paid " + date(invoice.payment.paidDate) : "£0.00 due") : dueDate ? "Due " + date(dueDate) : "Payment due under the agreed terms";
+  const showPaymentInstructions = status.outstanding && !changed;
+  const base = "/api/wholesale/invoices/" + encodeURIComponent(invoice.id);
+  const checked = payment.checkedAt ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" }).format(new Date(payment.checkedAt)) : "";
   return `<article class="customer-invoice-card" data-customer-invoice="${escape(invoice.id)}" aria-labelledby="customer-invoice-${escape(invoice.id)}">
     <div class="invoice-card-head"><div><h3 id="customer-invoice-${escape(invoice.id)}">${escape(invoice.number)}</h3>
-      <p class="invoice-card-date">${escape(date(invoice.invoiceDate))}${invoice.deliveryLocation?.name ? " · " + escape(invoice.deliveryLocation.name) : ""}</p>
+      <p class="invoice-card-date">${escape(invoiceDay(invoice.invoiceDate))}${invoice.deliveryLocation?.name ? " · " + escape(invoice.deliveryLocation.name) : ""}</p>
       ${invoice.originalInvoiceNumber ? `<p class="invoice-card-date">Replaces invoice ${escape(invoice.originalInvoiceNumber)}</p>` : ""}</div>
       <div class="invoice-card-total"><strong>${voided || settled ? money(0) + " due" : money(invoice.payment.totalPence ?? invoice.totals.grossPence)}</strong>${voided || settled ? "" : "<span>Invoice total</span>"}</div>
     </div>
-    <div class="invoice-status-line"><span class="invoice-state ${voided || settled ? "voided" : review ? "review" : paid ? "paid" : overdue ? "overdue" : "unpaid"}">${label}</span>${!voided && invoice.payment.hasVoidedPayment ? '<span class="invoice-state review">Payment voided</span>' : ""}<span>${escape(due)}</span></div>
-    ${!review && invoice.payment.outstandingPence > 0 ? `<p class="invoice-balance">${partial ? "Remaining balance" : "Outstanding"} <strong>${money(invoice.payment.outstandingPence)}</strong></p>` : ""}
+    <div class="invoice-position">${status.html}</div>
+    ${cancellationReview ? `<p class="invoice-review-note">${escape(cancellationReview.reason)} Please wait for confirmation before paying.</p>` : ""}
     ${checked ? `<p class="invoice-checked">Payment status checked ${escape(checked)}</p>` : ""}
-    ${changed ? '<p class="history-summary">Current balance from QuickBooks. The PDF contains the original issued details.</p>' : ""}
-    <a class="button button-outline invoice-pdf" data-invoice-pdf href="${href}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></svg>View invoice PDF <span class="sr-only">(opens in a new tab)</span></a>
-    <details class="invoice-details" ${expanded.has(String(invoice.id)) ? "open" : ""}><summary>${voided || changed || review || settled ? "Original invoice details" : showPaymentInstructions ? "Invoice details and payment instructions" : "Invoice details"}</summary>
+    ${changed ? '<p class="history-summary">The original invoice shows the details at issue. Check the current copy for the latest status.</p>' : ""}
+    <div class="invoice-links">
+      ${invoicePdfLink("status", base + "/status/pdf", "Current invoice PDF", invoice.number, true)}
+      ${invoicePdfLink("original", base + "/pdf", "Original invoice PDF", invoice.number)}
+    </div>
+    <details class="invoice-details" ${expanded.has(String(invoice.id)) ? "open" : ""}><summary>Payment history, receipts and details</summary>
       <div class="invoice-detail-body">
+        <section class="invoice-history" aria-label="Payment history">
+          <h4>Payment history</h4>
+        </section>
         <p class="invoice-postal"><b>Billed to</b><br>${escape([invoice.billTo.name, invoice.billTo.address, invoice.billTo.postcode].filter(Boolean).join("\n"))}</p>
-        ${showPaymentInstructions && !changed ? `<p class="invoice-detail-note">${escape(invoice.paymentTerms.label)}${invoice.paymentTerms.note ? " · " + escape(invoice.paymentTerms.note) : ""}</p>` : ""}
+        ${showPaymentInstructions && invoice.paymentTerms ? `<p class="invoice-detail-note" data-payment-instructions hidden>${escape(invoice.paymentTerms.label)}${invoice.paymentTerms.note ? " · " + escape(invoice.paymentTerms.note) : ""}</p>` : ""}
         <p class="invoice-detail-note">${invoice.orderIds?.length > 1 ? invoice.orderIds.length + " orders" : "Order " + escape(invoice.orderId)}${invoice.orderReference ? " · " + escape(invoice.orderReference) : ""}</p>
         <dl class="invoice-amounts"><div><dt>Net subtotal</dt><dd>${money(invoice.totals.netPence)}</dd></div><div><dt>VAT</dt><dd>${money(invoice.totals.vatPence)}</dd></div><div><dt>${voided || changed ? "Original invoice total" : "Invoice total"}</dt><dd>${money(invoice.totals.grossPence)}</dd></div></dl>
-        ${showPaymentInstructions && invoice.paymentInstructions ? `<p class="invoice-postal"><b>How to pay</b><br>${escape(invoice.paymentInstructions)}</p>` : ""}
+        ${showPaymentInstructions && invoice.paymentInstructions ? `<p class="invoice-postal" data-payment-instructions hidden><b>How to pay</b><br>${escape(invoice.paymentInstructions)}</p>` : ""}
       </div>
     </details>
   </article>`;
 }
-function renderCustomerInvoices(summary, previousCount) {
+function customerPaymentStatus(invoice, record) {
+  const payment = invoice.payment;
+  const stale = record && record.status !== "review" && (record.balancePence !== payment.outstandingPence ||
+    (record.status === "voided") !== (payment.status === "voided") || !!record.cancellationReview !== !!invoice.cancellationReview);
+  const review = !!invoice.cancellationReview || record?.incomingPayment || stale || record?.status === "review" ||
+    invoice.accounting?.status === "review" || payment.status === "review" || payment.outstandingPence === null;
+  const paidDate = record ? record.payments.at(-1)?.date : payment.paidDate;
+  const paid = record ? record.status === "paid" && !!paidDate : payment.paid && (!!paidDate || payment.source !== "quickbooks");
+  const partial = payment.status === "part-paid";
+  const overdue = payment.status === "overdue" || payment.overdue;
+  const voided = payment.status === "voided";
+  const due = payment.dueDate ?? invoice.dueDate;
+  let label, tone, detail;
+  if (invoice.cancellationReview) {
+    label = "Cancellation review"; tone = "review"; detail = "Balance on hold";
+  } else if (record?.incomingPayment) {
+    label = "Payment being checked"; tone = "review"; detail = "Please wait before paying again.";
+  } else if (review) {
+    label = "Balance unconfirmed"; tone = "review"; detail = stale ? "Refresh invoices for the latest balance." : "Contact Strangers to confirm the current balance.";
+  } else if (voided) {
+    label = "Voided"; tone = "voided"; detail = "No payment due";
+  } else if (paid) {
+    label = "Paid"; tone = "paid"; detail = paidDate ? invoiceDay(paidDate) : "£0.00 due";
+  } else if (payment.outstandingPence === 0) {
+    label = "Settled"; tone = "paid"; detail = "No payment due";
+  } else {
+    const applied = record?.adjustments.length && !record.payments.length ? "Part credited" : "Part paid";
+    label = partial ? applied + (overdue ? " · Overdue" : "") : overdue ? "Overdue" : "Unpaid";
+    tone = overdue ? "overdue" : "unpaid"; detail = due ? "Due " + invoiceDay(due) : "Payment due under the agreed terms";
+  }
+  const outstanding = !paid && !voided && !review && payment.outstandingPence > 0;
+  const html = `<div class="invoice-status-line"><span class="invoice-state ${tone}">${label}</span> <span${label === "Paid" && paidDate ? ' class="invoice-paid-date"' : ""}>${escape(detail)}</span>${!voided && payment.hasVoidedPayment ? '<span class="invoice-state review">Payment voided</span>' : ""}</div>
+    ${outstanding ? `<p class="invoice-balance${partial ? " partial" : ""}">${partial ? "Remaining balance" : "Outstanding"} <strong>${money(payment.outstandingPence)}</strong></p>` : ""}`;
+  return { html, outstanding, stale };
+}
+function invoiceDay(value) {
+  if (!value) return "";
+  return new Date(value + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Europe/London" });
+}
+function invoicePdfLink(kind, path, label, number, primary = false) {
+  const attribute = kind === "original" ? "data-invoice-pdf" : `data-invoice-${kind}-pdf`;
+  return `<a class="button ${primary ? "button-dark" : "button-outline"} invoice-pdf" ${attribute} href="${escape(path)}" target="_blank" rel="noopener">
+    ${label}<span class="sr-only"> for ${escape(number)} (opens in a new tab)</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
+  </a>`;
+}
+function paymentHistoryHtml(invoice, record) {
+  const payments = record.payments.map(payment => ({ ...payment, label: "Payment" }));
+  const credits = record.adjustments.map(credit => ({ ...credit, label: "Credit applied" }));
+  const entries = [...payments, ...credits].sort((a, b) => b.date.localeCompare(a.date));
+  const rows = entries.map(entry => `<div><dt>${entry.label} <small>${escape(invoiceDay(entry.date))}</small></dt><dd>${money(entry.amountPence)}</dd></div>`);
+  if (record.appliedPence > 0) rows.push(`<div><dt>Total applied</dt><dd>${money(record.appliedPence)}</dd></div>`);
+  const missingDates = record.appliedPence > entries.reduce((sum, entry) => sum + entry.amountPence, 0);
+  const receipt = record.receiptAvailable === true && payments.length
+    ? invoicePdfLink("receipt", "/api/wholesale/invoices/" + encodeURIComponent(invoice.id) + "/receipt/pdf", "Payment receipt PDF", invoice.number) : "";
+  return `${rows.length ? `<dl class="invoice-amounts">${rows.join("")}</dl>` : '<p class="invoice-detail-note">No verified payments or credits to show.</p>'}
+    ${missingDates ? '<p class="invoice-detail-note">Some amounts have no confirmed payment or credit date.</p>' : ""}${receipt}`;
+}
+function adjustmentHtml(item) {
+  if (!["credit", "refund"].includes(item.kind) || typeof item.id !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(item.id) || !Number.isSafeInteger(item.grossPence) || item.grossPence >= 0) throw new Error("Invalid document");
+  const label = item.kind === "credit" ? "Credit note" : "Refund";
+  return `<li><a data-adjustment-pdf href="/api/wholesale/invoices/adjustments/${encodeURIComponent(item.id)}/pdf" target="_blank" rel="noopener">
+    <span>${label} ${escape(item.number || "")}<small>${escape(invoiceDay(item.day))} · PDF <span class="sr-only">(opens in a new tab)</span></small></span>
+    <strong>${money(item.grossPence)}</strong>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
+  </a></li>`;
+}
+// Load evidence only for the open disclosure. A replaced card or a new visit must
+// never receive an older read, including a late sign-in error.
+function openInvoiceDocuments(details) {
+  const visit = ordersVisit;
+  if (!currentOrdersVisit(visit) || !invoicesShown() || !details.open || details.hidden || details.querySelector(".invoice-documents")) return;
+  const account = details.id === "invoice-adjustments";
+  const id = details.closest("[data-customer-invoice]")?.dataset.customerInvoice;
+  const invoice = account ? null : customerInvoices.find(value => String(value.id) === id);
+  if (!account && !invoice) return;
+  for (const note of details.querySelectorAll("[data-payment-instructions]")) note.hidden = true;
+  const panel = document.createElement("div");
+  panel.className = "invoice-documents";
+  panel.innerHTML = `${account ? '<ul class="invoice-adjustment-list"></ul>' : '<div class="invoice-payments"></div>'}
+    <p role="status" class="invoice-detail-note"></p><button type="button" class="button button-outline" hidden></button>`;
+  (account ? details : details.querySelector(".invoice-history")).append(panel);
+  const list = panel.firstElementChild, message = panel.querySelector("p"), more = panel.querySelector("button");
+  const identity = session.me.id, customer = session.customer.id, revision = invoiceAccessRevision;
+  const current = () => currentOrdersVisit(visit) && invoicesShown() && invoiceAccessRevision === revision &&
+    session.me.id === identity && session.customer.id === customer && panel.isConnected;
+  let cursor = null;
+  async function load() {
+    if (!current() || panel.getAttribute("aria-busy") === "true") return;
+    panel.setAttribute("aria-busy", "true");
+    more.setAttribute("aria-disabled", "true");
+    message.textContent = account ? "Loading credit notes and refunds…" : "Loading payment history…";
+    try {
+      const path = account ? "adjustments" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : "") : encodeURIComponent(id) + "/documents";
+      const result = await readOrdersVisit(visit, "/api/wholesale/invoices/" + path, session.me);
+      if (!current()) return;
+      message.textContent = "";
+      if (account) {
+        const previous = list.children.length;
+        list.insertAdjacentHTML("beforeend", result.items.map(adjustmentHtml).join(""));
+        if (!list.children.length) message.textContent = "No credit notes or refunds to show.";
+        cursor = result.nextCursor && result.nextCursor !== cursor ? result.nextCursor : null;
+        more.textContent = "Load earlier documents";
+        if (document.activeElement === more) (list.children[previous]?.querySelector("a") || details.querySelector("summary")).focus();
+        more.hidden = !cursor;
+      } else {
+        if (String(result.id) !== id || result.number !== invoice.number) throw new Error("Invoice changed");
+        const status = customerPaymentStatus(invoice, result);
+        details.closest("[data-customer-invoice]").querySelector(".invoice-position").innerHTML = status.html;
+        if (result.status === "review" || status.stale) {
+          message.textContent = status.stale ? "This invoice has changed. Refresh invoices to see the latest balance." : "Please wait for Strangers to confirm the balance before paying.";
+        } else {
+          list.innerHTML = paymentHistoryHtml(invoice, result);
+          if (status.outstanding) for (const note of details.querySelectorAll("[data-payment-instructions]")) note.hidden = false;
+        }
+        if (document.activeElement === more) (list.querySelector("a") || details.querySelector("summary")).focus();
+        more.hidden = true;
+      }
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401 || error.status === 403 || error.code === "session_changed") {
+        session.invoices = false;
+        applyInvoiceSwitch();
+        if (error.status === 401) goSignIn();
+        if (error.code === "session_changed") location.reload();
+        return;
+      }
+      if (account && cursor && error.status === 400) {
+        cursor = null;
+        list.replaceChildren();
+      }
+      message.textContent = account ? "Couldn’t load credit notes and refunds." : "Couldn’t load payment history.";
+      more.textContent = "Try again";
+      more.hidden = false;
+    } finally {
+      panel.setAttribute("aria-busy", "false");
+      more.removeAttribute("aria-disabled");
+    }
+  }
+  more.addEventListener("click", load);
+  load();
+}
+function showInvoiceAdjustments(available, refresh = false) {
+  const details = $("#invoice-adjustments");
+  if (!available || refresh) {
+    if (details.contains(document.activeElement)) (available ? details.querySelector("summary") : $("#history-invoices")).focus({ preventScroll: true });
+    details.querySelector(".invoice-documents")?.remove();
+  }
+  details.hidden = !available;
+  if (!available) details.open = false;
+  else if (details.open) openInvoiceDocuments(details);
+}
+function renderCustomerInvoices({ summary, statementAvailable }, previousCount) {
   const list = $("#customer-invoices-list");
   const expanded = new Set([...list.querySelectorAll('[data-customer-invoice]:has(details[open])')].map(node => node.dataset.customerInvoice));
   const active = document.activeElement;
   const card = list.contains(active) ? active.closest("[data-customer-invoice]") : null;
-  const control = card && (active.matches("summary") ? "summary" : active.matches("[data-invoice-pdf]") ? "[data-invoice-pdf]" : null);
+  const control = card && (["[data-invoice-pdf]", "[data-invoice-status-pdf]"].find(selector => active.matches(selector)) || "summary");
   const scroller = $("#orders-body");
   const oldTop = control ? active.getBoundingClientRect().top : null;
 
-  $("#customer-invoice-summary").innerHTML = `<div><span>Outstanding</span><strong>${money(summary.outstandingPence)}</strong></div><div><span>Overdue</span><strong>${money(summary.overduePence)}</strong></div>${summary.reviewCount ? `<p class="invoice-review-note">${summary.reviewCount} ${summary.reviewCount === 1 ? "invoice has an unconfirmed balance" : "invoices have unconfirmed balances"}. Totals use confirmed balances.</p>` : ""}`;
+  const statement = statementAvailable === true && pricesShown() ? `
+    <section class="invoice-statement">
+      <a class="button button-dark" data-statement-pdf href="/api/wholesale/invoices/statement/pdf" download aria-describedby="statement-coverage">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></svg>Download statement PDF
+      </a>
+      <p id="statement-coverage">Includes open invoices, those under review and those issued this month.</p>
+    </section>` : "";
+  $("#customer-invoice-summary").innerHTML = `
+    <div><span>Outstanding</span><strong>${money(summary.outstandingPence)}</strong></div>
+    <div><span>Overdue</span><strong>${money(summary.overduePence)}</strong></div>
+    ${summary.reviewCount ? `<p class="invoice-review-note">${summary.reviewCount} ${summary.reviewCount === 1 ? "invoice has an unconfirmed balance" : "invoices have unconfirmed balances"}. Totals exclude balances under review.</p>` : ""}
+    ${statement}`;
+  showInvoiceAdjustments(!!statement, previousCount === null);
+  if (active.matches("[data-statement-pdf]")) ($("[data-statement-pdf]") || $("#history-invoices")).focus({ preventScroll: true });
   $("#history-invoice-note").hidden = !summary.outstandingPence;
   $("#history-invoice-note").textContent = `${money(summary.outstandingPence)} outstanding${summary.overdueCount ? " · " + summary.overdueCount + " overdue" : ""} · View invoices`;
   list.innerHTML = customerInvoices.length ? customerInvoices.map(invoice => customerInvoiceCard(invoice, expanded)).join("") : '<div class="history-empty"><h3>No invoices yet</h3><p>Your issued invoices will appear here. Contact Strangers if you need an invoice for an order.</p></div>';
+  for (const details of list.querySelectorAll("details[open]")) openInvoiceDocuments(details);
   $("#invoice-count").textContent = invoiceTotal ? `Showing ${customerInvoices.length} of ${invoiceTotal} ${invoiceTotal === 1 ? "invoice" : "invoices"}` : "";
   finishHistoryPage($("#invoice-more"), invoiceCursor, list, previousCount);
   if (control) {
-    const replacement = list.querySelector(`[data-customer-invoice="${CSS.escape(card.dataset.customerInvoice)}"] ${control}`);
+    const updated = list.querySelector(`[data-customer-invoice="${CSS.escape(card.dataset.customerInvoice)}"]`);
+    const replacement = updated?.querySelector(control) || updated?.querySelector("summary");
     (replacement || $("#history-invoices")).focus({ preventScroll: true });
     if (replacement) scroller.scrollTop += replacement.getBoundingClientRect().top - oldTop;
   }
@@ -2410,7 +2581,7 @@ async function loadInvoices(append = false) {
       location.reload();
       return;
     }
-    if (account.invoices === false) { clearInvoices(); return; }
+    if (account.invoices !== true || account.showPrices === false) { clearInvoices(); return; }
     const pageLimit = append ? 1 : Math.max(invoicePages, 1);
     const refreshed = new Map((append ? customerInvoices : []).map(invoice => [invoice.id, invoice]));
     const visited = new Set();
@@ -2439,13 +2610,13 @@ async function loadInvoices(append = false) {
         location.reload();
         return;
       }
-      if (verified.invoices !== true) { clearInvoices(); return; }
+      if (verified.invoices !== true || verified.showPrices === false) { clearInvoices(); return; }
     }
     const loadedCount = customerInvoices.length;
     customerInvoices = [...refreshed.values()];
     invoiceCursor = cursor; invoiceTotal = result.count;
     invoicePages = append ? invoicePages + pages : pages;
-    renderCustomerInvoices(result.summary, append ? loadedCount : null);
+    renderCustomerInvoices(result, append ? loadedCount : null);
   } catch (error) {
     if (!current()) return;
     if (error.code === "invoices_unavailable" || error.status === 401 || error.status === 403) {
@@ -2459,6 +2630,15 @@ async function loadInvoices(append = false) {
     if (current()) setInvoiceLoading(false);
   }
 }
+$("#invoices-panel").addEventListener("toggle", event => {
+  const details = event.target;
+  if (!details.matches("details.invoice-details")) return;
+  if (details.open) openInvoiceDocuments(details);
+  else {
+    for (const note of details.querySelectorAll("[data-payment-instructions]")) note.hidden = true;
+    details.querySelector(".invoice-documents")?.remove();
+  }
+}, true);
 $("#refresh-invoices").addEventListener("click", () => loadInvoices());
 $("#invoice-more").addEventListener("click", () => { if (invoiceCursor) loadInvoices(true); });
 

@@ -11,6 +11,20 @@ const isObject = value => value !== null && typeof value === "object" && !Array.
 const isText = (value, limit) => typeof value === "string" && value.length <= limit;
 const isPence = value => Number.isSafeInteger(value) && value >= 0;
 
+// Apply the same reconciled-payment rules as the retail CRM feed. The preview
+// shop only creates test orders. Fulfilment events never establish a payment.
+function verifiedNetPaid(order, total) {
+  const { paymentMode, paymentStatus, netPaidPence } = order;
+  if (paymentMode !== "live" || !total || !isPence(netPaidPence) ||
+    (order.total != null && order.total !== total) ||
+    (order.payment != null && order.payment !== paymentStatus) ||
+    (order.totalPence != null && order.totalPence !== total)) return null;
+  if (paymentStatus === "paid" && netPaidPence === total) return total;
+  if (paymentStatus === "partially_refunded" && netPaidPence > 0 && netPaidPence < total) return netPaidPence;
+  if (paymentStatus === "refunded" && netPaidPence === 0) return 0;
+  return null;
+}
+
 export function consumerReceiptFromOrder(order, reference) {
   if (!isObject(order) || order.reference !== reference || !Array.isArray(order.lines) ||
     order.lines.length < 1 || order.lines.length > 250 || !isObject(order.pricing) ||
@@ -34,14 +48,41 @@ export function consumerReceiptFromOrder(order, reference) {
 
   const date = isText(order.createdAt, 64) ? Date.parse(order.createdAt) : NaN;
   const service = deliveryServiceLabel(isText(order.deliveryService, 128) ? order.deliveryService : undefined);
+  const test = isTestOrder(order) || order.test === true || order.payment === "test";
+  const cancelled = order.status === "cancelled";
+  const last = Array.isArray(order.timeline) ? order.timeline.at(-1) : null;
+  const cancelledAt = cancelled && last?.status === "cancelled" && isText(last.at, 64) ? Date.parse(last.at) : NaN;
   return {
     reference,
     date: Number.isFinite(date) ? dateFormat.format(date) : "",
-    test: isTestOrder(order),
+    test,
+    cancelled,
+    cancelledDate: cancelledAt >= date ? dateFormat.format(cancelledAt) : "",
+    netPaidPence: test ? null : verifiedNetPaid(order, total),
     shippingLabel: order.method === "collection" ? "Collection" : service || "Delivery",
     lines,
     pricing: { subtotal, shipping, total },
   };
+}
+
+// Keep the same status and amounts on the hosted receipt and every PDF copy.
+export function receiptSettlement({ pricing, test, cancelled, cancelledDate, netPaidPence }) {
+  const notes = [];
+  if (cancelled) notes.push(cancelledDate ? `Order cancelled on ${cancelledDate}.` : "Order cancelled.");
+  const adjustments = [];
+  let total = pricing.total;
+  let label = cancelled ? "Original total" : "Order total";
+  if (test) {
+    notes.push("No payment was taken for this test order.");
+  } else if (isPence(netPaidPence) && netPaidPence < total) {
+    notes.push(netPaidPence ? "Partially refunded." : "Fully refunded.");
+    adjustments.push({ label: "Original total", amount: total }, { label: "Refunded", amount: netPaidPence - total });
+    label = "Net paid";
+    total = netPaidPence;
+  } else if (total > 0 && netPaidPence === total) {
+    notes.push("Paid in full.");
+  }
+  return { notice: notes.join(" "), adjustments, label, total };
 }
 
 function heading(title) {
@@ -75,6 +116,7 @@ function document(title, body, protect = false) {
 
 export function renderConsumerReceipt(receipt) {
   const { date, lines, pricing, reference, shippingLabel, test } = receipt;
+  const settlement = receiptSettlement(receipt);
   const body = `<div data-private-receipt>
     <nav class="receipt-actions" aria-label="Receipt actions">
       <a class="button outline" href="/account/#orders">Back to orders</a>
@@ -87,7 +129,7 @@ export function renderConsumerReceipt(receipt) {
           <div><dt>Order number</dt><dd class="reference">${html(reference)}</dd></div>
           ${date ? `<div><dt>Order date</dt><dd>${html(date)}</dd></div>` : ''}
         </dl>
-        ${test ? '<p class="test-note">No payment was taken for this test order.</p>' : ''}
+        ${settlement.notice ? `<p class="${test ? "test-note" : "receipt-note"}">${html(settlement.notice)}</p>` : ''}
         <table aria-label="Order items">
           <thead><tr><th scope="col">Item</th><th scope="col" class="quantity">Qty</th><th scope="col" class="amount">Amount</th></tr></thead>
           <tbody>${lines.map(line => `<tr>
@@ -100,8 +142,9 @@ export function renderConsumerReceipt(receipt) {
           <dl class="charges">
             <div><dt>Subtotal</dt><dd>${money(pricing.subtotal)}</dd></div>
             <div><dt>${html(shippingLabel)}</dt><dd>${money(pricing.shipping)}</dd></div>
+            ${settlement.adjustments.map(row => `<div><dt>${html(row.label)}</dt><dd>${money(row.amount)}</dd></div>`).join("")}
           </dl>
-          <dl class="total"><div><dt>Order total</dt><dd>${money(pricing.total)}</dd></div></dl>
+          <dl class="total"><div><dt>${html(settlement.label)}</dt><dd>${money(settlement.total)}</dd></div></dl>
         </div>
         <footer class="receipt-footer">
           <span>Order enquiries</span>

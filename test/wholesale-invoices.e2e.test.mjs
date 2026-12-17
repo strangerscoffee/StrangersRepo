@@ -4,7 +4,7 @@ import { openWholesaleOrders } from './wholesale-ui-helpers.mjs';
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { startServer, SETUP_CODE } from "./harness.mjs";
 const { chromium } = createRequire(import.meta.url)("playwright");
 let srv, browser, ADMIN;
@@ -213,6 +213,13 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["desk
       await customer.locator("#history-invoices").click();
       const card = customer.locator(`[data-customer-invoice="${issued.id}"]`);
       await card.waitFor();
+      const statement = customer.getByRole("link", { name: "Download statement PDF" });
+      assert.equal(await statement.getAttribute("href"), "/api/wholesale/invoices/statement/pdf");
+      const [download] = await Promise.all([customer.waitForEvent("download"), statement.click()]);
+      assert.match(download.suggestedFilename(), /\.pdf$/i);
+      assert.equal((await readFile(await download.path())).subarray(0, 5).toString(), "%PDF-");
+      assert.ok(await card.isVisible(), "the statement download keeps the invoice list open");
+      await screenshot(customer, `statement-download-${device}-${color}`);
       await customer.locator("#orders-body").evaluate(async body => {
         body.scrollTop = body.scrollHeight;
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -229,6 +236,8 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["desk
       assert.match(await card.locator(".invoice-balance").textContent(), /£42\.00/);
       assert.deepEqual(await customer.locator("#customer-invoice-summary > div strong").allTextContents(), ["£42.00", "£42.00"]);
       await card.locator(".invoice-details summary").click();
+      await card.locator("[data-payment-instructions]").first().waitFor();
+      assert.equal(await card.locator("[data-invoice-receipt-pdf]").count(), 0);
       assert.match(await card.locator(".invoice-details").textContent(), /Use the invoice number|Bank transfer/);
       const customerPdfHref = await card.locator("[data-invoice-pdf]").getAttribute("href");
       assert.equal(customerPdfHref, `/api/wholesale/invoices/${issued.id}/pdf`);
@@ -276,6 +285,20 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["desk
       assert.equal(await card.locator(".invoice-balance").count(), 0);
       const paidPdf = await pdfFrom(customer, customerPdfHref); pdfCheck(paidPdf);
       assert.deepEqual(paidPdf.bytes, customerPdf.bytes, "recording payment does not rewrite the issued financial document");
+      assert.equal(await card.locator("[data-payment-instructions]").count(), 0);
+      await card.locator(".invoice-paid-date").waitFor();
+      for (const kind of ["status", "receipt"]) {
+        const link = card.locator(`[data-invoice-${kind}-pdf]`);
+        await link.waitFor();
+        const path = await link.getAttribute("href");
+        assert.equal(path, `/api/wholesale/invoices/${issued.id}/${kind}/pdf`);
+        const pdf = await pdfFrom(customer, path);
+        pdfCheck(pdf);
+        assert.notDeepEqual(pdf.bytes, customerPdf.bytes);
+        assert.equal((await pdfFrom(other, path)).status, 404);
+      }
+      assert.ok(await card.locator(".invoice-pdf").evaluateAll(links => links.every(link =>
+        link.getBoundingClientRect().height >= 44 && link.scrollWidth <= link.clientWidth + 1)));
       await screenshot(customer, `invoice-customer-paid-${device}-${color}`);
 
       // Issued financial records remain available even when the source order is removed.

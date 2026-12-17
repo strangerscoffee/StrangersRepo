@@ -345,6 +345,12 @@ Saved wholesale locations and defaults use optional JSON fields in existing cust
 
 ## Wholesale invoicing
 
+Eligible wholesale customers can use **My orders → Invoices → Download statement PDF**. The download is scoped to the signed-in business. It includes open invoices, balances under review and invoices issued since the start of the current UK month. Turning off customer invoices or hiding prices prevents access. Excluding an account from billing disables new statements while retaining access to previously issued invoices where permitted.
+
+**Due by today** includes overdue invoices. Undated and unconfirmed balances are excluded from this figure. A matched payment awaiting allocation can trigger a warning without changing the invoice balance. Admin downloads require the current reviewed account or location. A change to invoice evidence or the matched incoming receipt requires fresh review. Location statements exclude invoices shared between locations.
+
+Strangers generates the invoice, statement and retail order PDFs locally. The VAT invoice retains its original amounts after payment. Voids show zero due and omit payment instructions. QuickBooks generates its own emailed invoice attachments independently.
+
 Migration 13 creates versioned supplier settings and immutable invoice/payment records in the existing D1 database. It runs automatically; do not edit shipped migrations 11 or 12. No additional service, secret or hostname is required. Backups include supplier settings, invoice sequence, issued snapshots and payment metadata. Retain those records when restoring so numbers are never reused.
 
 In **Admin → Wholesale → Invoicing → Invoice settings**, enter the legal supplier name/address, VAT registration number, rates, whether catalogue prices include VAT, default coffee/delivery rates, numbering prefix/first number and payment instructions. Save incomplete setup as a draft; invoices require completed and confirmed settings. Do not guess VAT rates or registrations. The first number cannot change after an invoice has been issued.

@@ -7,10 +7,15 @@ import { decode, get, object, text, version, type Row, type Versioned } from "./
 import type { Customer, OrderingUser } from "./wholesaleAccounts";
 import { customerLocations, tidyPostalAddress } from "./wholesaleCustomers";
 import { scopedBranchInvoices } from "./invoicing/branchScope";
+import { customerStatementPdf } from "./invoicing/accounts";
 import { periodOf } from "./invoicing/billingData";
 import { incomingInvoiceReceipt } from "./quickbooks/incomingInvoiceReceipt";
 import { recoveryPending } from "./quickbooks/recoveryState";
 import { invoicePdf } from "./wholesaleInvoicePdf";
+import { adjustmentDocument, adjustmentDocuments } from "./invoicing/adjustmentDocuments";
+import { paymentDocuments } from "./invoicing/paymentDocuments";
+import { adjustmentPdf, paymentReceiptPdf } from "./invoicing/documentPdfs";
+import type { CancellationReview } from "./invoiceCancellation";
 import { billingException, billingHistory } from "./quickbooks/billingReviews";
 import { chosenBilling } from "./invoicing/billingAddress";
 import {
@@ -53,6 +58,7 @@ export interface InvoiceData {
   originalInvoiceNumber?: string;
 }
 export interface InvoiceDocument extends InvoiceData {
+  cancellationReview?: CancellationReview;
   id: number | null; number: string | null; issuedAt: number | null; issuedBy: string | null;
   payment: { status: "paid" | "unpaid" | "overdue" | "part-paid" | "review" | "settled" | "voided"; paid: boolean; paidDate: string | null; reference: string; version: number; outstandingPence: number | null;
     paidPence?: number; totalPence?: number; dueDate?: string | null; overdue?: boolean; source?: "quickbooks"; checkedAt?: number | null; hasVoidedPayment?: boolean };
@@ -125,13 +131,18 @@ export async function settings(env: Env) {
   const value: InvoiceSettings = row ? JSON.parse(row.data) : defaults();
   return { settings: value, version: row?.version || 0, updatedAt: row?.updated_at || null, ...readiness(value) };
 }
-/** Admin's switch for the customer side of invoicing; issuing and payment records in Admin are unaffected. */
-export async function customersSeeInvoices(env: Env, customerId: string) {
+/** A business excluded from billing may still need its previously issued invoices. */
+async function customerInvoiceAccess(env: Env, customerId: string) {
   const row = await env.DB.prepare(`SELECT
     (SELECT json_extract(data,'$.customersSeeInvoices') FROM wholesale_invoice_settings WHERE id=1) AS enabled,
-    (SELECT json_extract(data,'$.hidePrices') FROM wholesale_preview WHERE kind='customer' AND id=?) AS hidden`)
-    .bind(customerId).first<{ enabled: number | null; hidden: number | null }>();
-  return row?.enabled !== 0 && row?.hidden !== 1;
+    json_extract(data,'$.hidePrices') AS hidden, json_extract(data,'$.noInvoice') AS excluded
+    FROM wholesale_preview WHERE kind='customer' AND id=?`)
+    .bind(customerId).first<{ enabled: number | null; hidden: number | null; excluded: number | null }>();
+  const invoices = !!row && row.enabled !== 0 && !row.hidden;
+  return { invoices, statementAvailable: invoices && !row.excluded };
+}
+export async function customersSeeInvoices(env: Env, customerId: string) {
+  return (await customerInvoiceAccess(env, customerId)).invoices;
 }
 const invoicesOff = () => new ApiError(403, "invoices_unavailable", "Invoices aren’t shown here at the moment. Contact Strangers if you need a copy.");
 function requestBody(body: Record<string, any>): InvoiceRequest {
@@ -163,6 +174,49 @@ async function presented(env: Env, row: InvoiceRow, admin = true) {
   return { ...records[0], ...(history.length ? { billingHistory: history } : {}), ...(exception ? { billingException: exception } : {}) };
 }
 async function issuedPdf(env: Env, row: InvoiceRow) { return invoicePdf(await presented(env,row,false)); }
+const invoicePath = /^invoices\/(\d+)(?:\/(pdf|status\/pdf|receipt\/pdf|documents))?$/;
+const adjustmentPath = /^invoices\/adjustments(?:\/([a-zA-Z0-9_-]{1,48})\/pdf)?$/;
+
+// The caller has already checked access to this specific invoice, including branch scope.
+// Recheck payment and credit evidence on every download, even for a bookmarked link.
+async function invoiceDocument(env: Env, row: InvoiceRow, action: string) {
+  if (action === "pdf") return issuedPdf(env, row);
+  const [invoice, [current]] = await Promise.all([
+    presented(env, row, false), paymentDocuments(env, row.customer_id, [row.seq]),
+  ]);
+  if (!current || current.number !== row.invoice_number || current.invoiceDate !== invoice.invoiceDate) throw missing();
+  const voided = invoice.payment.status === "voided";
+  const changed = (current.source === "QuickBooks") !== (invoice.payment.source === "quickbooks") ||
+    (current.status !== "review" && (current.balancePence !== invoice.payment.outstandingPence ||
+      (current.status === "voided") !== voided || (current.source === "Strangers" && current.status === "paid" &&
+      current.payments[0]?.date !== invoice.payment.paidDate)));
+  if (changed) throw new ApiError(409, "invoice_changed", "The invoice has changed. Refresh your invoices and try again.");
+  const receiptAvailable = !voided && current.payments.length > 0 && current.totalPence === invoice.totals.grossPence;
+  if (action === "receipt/pdf") {
+    if (!receiptAvailable) throw new ApiError(404, "receipt_unavailable", "No confirmed payment receipt is available for this invoice.");
+    return paymentReceiptPdf(invoice, current);
+  }
+  const incomingPayment = (current.balancePence ?? 0) > 0 && !invoice.cancellationReview &&
+    !!await incomingInvoiceReceipt(env, { id: row.seq, number: row.invoice_number, customerId: row.customer_id });
+  if (action === "status/pdf") return invoicePdf(invoice, { current, incoming: incomingPayment });
+  return json({ ...current, receiptAvailable, incomingPayment, cancellationReview: !!invoice.cancellationReview });
+}
+
+// Credit notes and refunds belong to the whole business and must never be inferred
+// from the customer name, an invoice number, a cancellation or a zero balance.
+async function accountAdjustments(req: Request, env: Env, customer: Customer & { id: string }, id: string | undefined, buyer = false) {
+  const query = new URL(req.url).searchParams;
+  if (query.getAll("cursor").length > 1 || (id && query.has("cursor"))) throw invalid("Choose a current document.");
+  if (!id) return json(await adjustmentDocuments(env, customer.id, query.get("cursor")));
+  const item = await adjustmentDocument(env, customer.id, id, req);
+  if (!item) throw new ApiError(404, "adjustment_unavailable", "This document is no longer available. Refresh the account.");
+  // A live provider read may have outlasted a change to the account's visibility.
+  if (buyer && !(await customerInvoiceAccess(env, customer.id)).statementAvailable) throw invoicesOff();
+  const config = await settings(env);
+  const seller = config.settings.confirmed && config.settings.seller.legalName || "Strangers Coffee Company";
+  return adjustmentPdf(item, customer.business, seller);
+}
+
 export async function issuedInvoice(env: Env, id: number): Promise<InvoiceDocument> {
   return (await issuedInvoiceSnapshot(env, id)).invoice;
 }
@@ -638,7 +692,13 @@ export async function handleInvoiceAdmin(req: Request, env: Env, route: string, 
   }
   if (route === "invoices" && req.method === "GET") return invoiceList(req, env);
   if (route === "invoices/register.csv" && req.method === "GET") return invoiceRegisterCsv(req, env);
-  const match = /^invoices\/(\d+)(\/pdf)?$/.exec(route);
+  const adjustment = adjustmentPath.exec(route);
+  if (adjustment && req.method === "GET") {
+    const scope = await adminInvoiceScope(env, new URL(req.url).searchParams);
+    if (!scope || scope.branch || scope.customer.hidePrices || scope.customer.noInvoice) throw missing();
+    return accountAdjustments(req, env, scope.customer, adjustment[1]);
+  }
+  const match = invoicePath.exec(route);
   if (match && req.method === "GET") {
     const row = await env.DB.prepare("SELECT * FROM wholesale_invoices WHERE seq=?").bind(integer(Number(match[1]), "invoice ID", 1, Number.MAX_SAFE_INTEGER)).first<InvoiceRow>();
     const scope = await adminInvoiceScope(env, new URL(req.url).searchParams);
@@ -648,7 +708,7 @@ export async function handleInvoiceAdmin(req: Request, env: Env, route: string, 
       const permitted = await env.DB.prepare(`SELECT seq FROM (${boundary.sql}) WHERE seq=? AND visibility='branch'`).bind(...boundary.args, row.seq).first();
       if (!permitted) throw missing();
     }
-    if (match[2]) return issuedPdf(env,row);
+    if (match[2]) return invoiceDocument(env, row, match[2]);
     const [invoice, evidence] = await Promise.all([presented(env, row), invoiceEvidence(env, row)]);
     return json({ invoice, evidence });
   }
@@ -736,7 +796,8 @@ async function invoiceEvidence(env: Env, row: InvoiceRow) {
     ...(incomingReceipt ? { incomingReceipt } : {}) };
 }
 
-async function invoiceList(req: Request, env: Env, customerId?: string): Promise<Response> {
+async function invoiceList(req: Request, env: Env, buyer?: { customerId: string; statementAvailable: boolean }): Promise<Response> {
+  const customerId = buyer?.customerId;
   const query = new URL(req.url).searchParams, cursor = query.get("cursor");
   const filter = customerId ? null : await adminInvoiceFilter(env, query);
   const { terms, bindings, joins } = filter || { terms: ["i.customer_id=?"], bindings: [customerId!], joins: "" };
@@ -763,6 +824,7 @@ async function invoiceList(req: Request, env: Env, customerId?: string): Promise
   const records = rows.results.slice(0, 200);
   const scope = filter?.scope;
   return json({ invoices: await withAccounting(env, records.map(document), !customerId), count: matching?.n ?? summary?.count ?? 0,
+    ...(buyer ? { statementAvailable: buyer.statementAvailable } : {}),
     nextCursor: rows.results.length > 200 ? String(records.at(-1)!.seq) : null,
     summary: summary || { count: 0, outstandingPence: 0, overduePence: 0, overdueCount: 0 },
     ...(scope ? { scope: { business: scope.customer.business, branchLabel: scope.branch?.name || "Whole account", sharedCount: shared?.n || 0 } } : {}),
@@ -796,12 +858,25 @@ async function invoiceRegisterCsv(req: Request, env: Env) {
 }
 
 export async function handleInvoiceCustomer(req: Request, env: Env, route: string, user: OrderingUser): Promise<Response | null> {
-  if (!(route === "invoices" || /^invoices\/\d+(?:\/pdf)?$/.test(route) || /^orders\/WS-[A-F0-9]{32}\/invoice(?:\/pdf)?$/.test(route))) return null;
+  const statement = route === "invoices/statement/pdf";
+  const adjustment = adjustmentPath.exec(route), id = invoicePath.exec(route);
+  if (!(route === "invoices" || statement || id || adjustment || /^orders\/WS-[A-F0-9]{32}\/invoice(?:\/pdf)?$/.test(route))) return null;
   if (user.role !== "wholesale") throw new ApiError(403, "permission_denied", "Customer invoices are available only to their wholesale business account.");
   if (req.method !== "GET") throw new ApiError(403, "permission_denied", "Customers can only read their own invoices.");
-  if (!(await customersSeeInvoices(env, user.customerId))) throw invoicesOff();
-  if (route === "invoices") return invoiceList(req, env, user.customerId);
-  const id = /^invoices\/(\d+)(\/pdf)?$/.exec(route);
+  const access = await customerInvoiceAccess(env, user.customerId);
+  if (!access.invoices || ((statement || adjustment) && !access.statementAvailable)) throw invoicesOff();
+  if (adjustment) {
+    const query = new URL(req.url).searchParams;
+    if (query.has("customer") || query.has("branch")) throw invalid("Only your own account is available.");
+    const customer = await get<Customer>(env, "customer", user.customerId);
+    if (!customer) throw missing();
+    return accountAdjustments(req, env, customer, adjustment[1], true);
+  }
+  if (statement) {
+    if (new URL(req.url).search) throw invalid("Download the current statement from your invoices.");
+    return customerStatementPdf(env, user);
+  }
+  if (route === "invoices") return invoiceList(req, env, { customerId: user.customerId, statementAvailable: access.statementAvailable });
   const orderId = route.split("/")[1];
   // Keep old aliases for missing source orders, but require any saved source to belong to the invoice's customer.
   const row = id ? await env.DB.prepare("SELECT * FROM wholesale_invoices WHERE seq=? AND customer_id=?").bind(integer(Number(id[1]), "invoice ID", 1, Number.MAX_SAFE_INTEGER), user.customerId).first<InvoiceRow>()
@@ -810,7 +885,9 @@ export async function handleInvoiceCustomer(req: Request, env: Env, route: strin
         SELECT 1 FROM wholesale_preview o WHERE o.kind='order' AND o.id=c.order_id
         AND (json_extract(o.data,'$.customerId') IS NOT i.customer_id OR json_extract(o.data,'$.preview') IS NOT 0)
       )`).bind(user.customerId, orderId).first<InvoiceRow>();
-  if (!row) throw missing(); return route.endsWith("/pdf") ? issuedPdf(env,row) : json({ invoice: await presented(env,row,false) });
+  if (!row) throw missing();
+  if (id?.[2]) return invoiceDocument(env, row, id[2]);
+  return route.endsWith("/pdf") ? issuedPdf(env,row) : json({ invoice: await presented(env,row,false) });
 }
 
 export async function invoiceLinks(env: Env, customerId: string, orders: { id: string }[]) {

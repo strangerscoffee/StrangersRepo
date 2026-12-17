@@ -35,7 +35,12 @@ function invoiceFixture() {
    CREATE TABLE wholesale_tabs(id TEXT PRIMARY KEY,customer_id TEXT,cleared_at INTEGER,data TEXT);
    CREATE TABLE wholesale_auto_invoicing(id INTEGER PRIMARY KEY,data TEXT);
    CREATE TABLE wholesale_auto_invoices(source TEXT PRIMARY KEY,lease_owner TEXT,lease_until INTEGER);
-   CREATE TABLE quickbooks_exports(id INTEGER PRIMARY KEY,invoice_id INTEGER,environment TEXT,state TEXT,
+   CREATE TABLE quickbooks_connections(environment TEXT,realm_id TEXT,generation TEXT,version INTEGER,status TEXT);
+   CREATE TABLE qb_payment_allocations(environment TEXT,realm_id TEXT,payment_id TEXT,txn_type TEXT,txn_id TEXT,amount_pence INTEGER,reversed INTEGER);
+   CREATE TABLE qb_payment_receipts(environment TEXT,realm_id TEXT,payment_id TEXT,connection_generation TEXT,connection_version INTEGER,
+     customer_id TEXT,status TEXT,effect TEXT,currency TEXT);
+   CREATE TABLE quickbooks_events(environment TEXT,realm_id TEXT,entity TEXT,entity_id TEXT,state TEXT);
+   CREATE TABLE quickbooks_exports(id INTEGER PRIMARY KEY,invoice_id INTEGER,environment TEXT,state TEXT,realm_id TEXT,remote_id TEXT,payload TEXT,
      write_started_at INTEGER NOT NULL DEFAULT 0,last_error TEXT,lease_until INTEGER NOT NULL DEFAULT 0,
      recovery_refusal TEXT NOT NULL DEFAULT '',recovery_state TEXT NOT NULL DEFAULT '');
    CREATE TABLE quickbooks_observations(export_id INTEGER,status TEXT,outstanding_pence INTEGER,paid_pence INTEGER,reason TEXT,observed_at INTEGER,payment_voided INTEGER NOT NULL DEFAULT 0,due_date TEXT,invoice_issue TEXT NOT NULL DEFAULT '');
