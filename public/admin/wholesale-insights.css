@@ -183,8 +183,9 @@
   .ins-tools>.ins-actions{inset-inline-start:0;inset-inline-end:auto}
   .ins-filters{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
   .ins-filters .btn{justify-content:center}
-  .ins-periods .seg{display:flex;width:100%}
-  .ins-periods .seg button{flex:1 1 0;padding-inline:8px}
+  /* Six periods (with Month to date and Last month): three to a row on phones. */
+  .ins-periods .seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+  .ins-periods .seg button{padding-inline:6px;white-space:normal;line-height:1.15}
 }
 
 /* Incomplete weeks have their own labelled mark and never train the forecast. */
@@ -413,3 +414,6 @@ html[data-hide-figures] .ins-sales-detail :is(.ins-section[aria-labelledby=insFc
   .ins-plan-controls .field{max-width:none}
   .ins-followup-summary>div{padding:8px}
 }
+
+/* The period buttons wrap rather than overflow a narrow panel (Month to date and Last month, 17 Dec 2026). */
+.ins-periods .seg{flex-wrap:wrap;max-width:100%}

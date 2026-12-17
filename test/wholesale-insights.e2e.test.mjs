@@ -153,6 +153,19 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   assert.equal(await p.locator('section[aria-labelledby="insTime"] .ins-col').count(), 4);
   await p.locator('[data-act="wh-ins-measure"][data-id="grams"]').click();
   await p.locator("#insTime", { hasText: "Coffee sold by week" }).waitFor();
+  // Month to date and Last month (the owner's request, 17 Dec 2026): a bar per day, compared with the same days before.
+  const ukToday = new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" });
+  const [yy, mm, dd] = ukToday.split("-").map(Number), daysLastMonth = new Date(Date.UTC(yy, mm - 1, 0)).getUTCDate();
+  await p.locator('[data-act="wh-ins-period"][data-id="mtd"]').click();
+  await p.locator('[data-act="wh-ins-period"][data-id="mtd"][aria-pressed="true"]').waitFor();
+  await p.locator("#insTime", { hasText: "by day" }).waitFor();
+  assert.equal(await p.locator('section[aria-labelledby="insTime"] .ins-col').count() || dd, dd, "one bar per day so far this month");
+  assert.match(await p.locator(".ins-tiles").innerText(), /same days last month|not enough history/);
+  await p.locator('[data-act="wh-ins-period"][data-id="lastmonth"]').click();
+  await p.locator('[data-act="wh-ins-period"][data-id="lastmonth"][aria-pressed="true"]').waitFor();
+  const lastCols = await p.locator('section[aria-labelledby="insTime"] .ins-col').count();
+  assert.ok(lastCols === daysLastMonth || lastCols === 0, "one bar per day of last month");
+  assert.match(await p.locator(".ins-workspace").innerText(), /\b1 [A-Z][a-z]+ \d{4} – \d{1,2} [A-Z][a-z]+ \d{4}/);
   await p.locator('[data-act="wh-ins-period"][data-id="all"]').click();
   await p.locator("#insTime", { hasText: "by month" }).waitFor();
   const [download] = await Promise.all([p.waitForEvent("download"), p.locator('[data-act="wh-ins-csv"]').click()]);
@@ -226,8 +239,16 @@ test("on a phone and an iPad, light and dark", async () => {
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/insights-${name}-${colorScheme}.png`, fullPage: true });
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.locator('section[aria-labelledby="insFc"]').screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/forecast-${name}-${colorScheme}.png` });
     await openSalesReports(p);
+    // The six period buttons (with Month to date and Last month) fit without the page scrolling sideways.
+    await p.locator('[data-act="wh-ins-period"][data-id="mtd"]').click();
+    await p.locator('[data-act="wh-ins-period"][data-id="mtd"][aria-pressed="true"]').waitFor();
+    const periodOverflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(periodOverflow <= 1, `${name} ${colorScheme}: the period buttons don't make the page scroll sideways (${periodOverflow}px)`);
+    if (process.env.WHOLESALE_SCREENSHOT_DIR) { await p.waitForTimeout(500); await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/mtd-${name}-${colorScheme}.png` }); }
     await p.getByRole("button", { name:"By coffee", exact:true }).click();
     await p.locator(".ins-tiles").waitFor();
+    await p.locator("#insTime", { hasText: "by day" }).waitFor();
+    if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/mtd-detail-${name}-${colorScheme}.png`, fullPage: true });
     await p.locator('[data-act="wh-ins-pick"]').click(); await p.locator(".ins-pick-row").first().waitFor();
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/insights-picker-${name}-${colorScheme}.png` });
     await p.locator(".ins-pick-row").first().click(); await p.locator("#insCustTitle").waitFor();

@@ -25,7 +25,11 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const wide = count > 4 && index % (2 * step);
     return html`<span class="ins-x ${wide ? "ins-x-wide" : ""}">${point.label}</span>`;
   };
-  const PERIODS = [["4", "4 weeks"], ["13", "3 months"], ["52", "12 months"], ["all", "All"]];
+  // Month to date and Last month (the owner's request, 17 Dec 2026) are made from the report's day-by-day rows.
+  const PERIODS = [["mtd", "Month to date"], ["lastmonth", "Last month"], ["4", "4 weeks"], ["13", "3 months"], ["52", "12 months"], ["all", "All"]];
+  const MONTHLY = new Set(["mtd", "lastmonth"]);
+  // How each period is named in "… on the … before", "in the last …" and "… before".
+  const PERIOD_WORDS = { mtd: { cmp: "the same days last month", now: "this month so far", before: "the same days last month" }, lastmonth: { cmp: "the month before", now: "last month", before: "the month before" } };
   let period = "13", measure = "pence", data = null, stock = {}, loadedAt = 0, loadedFor = null;
   // One customer at a time (their key from the customer list), or everyone.
   let customer = null, workspace = "roast", operationsView = "roast", generation = 0, selection = 0;
@@ -65,18 +69,38 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
 
   /* ---------- the selected period ---------- */
+  function monthSlice() {
+    const days = data.daily || [], today = data.today, ym = today.slice(0, 7);
+    const shift = (month, by) => { const [y, m] = month.split("-").map(Number), i = y * 12 + m - 1 + by; return `${Math.floor(i / 12)}-${String(i % 12 + 1).padStart(2, "0")}`; };
+    const end = (month) => { const [y, m] = month.split("-").map(Number); return `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, "0")}`; };
+    const within = (from, to) => days.filter((d) => d.week >= from && d.week <= to);
+    const span = (from, to) => Math.round((Date.parse(to) - Date.parse(from)) / 864e5) + 1;
+    let from, to, beforeFrom, beforeTo;
+    if (period === "mtd") {
+      from = `${ym}-01`; to = today;
+      const prev = shift(ym, -1); beforeFrom = `${prev}-01`;
+      const dayOfMonth = today.slice(8), last = end(prev);
+      beforeTo = `${prev}-${dayOfMonth}` > last ? last : `${prev}-${dayOfMonth}`;
+    } else {
+      const prev = shift(ym, -1), older = shift(ym, -2);
+      from = `${prev}-01`; to = end(prev); beforeFrom = `${older}-01`; beforeTo = end(older);
+    }
+    const before = within(beforeFrom, beforeTo);
+    return { now: within(from, to), before, comparable: before.length === span(beforeFrom, beforeTo), daily: true, from, to };
+  }
   function slice() {
+    if (MONTHLY.has(period)) return monthSlice();
     const weeks = data.weekly, count = period === "all" ? weeks.length : Math.min(weeks.length, Number(period));
     const now = weeks.slice(weeks.length - count), before = period === "all" ? [] : weeks.slice(Math.max(0, weeks.length - 2 * count), weeks.length - count);
     return { now, before, comparable: before.length === count };
   }
   const sum = (rows, key) => rows.reduce((t, r) => t + r[key], 0);
   function change(now, before, ok) {
-    if (!ok || !before) return html`<span class="s">${ok ? "nothing in the period before" : period === "all" ? "all recorded history" : "not enough history to compare"}</span>`;
+    if (!ok || !before) return html`<span class="s">${ok ? `nothing in ${PERIOD_WORDS[period]?.cmp || "the period before"}` : period === "all" ? "all recorded history" : "not enough history to compare"}</span>`;
     const p = Math.round(((now - before) / before) * 100);
-    return html`<span class="s ins-change ${p > 0 ? "up" : p < 0 ? "down" : ""}">${p > 0 ? "▲ " : p < 0 ? "▼ " : ""}${Math.abs(p)}% on the ${PERIODS.find(([v]) => v === period)[1]} before</span>`;
+    return html`<span class="s ins-change ${p > 0 ? "up" : p < 0 ? "down" : ""}">${p > 0 ? "▲ " : p < 0 ? "▼ " : ""}${Math.abs(p)}% on ${PERIOD_WORDS[period]?.cmp || `the ${PERIODS.find(([v]) => v === period)[1]} before`}</span>`;
   }
-  function tiles({ now, before, comparable }) {
+  function tiles({ now, before, comparable, daily }) {
     const customers = new Set(); // customers ordering in the period: counted from the customer list's last orders
     const from = now[0]?.week;
     for (const c of data.customers) if (from && c.last && c.last >= from) customers.add(c.name);
@@ -85,11 +109,12 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       ${t("Sales", money(sum(now, "pence")), change(sum(now, "pence"), sum(before, "pence"), comparable))}
       ${t("Coffee", kg(sum(now, "grams"), 0), change(sum(now, "grams"), sum(before, "grams"), comparable))}
       ${t("Bags", n(sum(now, "bags")), html`<span class="s">${n(sum(now, "quarter"))} × 250 g · ${n(sum(now, "half"))} × 500 g · ${n(sum(now, "kilo"))} × 1 kg${sum(now, "other") ? ` · ${n(sum(now, "other"))} other` : ""}</span>`)}
-      ${t("Orders", n(sum(now, "orders")), html`<span class="s">${data.customer ? "in the period" : `${customers.size} ${customers.size === 1 ? "customer" : "customers"} ordered`}</span>`)}</div>`;
+      ${t("Orders", n(sum(now, "orders")), html`<span class="s">${data.customer || period === "lastmonth" ? "in the period" : `${customers.size} ${customers.size === 1 ? "customer" : "customers"} ordered`}</span>`)}</div>`;
   }
 
   /* ---------- bar chart: weekly up to 6 months, monthly beyond ---------- */
-  function buckets(weeks) {
+  function buckets(weeks, daily = false) {
+    if (daily) return weeks.map((w) => ({ label: day(w.week), tip: longDay(w.week), pence: w.pence, grams: w.grams, byCoffee: w.byCoffee }));
     if (weeks.length <= 26) return weeks.map((w) => ({ label: day(w.week), tip: `Week of ${longDay(w.week)}`, pence: w.pence, grams: w.grams, byCoffee: w.byCoffee }));
     const by = new Map();
     for (const w of weeks) {
@@ -148,13 +173,13 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       })}</div></div>
       <figcaption class="ins-legend">${series.map((k) => html`<span class="ins-legend-item">${swatch(k, titleOf(k))}<span class="ins-legend-name">${titleOf(k)}</span><b>${fmt(sumOf(k))}</b></span>`)}</figcaption></figure>`;
   }
-  function overTime({ now }) {
+  function overTime({ now, daily }) {
     const fmt = measure === "pence" ? money : (g) => kg(g, 0);
     const idx = measure === "pence" ? 1 : 0;
     const hasAmounts = now.some(w => Object.values(w.byCoffee).some(v => v[idx] !== 0));
-    return html`<section class="ins-section glass" aria-labelledby="insTime"><header class="ins-head"><h3 id="insTime">${measure === "pence" ? "Sales" : "Coffee sold"} ${now.length <= 26 ? "by week" : "by month"}, by coffee</h3>
+    return html`<section class="ins-section glass" aria-labelledby="insTime"><header class="ins-head"><h3 id="insTime">${measure === "pence" ? "Sales" : "Coffee sold"} ${daily ? "by day" : now.length <= 26 ? "by week" : "by month"}, by coffee</h3>
       <div class="seg" data-sc-slider="admin-insights-measure" role="group" aria-label="Show">${[["pence", "£ sales"], ["grams", "kg coffee"]].map(([v, l]) => html`<button type="button" data-act="wh-ins-measure" data-id="${v}" aria-pressed="${measure === v}">${l}</button>`)}</div></header>
-      ${hasAmounts ? mix(buckets(now), fmt, `${measure === "pence" ? "Sales" : "Coffee sold"} over the period, by coffee`, idx) : html`<p class="hint">No sales in this period.</p>`}</section>`;
+      ${hasAmounts ? mix(buckets(now, daily), fmt, `${measure === "pence" ? "Sales" : "Coffee sold"} over the period, by coffee`, idx) : html`<p class="hint">No sales in this period.</p>`}</section>`;
   }
 
   /* ---------- what's moving: the biggest risers and fallers this period, and customers due ---------- */
@@ -165,8 +190,9 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     if (comparable) {
       const changes = [...new Set([...cur.keys(), ...prev.keys()])].map((k) => { const a = cur.get(k)?.[0] || 0, b = prev.get(k)?.[0] || 0; return { k, a, b, d: a - b }; }).filter((x) => (x.b >= 2000 || x.a >= 2000) && (!x.b || Math.abs(x.d / x.b) >= 0.05)); // ignore changes under 5%
       const up = changes.filter((x) => x.d > 0).sort((x, y) => y.d - x.d)[0], down = changes.filter((x) => x.d < 0).sort((x, y) => x.d - y.d)[0];
-      if (up) card(up.k, "up", `▲ ${up.b ? `${Math.round((up.d / up.b) * 100)}%` : "new"}`, `${kg(up.a, 0)} in the last ${name}`, `${kg(up.b, 0)} the ${name} before`);
-      if (down) card(down.k, "down", `▼ ${Math.round((-down.d / down.b) * 100)}%`, `${kg(down.a, 0)} in the last ${name}`, `${kg(down.b, 0)} the ${name} before`);
+      const words = PERIOD_WORDS[period], nowText = words ? words.now : `the last ${name}`, beforeText = words ? words.before : `the ${name} before`;
+      if (up) card(up.k, "up", `▲ ${up.b ? `${Math.round((up.d / up.b) * 100)}%` : "new"}`, `${kg(up.a, 0)} ${words ? "" : "in "}${nowText}`, `${kg(up.b, 0)} ${beforeText}`);
+      if (down) card(down.k, "down", `▼ ${Math.round((-down.d / down.b) * 100)}%`, `${kg(down.a, 0)} ${words ? "" : "in "}${nowText}`, `${kg(down.b, 0)} ${beforeText}`);
     }
     const best = [...cur.entries()].sort((a, b) => b[1][0] - a[1][0])[0];
     if (best && best[1][0] > 0 && cards.length < 2) {
@@ -645,7 +671,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const { now } = cut;
     const rows = [...coffeeTotals(now)].sort((a, b) => b[1][1] - a[1][1]);
     const targeted = rows.find(([key]) => key === salesCoffee);
-    const dateRange = now.length ? `${longDay(now[0].week)} – ${longDay(data.today)}` : "";
+    const dateRange = cut.daily ? `${longDay(cut.from)} – ${longDay(cut.to)}` : now.length ? `${longDay(now[0].week)} – ${longDay(data.today)}` : "";
     const title = salesSelection === "drivers" ? "Sales drivers" : salesSelection === "forecast" ? "Coffee forecast" : salesSelection === "customer" ? "By customer" : "Wholesale sales";
     const salesTab = (id, label) => html`<button class="btn soft sm" type="button" data-act="wh-ins-sales-view" data-id="${id}" aria-pressed="${String(salesSelection === id)}">${label}</button>`;
     const customerPicker = html`<button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${data.customer ? privateName(data.customer.name) : "Choose customer"}</button>
