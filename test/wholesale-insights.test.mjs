@@ -231,9 +231,10 @@ test("imported credits and refunds reduce net sales while preserving purchase da
 
   // A snapshot computed by the previous report version can have the current database revision.
   await srv.sqlAsync(`INSERT INTO reporting_insights(scope, revision, report_day, data)
-    SELECT 'insights-v1:customer:only adjustments', revision, '${today}', '{"legacyCache":true}' FROM reporting_revision WHERE id=1`);
+    SELECT 'insights-v4:customer:only adjustments', revision, '${today}', '{"legacyCache":true}' FROM reporting_revision WHERE id=1`);
   const adjustments = await read(path + "?customer=only%20adjustments");
   assert.equal(adjustments.firstSale, null);
+  assert.ok(Array.isArray(adjustments.daily), "a report cached before the day-by-day figures is worked out again");
   assert.deepEqual(adjustments.customer, {
     key: "only adjustments", name: "Only Adjustments", orders: 0, pence: -3800, grams: -2000,
     recentPence: -3800, recentGrams: -2000, first: null, last: null, usualDays: null, nextDue: null, status: "no-orders", top: [],
