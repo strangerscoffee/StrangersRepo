@@ -58,3 +58,6 @@
   border-color: var(--accent);
   background: var(--workspace-selected, var(--tint));
 }
+/* iPhone Safari gives date and time boxes a minimum width of their own, which can push them past the card. */
+.sick-field input:is([type=date],[type=time]){-webkit-appearance:none;appearance:none;display:block;inline-size:100%;min-inline-size:0;max-inline-size:100%}
+.sick-field input:is([type=date],[type=time])::-webkit-date-and-time-value{text-align:left;min-height:1.25em}

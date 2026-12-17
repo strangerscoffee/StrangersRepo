@@ -61,6 +61,11 @@ for (const [device, viewport] of [["smallphone", { width: 320, height: 740 }], [
       assert.equal(await p.locator('[data-xh-focus="reason"]').evaluate((x) => x === document.activeElement), true);
       await p.locator('[data-xh-focus="reason"]').fill("Stayed to cover a late delivery");
       assert.equal(await noSideways(p), true, "no sideways scroll");
+      // Every box stays inside its card (iPhone Safari gives time boxes a minimum width of their own).
+      assert.deepEqual(await p.locator(".xh-step").evaluateAll(steps => steps.flatMap(step => {
+        const card = step.getBoundingClientRect();
+        return [...step.querySelectorAll("input,select,textarea")].filter(box => { const r = box.getBoundingClientRect(); return r.left < card.left - 0.5 || r.right > card.right + 0.5; }).map(box => box.dataset.xhFocus);
+      })), []);
       await shot(p, `form-${device}-${colorScheme}`);
       await p.locator(".xh-send button").click();
       await p.locator(".xh-done").waitFor();
