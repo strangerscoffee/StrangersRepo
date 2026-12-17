@@ -42,6 +42,8 @@ test("applying for an account takes an accounts email if it's different", async 
     await form.locator('[name="contact"]').fill("Sam");
     await form.locator('[name="email"]').fill("orders@lune.example");
     await form.locator('[name="accountsEmail"]').fill("accounts@lune.example");
+    await form.locator('[name="address"]').fill("3 Lune Lane\nNorwich");
+    await form.locator('[name="postcode"]').fill("nr3 3aa");
     assert.match(await form.innerText(), /Accounts email\s*\(optional, if different: for invoices\)/);
     await p.locator("#username").fill(`lune.${colorScheme}`);
     await p.locator("#password").fill("lune-password-1");

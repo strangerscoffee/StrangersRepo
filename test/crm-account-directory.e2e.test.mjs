@@ -7,7 +7,7 @@ import { admin, wholesale, openLocalBrowser, startEditorFixture } from './editor
 test('Review a wholesale application from Today, then reset its shared sign-in on mobile', async t => {
   const fixture = await startEditorFixture();
   t.after(() => fixture.stop());
-  const app = {username: 'canary-coffee', email: 'orders@canary.example', business: 'Canary Coffee', contact: 'Robin', password: 'browser-fixture-password'};
+  const app = {address: '1 Test Street, Norwich', postcode: 'NR1 1AA', username: 'canary-coffee', email: 'orders@canary.example', business: 'Canary Coffee', contact: 'Robin', password: 'browser-fixture-password'};
   const registration = await fixture.request(wholesale, '/api/wholesale/auth/register', 'POST', app);
   assert.equal(registration.status, 201);
   for (const id of ['workspace', 'overview', 'customers', 'sources.wholesale', 'followups', 'account.people', 'account.access']) {

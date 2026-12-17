@@ -24,7 +24,7 @@ async function buyer({ marketPostcode = "NR3 3AA" } = {}) {
   // All synthetic browsers share the fixture's loopback registration bucket.
   srv.sql("DELETE FROM rate_limits WHERE ip GLOB 'wholesale-register:*'");
   const username = "sites.buyer" + (++index), credentials = { username, password: username + "-password" };
-  await call("POST", "/api/wholesale/auth/register", { ...credentials, business: "Three Sites Café " + index, contact: "Sam", email: username + "@example.com" }, null);
+  await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", ...credentials, business: "Three Sites Café " + index, contact: "Sam", email: username + "@example.com" }, null);
   const account = (await call("GET", "/api/admin/wholesale")).body.accounts.find((r) => r.username === username);
   await call("PUT", `/api/admin/wholesale/customers/${account.customerId}/account`, { username, ifVersion: account.version, active: true, approvalStatus: "approved" });
   const cookie = (await call("POST", "/api/wholesale/auth/login", credentials, null)).cookie;

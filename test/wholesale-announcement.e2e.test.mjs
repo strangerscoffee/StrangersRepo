@@ -29,7 +29,7 @@ before(async () => {
   b = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   ADMIN = (await call("POST", "/api/auth/setup", { name: "Admin", username: "owner", password: "owner-password", code: SETUP_CODE }, null)).cookie;
   const credentials = { username: "lune.cafe", password: "lune-cafe-password" };
-  await call("POST", "/api/wholesale/auth/register", { ...credentials, business: "Café Lune", contact: "Mia", email: "mia@lune.example" }, null);
+  await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", ...credentials, business: "Café Lune", contact: "Mia", email: "mia@lune.example" }, null);
   const account = (await call("GET", "/api/admin/wholesale")).body.accounts.find((r) => r.username === credentials.username);
   await call("PUT", `/api/admin/wholesale/customers/${account.customerId}/account`, { username: credentials.username, ifVersion: account.version, active: true, approvalStatus: "approved" });
   A = (await call("POST", "/api/wholesale/auth/login", credentials, null)).cookie;

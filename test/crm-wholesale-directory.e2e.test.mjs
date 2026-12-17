@@ -9,7 +9,7 @@ test('legacy Wholesale routes follow the live directory switch and keep company 
   const request=(path,method,body)=>f.request(admin,path,method,body,f.cookie);
   const set=async(id,enabled)=>assert.ok((await request('/api/admin/crm/features/'+id,'PUT',{enabled})).ok);
   const meta=async()=>await (await request('/api/admin/wholesale/navigation')).json();
-  const registration=await f.request(wholesale,'/api/wholesale/auth/register','POST',{username:'fixture.buyer',password:'fixture-buyer-password',
+  const registration=await f.request(wholesale,'/api/wholesale/auth/register','POST',{address:'1 Test Street, Norwich',postcode:'NR1 1AA',username:'fixture.buyer',password:'fixture-buyer-password',
     business:'New Market Coffee',contact:'Test Buyer',email:'buyer@fixture.invalid',phone:'01603 123456'});
   assert.equal(registration.status,201,await registration.text());
   assert.deepEqual(await meta(),{pendingAccounts:1});

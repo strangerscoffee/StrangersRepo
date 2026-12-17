@@ -7,7 +7,7 @@ const { chromium } = createRequire(import.meta.url)("playwright");
 let srv, browser;
 before(async () => {
   srv = await startServer({ host: "strangerscoffee.trade", vars: { PREVIEW_HOST: "strangerscoffee.trade", ADMIN_HOST: "admin.staffstrangerscoffee.com" } });
-  const response = await fetch(srv.base + "/api/wholesale/auth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "trade.browser", password: "trade-browser-password", business: "Trade café", contact: "Buyer", email: "buyer@example.com" }) });
+  const response = await fetch(srv.base + "/api/wholesale/auth/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ address: "1 Test Street, Norwich", postcode: "NR1 1AA", username: "trade.browser", password: "trade-browser-password", business: "Trade café", contact: "Buyer", email: "buyer@example.com" }) });
   assert.equal(response.status, 201);
   srv.sql("UPDATE wholesale_accounts SET approval_status = 'approved', active = 1; UPDATE wholesale_preview SET data = json_set(data, '$.status', 'Active') WHERE kind = 'customer';");
   browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});

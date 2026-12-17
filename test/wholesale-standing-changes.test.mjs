@@ -26,7 +26,7 @@ const usual = [{ productId: "campo", pack: "kilo", grind: "beans", quantity: 6 }
 
 async function customer(username, business) {
   const credentials = { username, password: username + "-password" };
-  await ok("POST", "/api/wholesale/auth/register", { ...credentials, business, contact: "Sam", email: username + "@example.com" }, null);
+  await ok("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", ...credentials, business, contact: "Sam", email: username + "@example.com" }, null);
   const account = (await ok("GET", "/api/admin/wholesale")).body.accounts.find((r) => r.username === username);
   await ok("PUT", `/api/admin/wholesale/customers/${account.customerId}/account`, { username, ifVersion: account.version, active: true, approvalStatus: "approved" });
   return (await ok("POST", "/api/wholesale/auth/login", credentials, null)).cookie;

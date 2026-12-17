@@ -28,10 +28,11 @@ before(async () => {
   srv = await startServer({ writeLimit: 3000, vars: { RESEND_API_KEY: "re_test_key", RESEND_API_URL: `http://127.0.0.1:${mock.address().port}/emails` } });
   ADMIN = (await call("POST", "/api/auth/setup", { name: "Owner", username: "owner", password: "owner-password", code: SETUP_CODE }, null)).cookie;
   for (const [username, business, email, accountsEmail] of [["lune.cafe", "Café Lune", "orders@lune.example", "accounts@lune.example"], ["pending.shop", "Pending Shop", "hi@pending.example", ""]]) {
-    assert.equal((await call("POST", "/api/wholesale/auth/register", { username, password: "first-password", business, contact: "Mia Lune", email, accountsEmail }, null)).status, 201);
+    assert.equal((await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", username, password: "first-password", business, contact: "Mia Lune", email, accountsEmail }, null)).status, 201);
   }
   const account = (await call("GET", "/api/admin/wholesale")).body.accounts.find((a) => a.username === "lune.cafe");
   assert.equal((await call("PUT", `/api/admin/wholesale/customers/${account.customerId}/account`, { username: "lune.cafe", ifVersion: account.version, active: true, approvalStatus: "approved" })).status, 200);
+  await settle(2); take(); // the two application emails to the Order alerts address
 });
 after(async () => { await srv?.stop(); mock?.close(); });
 

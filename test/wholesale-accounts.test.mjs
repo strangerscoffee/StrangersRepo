@@ -9,7 +9,7 @@ async function call(method, path, body, cookie = ADMIN, headers = {}) {
   const text = await response.text(); let data; try { data = JSON.parse(text); } catch {}
   return { status: response.status, body: data, cookie: cookieOf(response), headers: response.headers, text };
 }
-const registration = (username) => ({ username, password: username + "-password", business: username + " café", contact: username + " buyer", email: username + "@example.com", phone: "01603 123456" });
+const registration = (username) => ({ address: "1 Test Street, Norwich", postcode: "NR1 1AA", username, password: username + "-password", business: username + " café", contact: username + " buyer", email: username + "@example.com", phone: "01603 123456" });
 async function approve(username) {
   const dashboard = (await call("GET", "/api/admin/wholesale")).body;
   const account = dashboard.accounts.find((row) => row.username === username);
@@ -27,12 +27,14 @@ after(async () => { await srv?.stop(); });
 test("wholesale registration: pending accounts cannot access until an admin approves; approval is versioned", async () => {
   for (const username of ["buyer.a", "buyer.b"]) {
     const body = registration(username);
-    const result = await call("POST", "/api/wholesale/auth/register", { ...body, active: true, approvalStatus: "approved", role: "admin" }, null);
+    const result = await call("POST", "/api/wholesale/auth/register", { address: "1 Test Street, Norwich", postcode: "NR1 1AA", ...body, active: true, approvalStatus: "approved", role: "admin" }, null);
     assert.equal(result.status, 201, result.text); assert.equal(result.body.approvalStatus, "pending"); assert.equal(result.cookie, "");
     const login = await call("POST", "/api/wholesale/auth/login", body, null);
     assert.equal(login.status, 403); assert.equal(login.body.code, "approval_pending"); assert.equal(login.cookie, "");
     assert.equal((await call("GET", "/api/wholesale/catalogue", undefined, null)).status, 401);
   }
+  // Later cases start from businesses with no address yet, as businesses that applied before 17 Dec 2026 did.
+  srv.sql("UPDATE wholesale_preview SET data=json_set(data,'$.address','','$.postcode','') WHERE kind='customer'");
   const before = (await call("GET", "/api/admin/wholesale")).body;
   const navigation = await call("GET", "/api/admin/wholesale/navigation");
   assert.equal(navigation.status, 200);

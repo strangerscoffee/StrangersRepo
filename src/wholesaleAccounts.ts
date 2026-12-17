@@ -1,8 +1,9 @@
 // Wholesale identities never become staff identities. Their host-only cookie is accepted only by wholesale routes.
 import { checkPassword, checkUsername, hashPassword, newId, tempPassword, type User } from "./auth";
 import { audit } from "./audit";
+import { notifyApplication } from "./email/orders";
 import { ApiError, type Env, invalid, json, readJson, safeEqual, SQL_NOW_MS } from "./http";
-import { locationDefaults, type StoredCustomerLocation } from "./wholesaleCustomers";
+import { locationDefaults, tidyPostalAddress, type StoredCustomerLocation } from "./wholesaleCustomers";
 import { handleInvite } from "./wholesaleImport";
 import { handleReset } from "./wholesaleReset";
 
@@ -127,7 +128,7 @@ async function credentials(req: Request, env: Env, body: any): Promise<Account> 
   return account;
 }
 
-async function register(req: Request, env: Env): Promise<Response> {
+async function register(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const window = Math.floor(Date.now() / 3600000) * 3600000;
   const attempts = await env.DB.prepare("INSERT INTO rate_limits(ip, window, n) VALUES (?, ?, 1) ON CONFLICT(ip, window) DO UPDATE SET n = n + 1 RETURNING n").bind("wholesale-register:" + (req.headers.get("cf-connecting-ip") || "local"), window).first<{ n: number }>();
   if ((attempts?.n || 0) > 5) throw new ApiError(429, "rate_limited", "Too many registration requests. Try again later.");
@@ -143,7 +144,12 @@ async function register(req: Request, env: Env): Promise<Response> {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw invalid("Check your email address.");
   const accountsEmail = clean("accountsEmail", 150);
   if (accountsEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(accountsEmail)) throw invalid("Check the accounts email address.");
-  const customer: Customer = { business: clean("business", 120, true), contact: clean("contact", 120, true), email, ...(accountsEmail && accountsEmail.toLowerCase() !== email.toLowerCase() ? { accountsEmail } : {}), phone: clean("phone", 40), address: "", postcode: "", deliveryNotes: "", note: "", status: "On hold" };
+  // The business address and postcode are needed to apply (the owner's request, 17 Dec 2026); they become the main location.
+  const address = tidyPostalAddress(clean("address", 500));
+  if (!address) throw invalid("Add your business address.");
+  const postcode = clean("postcode", 20).toUpperCase();
+  if (!postcode) throw invalid("Add your postcode.");
+  const customer: Customer = { business: clean("business", 120, true), contact: clean("contact", 120, true), email, ...(accountsEmail && accountsEmail.toLowerCase() !== email.toLowerCase() ? { accountsEmail } : {}), phone: clean("phone", 40), address, postcode, deliveryNotes: "", note: "", status: "On hold" };
   const { hash, salt } = await hashPassword(checkPassword(body.password));
   const customerId = crypto.randomUUID(), at = Date.now();
   try {
@@ -156,13 +162,18 @@ async function register(req: Request, env: Env): Promise<Response> {
     throw error;
   }
   await audit(env, "wholesale_registration", username, `${customer.business} requested a wholesale account. Admin approval is required.`);
+  // Tell the Order alerts addresses (the owner's request, 17 Dec 2026), in the background so the applicant isn't kept waiting.
+  const adminUrl = env.ADMIN_HOST ? `https://${env.ADMIN_HOST}/` : new URL("/admin", req.url).href;
+  const alert = notifyApplication(env, { business: customer.business, contact: customer.contact, email, accountsEmail: customer.accountsEmail, phone: customer.phone || "", address: [address, postcode].join(", "), at }, adminUrl)
+    .catch((error) => console.error("Application email failed", error));
+  if (ctx) ctx.waitUntil(alert); else await alert;
   return json({ registered: true, approvalStatus: "pending" }, 201);
 }
 
 export async function handleWholesaleAuth(req: Request, env: Env, route: string, ctx?: ExecutionContext): Promise<Response> {
   const expected=req.headers.get('x-expected-ordering-id'),role=req.headers.get('x-expected-ordering-role');
   if(expected||role){const current=await wholesaleSession(req,env);if(!current||(expected&&current.id!==expected)||(role&&current.role!==role))throw new ApiError(409,'session_changed','The signed-in account changed. Reload to continue.');}
-  if (route === "register" && req.method === "POST") return register(req, env);
+  if (route === "register" && req.method === "POST") return register(req, env, ctx);
   // An invite from Strangers: see what it's for, then choose a username and password (src/wholesaleImport.ts).
   const startSession = (accountId: string, version: number) => newSession(env, accountId, version);
   if (route === "invite") return handleInvite(req, env, startSession);
