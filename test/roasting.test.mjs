@@ -254,4 +254,12 @@ test("tracing a green lot uses its ID before filtering or limiting the batch led
   assert.deepEqual((await plan("?lotId=" + other.id + "&held=1")).batches, []);
   await expect(call("GET", hub + "?lotId="), 400);
   await expect(call("GET", hub + "?lotId=Shared-01"), 400);
+  const target = result.batches[0];
+  const exact = "?batchCode=" + target.code;
+  await srv.sqlAsync(`UPDATE roasting_batches SET note='${target.code}' WHERE lot_id='${other.id}'`);
+  assert.equal((await plan("?q=" + target.code)).batches.length, 2, "a mention in a note is not a batch identity");
+  assert.deepEqual((await plan(exact)).batches, [target]);
+  assert.deepEqual((await plan(exact + "&lotId=" + other.id)).batches, []);
+  await expect(call("GET", hub + "?batchCode=RH-123"), 400);
+  await expect(call("GET", hub + "?batchCode="), 400);
 });

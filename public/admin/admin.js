@@ -434,6 +434,7 @@
     ["payment-hub/reconciliation?tool=payroll", "Payroll review", "clock"],
     ["activity", "Audit history", "pulse"],
   ];
+  const searchHomePages = new Set([...TABS.map(([tab]) => hubSearch[tab][0]), "settings"]);
   const destinations = [
     ...TABS.map(([tab,title,icon]) => ({id:hubSearch[tab][0],title,icon,group:"Work",alias:tab,keywords:hubSearch[tab][1]})),
     {id:"crm", title:"Customer overview", group:"Customers", icon:"shop", keywords:"today crm priorities"},
@@ -464,13 +465,81 @@
       ["training", "Training", "people", "team staff records"]]
       .map(([id,title,icon,keywords]) => ({id:"schedule/"+id,title,icon,group:"People",keywords})),
   ];
-  const searchScopes = [["all","All"], ["orders","Orders"], ["money","Money"], ["people","People"], ["customers","Customers"], ["pages","Pages"]];
+  const searchScopes = [["all","All"], ["orders","Orders"], ["money","Money"], ["people","People"], ["customers","Customers"], ["roastery","Roastery"], ["pages","Pages"]];
   const searchShortcuts = [
     ["invoice ", "Invoice #", "Invoice reference", "money", "Enter an invoice reference."],
     ["payment ", "Payment #", "Payment reference", "money", "Enter a payment reference."],
     ["order ", "Order #", "Order reference", "orders", "Enter an order reference."],
     ["£", "£ Total", "Exact total", "money", "Enter an invoice or payment total, such as £125.50."],
   ];
+  const searchStatuses = [
+    ["Shifts","people",[["assigned","Assigned shifts"],["open-shift","Open shifts"],["published","Published rota"],["draft","Draft rota"]]],
+    ["Orders","orders",[["to-pack","To pack"],["new","New"],["preparing","Preparing"],["ready","Ready"],["dispatched","Dispatched"],["completed","Completed (shop)"],["cancelled","Cancelled"]]],
+    ["Invoices","money",[["open","Open"],["overdue","Overdue"],["settled","Settled"]]],
+    ["Payments","money",[["applied","Applied"],["unapplied","Unapplied"],["refresh","Awaiting QuickBooks refresh"]]],
+    ["Payments & invoices","money",[["review","In review"]]],
+    ["Roastery","roastery",[["held","Batches on hold"],["released","Released batches"],["available","Lots in stock"],["empty","Empty lots"]]]
+  ];
+  const searchRanges = ["Today","Yesterday","Tomorrow","This week","Last week","Next week","This month","Last month","Next month","Last 7 days","Last 30 days"];
+  const searchExamples = [
+    ["Orders to pack","status:to-pack","orders","bag"],
+    ["Overdue invoices","status:overdue","money","doc"],
+    ["Batches on hold","status:held","roastery","roasting"],
+    ["Open shifts","status:open-shift this week","people","cal"],
+    ["Unapplied receipts","status:unapplied","money","wallet"],
+    ["On shift today","status:assigned today","people","team"],
+    ["This week’s rota","rota this week","people","cal"],
+    ["Next week’s rota","rota next week","people","cal"],
+    ["Ready to dispatch","status:ready","orders","bag"],
+    ["Orders this week","this week","orders","cal"],
+    ["In review","status:review","money","doc"],
+    ["Released batches","status:released","roastery","roasting"],
+    ["Lots in stock","status:available","roastery","bag"]
+  ];
+  const recordSources = {
+    order:"Wholesale orders", shop:"Shop orders", parcel:"Parcels", person:"People", shift:"Shifts",
+    business:"Customers", quickbooks:"QuickBooks customers", invoice:"Invoices", payment:"Payments",
+    lot:"Roastery", coffee:"Roastery", batch:"Roastery", operation:"Operations"
+  };
+  const sourceNames = new Set(Object.values(recordSources));
+  const searchMoney = query => query.includes("£") || /(?:^|\s)(?:min|max):/i.test(query);
+  const moneyInput = value => {
+    const raw = value.trim().replace(/^£\s*/,"");
+    if (!raw) return value.trim() ? null : "";
+    if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(raw)) return null;
+    const [whole, frac = ""] = raw.replaceAll(",","").split(".");
+    const amount = Number(whole) * 100 + Number(frac.padEnd(2,"0"));
+    return Number.isSafeInteger(amount) ? amount : null;
+  };
+  const amountText = pence => pence == null || pence === "" ? "" : Math.floor(pence / 100) + "." + String(pence % 100).padStart(2,"0");
+  const intentPrefix = {invoice:"invoice ",payment:"payment ",order:"order ",batch:"batch ",lot:"lot ",shift:"shifts "};
+  // Recognise the same editable filter terms after Back, paste or keyboard entry.
+  function readSearchFilters(query) {
+    const filters = {status:"", range:"", from:"", to:"", min:"", max:""};
+    let base = query.trim().replace(/\s+/g," ");
+    if (!/^rota\b/i.test(base)) {
+      base = base.replace(/(?:^| )(min|max): *£ *([\d,.]+)(?= |$)/ig, (term,key,value) => {
+        if (moneyInput(value) === null) return term;
+        filters[key.toLowerCase()] = value.replaceAll(",","");
+        return "";
+      }).replace(/(?:^| )status: *([a-z-]+)(?= |$)/i, (term,value) => {
+        if (!searchStatuses.some(([, , list]) => list.some(([key]) => key === value.toLowerCase()))) return term;
+        filters.status = value.toLowerCase();
+        return "";
+      }).replace(/(?:^| )(from|to|on): *(2\d{3}-\d\d-\d\d)(?= |$)/ig, (term,key,day) => {
+        if (!searchDate(day)) return term;
+        filters.range = "custom";
+        if (key.toLowerCase() !== "to") filters.from = day;
+        if (key.toLowerCase() !== "from") filters.to = day;
+        return "";
+      });
+      if (!filters.range) base = base.replace(/(?:^| )(today|yesterday|tomorrow|(?:this|last|next) (?:week|month)|last (?:7|30) days)(?= |$)/i, (_,range) => {
+        filters.range = range.toLowerCase();
+        return "";
+      });
+    }
+    return {...filters, base:base.trim()};
+  }
   const searchKinds = {
     business: ["Customers", "house", "Open customer"],
     order: ["Orders", "coffee", "Open wholesale order"],
@@ -478,8 +547,12 @@
     parcel: ["Orders", "bag", "Open wholesale order"],
     invoice: ["Money", "doc", "Open invoice"],
     payment: ["Money", "doc", "Open receipt"],
+    shift: ["Shifts", "cal", "Open rota week"],
     person: ["People", "user", "Open staff profile"],
     operation: ["Pages", "cal", "Open page"],
+    batch: ["Roastery", "roasting", "Open batch"],
+    lot: ["Roastery", "bag", "Open green lot"],
+    coffee: ["Roastery", "coffee", "Open coffee"],
     quickbooks: ["QuickBooks only", "db", "Open mapping settings"],
   };
   const safeRecordRoutes = {
@@ -489,12 +562,22 @@
     parcel: /^#wholesale\/orders(?:\?order=WS-[A-F0-9]{32}|\/postal)$/,
     invoice: /^#payment-hub\/invoices\?invoice=\d+$/,
     payment: /^#payment-hub\/payments\?payment=[\w-]+(?:&realmId=\d+&env=production)?$/,
+    shift: /^#schedule\/week\/2\d{3}-\d{2}-\d{2}$/,
     person: /^#people\?person=[\w-]+$/,
     operation: /^#(?:settings\/sites(?:\?site=[\w-]+)?|overview)$/,
+    batch: /^#roasting\?batch=RH-\d{6}-[A-F0-9]{8}$/,
+    lot: /^#roasting\?lot=[\w-]{16,64}$/,
+    coffee: /^#roasting\?coffee=[a-z][a-z0-9-]{0,79}$/,
     quickbooks: /^#payment-hub\/invoices\?tool=(?:settings&section=mapping|account&customer=[\w-]+&branch=all)$/,
   };
   const searchMobile = matchMedia("(max-width:699px)");
   const searchBack = new Map();
+  // A remembered query lives only in this tab. Discard totals even if Search is closed.
+  new MutationObserver(() => {
+    if (searchHidden()) for (const [key,state] of searchBack) {
+      if (searchMoney(state.query)) searchBack.delete(key);
+    }
+  }).observe(document.documentElement,{attributeFilter:["data-hide-figures"]});
   // Only named page IDs are stored. Never persist a query, a record or a URL.
   const shortcutGroups = [
     ["Orders & customers", ["wholesale/orders/all","wholesale/orders/dispatch","wholesale/orders/postal","roasting","consumer/orders","wholesale/insights","crm/customers","crm/intelligence"]],
@@ -525,6 +608,18 @@
   function searchDate(text) {
     const query = text.trim().replace(/^rota(?:\s+|(?=[:#]))[:#\s]*/i, "");
     const british = /^(\d{1,2})([./-])(\d{1,2})\2(2\d{3})$/.exec(query);
+    if (/^rota\s/i.test(text.trim()) && /^(today|yesterday|tomorrow|this week|last week|next week)$/i.test(query)) {
+      const today = londonToday();
+      return /week$/i.test(query) ? SC.addDays(monday(today), /^last/i.test(query) ? -7 : /^next/i.test(query) ? 7 : 0)
+        : SC.addDays(today, /^yesterday/i.test(query) ? -1 : /^tomorrow/i.test(query) ? 1 : 0);
+    }
+    const written = /^(\d{1,2})\s+([a-z]+)\s+(2\d{3})$/.exec(query.toLowerCase());
+    if (written) {
+      const name = written[2] === "sept" ? "sep" : written[2];
+      const month = "january february march april may june july august september october november december".split(" ")
+        .findIndex(word => word === name || word.slice(0,3) === name) + 1;
+      if (month) return searchDate(written[1] + "/" + month + "/" + written[3]);
+    }
     const day = british ? [british[4], british[3].padStart(2,"0"), british[1].padStart(2,"0")].join("-") : /^2\d{3}-\d{2}-\d{2}$/.exec(query)?.[0];
     if (!day) return "";
     const date = new Date(day + "T12:00:00Z");
@@ -554,21 +649,28 @@
     ["suppliers","Suppliers"], ["contacts","Contacts"], ["staff","Diary staff training"],
     ["onboarding","Onboarding"], ["records","Diary records"], ["setup","Diary setup"],
   ];
-  function searchPages(query, scope, site) {
-    if (scope !== "all" && scope !== "pages") return [];
-    const day = searchDate(query);
-    const rota = "#schedule/week" + (day ? "/" + monday(day) : "");
+  // Forgive a single slip on long page names. Never guess a person, ID or executable action.
+  function closePageWord(word, candidate) {
+    if (word.length < 5 || Math.abs(word.length - candidate.length) > 1 || !/^[a-z]+$/.test(word)) return false;
+    let i = 0;
+    while (i < word.length && word[i] === candidate[i]) i++;
+    if (word.length > candidate.length) return word.slice(i+1) === candidate.slice(i);
+    if (candidate.length > word.length) return word.slice(i) === candidate.slice(i+1);
+    return word.slice(i+1) === candidate.slice(i+1) ||
+      word[i] === candidate[i+1] && word[i+1] === candidate[i] && word.slice(i+2) === candidate.slice(i+2);
+  }
+  function pageIndex(site) {
     const destinationsForQuery = [...destinations,
       ...settingsDirectory.flatMap(([, entries]) => entries.map(([id,title,icon,,description,keywords]) => ({id:"settings/" + id,title,icon,group:"Settings",description,keywords}))),
       {id:"consumer/orders",title:"Shop orders",icon:"bag",group:"Consumer (Preview)",description:"Includes older and guest shop orders",keywords:"retail consumer online shop checkout order SC"},
-      {id:"rota",alias:"rota",route:rota,title:"Rota planner",icon:"clock",group:"People",keywords:"staff rota shifts planning schedule"},
+      {id:"rota",alias:"rota",route:"#schedule/week",title:"Rota planner",icon:"clock",group:"People",keywords:"staff rota shifts planning schedule"},
       ...diaryPages.map(([tab,title,keywords]) => ({
         id:tab === "day" ? "diary" : "diary/" + tab, tab, title, keywords, icon:"cal",
         group:tab === "day" ? "Staff" : "Kitchen Diary",
       })),
     ];
     // Only local menus can supply executable actions. Remote hits remain links.
-    if (query.trim() && !site) {
+    if (!site) {
       for (const [hub,key,title,icon,route] of newActions()) {
         destinationsForQuery.push({id:"new/"+key, title, icon, route, group:"New", action:title,
           description:"New · " + PAGE_LABELS.get(hub), run:route ? undefined : () => openEditor(key)});
@@ -584,21 +686,40 @@
           run:() => dashboardAction("admin-"+key,document.activeElement)});
       }
     }
-    const needle = searchWord(query);
-    const words = needle.split(/\s+/);
-    const pages = [];
-    const seen = new Set();
-    for (const page of destinationsForQuery) {
+    return destinationsForQuery.filter(page => !(site === "office" && page.tab)).map(page => {
       const {title, group, id, keywords = "", description = "", tab} = page;
-      if (seen.has(id) || site === "office" && tab) continue;
       const text = searchWord(`${title} ${group} ${id} ${keywords} ${description}`);
-      if (!words.every(word => text.includes(word))) continue;
-      seen.add(id);
       let route = page.route || "#" + id;
       if (site && id === "settings/sites" && site !== "office") route += "?site=" + site;
       if (site && id === "schedule/settings") route += "/" + site;
-      pages.push({...page, key:"page:" + id, subtitle:pageHints[id]?.[0] || description || group, route,
-        href:tab ? diaryLink(tab,site) : "", local:true});
+      return {text, tokens:text.split(/[^a-z]+/), item:{...page, key:"page:" + id, subtitle:pageHints[id]?.[0] || description || group,
+        route, href:tab ? diaryLink(tab,site) : "", local:true}};
+    });
+  }
+  function searchPages(query, scope, site, cache = new Map()) {
+    if (scope !== "all" && scope !== "pages") return [];
+    if (!cache.has(site)) cache.set(site,pageIndex(site));
+    const index = cache.get(site);
+    const day = searchDate(query);
+    const rota = "#schedule/week" + (day ? "/" + monday(day) : "");
+    const commandsOnly = query.startsWith(">");
+    const needle = searchWord(commandsOnly ? query.slice(1).trim() : query);
+    const words = needle.split(/\s+/);
+    const pages = [];
+    const seen = new Set();
+    for (const {text,item} of index) {
+      if (seen.has(item.id) || (commandsOnly ? !item.action : !needle && item.action) || !words.every(word => text.includes(word))) continue;
+      seen.add(item.id);
+      pages.push(item);
+    }
+    if (!commandsOnly && !pages.length && !day && /^[a-z ]{5,}$/i.test(needle)) {
+      for (const {text,tokens,item} of index) {
+        if (seen.has(item.id) || item.action ||
+            !words.every(word => text.includes(word) || tokens.some(token => closePageWord(word,token)))) continue;
+        seen.add(item.id);
+        pages.push({...item, suggested:true});
+        if (pages.length === 5) break;
+      }
     }
     const rank = page => searchWord(page.title) === needle || page.alias === needle ? 2 : Number(searchWord(page.title).includes(needle));
     pages.sort((a,b) => rank(b) - rank(a));
@@ -624,8 +745,12 @@
     if (!hit || !Object.hasOwn(searchKinds,hit.kind) || typeof hit.route !== "string" || typeof hit.title !== "string") return null;
     const staff = hit.kind === "operation" && !hit.route.startsWith("#") ? staffSearchRoute(hit.route) : "";
     if (!staff && !safeRecordRoutes[hit.kind].test(hit.route)) return null;
+    if (hit.kind === "shift") {
+      const day = searchDate(hit.route.slice("#schedule/week/".length));
+      if (!day || monday(day) !== day) return null;
+    }
     const internal = staff.startsWith("#");
-    if (searchHidden() && ["business","quickbooks"].includes(hit.kind)) return null;
+    if (searchHidden() && ["business","quickbooks","lot","batch","coffee"].includes(hit.kind)) return null;
     // Imported CRM IDs can contain dots and colons. Keep local directory
     // commands and encoded path separators out of returned customer links.
     if (hit.kind === "business") {
@@ -648,12 +773,12 @@
     closeSheet();
     const restored = document.activeElement;
     const shown = await show(route.page, {focusContent:true, settingsSection:route.section, site:route.site,
-      peopleRecord:route.peopleRecord, scheduleRoute:route.scheduleRoute, paymentHubRoute:route.paymentHubRoute,
+      peopleRecord:route.peopleRecord, roastRecord:route.roastRecord, scheduleRoute:route.scheduleRoute, paymentHubRoute:route.paymentHubRoute,
       crm:route.page === "crm" ? crmRoute(route) : undefined,
       consumerSection:route.page === "consumer" ? route.section || "overview" : undefined, consumerOrder:route.consumerOrder,
       wholesaleRoute:route.page === "wholesale" && route.section ? {section:route.section,view:route.view,order:route.order} : undefined});
     if (owner !== S.me || shown === undefined) return;
-    if (shown && source && history.state?.adminEntry !== source && location.hash !== hash) {
+    if (shown && source && !(searchHidden() && searchMoney(state.query)) && history.state?.adminEntry !== source && location.hash !== hash) {
       searchBack.set(source, { ...state, hash });
       if (searchBack.size > 25) searchBack.delete(searchBack.keys().next().value);
     }
@@ -672,17 +797,42 @@
     let timer, request, hoverTimer, hovered, revision = 0, selectedManually = !!saved.active;
     const hidden = () => searchHidden();
     openSheet(html`<form class="sheetform admin-page-finder admin-search" role="search">
-      <header class="admin-search-head account-sheet-header"><h2 id="sheetTitle">Search Admin</h2><button class="btn soft" type="button" data-sheet="close" aria-label="Close search">${svg("x")}</button></header>
-      <div class="admin-finder-query"><label class="search">${svg("search")}<input id="adminPageQuery" type="search" autocomplete="off" maxlength="80" placeholder="Search records and pages" aria-label="Search Admin" value="${hidden() && saved.query?.trimStart().startsWith("£") ? "" : saved.query || ""}"></label><button type="button" data-search="clear" aria-label="Clear search">${svg("x")}</button></div>
-      <div class="admin-search-shortcuts" role="group" aria-label="Search shortcuts">
-        ${searchShortcuts.map(([prefix,label,name]) => html`<button type="button" data-search-prefix="${prefix}" aria-label="${name}" ${prefix === "£" && hidden() ? "hidden" : ""}>${label}</button>`)}
-      </div>
-      <div class="admin-search-filters">
-        <div class="admin-search-scopes" role="group" aria-label="Result type">${searchScopes.map(([id,label]) => html`<button type="button" data-search-scope="${id}" aria-pressed="${scope === id}">${label}</button>`)}</div>
-        <div class="admin-search-site"><label>Site <select aria-label="Site"><option value="">All sites</option>${ROTA_SITES.map(([id,name]) => html`<option value="${id}">${name}</option>`)}</select></label>
-          <button type="button" data-search="reset" hidden>Reset filters</button>
+      <header class="admin-search-head">
+        <h2 id="sheetTitle">Search Admin</h2>
+        <div class="admin-finder-query"><label class="search">${svg("search")}<input id="adminPageQuery" type="search" autocomplete="off" maxlength="80" spellcheck="false" enterkeyhint="search" placeholder="Search Admin" aria-label="Search Admin" value="${hidden() && searchMoney(saved.query || "") ? "" : saved.query || ""}"></label><button type="button" data-search="clear" aria-label="Clear search">${svg("x")}</button></div>
+        <button type="button" class="btn soft" data-search="filters" aria-label="Search filters" aria-expanded="false" aria-controls="adminSearchFilters" title="Filters">${svg("tune")}<span>Filters</span></button>
+        <button type="button" class="btn soft" data-sheet="close" aria-label="Close search">${svg("x")}<span>Close</span></button>
+      </header>
+      <section id="adminSearchFilters" class="admin-search-advanced" aria-label="Filter records" hidden>
+        <h3>Filters</h3>
+        <div class="admin-filter-fields">
+          <label class="field"><span class="fl">Search in</span><select name="scope" aria-label="Search in">${searchScopes.map(([id,label]) => html`<option value="${id}">${id === "all" ? "Everything" : label}</option>`)}</select></label>
+          <label class="field"><span class="fl">Site</span><select name="site" aria-label="Site"><option value="">All sites</option>${ROTA_SITES.map(([id,name]) => html`<option value="${id}">${name}</option>`)}</select></label>
         </div>
-      </div>
+        <div class="admin-filter-fields admin-filter-period">
+          <label class="field"><span class="fl">Status</span><select name="status"><option value="">Any status</option>
+            ${searchStatuses.map(([name,type,list]) => html`<optgroup label="${name}" data-scope="${type}">${list.map(([id,label]) => html`<option value="${id}">${label}</option>`)}</optgroup>`)}
+          </select></label>
+          <label class="field"><span class="fl">Date range</span><select name="range"><option value="">All dates</option>
+            ${searchRanges.map(range => html`<option value="${range.toLowerCase()}">${range}</option>`)}<option value="custom">Custom dates</option>
+          </select></label>
+          <label class="field" hidden><span class="fl">From</span><input type="date" name="from" min="2000-01-01" max="2999-12-31"></label>
+          <label class="field" hidden><span class="fl">To</span><input type="date" name="to" min="2000-01-01" max="2999-12-31"></label>
+        </div>
+        <div class="admin-filter-fields admin-filter-money">
+          <label class="field"><span class="fl">Minimum total</span><span class="admin-search-sterling"><span aria-hidden="true">£</span><input type="text" name="min" inputmode="decimal" placeholder="No minimum" maxlength="22" autocomplete="off" aria-label="Minimum total"></span></label>
+          <label class="field"><span class="fl">Maximum total</span><span class="admin-search-sterling"><span aria-hidden="true">£</span><input type="text" name="max" inputmode="decimal" placeholder="No maximum" maxlength="22" autocomplete="off" aria-label="Maximum total"></span></label>
+        </div>
+        <p class="admin-filter-hint"></p>
+        <p role="alert" hidden></p>
+        <div class="admin-search-actions"><button type="button" class="btn soft" data-search="cancel">Cancel</button>
+          <button type="button" class="btn" data-search="apply">Apply filters</button></div>
+        <div class="admin-search-lookup"><h4 class="admin-search-kicker">Quick lookup</h4>
+          <div class="admin-search-shortcuts" role="group" aria-label="Search shortcuts">
+            ${searchShortcuts.map(([prefix,label,name]) => html`<button type="button" data-search-prefix="${prefix}" aria-label="${name}" ${prefix === "£" && hidden() ? "hidden" : ""}>${label}</button>`)}
+          </div>
+        </div>
+      </section>
       <div class="admin-search-body">
         <div class="admin-search-results" id="adminPageResults" role="group" aria-label="Search results"></div>
         <aside class="admin-search-preview" aria-label="Result preview">
@@ -693,47 +843,231 @@
       <footer class="admin-search-footer"><span role="status"></span><span class="admin-search-unavailable"></span>
         <span class="admin-search-keys" aria-hidden="true"><kbd>↑ ↓</kbd> Navigate <kbd>Enter</kbd> Select <kbd>Esc</kbd> Close</span></footer>
     </form>`, (action) => {
-      if (action === "submit" && input.value.trim()) activate(rows.find(row => row.key === active));
+      if (action !== "submit") return;
+      if (!panel.hidden) applyFilters();
+      else if (!pending && fullQuery()) activate(rows.find(row => row.key === active));
     }, opener);
     const form = sheet.querySelector(".admin-search"), input = $("#adminPageQuery"), results = $("#adminPageResults");
     const body = form.querySelector(".admin-search-body"), detail = form.querySelector(".admin-search-detail");
-    const siteControl = form.querySelector("select"), footer = form.querySelector(".admin-search-footer [role=status]");
+    const footer = form.querySelector(".admin-search-footer [role=status]");
     const warning = form.querySelector(".admin-search-unavailable");
     const clear = form.querySelector('[data-search="clear"]');
-    const reset = form.querySelector('[data-search="reset"]');
-    const scopeControls = [...form.querySelectorAll("[data-search-scope]")];
+    const filterButton = form.querySelector('[data-search="filters"]'), panel = $("#adminSearchFilters");
+    const [scopeField,siteControl,statusField,rangeField,fromField,toField,minField,maxField] =
+      ["scope","site","status","range","from","to","min","max"].map(name => form.elements.namedItem(name));
+    const filterError = panel.querySelector("[role=alert]");
+    let dateSummary = "", blockedAmount = false, criteria, filterIssue = "";
+    let more = [], capped = [], expanded = new Set(), expanding = "";
+    const amountQuery = searchMoney;
+    // Keep the name editable independently of controls the user has applied.
+    // The API and return navigation still use the same canonical search string.
+    let applied = hidden() && amountQuery(saved.query || "") ? [] : saved.applied || [];
+    if (applied.length) input.value = saved.text;
+    const fullQuery = () => [input.value.trim(), ...applied.map(item => item.term)].filter(Boolean).join(" ");
+    function filterTerms({status,range,from,to,min,max}) {
+      const terms = [];
+      if (status) {
+        const label = [...statusField.options].find(option => option.value === status)?.textContent;
+        if (label) terms.push({key:"status",label,term:"status:" + status});
+      }
+      if (min || max) {
+        const amount = value => searchPrice.format(moneyInput(value) / 100);
+        const label = min && max ? amount(min) + " – " + amount(max) : min ? "From " + amount(min) : "Up to " + amount(max);
+        const term = [min && "min:£" + min,max && "max:£" + max].filter(Boolean).join(" ");
+        terms.push({key:"total",label,term});
+      }
+      if (range === "custom") {
+        const label = from && to ? from === to ? dmyIso(from) : dmyIso(from) + " – " + dmyIso(to)
+          : from ? "From " + dmyIso(from) : "To " + dmyIso(to);
+        const term = [from && "from:" + from,to && "to:" + to].filter(Boolean).join(" ");
+        terms.push({key:"date",label,term});
+      } else if (range) terms.push({key:"date",label:range[0].toUpperCase() + range.slice(1),term:range});
+      return terms;
+    }
+    const currentFilters = () => {
+      const raw = readSearchFilters(fullQuery());
+      // Use the server's interpretation when someone types a phrase, UK date or range.
+      // Preserve relative periods on editing so "last week" remains relative.
+      if (!criteria || criteria.intent === "rota") return raw;
+      const {text,status,intent,amountPence,minPence,maxPence,dates} = criteria;
+      if (typeof text !== "string") return raw;
+      if (!status && !dates && minPence == null && maxPence == null && amountPence == null) return raw;
+      const withLabel = intent !== "shift" && intentPrefix[intent] ? intentPrefix[intent] + (criteria.named ? "for " : "") : "";
+      const exact = amountPence == null ? "" : "£" + amountText(amountPence);
+      const relative = raw.range && raw.range !== "custom";
+      return {base:[text,exact].filter(Boolean).join(" "), prefix:withLabel, status:status || "",
+        shift:intent === "shift", range:relative ? raw.range : dates ? "custom" : "", from:dates?.from || "", to:dates?.to || "",
+        min:amountText(minPence), max:amountText(maxPence)};
+    };
+    let editingFilters;
+    const changedFields = new Set();
+    const applyButton = panel.querySelector('[data-search="apply"]');
+    function filterContext() {
+      const type = scopeField.value;
+      const shift = type === "people", roast = type === "roastery";
+      const period = type !== "customers" && type !== "pages";
+      const money = !hidden() && period && !shift && !roast;
+      panel.querySelector(".admin-filter-period").hidden = !period;
+      panel.querySelector(".admin-filter-money").hidden = !money;
+      for (const group of statusField.querySelectorAll("optgroup")) {
+        group.hidden = group.disabled = type !== "all" && type !== group.dataset.scope || hidden() && group.dataset.scope === "roastery";
+      }
+      minField.disabled = maxField.disabled = !money;
+      const hint = panel.querySelector(".admin-filter-hint");
+      hint.hidden = !period;
+      hint.textContent = shift ? "Shift dates default to this week."
+        : roast ? "Dates apply to roast batches. Stock levels are current."
+        : (money ? "Totals apply to orders, invoices and receipts. " : "") + "Dates use UK time.";
+    }
+    scopeField.addEventListener("change", () => {
+      if (statusField.value && scopeField.value !== "all" && statusField.selectedOptions[0].parentElement.dataset.scope !== scopeField.value) {
+        statusField.value = "";
+        changedFields.add("status");
+      }
+      filterContext();
+    });
+    statusField.addEventListener("change", () => {
+      if (statusField.value && scopeField.value === "all") {
+        scopeField.value = statusField.selectedOptions[0].parentElement.dataset.scope;
+        changedFields.add("scope");
+      }
+      filterContext();
+    });
+    function showCustomDates() {
+      for (const field of [fromField,toField]) {
+        field.closest("label").hidden = field.disabled = rangeField.value !== "custom" || panel.hidden;
+      }
+    }
+    rangeField.addEventListener("change", showCustomDates);
+    panel.addEventListener("input", event => { changedFields.add(event.target.name); filterError.hidden = true; });
+    function fillFilters() {
+      // A delayed interpretation can fill untouched controls, never overwrite an edit.
+      editingFilters = currentFilters();
+      if (!changedFields.has("scope")) scopeField.value = editingFilters.shift ? "people" : scope;
+      if (!changedFields.has("site")) siteControl.value = site;
+      for (const field of [statusField,rangeField,fromField,toField,minField,maxField]) {
+        if (!changedFields.has(field.name)) field.value = editingFilters[field.name];
+      }
+      filterContext();
+      showCustomDates();
+    }
+    function toggleFilters(open) {
+      panel.hidden = !open;
+      filterButton.setAttribute("aria-expanded",String(open));
+      filterError.hidden = true;
+      if (open) {
+        changedFields.clear();
+        applyButton.disabled = pending && !criteria;
+        fillFilters();
+        panel.scrollTop = 0;
+        scopeField.focus({preventScroll:true});
+      } else {
+        editingFilters = null;
+        scopeField.value = scope;
+        siteControl.value = site;
+        minField.value = maxField.value = "";
+      }
+      showCustomDates();
+    }
+    function applyFilters() {
+      if (applyButton.disabled) return;
+      const {base, prefix, shift} = editingFilters;
+      const invalid = text => {
+        filterError.hidden = false;
+        filterError.textContent = text;
+        filterError.scrollIntoView({block:"nearest"});
+      };
+      const type = scopeField.value;
+      const navigationOnly = [...changedFields].every(name => name === "site" || name === "scope");
+      const submit = () => {
+        site = siteControl.value;
+        localPages = undefined;
+        toggleFilters(false);
+        resetSelection();
+        update(undefined,true);
+        filterButton.focus({preventScroll:true});
+      };
+      if (navigationOnly) {
+        scope = type;
+        submit();
+        return;
+      }
+      const period = type !== "pages" && type !== "customers";
+      const status = period ? statusField.value : "", range = period ? rangeField.value : "";
+      const min = minField.disabled ? "" : moneyInput(minField.value), max = maxField.disabled ? "" : moneyInput(maxField.value);
+      if (min === null || max === null) return invalid("Enter pounds with up to two decimal places.");
+      if (min !== "" && max !== "" && min > max) return invalid("The maximum must be at least the minimum.");
+      const amount = min !== "" || max !== "";
+      if ((amount || amountQuery(base)) && ["people","roastery"].includes(type)) return invalid("Clear the total before filtering shifts or roastery records.");
+      if (siteControl.value && (amount || ["orders","money"].includes(type))) return invalid("Select All sites above to search orders, invoices and receipts.");
+      if (amount && amountQuery(base)) return invalid("Clear the exact amount in the search box before adding a range.");
+      const rota = type === "people" && (status || range || shift);
+      const keepLabel = prefix && (!status || status === editingFilters.status) && (status || range || amount || amountQuery(base));
+      const text = ((rota && !status && !/^shifts?\b/i.test(base) ? "shifts " : keepLabel ? prefix : "") + base).trim();
+      if (range === "custom") {
+        const from = fromField.value, to = toField.value;
+        if (!from && !to || !fromField.validity.valid || !toField.validity.valid) return invalid("Enter a valid start or end date.");
+        if (from && to && from > to) return invalid("The end date must be on or after the start date.");
+      }
+      if (range && ["available","empty"].includes(status)) return invalid("Choose All dates to search current lot stock.");
+      const terms = filterTerms({status,range,from:fromField.value,to:toField.value,min:amountText(min),max:amountText(max)});
+      if ([text,...terms.map(item => item.term)].filter(Boolean).join(" ").length > input.maxLength) return invalid("Shorten the search to fit these filters within 80 characters.");
+      scope = type === "all" && amount ? "money" : type;
+      input.value = text;
+      applied = terms;
+      submit();
+    }
     const shortcuts = [...form.querySelectorAll("[data-search-prefix]")];
+    const pageCache = new Map();
     let localPages;
     const localPage = id => {
-      localPages ??= new Map(searchPages("", "pages", site).map(page => [page.id, page]));
+      localPages ??= new Map(searchPages("", "pages", site, pageCache).map(page => [page.id, page]));
       return localPages.get(id);
     };
     siteControl.value = site;
     const getShortcut = query => searchShortcuts.find(([prefix]) => query.toLowerCase().startsWith(prefix));
-    const amountQuery = query => query.trimStart().startsWith("£");
     const shortcutPrompt = () => {
       const query = input.value.trimStart();
       const shortcut = getShortcut(query);
-      return shortcut && query.trim().toLowerCase() === shortcut[0].trim() ? shortcut[4] : "";
+      return !applied.length && shortcut && query.trim().toLowerCase() === shortcut[0].trim() ? shortcut[4] : "";
     };
     function syncControls() {
       const shortcut = getShortcut(input.value.trimStart());
-      clear.hidden = !input.value;
-      reset.hidden = scope === "all" && !site;
-      for (const control of scopeControls) control.setAttribute("aria-pressed", String(control.dataset.searchScope === scope));
+      form.classList.toggle("has-query", !!fullQuery());
+      clear.hidden = !input.value && !blockedAmount;
+      if (panel.hidden) {
+        siteControl.value = site;
+        scopeField.value = scope;
+      }
+      scopeField.querySelector('[value="roastery"]').disabled = hidden();
       for (const button of shortcuts) {
         button.hidden = button.dataset.searchPrefix === "£" && hidden();
         button.setAttribute("aria-pressed", String(!button.hidden && button.dataset.searchPrefix === shortcut?.[0]));
       }
     }
-    const state = () => ({query:input.value,scope,site,active,detailOpen});
+    const state = () => ({query:fullQuery(),text:input.value,applied,scope,site,active,detailOpen,expanded:[...expanded]});
     const current = (version) => revision === version && form.isConnected && S.me === owner;
     const safeText = value => hidden() ? String(value || "").replace(/(?:£|€|\$)\s*\d[\d,.]*/g, "Figures hidden") : value;
-    const statusBadge = status => status ? html`<span class="admin-search-status ${/^(paid|applied|settled|complete|delivered)$/i.test(status) ? "ok" : ""}">${status}</span>` : "";
-    const rowsUnder = (label, list) => list.length ? html`<h3 class="admin-search-group">${label}</h3>${list.map(row => html`
-      <button class="admin-search-option item" type="button" data-search-result="${row.key}" aria-current="${row.key === active}">
-        <span class="ic acc" aria-hidden="true">${svg(row.icon)}</span><span class="tx"><b>${safeText(row.title)}</b><span>${safeText(row.subtitle)}</span></span>
-        ${statusBadge(safeText(row.status)) || html`<span class="chev" aria-hidden="true">${svg("chev")}</span>`}
+    const statusBadge = status => status ? html`<span class="admin-search-status ${/^(paid|applied|settled|complete|delivered)$/i.test(status) ? "ok" : /overdue|needs refresh|review|on hold/i.test(status) ? "warn" : ""}">${status}</span>` : "";
+    const highlight = value => {
+      const text = String(safeText(value) || "");
+      const query = (criteria?.text ?? input.value).trim();
+      const index = query.length >= 2 ? text.toLowerCase().indexOf(query.toLowerCase()) : -1;
+      if (index < 0) return text;
+      return html`${text.slice(0,index)}<mark>${text.slice(index,index + query.length)}</mark>${text.slice(index + query.length)}`;
+    };
+    const rowsUnder = (label, list, browse = false) => list.length || browse ? html`${browse
+      ? html`<div class="admin-start-heading admin-browse"><h3 class="admin-search-group">${label}</h3>
+        <button type="button" data-search="browse">All pages${svg("chev")}</button></div>`
+      : html`<h3 class="admin-search-group">${label} ${list.length > 1 && fullQuery() ? html`<span>${list.length}</span>` : ""}</h3>`}${list.map(row => html`
+      <button class="admin-search-option item" data-kind="${row.kind || "page"}" type="button" data-search-result="${row.key}" aria-current="${row.key === active}"
+        aria-label="${[safeText(row.title),safeText(row.subtitle),!hidden() && Number.isSafeInteger(row.amountPence) && searchPrice.format(row.amountPence / 100),safeText(row.status)].filter(Boolean).join(" ")}">
+        <span class="ic acc" aria-hidden="true">${svg(row.icon)}</span><span class="tx"><b>${highlight(row.title)}</b><span>${highlight(row.subtitle)}</span>
+          ${!hidden() && Number.isSafeInteger(row.amountPence) && Math.abs(row.amountPence) >= 10000000 ? html`<b>${searchPrice.format(row.amountPence / 100)}</b>` : ""}
+        </span>
+        ${!hidden() && Number.isSafeInteger(row.amountPence) && Math.abs(row.amountPence) < 10000000 ? html`<span class="admin-search-value">
+          <b>${searchPrice.format(row.amountPence / 100)}</b>${statusBadge(row.status)}</span>`
+          : statusBadge(safeText(row.status)) || html`<span class="chev" aria-hidden="true">${svg("chev")}</span>`}
       </button>`)}` : "";
     let previewKey;
     function renderDetail() {
@@ -752,12 +1086,18 @@
       if (matchReason && !facts.some(item => item.label === "Matched by")) facts.push({label:"Matched by",value:matchReason});
       if (Number.isFinite(refreshedAt)) facts.push({label:"QuickBooks refreshed",value:dmy(refreshedAt) + " " + hm(refreshedAt)});
       const related = selected.local ? (pageHints[selected.id] || []).slice(1).map(localPage).filter(Boolean) : [];
-      put(detail, html`<p class="admin-search-kicker">${selected.group}</p><h3>${safeText(title)}</h3>
+      put(detail, html`<div class="admin-preview-title" data-kind="${selected.kind || "page"}"><span class="ic acc">${svg(selected.icon)}</span><p class="admin-search-kicker">${selected.group}</p></div><h3>${safeText(title)}</h3>
         <div class="admin-search-meta"><span>${safeText(subtitle)}</span>${statusBadge(safeText(status))}</div>
         ${facts.length ? html`<dl class="admin-search-facts">${facts.map(({label,value}) => html`<div><dt>${safeText(label)}</dt><dd>${safeText(value)}</dd></div>`)}</dl>` : ""}
         <div class="admin-search-actions">${typeof selected.run === "function"
           ? html`<button type="button" class="btn" data-search="open">${selected.action}</button>`
           : html`<a class="btn" href="${selected.href || selected.route}" data-search="open">${selected.action || "Open page"}</a>`}</div>
+        ${selected.kind === "person" && title.length <= 56 ? html`<div class="admin-search-actions"><button type="button" class="btn soft" data-find-shifts="this week">Shifts this week</button>
+          <button type="button" class="btn soft" data-find-shifts="next week">Next week</button></div>` : ""}
+        ${selected.kind === "business" && title.length <= input.maxLength && !hidden() ? html`<div class="admin-search-related">
+          <h4 class="admin-search-kicker">Search this name</h4>
+          <div class="admin-search-actions"><button type="button" class="btn soft" data-find-name="orders">Find orders</button>
+            <button type="button" class="btn soft" data-find-name="money">Find payments & invoices</button></div></div>` : ""}
         ${related.length ? html`<nav class="admin-search-related" aria-label="Related pages"><h4 class="admin-search-kicker">Related pages</h4>
           ${related.map(page => html`<a href="${page.route}" data-search-page="${page.id}">${svg(page.icon)}<span>${page.title}</span>${svg("chev")}</a>`)}</nav>` : ""}`);
     }
@@ -765,14 +1105,20 @@
       cancelHover();
       const focused = document.activeElement;
       const focusKey = results.contains(focused) ? focused.dataset.searchResult : "";
+      const focusChip = results.contains(focused) ? focused.dataset.removeFilter : "";
+      const focusReset = results.contains(focused) && focused.dataset.search === "reset";
       const retryFocused = warning.contains(focused);
       const openFocused = detail.contains(focused);
+      const focusAction = openFocused && ["data-search","data-search-page","data-find-name","data-find-shifts"].find(key => focused.hasAttribute(key));
       const best = records[0];
       const other = best ? records.slice(1) : [];
       const groups = [...new Set(other.map(row => row.group))];
-      const needle = searchWord(input.value.trim());
+      const needle = searchWord(fullQuery());
       const exactPage = pageRows.find(page => searchWord(page.title) === needle || page.alias === needle);
-      const match = best && (best.score >= 100 || !exactPage);
+      const filtered = /(?:^| )(?:status|min|max):/i.test(needle) || !!dateSummary ||
+        !!criteria?.status || criteria?.minPence != null || criteria?.maxPence != null;
+      const match = best && !filtered && best.score >= 85 && (best.score >= 100 || !exactPage) &&
+        best.score > (records[1]?.score || 0);
       const leading = match ? [best] : [];
       const grouped = match ? other : records;
       const groupsToShow = match ? groups : [...new Set(records.map(row => row.group))];
@@ -785,25 +1131,59 @@
         detailOpen = selectedManually = false;
         active = rows[0]?.key || "";
       }
-      const query = input.value.trim();
+      const query = fullQuery();
       const phoneScope = ["all","orders","customers"].includes(scope);
-      const searchHint = phoneScope ? "Search by reference, name, wholesale phone number or page." : "Search by reference, name or page.";
+      const searchHint = scope === "roastery" && !hidden() ? "Search by batch, supplier, coffee or tasting note." :
+        phoneScope ? "Try a name, reference or wholesale phone number." : "Search by reference, name or page.";
       const empty = denied ? "You no longer have permission to search Admin."
-        : site && ["orders","customers","money"].includes(scope) ? "Choose All sites to search these records."
+        : hidden() && ["customers","roastery"].includes(scope) ? "No matching results while figures are hidden. Show figures to search these records."
+        : site && (["orders","customers","money"].includes(scope) || scope === "roastery" && site !== "roastery") ? "Choose All sites to search these records."
+        : filterIssue ? filterIssue
+        : query.startsWith(">") ? "No matching actions. Type > to see all actions."
         : query.length < 2 && scope !== "pages" ? "Enter at least 2 characters to search records." : "No matching Admin pages or records.";
       const prompt = !query || hidden() && amountQuery(query) ? searchHint : shortcutPrompt() || empty;
-      const pages = html`${rowsUnder("My shortcuts", pins)}${rowsUnder(query ? "Pages" : "Go to",pageRows.filter(page => !pins.includes(page)))}`;
-      put(results, html`${pagesFirst ? pages : ""}${rowsUnder("Best match",leading)}${groupsToShow.map(group => rowsUnder(group,grouped.filter(row => row.group === group)))}${pagesFirst ? "" : pages}
-        ${!rows.length ? html`<p class="admin-search-empty">${pending ? "Searching records…" : prompt}</p>` : ""}`);
-      footer.textContent = (pending ? "Searching records…" : !query && phoneScope && rows.length ? searchHint :
-        rows.length ? "Showing " + plural(rows.length,"result") : query ? prompt : "") +
-        (site ? " Site filter includes records with a known matching site." : "");
+      const pages = html`${rowsUnder("My shortcuts", pins)}${rowsUnder(query.startsWith(">") ? "Actions" : pageRows[0]?.suggested ? "Suggested pages" : query ? "Pages" : "Go to",pageRows.filter(page => !pins.includes(page)),!query && !site && scope === "all" && !denied)}`;
+      const examples = !query && !site && !denied ? searchExamples.flatMap(([title,,type,icon],i) => {
+        if (type === "roastery" && hidden() || (scope === "all" ? i >= 4 : scope !== type)) return [];
+        return [html`<button type="button" data-example="${i}">${svg(icon)}${title}</button>`];
+      }) : [];
+      const starters = examples.length ? html`<div class="admin-start-heading"><h3 class="admin-search-group">Quick searches</h3>
+        ${scope === "all" ? html`<button type="button" data-search="commands">${svg("plus")}Actions</button>` : ""}</div>
+        <div class="admin-search-examples">${examples}</div>` : "";
+      const section = group => {
+        const hits = grouped.filter(row => row.group === group);
+        const sources = new Set(hits.map(hit => recordSources[hit.kind]));
+        return html`${rowsUnder(group,hits)}
+          ${more.filter(source => sources.has(source)).map(source => html`<button type="button" class="admin-search-more" data-more="${source}"
+            ${pending ? "disabled" : ""}>${expanding === source ? "Loading…" : "Show more " + source}${svg("chev")}</button>`)}
+          ${capped.filter(source => sources.has(source)).map(source => html`<p class="admin-search-limit">Showing 30 matches in ${source}. Add a filter to narrow the list.</p>`)}`;
+      };
+      const tags = [...applied];
+      if (site) tags.unshift({key:"site",label:ROTA_SITES.find(([id]) => id === site)?.[1] || site});
+      if (scope !== "all" && !applied.some(item => item.key === "status")) {
+        tags.unshift({key:"scope",label:searchScopes.find(([id]) => id === scope)[1]});
+      }
+      const {status,range,min,max} = currentFilters();
+      const hasFilters = tags.length || status || range || min || max;
+      const chips = hasFilters ? html`<div class="admin-search-chips" role="group" aria-label="Applied filters">
+        ${tags.map(({key,label}) => html`<button type="button" data-remove-filter="${key}" aria-label="Remove ${label}">${label}${svg("x")}</button>`)}
+        <button type="button" data-search="reset" aria-label="Reset filters">Reset</button>
+      </div>` : "";
+      put(results, html`${chips}${starters}${pagesFirst ? pages : ""}${rowsUnder("Best match",leading)}${groupsToShow.map(section)}${pagesFirst ? "" : pages}
+        ${!rows.length && !examples.length ? html`<div class="admin-search-empty">${pending ? "Searching records…" : prompt}
+          ${query && !pending && !denied && !shortcutPrompt() && hasFilters ? html`<button type="button" class="btn soft" data-search="broaden">Clear filters and search again</button>` : ""}</div>` : ""}`);
+      footer.textContent = (pending ? "Searching records…" : blockedAmount ? searchHint : !query && phoneScope && rows.length ? searchHint :
+        rows.length ? "Showing " + plural(rows.length,"result") + (more.length || capped.length ? " · Top matches" : "") : query ? prompt : "") +
+        (dateSummary ? " · " + dateSummary : "") +
+        (site && rows.length ? " · Matching site only" : "");
       put(warning, html`${unavailable.length ? html`<span role="status">Some results are unavailable.</span>${unavailable.map(source => html`<button type="button" data-retry="${source}">Retry ${source}</button>`)}` : ""}`);
       renderDetail();
       if (focusKey) (findButton(focusKey) || input).focus({preventScroll:true});
+      if (focusReset) (results.querySelector('[data-search="reset"]') || input).focus({preventScroll:true});
+      if (focusChip) (results.querySelector(`[data-remove-filter="${CSS.escape(focusChip)}"]`) || input).focus({preventScroll:true});
       if (active && (focusKey || selectedManually)) revealResult(active);
       if (retryFocused) (warning.querySelector("button") || input).focus({preventScroll:true});
-      if (openFocused) (detail.querySelector("[data-search=open]") || input).focus({preventScroll:true});
+      if (openFocused) (focusAction && detail.querySelector(`[${focusAction}="${CSS.escape(focused.getAttribute(focusAction))}"]`) || input).focus({preventScroll:true});
     }
     function findButton(key) {
       return results.querySelector(`[data-search-result="${CSS.escape(key)}"]`);
@@ -849,7 +1229,7 @@
     }
     function activate(row) {
       if (!row) return;
-      if (row.local || detailOpen && row.key === active) { void openSearchHit(row,state()); return; }
+      if (row.local && !row.suggested || detailOpen && row.key === active) { void openSearchHit(row,state()); return; }
       select(row,true);
     }
     function back() {
@@ -858,47 +1238,79 @@
       (findButton(active) || input).focus({preventScroll:true});
       revealResult(active);
     }
-    function update(source, immediate = false) {
+    function update(source, immediate = false, expand = false, restoreSource = "") {
       clearTimeout(timer);
       request?.abort();
       const version = ++revision;
-      const query = input.value.trim();
-      const suppress = hidden() && amountQuery(query) || Boolean(shortcutPrompt());
-      syncControls();
+      const query = fullQuery();
+      const tooLong = query.length > input.maxLength;
+      const suppress = tooLong || hidden() && amountQuery(query) || Boolean(shortcutPrompt());
       if (!source) {
         denied = false;
+        more = [];
+        capped = [];
+        expanded.clear();
+        criteria = null;
+        filterIssue = tooLong ? "Shorten the search or remove a filter to fit 80 characters." : "";
+        dateSummary = "";
         records = [];
         unavailable = [];
-        pageRows = suppress ? [] : searchPages(query,scope,site);
+        pageRows = suppress ? [] : searchPages(query,scope,site,pageCache);
         pins = !query && !site && scope === "all" ? pinnedIds().map(id => pageRows.find(row => row.id === id)).filter(Boolean) : [];
-        if (pins.length) pageRows = [...pins, ...pageRows.filter(row => !pins.includes(row))];
+        if (!query && !site && scope === "all") {
+          pageRows = [...pins, ...pageRows.filter(row => !pins.includes(row) && searchHomePages.has(row.id))];
+        }
         const shopReference = shopSearchReference(query);
         if (!site && shopReference && ["all","orders","pages"].includes(scope)) {
           pageRows.unshift({local:true,key:"page:shop-lookup",title:"Look up in Shop orders",subtitle:"Includes older and guest shop orders",icon:"bag",group:"Consumer (Preview)",route:"#consumer/orders?order=" + shopReference});
         }
       }
-      pending = !suppress && query.length >= 2 && scope !== "pages";
+      syncControls();
+      const knownKeys = expand ? new Set(records.map(hit => hit.key)) : null;
+      expanding = expand ? source : "";
+      pending = !suppress && !query.startsWith(">") && query.length >= 2 && scope !== "pages";
+      if (!panel.hidden) applyButton.disabled = pending && !criteria;
       render();
       if (!pending) return;
       const run = async () => {
         const controller = request = new AbortController();
         try {
-          const reply = await api("POST","/api/admin/search",{q:query,scope,site:site || undefined,source,hidden:hidden()},controller.signal);
+          const reply = await api("POST","/api/admin/search",{q:query,scope,site:site || undefined,source,
+            expand:expand || undefined,explain:true,hidden:hidden()},controller.signal);
           if (!current(version)) return;
           if (!Array.isArray(reply.results) || !Array.isArray(reply.unavailable)) throw new Error("Invalid search response.");
-          const hits = reply.results.map(recordSearchHit).filter(Boolean);
-          if (source && source !== "records") {
-            records = [...new Map([...records,...hits].map(hit => [hit.key,hit])).values()].sort((a,b) => (b.score || 0) - (a.score || 0));
-            unavailable = [...new Set([...unavailable.filter(item => item !== source),...reply.unavailable])];
-          } else {
-            records = hits;
-            unavailable = reply.unavailable;
+          const hits = reply.results.map(recordSearchHit).filter(hit => hit && (!source || recordSources[hit.kind] === source));
+          const subset = values => Array.isArray(values) ? values.filter(name => sourceNames.has(name) && (!source || name === source)) : [];
+          const updateSources = (names,values) => [...new Set([...names.filter(name => name !== source), ...subset(values)])];
+          if (!source) {
+            criteria = reply.criteria ? {...reply.criteria,dates:reply.dates} : null;
+            filterIssue = reply.invalidFilters ? "Check the dates, amounts and status, then search again."
+              : reply.incompatible ? "These filters don’t match this category. Try All or clear the filters." : "";
+            const {from,to} = reply.dates || {};
+            if (from || to) dateSummary = from && to ? from === to ? dmyIso(from) : dmyIso(from) + " – " + dmyIso(to)
+              : from ? "From " + dmyIso(from) : "To " + dmyIso(to);
+            syncControls();
+            if (!panel.hidden && criteria) fillFilters();
           }
+          if (!source || !reply.unavailable.includes(source)) {
+            // Refresh just this group, including removing any row that no longer matches.
+            const others = source ? records.filter(hit => recordSources[hit.kind] !== source) : [];
+            records = [...new Map([...others,...hits].map(hit => [hit.key,hit])).values()].sort((a,b) => (b.score || 0) - (a.score || 0));
+            more = updateSources(more,reply.more);
+            capped = updateSources(capped,reply.capped);
+            if (expand) expanded.add(source);
+          }
+          unavailable = source ? [...new Set([...unavailable.filter(item => item !== source),...reply.unavailable])] : reply.unavailable;
         } catch (error) {
           if (!current(version)) return;
           if (error?.status === 403) {
             // A retry may follow a change in the signed-in admin's access.
             denied = true;
+            criteria = null;
+            more = capped = [];
+            expanded.clear();
+            pins = [];
+            dateSummary = "";
             records = [];
             pageRows = [];
             unavailable = [];
@@ -908,26 +1320,112 @@
             const duplicateLinks = new Set(records.map(row => row.href || row.route));
             pageRows = pageRows.filter(row => !duplicateLinks.has(row.href || row.route));
             if (!selectedManually) active = "";
+            if (restoreSource && more.includes(restoreSource) && !records.some(hit => hit.key === active)) {
+              update(restoreSource,true,true);
+              return;
+            }
+            const firstNew = knownKeys && !waitingForSelection && records.find(hit => !knownKeys.has(hit.key));
             pending = waitingForSelection = false;
+            applyButton.disabled = false;
+            expanding = "";
+            if (firstNew && !detailOpen && !input.matches(":focus")) {
+              active = firstNew.key;
+              selectedManually = true;
+            }
             render();
+            if (firstNew && firstNew.key === active) findButton(active)?.focus({preventScroll:true});
           }
         }
       };
       if (immediate) void run(); else timer = setTimeout(run,115);
     }
     const resetSelection = () => { results.scrollTop = 0; active = ""; detailOpen = waitingForSelection = selectedManually = false; };
-    input.addEventListener("input", () => { resetSelection(); update(); });
-    siteControl.addEventListener("change", () => { site = siteControl.value; localPages = undefined; resetSelection(); update(); });
+    input.addEventListener("compositionstart", () => { clearTimeout(timer); request?.abort(); revision++; });
+    function edited(event) {
+      if (event.isComposing) return;
+      blockedAmount = hidden() && (amountQuery(input.value) || blockedAmount && /^[\d ,.]+$/.test(input.value));
+      if (blockedAmount) input.value = "";
+      if (input.value.trimStart().startsWith(">")) {
+        scope = "all";
+        site = siteControl.value = "";
+        applied = [];
+        localPages = undefined;
+      }
+      if (!panel.hidden) toggleFilters(false);
+      resetSelection();
+      update();
+    }
+    input.addEventListener("compositionend", edited);
+    input.addEventListener("input", edited);
     form.addEventListener("click", (event) => {
       const button = event.target.closest("button,a");
       if (!button) return;
-      if (button.dataset.searchScope) {
-        scope = button.dataset.searchScope;
+      if (button.dataset.search === "filters") {
+        toggleFilters(panel.hidden);
+        if (panel.hidden) input.focus();
+        return;
+      }
+      if (button.dataset.search === "cancel") { toggleFilters(false); filterButton.focus(); return; }
+      if (button.dataset.search === "apply") { applyFilters(); return; }
+      if (button.dataset.searchPrefix) {
+        site = siteControl.value;
+        localPages = undefined;
+      }
+      if (!panel.hidden) toggleFilters(false);
+      blockedAmount = false;
+      if (button.dataset.removeFilter) {
+        if (button.dataset.removeFilter === "scope") scope = "all";
+        if (button.dataset.removeFilter === "site") { site = ""; localPages = undefined; }
+        applied = applied.filter(item => item.key !== button.dataset.removeFilter);
+        if (scope === "people" && button.dataset.removeFilter === "status" && applied.some(item => item.key === "date")
+            && !/^shifts?\b/i.test(input.value)) input.value = ("shifts " + input.value).trim();
+        resetSelection();
+        update(undefined,true);
+        input.focus();
+      } else if (button.dataset.more && sourceNames.has(button.dataset.more)) {
+        update(button.dataset.more,true,true);
+      } else if (button.dataset.search === "browse") {
+        scope = "pages";
         resetSelection();
         update();
+        input.focus();
+      } else if (button.dataset.search === "commands") {
+        applied = [];
+        input.value = ">";
+        resetSelection();
+        update();
+        input.focus();
+      } else if (button.dataset.findShifts) {
+        const person = rows.find(row => row.key === active && row.kind === "person");
+        if (!person) return;
+        scope = "people";
+        applied = [];
+        input.value = "shifts " + person.title + " " + button.dataset.findShifts;
+        resetSelection();
+        update(undefined,true);
+        input.focus();
+      } else if (button.dataset.example !== undefined) {
+        const [,query,type] = searchExamples[Number(button.dataset.example)];
+        const filters = readSearchFilters(query);
+        applied = filterTerms(filters);
+        input.value = filters.base;
+        scope = type;
+        resetSelection();
+        update(undefined,true);
+        input.focus();
+      } else if (button.dataset.findName) {
+        const selected = rows.find(row => row.key === active);
+        if (selected?.kind !== "business" || hidden()) return;
+        applied = [];
+        input.value = selected.title;
+        scope = button.dataset.findName;
+        resetSelection();
+        update(undefined,true);
+        input.focus();
       } else if (button.dataset.searchPrefix) {
         const [prefix,,,nextScope] = searchShortcuts.find(([prefix]) => prefix === button.dataset.searchPrefix);
         const query = input.value.trimStart();
+        applied = [];
         const previous = getShortcut(query + " ");
         const value = previous ? query.slice(previous[0].length).trim() : query.trim();
         input.value = (prefix + (prefix === "£" && !/^[\d,.]+$/.test(value) ? "" : value)).slice(0,input.maxLength);
@@ -936,7 +1434,9 @@
         update();
         input.focus();
         input.setSelectionRange(prefix.length,input.value.length);
-      } else if (button.dataset.search === "reset") {
+      } else if (button.dataset.search === "reset" || button.dataset.search === "broaden") {
+        input.value = currentFilters().base;
+        applied = [];
         scope = "all";
         site = siteControl.value = "";
         localPages = undefined;
@@ -945,8 +1445,8 @@
         input.focus();
       } else if (button.dataset.searchResult) {
         const row = rows.find(hit => hit.key === button.dataset.searchResult);
-        if (row?.local) { active = row.key; activate(row); } else select(row,true);
-      } else if (button.dataset.retry) update(button.dataset.retry === "records" ? undefined : button.dataset.retry,true);
+        if (row?.local && !row.suggested) { active = row.key; activate(row); } else select(row,true);
+      } else if (button.dataset.retry) update(button.dataset.retry === "records" ? undefined : button.dataset.retry,true,more.includes(button.dataset.retry));
       else if (button.dataset.search === "clear") { input.value = ""; resetSelection(); update(); input.focus(); }
       else if (button.dataset.search === "back") back();
       else if ((button.dataset.search === "open" || button.dataset.searchPage) && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
@@ -961,11 +1461,30 @@
     form.addEventListener("keydown", event => {
       cancelHover();
       if (event.isComposing) return;
+      if (!panel.hidden && event.key === "Escape") {
+        event.preventDefault();
+        toggleFilters(false);
+        filterButton.focus();
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
+        toggleFilters(false);
         if (detailOpen && searchMobile.matches) back();
         input.focus();
         input.select();
+        return;
+      }
+      if (!panel.hidden) return;
+      if (event.altKey && event.key.toLowerCase() === "f" && !searchMobile.matches) {
+        event.preventDefault();
+        toggleFilters(true);
+        return;
+      }
+      if (event.key === "Enter" && event.target === input) {
+        event.preventDefault();
+        const row = rows.find(row => row.key === active);
+        if (!event.repeat && fullQuery() && (!pending || row?.local && !row.action && !row.suggested)) activate(row);
         return;
       }
       if (event.key === "Escape" && detailOpen && searchMobile.matches) { event.preventDefault(); back(); return; }
@@ -977,7 +1496,7 @@
         }
         return;
       }
-      if (!["ArrowDown","ArrowUp"].includes(event.key) || !(event.target === input || results.contains(event.target)) || !rows.length) return;
+      if (!["ArrowDown","ArrowUp"].includes(event.key) || !(event.target === input || event.target.dataset.searchResult) || !rows.length) return;
       event.preventDefault();
       const index = event.target === input ? (event.key === "ArrowDown" ? -1 : 0) : rows.findIndex(row => row.key === event.target.dataset.searchResult);
       const row = rows[(index + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length];
@@ -985,14 +1504,45 @@
       findButton(row.key)?.focus();
     });
     const privacy = new MutationObserver(() => {
-      if (hidden() && amountQuery(input.value)) input.value = "";
+      blockedAmount = false;
+      if (hidden()) {
+        if (amountQuery(input.value)) input.value = "";
+        applied = applied.filter(item => item.key !== "total");
+        input.defaultValue = "";
+        if (!panel.hidden) { toggleFilters(false); input.focus(); }
+        minField.value = maxField.value = "";
+      }
       if (hidden() && document.activeElement?.dataset.searchPrefix === "£") input.focus();
       resetSelection();
       update();
     });
     privacy.observe(document.documentElement,{attributeFilter:["data-hide-figures"]});
-    disposeSearch = () => { cancelHover(); clearTimeout(timer); request?.abort(); privacy.disconnect(); revision++; };
-    update(undefined, !!saved.query);
+    // Mobile Safari can shrink the visual viewport without resizing the layout viewport.
+    const viewport = window.visualViewport;
+    const sizeToKeyboard = () => {
+      input.placeholder = searchMobile.matches ? "Search Admin" : "Search by name, reference, amount or task";
+      if (!viewport || !searchMobile.matches || viewport.scale !== 1) {
+        sheet.style.removeProperty("--search-height");
+        sheet.style.removeProperty("--search-top");
+        form.classList.remove("short-screen");
+        return;
+      }
+      sheet.style.setProperty("--search-height",viewport.height + "px");
+      sheet.style.setProperty("--search-top",viewport.offsetTop + "px");
+      form.classList.toggle("short-screen", viewport.height <= 540);
+    };
+    viewport?.addEventListener("resize",sizeToKeyboard);
+    viewport?.addEventListener("scroll",sizeToKeyboard);
+    sizeToKeyboard();
+    disposeSearch = () => {
+      cancelHover(); clearTimeout(timer); request?.abort(); privacy.disconnect(); revision++;
+      viewport?.removeEventListener("resize",sizeToKeyboard);
+      viewport?.removeEventListener("scroll",sizeToKeyboard);
+      sheet.style.removeProperty("--search-height");
+      sheet.style.removeProperty("--search-top");
+    };
+    const savedSource = recordSources[saved.active?.split(":")[0]];
+    update(undefined, !!saved.query, false, saved.expanded?.includes(savedSource) ? savedSource : "");
     input.focus({preventScroll:true});
   }
   function updateNav(root, content) {
@@ -1397,6 +1947,7 @@
   }
   function routeHash(wholesaleRoute, crm, consumerSection = consumer?.currentSection(), orderReference = consumer?.currentOrderReference?.()) {
     if (S.page === "settings") return "#settings" + (settingsTopic ? "/" + settingsTopic : "") + (settingsSite ? "?site=" + settingsSite : "");
+    if (S.page === "roasting" && S.roastRecord) return S.roastRecord;
     if (S.page === "schedule" && S.scheduleRoute) return "#schedule/" + S.scheduleRoute;
     if (S.page === "people" && S.peopleRouteId) return "#people?person=" + S.peopleRouteId;
     if (S.page === "payment-hub") return hubHash(paymentHubRoute);
@@ -1473,6 +2024,7 @@
   function parseRoute(hash = location.hash) {
     const [path, query] = hash.slice(1).split(/\?(.*)/s);
     const [page, section, view, record] = path.split("/");
+    if (page === "roasting") return { page, roastRecord: ["batch","lot","coffee"].some(key => safeRecordRoutes[key].test(hash)) ? hash : "" };
     if (page === "schedule") return { page, scheduleRoute: schedulePath(path.slice(9)) };
     if (page === "people" || page === "settings" && section === "sites") {
       const params = new URLSearchParams(query);
@@ -1543,7 +2095,7 @@
   }
   async function restoreRoute() {
     if (!S.me) return;
-    const { page, section, view, query, consumerOrder, order, peopleRecord, site, scheduleRoute, paymentHubRoute: hub } = parseRoute();
+    const { page, section, view, query, consumerOrder, order, peopleRecord, roastRecord, site, scheduleRoute, paymentHubRoute: hub } = parseRoute();
     const snapshot = routeSnapshots.get(history.state?.adminEntry);
     const saved = snapshot?.hash === location.hash ? snapshot : undefined;
     if (saved) {
@@ -1554,7 +2106,7 @@
     const wholesaleRoute = page === "wholesale" ? { section: section || "orders", view: view || "queue", order, workspace: saved?.wholesale, dispatchFocus } : undefined;
     closeSheet();
     const search = searchBack.get(history.state?.adminEntry);
-    const shown = await show(page, { fromHistory: true, peopleRecord, site, scheduleRoute, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, paymentHubRoute: hub, paymentHubState: saved?.paymentHub, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, consumerOrder, crm: page === "crm" ? crmRoute({section, view, query}) : undefined, focusContent: ["crm", "settings", "payment-hub", "system-health", "roasting"].includes(page) });
+    const shown = await show(page, { fromHistory: true, peopleRecord, roastRecord, site, scheduleRoute, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, paymentHubRoute: hub, paymentHubState: saved?.paymentHub, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, consumerOrder, crm: page === "crm" ? crmRoute({section, view, query}) : undefined, focusContent: ["crm", "settings", "payment-hub", "system-health", "roasting"].includes(page) });
     if (shown !== false && search?.hash === location.hash && scrim.hidden) findPage(document.activeElement,search);
   }
   function selectWholesaleRoute(route) {
@@ -1617,6 +2169,7 @@
     if (nextPage !== "roasting" && S.page === "roasting") leaveRoasting();
     plannerState?.dispose();
     plannerState = undefined;
+    if (!keepScroll) S.roastRecord = nextPage === "roasting" ? options.roastRecord || "" : "";
     S.page = nextPage;
     const scheduleRoute = nextPage === "schedule" ? schedulePath(options.scheduleRoute) : "";
     S.scheduleRoute = scheduleRoute === "training" ? "" : scheduleRoute;
@@ -1862,6 +2415,7 @@
       } else if (nextPage === "wholesale" && wholesaleRoute?.section === "orders" && wholesaleRoute.view === "new") {
         await wholesale.openNewOrder(owner.id);
       }
+      if (nextPage === "roasting" && !keepScroll && current()) roasting?.openSearchResult?.();
       if (nextPage === "payment-hub" && !keepScroll) {
         main.setAttribute("aria-busy", "false");
         await paymentHub.afterPaymentHubRoute(paymentHubRoute);
@@ -3590,7 +4144,7 @@
       const route = startupRoute();
       const wholesaleRoute = route.page === "wholesale" ? { section: route.section || "orders", view: route.view || "queue", order:route.order } : undefined;
       history.scrollRestoration = "manual";
-      const shown = await show(route.page, { fromHistory: true, initial: true, scheduleRoute:route.scheduleRoute, peopleRecord:route.peopleRecord, site:route.site, settingsSection: route.page === "settings" ? route.section : undefined, quickbooksReview: route.quickbooksReview, wholesaleRoute, paymentHubRoute:route.paymentHubRoute, consumerSection: route.page === "consumer" ? route.section : undefined, consumerOrder: route.consumerOrder, crm: route.page === "crm" ? crmRoute(route) : undefined });
+      const shown = await show(route.page, { fromHistory: true, initial: true, scheduleRoute:route.scheduleRoute, peopleRecord:route.peopleRecord, roastRecord:route.roastRecord, site:route.site, settingsSection: route.page === "settings" ? route.section : undefined, quickbooksReview: route.quickbooksReview, wholesaleRoute, paymentHubRoute:route.paymentHubRoute, consumerSection: route.page === "consumer" ? route.section : undefined, consumerOrder: route.consumerOrder, crm: route.page === "crm" ? crmRoute(route) : undefined });
       if (S.me && (!shown || !["overview", "security"].includes(S.page))) refreshBadge();
     } catch (e) {
       checkingStartup = false;

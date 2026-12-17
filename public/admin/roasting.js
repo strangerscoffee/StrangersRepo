@@ -626,17 +626,42 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
       }
     } finally { if (next === pending) pending = undefined; }
   }
+  // Apply a search result once per navigation. Refreshing a plan should keep any
+  // subsequent changes to its filters and must never reopen a dismissed sheet.
+  let displayedTarget;
+  function searchTarget() {
+    const hash = window.location?.hash || "";
+    const match = /^#roasting\?(?:batch=(RH-\d{6}-[A-F0-9]{8})|lot=([\w-]{16,64})|coffee=([a-z][a-z0-9-]{0,79}))$/.exec(hash);
+    if (match) return { hash, entry: window.history?.state?.adminEntry, batch: match[1], lot: match[2], coffee: match[3] };
+  }
+  function openSearchResult() {
+    const target = displayedTarget;
+    if (!target || !active() || !data || target.hash !== window.location.hash) return;
+    const row = target.batch ? data.batches.find(b => b.code === target.batch) :
+      target.lot ? lot(target.lot) : coffee(target.coffee);
+    if (!row) return toast("This Roastery record is no longer available.");
+    if (target.batch) inspectBatch(row);
+    else if (target.lot) inspectLot(row);
+    else inspectCoffee(row);
+  }
   async function view(read) {
     const next = pending || { tab, ahead, undated, search, held, traceLot };
+    const target = searchTarget();
+    const navigated = target?.hash !== displayedTarget?.hash || target?.entry !== displayedTarget?.entry;
+    if (navigated) {
+      Object.assign(next, { tab: !target ? "today" : target.coffee ? "stock" : "trace",
+        search: target?.batch || "", traceLot: target?.lot || "", held: false });
+    }
     const params = new URLSearchParams();
     if (next.ahead) params.set("ahead", next.ahead);
     if (next.undated) params.set("undated", 1);
-    if (next.search) params.set("q", next.search);
+    if (next.search) params.set(next.search === target?.batch ? "batchCode" : "q", next.search);
     if (next.traceLot) params.set("lotId", next.traceLot);
     if (next.held) params.set("held", 1);
     const snapshot = await read(root + (params.size ? "?" + params : ""));
     if (!active()) return html``;
-    if (next.tab !== tab) lotQuery = "";
+    displayedTarget = target;
+    if (navigated || next.tab !== tab) lotQuery = "";
     ({ tab, ahead, undated, search, held, traceLot } = next);
     data = snapshot;
     return render();
@@ -700,5 +725,5 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
           (i.line == null ? "" : "Line " + (i.line + 1) + " · ") + i.reason)}</div>`));
     }
   }
-  return { view, action, filterLots, refreshSearchId };
+  return { view, action, filterLots, refreshSearchId, openSearchResult };
 };

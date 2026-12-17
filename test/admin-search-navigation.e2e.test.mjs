@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { applyAdminSearchFilters } from "./admin-workspace-helpers.mjs";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright";
 import { admin, openLocalBrowser, startEditorFixture } from "./editor-integration-fixture.mjs";
@@ -28,7 +29,7 @@ async function openSearch(t, width = 1280) {
 
 test("Arrow keys and Enter open a record and a dismissed search stays closed on subsequent Back", async t => {
   const {page, dialog, input} = await openSearch(t);
-  await dialog.locator('[data-search-scope="people"]').click();
+  await applyAdminSearchFilters(dialog, {scope:"people"});
   await input.fill("Café");
   const result = dialog.locator('[data-search-result="operation:cafe"]');
   await result.waitFor();
@@ -53,9 +54,24 @@ test("Arrow keys and Enter open a record and a dismissed search stays closed on 
 
 test("Site searches keep the chosen kitchen, make filtered lookups explicit and clear filters independently", async t => {
   const {dialog, input} = await openSearch(t);
-  const site = dialog.getByRole("combobox", {name:"Site"});
-  await site.selectOption("cafe");
-  await dialog.locator('[data-search-scope="pages"]').click();
+  const site = dialog.locator('select[aria-label="Site"]');
+  const scope = dialog.locator('select[name="scope"]');
+  const filters = dialog.getByRole("button", {name:"Search filters", exact:true});
+  assert.ok(await site.isHidden());
+  assert.ok(await scope.isHidden());
+  await applyAdminSearchFilters(dialog, {scope:"pages",site:"cafe"});
+  assert.equal(await scope.inputValue(), "pages");
+  assert.equal(await site.inputValue(), "cafe");
+  for (const action of ["Cancel","Escape"]) {
+    await filters.click();
+    await scope.selectOption("people");
+    await site.selectOption("office");
+    if (action === "Escape") await site.press("Escape");
+    else await dialog.getByRole("button", {name:"Cancel", exact:true}).click();
+    await scope.waitFor({state:"hidden"});
+    assert.equal(await scope.inputValue(), "pages");
+    assert.equal(await site.inputValue(), "cafe");
+  }
   const open = dialog.locator('a[data-search="open"]');
   for (const [term, href] of [["Sites & schedules", "#settings/sites?site=cafe"], ["Rota settings", "#schedule/settings/cafe"]]) {
     await input.fill(term);
@@ -63,7 +79,10 @@ test("Site searches keep the chosen kitchen, make filtered lookups explicit and 
   }
   await input.fill("invoice 2026-12-14");
   assert.equal(await dialog.locator('[data-search-result="page:rota-date"]').count(), 0);
-  await dialog.locator('[data-search-scope="orders"]').click();
+  await input.fill("");
+  await applyAdminSearchFilters(dialog, {scope:"orders"});
+  assert.equal(await scope.inputValue(), "orders");
+  assert.equal(await site.inputValue(), "cafe");
   await input.fill("SC-12345678");
   await dialog.locator(".admin-search-empty").filter({hasText:/Choose All sites/}).waitFor();
   const lookup = dialog.getByRole("button", {name:/Look up in Shop orders/});
@@ -72,13 +91,16 @@ test("Site searches keep the chosen kitchen, make filtered lookups explicit and 
   await lookup.waitFor();
   assert.equal(await input.inputValue(), "SC-12345678");
   assert.equal(await site.inputValue(), "");
+  assert.equal(await scope.inputValue(),"all");
   await input.fill("Order");
+  await filters.click();
   await dialog.getByRole("button", {name:"Order reference"}).click();
   assert.equal(await input.inputValue(), "order ");
   await dialog.getByRole("button", {name:"Clear search"}).click();
   assert.equal(await input.inputValue(), "");
   assert.ok(await input.evaluate(node => node === document.activeElement));
-  assert.equal(await dialog.locator('[data-search-scope="orders"]').getAttribute("aria-pressed"), "true");
+  assert.equal(await scope.inputValue(),"orders");
+  assert.ok(await scope.isHidden());
 });
 
 test("Customer links allow imported IDs with dots and reject malformed routes and local actions", async t => {
@@ -86,7 +108,7 @@ test("Customer links allow imported IDs with dots and reject malformed routes an
   const ids = ["consumer%3Ashop.one%3Acontact", "wholesale%3Aname%2Ftool", "new", "tools", "%74ools", "consumer%ZZ"];
   const results = ids.map((id, index) => ({kind:"business", id, title:"Customer " + index, route:"#crm/customers/" + id}));
   await page.route("**/api/admin/search", route => route.fulfill({json:{results, unavailable:[]}}));
-  await dialog.locator('[data-search-scope="customers"]').click();
+  await applyAdminSearchFilters(dialog, {scope:"customers"});
   await input.fill("shop.one");
   const open = dialog.getByRole("link", {name:"Open customer"});
   await open.waitFor();
@@ -121,7 +143,7 @@ test("Mobile search returns to the list if the selected result disappeared", asy
     const id = sites[current];
     return route.fulfill({json:{results:[{kind:"operation", id, title:id, route:"#settings/sites?site=" + id}], unavailable:[]}});
   });
-  await dialog.locator('[data-search-scope="people"]').click();
+  await applyAdminSearchFilters(dialog, {scope:"people"});
   await input.fill("kitchen");
   const result = dialog.locator('[data-search-result="operation:cafe"]');
   const open = dialog.getByRole("link", {name:"Open page"});

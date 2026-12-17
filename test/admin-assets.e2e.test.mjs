@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {mkdir} from 'node:fs/promises';
 import {startServer,SETUP_CODE} from './harness.mjs';
-import {selectInvoiceView} from './admin-workspace-helpers.mjs';
+import {applyAdminSearchFilters, selectInvoiceView} from './admin-workspace-helpers.mjs';
 // Production assets may use a content-addressed release path; fault injection
 // and message assertions should target the same logical asset in either build.
 const logicalPath = pathname => pathname.replace(/^\/_releases\/[a-f0-9]{20}(?=\/)/, '');
@@ -493,7 +493,7 @@ test('Roastery follows Orders in the five hubs, is searchable and opens from the
  assert.deepEqual(work.slice(0, 5), hubs);
  assert.equal(paths.some(path => path.startsWith('/admin/roasting.') || path === '/api/admin/roasting'), false);
  await page.locator('#desktopFindPage').click();
- await page.locator('[data-search-scope="pages"]').click();
+ await applyAdminSearchFilters(page.getByRole("dialog", {name:"Search Admin"}), {scope:"pages"});
  await page.locator('#adminPageQuery').fill('green coffee stock');
  await page.locator('[data-search-result="page:roasting"]').click();
  await page.locator('#main[aria-busy="false"] .rh-hub').waitFor();

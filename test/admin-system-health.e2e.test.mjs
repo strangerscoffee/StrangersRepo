@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { applyAdminSearchFilters } from "./admin-workspace-helpers.mjs";
 import { mkdir } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright";
@@ -172,7 +173,7 @@ for (const [device, width, height] of [["desktop", 1440, 940], ["phone", 390, 84
     assert.equal(new URL(page.url()).hash, "#system-health");
     await page.getByRole("button", { name: "Search Admin", exact: true }).click();
     const search = page.getByRole("dialog", { name: "Search Admin" });
-    await search.getByRole("button", { name: "Pages", exact: true }).click();
+    await applyAdminSearchFilters(search, {scope:"pages"});
     await search.getByRole("searchbox", { name: "Search Admin" }).fill("system health");
     await search.getByRole("button", { name: /^System health/ }).click();
     await card(page, "Backups").getByRole("link", { name: "View backups" }).click();

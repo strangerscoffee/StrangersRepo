@@ -7,11 +7,15 @@ import { remoteDatabase } from "../scripts/migrate-d1.mjs";
 const { outputFiles } = await build({
   stdin: {
     resolveDir: process.cwd(),
-    contents: "export { handleAdminSearch } from './src/adminSearch'; export { applySchema } from './src/schema';",
+    contents: `
+      export { handleAdminSearch } from './src/adminSearch';
+      export { parseAdminSearch, londonSearchBounds } from './src/adminSearchQuery';
+      export { applySchema } from './src/schema';
+    `,
   },
   bundle: true, platform: "node", format: "esm", write: false,
 });
-const { handleAdminSearch, applySchema } = await import(
+const { handleAdminSearch, parseAdminSearch, londonSearchBounds, applySchema } = await import(
   "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
 );
 const links = { diary: "https://diary.example.test/", rota: "https://rota.example.test/" };
@@ -45,6 +49,68 @@ async function fixture(t) {
   };
   return { sqlite, queries, search };
 }
+
+test("London day bounds include the full local date across both clock changes", () => {
+  for (const [date, start, end] of [
+    ["2026-03-29", "2026-03-29T00:00:00Z", "2026-03-29T23:00:00Z"],
+    ["2026-10-25", "2026-10-24T23:00:00Z", "2026-10-26T00:00:00Z"],
+  ]) {
+    const from = Date.parse(start), until = Date.parse(end);
+    assert.deepEqual(londonSearchBounds({ dateFrom: date, dateTo: date }), { from, until });
+    assert.deepEqual(londonSearchBounds({ dateFrom: date }), { from, until: null });
+    assert.deepEqual(londonSearchBounds({ dateTo: date }), { from: null, until });
+  }
+});
+
+test("relative searches use Monday weeks and inclusive dates across New Year and leap days", () => {
+  for (const [text, dateFrom, dateTo] of [
+    ["yesterday", "2026-12-31", "2026-12-31"],
+    ["last month", "2026-12-01", "2026-12-31"],
+    ["this week", "2026-12-28", "2027-01-03"],
+    ["last week", "2026-12-21", "2026-12-27"],
+    ["last 7 days", "2026-12-26", "2027-01-01"],
+    ["last 30 days", "2026-12-03", "2027-01-01"],
+  ]) {
+    assert.deepEqual(parseAdminSearch("orders " + text, "all", "2027-01-01"),
+      { query: "", options: { intent: "order", dateFrom, dateTo } }, text);
+  }
+  assert.deepEqual(parseAdminSearch("rota this week", "all", "2027-01-01"),
+    { query: "2026-12-28", options: { intent: "rota" } });
+  assert.deepEqual(parseAdminSearch("invoices this month", "all", "2028-02-14"),
+    { query: "", options: { intent: "invoice", dateFrom: "2028-02-01", dateTo: "2028-02-29" } });
+});
+
+test("compound searches preserve name words, exact pence and explicit dates while inferring short dates", () => {
+  const parse = (q, scope = "all") => parseAdminSearch(q, scope, "2027-01-02");
+  assert.deepEqual(parse("Receipts:  Juniper  £ 1,250.5  Coffee status: Applied 15 Dec"), {
+    query: "Juniper Coffee",
+    options: { intent: "payment", amountPence: 125050, status: "applied", dateFrom: "2026-12-15", dateTo: "2026-12-15" },
+  });
+  assert.deepEqual(parse("orders ready Coffee Shop from:31/12/2026 to: 5 January 2027 £0.01"), {
+    query: "Coffee Shop",
+    options: { intent: "order", amountPence: 1, status: "ready", dateFrom: "2026-12-31", dateTo: "2027-01-05" },
+  });
+  assert.deepEqual(parse("status:ready £75"), { query: "", options: { intent: "order", status: "ready", amountPence: 7500 } });
+  assert.deepEqual(parse("Coffee Shop £0", "orders"), { query: "Coffee Shop", options: { intent: "order", amountPence: 0 } });
+  assert.deepEqual(parse("£2.07 Coffee Shop"), { query: "Coffee Shop", options: { intent: "amount", amountPence: 207 } });
+  assert.deepEqual(parse("on:2027-12-31"), {
+    query: "", options: { intent: null, dateFrom: "2027-12-31", dateTo: "2027-12-31" },
+  });
+});
+
+test("dashboard wording routes to the same filters as the shorthand", () => {
+  const parse = q => parseAdminSearch(q, "all", "2026-12-16");
+  for (const [words, shorthand] of [
+    ["Overdue invoices Wren this month","invoices status:overdue Wren this month"],
+    ["unapplied receipts £45","payments status:unapplied £45"],
+    ["Orders to pack today","order status:to-pack today"],
+    ["Ready orders £75","order status:ready £75"],
+    ["Batches on hold Brazil","batch status:held Brazil"],
+    ["Lots in stock","lot status:available"],
+  ]) assert.deepEqual(parse(words),parse(shorthand));
+  assert.equal(parse("rota last 30 days"), null);
+  assert.equal(parse("Overdue invoices status:settled"), null);
+});
 
 test("people search ranks exact names and matches all partial words in any order with site and active account filters", async t => {
   const { sqlite, search } = await fixture(t);
@@ -132,6 +198,43 @@ test("exact sterling queries only dispatch money reads when figures can be shown
   assert.ok(queries.every(({ params }) => params.includes(125050)));
 });
 
+test("invalid, conflicting and hidden filters never fall back to broader searches", async t => {
+  const { search, queries } = await fixture(t);
+  for (const q of [
+    "invoice £10 Juniper £12", "Juniper £1,00.50", "orders status:unknown", "orders status:",
+    "Juniper status:open status:settled", "orders on:31/04/2027", "invoice from:wrong",
+    "payments from:today from:yesterday", "orders to:today to:today", "invoice on:today yesterday",
+    "Juniper from:2026-12-03 to:2026-12-01", "orders status:applied", "invoice status:ready",
+  ]) {
+    assert.deepEqual(await search(q), { results: [], unavailable: [] }, q);
+    assert.equal(queries.length, 0, q);
+  }
+  for (const q of ["Juniper £0 Coffee", "payments applied Juniper £ 15 yesterday", "order £1,050.13 Coffee"]) {
+    assert.deepEqual(await search(q, { hidden: true }), { results: [], unavailable: [] }, q);
+    assert.equal(queries.length, 0, q);
+  }
+});
+
+test("compound filters narrow reads before dispatch and return the interpreted calendar dates", async t => {
+  const { search, queries } = await fixture(t);
+  const dates = { from: "2026-12-15", to: "2026-12-15" };
+  const q = "Juniper Coffee £348 15 Dec 2026";
+  assert.deepEqual(await search(q), { results: [], unavailable: [], dates });
+  assert.equal(queries.length, 2);
+  assert.ok(queries.every(({ params }) => params.includes(34800)));
+  for (const [status, table] of [["applied", "qb_payment_receipts"], ["open", "wholesale_invoices"]]) {
+    assert.deepEqual(await search(q + " status:" + status), { results: [], unavailable: [], dates });
+    assert.equal(queries.length, 1, status);
+    assert.ok(queries[0].sql.includes(table), status);
+    assert.ok(queries[0].params.includes(34800), status);
+  }
+  const { results } = await search("15/12/2026");
+  assert.deepEqual(results.map(hit => hit.id), ["rota:2026-12-15"]);
+  assert.equal(queries.length, 0);
+  assert.deepEqual(await search("15/12/2026", { scope: "money" }), { results: [], unavailable: [], dates });
+  assert.equal(queries.length, 2);
+});
+
 test("rota routes use the containing week for ISO and UK dates without other source reads for labelled dates", async t => {
   const { queries, search } = await fixture(t);
   for (const q of ["rota: 12/12/2026", "Rota 12.12.2026", "rota 12-12-2026", "rota 2026-12-12"]) {
@@ -180,4 +283,69 @@ test("Accident book search only links to the selected kitchen's page and reads n
   assert.deepEqual(results.map(hit => [hit.id, hit.route]), [["diary:accidents", links.diary + "?site=cafe#accidents"]]);
   assert.deepEqual(await search("accident book", {...options, site:"office"}), {results:[], unavailable:[]});
   assert.equal(queries.length, 0);
+});
+
+test("total filters distinguish exact, inclusive and strict bounds to the penny", () => {
+  const parse = q => parseAdminSearch(q, "all", "2026-12-31");
+  for (const [q, expected] of [
+    ["over £50", { minPence:5001 }], ["under £0.01", { maxPence:0 }],
+    ["at least £0", { minPence:0 }], ["at most £1,000.59", { maxPence:100059 }],
+    ["over £25 under £50", { minPence:2501, maxPence:4999 }],
+    ["between £25 and £100", { minPence:2500, maxPence:10000 }],
+    ["£25–£100", { minPence:2500, maxPence:10000 }],
+    ["min:£25 max:£100", { minPence:2500, maxPence:10000 }],
+  ]) assert.deepEqual(parse("overdue invoices Indigo " + q), {
+    query:"Indigo", options:{intent:"invoice",status:"overdue",...expected}
+  }, q);
+  for (const q of ["£25 -", "£35 to", "£20 and £30", "under £0", "between £25", "£30-£29", "min:£30 max:£29",
+    "£5 min:£5", "max:£20 under £21", "under £90071992547409.92", "£2.123–£4", "£5 £8"]) assert.equal(parse(q), null, q);
+});
+
+test("shift questions use the London day and separate assigned and open shifts", () => {
+  const parse = q => parseAdminSearch(q, "all", "2026-12-31");
+  assert.deepEqual(parse("Who’s working at the café tomorrow?"), {
+    query:"at the café", options:{ intent:"shift", status:"assigned", dateFrom:"2027-01-01", dateTo:"2027-01-01" }
+  });
+  assert.deepEqual(parse("open shifts next week"), {
+    query:"", options:{ intent:"shift", status:"open-shift", dateFrom:"2027-01-04", dateTo:"2027-01-10" }
+  });
+  assert.deepEqual(parse("draft shifts next month"), {
+    query:"", options:{ intent:"shift", status:"draft", dateFrom:"2027-01-01", dateTo:"2027-01-31" }
+  });
+  assert.deepEqual(parse("shifts Rowan"), {
+    query:"Rowan", options:{intent:"shift", dateFrom:"2026-12-28", dateTo:"2027-01-03"}
+  });
+});
+
+test("only one valid source may expand and hidden totals cannot be queried or reflected", async t => {
+  const { search,queries } = await fixture(t);
+  for (const opts of [{expand:true},{expand:"true",source:"Payments"},{expand:true,scope:"people",source:"Invoices"}]) {
+    await assert.rejects(search("Indigo",opts), err => err.status === 400);
+    assert.equal(queries.length,0);
+  }
+  for (const q of ["Indigo over £250","£25–£50","min:25","at most £400"]) {
+    assert.deepEqual(await search(q,{hidden:true,source:"Payments",expand:true,explain:true}),{results:[],unavailable:[]});
+    assert.equal(queries.length,0);
+  }
+  const data = await search("overdue invoices Indigo over £250 15 Dec 2026",{explain:true});
+  assert.deepEqual(data.criteria,{text:"Indigo",intent:"invoice",status:"overdue",minPence:25001});
+  assert.deepEqual(data.dates,{from:"2026-12-15",to:"2026-12-15"});
+  assert.equal((await search("under £0",{explain:true})).invalidFilters,true);
+  assert.equal((await search("orders status:overdue",{explain:true})).incompatible,true);
+  assert.equal(queries.length,0);
+});
+
+test("historic month, year and natural date limits do not consume ordinary invoice numbers", () => {
+  const parse = q => parseAdminSearch(q, "all", "2026-12-16");
+  assert.deepEqual(parse("payments for Juniper in February 2024"), {
+    query:"Juniper", options:{intent:"payment",named:true,dateFrom:"2024-02-01",dateTo:"2024-02-29"}
+  });
+  assert.deepEqual(parse("orders for Wren in 2025"), {
+    query:"Wren", options:{intent:"order",dateFrom:"2025-01-01",dateTo:"2025-12-31"}
+  });
+  assert.deepEqual(parse("invoices for Wren from 12 Jun 2024 to 1 Nov 2025"), {
+    query:"Wren", options:{intent:"invoice",named:true,dateFrom:"2024-06-12",dateTo:"2025-11-01"}
+  });
+  assert.deepEqual(parse("invoice 2025"),{query:"2025",options:{intent:"invoice"}});
+  for (const q of ["payments in 2025 in 2024", "invoices in Mar 2025 today", "orders during Abr 2025"]) assert.equal(parse(q),null);
 });

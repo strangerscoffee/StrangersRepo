@@ -237,6 +237,101 @@ test("exact pence searches use invoice and Live receipt amount indexes and skip 
   assert.deepEqual((await findAmount("Invoices")).map(hit => hit.id), ["1"]);
 });
 
+test("finance combines names or references with exact totals and inclusive dates before limiting results", async t => {
+  const { sqlite, entry, statements, search } = await fixture(t);
+  // Enough newer records to hide the original in both an amount and a business page.
+  for (let i = 0; i < 35; i++) {
+    entry.run("production", "101", "newer-" + i, "live", 2, "21", "other", "2026-12-12");
+    sqlite.prepare(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+      VALUES (?,?,'local',?,'{"invoiceDate":"2026-12-12","totals":{"grossPence":12600}}',1,'fixture')`)
+      .run("NEW-" + i, "order-" + i, "request-" + i);
+  }
+  entry.run("production", "101", "other", "live", 2, "91", "unrelated", "2026-11-02");
+  sqlite.exec("UPDATE qb_payment_receipts SET customer_name='Other Cafe' WHERE payment_id='other'");
+  const options = { intent: "amount", amountPence: 12600, dateFrom: "2026-11-01", dateTo: "2026-12-11" };
+  const ids = async (source, text, filters = options) => (await search(source, text, false, filters)).map(item => item.id);
+  statements.length = 0;
+  for (const [source, ref, id] of [["Invoices", "inv-104", "1"], ["Payments", "abc/123", "63811"]]) {
+    assert.deepEqual(await ids(source, ref), [id]);
+    assert.deepEqual(await ids(source, "Coffee Wren"), [id], "A verified alias can find the right register row");
+    assert.deepEqual(await ids(source, "Wren Foods", { ...options, intent: source === "Invoices" ? "invoice" : "payment" }), [id]);
+    assert.deepEqual(await ids(source, "Wren", { ...options, amountPence: 12599 }), []);
+    assert.deepEqual(await ids(source, "Wren", { ...options, dateTo: "2026-10-31" }), []);
+    assert.deepEqual(await ids(source, "unrelated cafe"), []);
+    assert.deepEqual(await search(source, "Wren", true, options), []);
+  }
+  const plans = statements.flatMap(({ sql, params }) => sqlite.prepare("EXPLAIN QUERY PLAN " + sql).all(...params));
+  for (const index of ["wholesale_invoices_gross_amount", "qb_payment_receipts_amount"]) {
+    assert.ok(plans.some(({ detail }) => detail.includes("SEARCH") && detail.includes(index)), index);
+  }
+  const date = { intent: null, dateFrom: "2026-11-02", dateTo: "2026-11-02" };
+  assert.deepEqual(await ids("Payments", "", date), ["other"]);
+  assert.deepEqual(await ids("Payments", "Other Cafe", date), ["other"]);
+  assert.deepEqual(await ids("Payments", "Wren Coffee", date), []);
+  assert.deepEqual(await ids("QuickBooks customers", "Wren", date), []);
+  assert.deepEqual(await ids("QuickBooks customers", "Wren", { intent: null, status: "open" }), []);
+  sqlite.exec(`UPDATE wholesale_preview SET data='{"business":"Wren 3915"}' WHERE kind='customer' AND id='local';
+    UPDATE qb_payment_receipts SET customer_name='Wren 3915' WHERE payment_id='63811'`);
+  for (const [source, intent, ref, id] of [["Invoices", "invoice", "inv-10483", "1"], ["Payments", "payment", "63811", "63811"]]) {
+    assert.deepEqual(await ids(source, ref, { ...options, intent }), [id]);
+    assert.deepEqual(await ids(source, "3915", { ...options, intent }), [], "A labelled ID is not a business name");
+  }
+  sqlite.exec("INSERT INTO qb_history_links VALUES('101','live','another','21',1)");
+  assert.deepEqual(await ids("Payments", "Wren Coffee"), [], "Conflicting links cannot supply a name");
+  assert.deepEqual(await ids("Invoices", "Wren Coffee"), []);
+  assert.deepEqual(await ids("Payments", "abc/123"), ["63811"], "The direct reference still works");
+});
+
+test("invoice status uses the invoice register's Live evidence and London due day", async t => {
+  const { sqlite, search } = await fixture(t);
+  const ids = async status => (await search("Invoices", "", false, { intent: "invoice", status })).map(hit => hit.id);
+  assert.deepEqual(await ids("settled"), ["1"]);
+  sqlite.exec(`UPDATE wholesale_invoices SET paid=0,data=json_set(data,'$.dueDate','2026-12-12')`);
+  assert.deepEqual(await ids("open"), ["1"]);
+  assert.deepEqual(await ids("overdue"), []);
+  sqlite.exec(`UPDATE wholesale_invoices SET data=json_set(data,'$.dueDate','2026-12-11')`);
+  assert.deepEqual(await ids("overdue"), ["1"]);
+  const [hit] = await search("Invoices", "Wren", false, { intent: "invoice", status: "overdue", amountPence: 12600 });
+  assert.equal(hit.status, "Overdue");
+  assert.ok(hit.details.some(item => item.label === "Matched by" && item.value.includes("Invoice total")));
+  sqlite.exec(`UPDATE wholesale_invoices SET paid=1;
+    INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,
+      payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,remote_id,created_at,updated_at)
+    VALUES('production','101','Fixture','',1,'test-1','','{}','','','fixture','{}','{}','live',2,'linked','21',0,0)`);
+  assert.deepEqual(await ids("review"), ["1"]);
+  assert.deepEqual(await ids("settled"), [], "Unconfirmed linked invoices must not appear paid");
+  assert.deepEqual(await ids("overdue"), []);
+  assert.deepEqual(await ids("applied"), []);
+});
+
+test("combined receipt filters distinguish applied, unapplied and stale QuickBooks evidence", async t => {
+  const { sqlite, search } = await fixture(t);
+  const lookup = (status, extra = {}, q = "") => search("Payments", q, false, { intent: "payment", status, ...extra });
+  assert.deepEqual((await lookup("applied")).map(hit => hit.id), ["63811"]);
+  assert.deepEqual(await lookup("open"), []);
+  assert.deepEqual(await lookup("unapplied"), []);
+  assert.deepEqual(await lookup("applied", { amountPence: 12601 }), []);
+  sqlite.exec("UPDATE qb_payment_receipts SET status='available', unapplied_pence=2300");
+  assert.deepEqual(await lookup("applied"), []);
+  const [hit] = await lookup("unapplied", { amountPence: 12600 }, "Wren Coffee");
+  assert.equal(hit.id, "63811");
+  assert.equal(hit.status, "Unapplied in QuickBooks");
+  assert.equal(hit.amountPence, 12600, "Match the payment total, not the remaining credit");
+  sqlite.exec("UPDATE qb_payment_receipts SET status='review'");
+  assert.deepEqual((await lookup("review")).map(hit => hit.id), ["63811"]);
+  sqlite.exec("UPDATE qb_payment_receipts SET status='applied', unapplied_pence=0");
+  sqlite.exec(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
+    VALUES ('pending','production','101','Payment','63811','update',${now + 3000},${now + 3000})`);
+  assert.deepEqual(await lookup("applied"), []);
+  assert.deepEqual(await lookup("refresh", { amountPence: 12600 }), []);
+  const [pending] = await lookup("refresh", { dateTo: "2026-11-01" }, "ABC/123");
+  assert.equal(pending.status, "Needs refresh");
+  assert.equal("amountPence" in pending, false);
+  sqlite.exec("DELETE FROM quickbooks_events; UPDATE qb_payment_sync SET covered_through=1");
+  assert.deepEqual(await lookup("applied", { amountPence: 12600 }, "63811"), []);
+  assert.deepEqual((await lookup("refresh")).map(row => row.id), ["63811"]);
+});
+
 test("Customers finds linked trading names and distinct read-only QuickBooks records in one search", async t => {
   const { sqlite, entry, directory } = await fixture(t);
   for (const feature of ["workspace", "customers", "account.billing", "sources.wholesale", "account.people", "account.access"]) {
@@ -283,4 +378,121 @@ test("Customers finds linked trading names and distinct read-only QuickBooks rec
   sqlite.exec("UPDATE crm_features SET enabled=1; UPDATE quickbooks_connections SET version=version+1");
   assert.deepEqual(await find("street bank"),[]);
   assert.deepEqual(await find("Wren Coffee"),[]);
+});
+
+test("inclusive invoice and Live receipt ranges combine with names, statuses and dates using amount indexes", async t => {
+  const { sqlite, entry, search, statements } = await fixture(t);
+  for (const [id, total] of [["2",12601], ["3",12599], ["4",0]]) {
+    entry.run("production","101",id,"live",2,"21","range-" + id,"2026-11-03");
+    sqlite.prepare("UPDATE qb_payment_receipts SET total_pence=? WHERE payment_id=?").run(total,id);
+    sqlite.prepare(`INSERT INTO wholesale_invoices(seq,invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by,paid)
+      VALUES (?,?,?,'local',?,?,1,'fixture',1)`).run(+id,"INV-" + id,id,id,
+        JSON.stringify({ invoiceDate:"2026-11-03", totals:{ grossPence:total } }));
+  }
+  sqlite.exec(`INSERT INTO wholesale_invoices(seq,invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+      VALUES (5,'INV-5','legacy','local','legacy','{"totals":{"grossPence":"12600"}}',1,'fixture')`);
+  const ids = async (source, options, q = "") => (await search(source,q,false,{ intent:"amount", ...options })).map(hit => hit.id);
+  const range = { minPence:12600, maxPence:12601 };
+  statements.length = 0;
+  for (const [source, original, status] of [["Invoices","1","settled"],["Payments","63811","applied"]]) {
+    assert.deepEqual(await ids(source, range), ["2",original]);
+    assert.deepEqual(await ids(source, { ...range, status, dateFrom:"2026-11-03", dateTo:"2026-11-03" }, "Wren Coffee"), ["2"]);
+    assert.deepEqual(await ids(source, { minPence:12601 }), ["2"]);
+    assert.deepEqual(await ids(source, { maxPence:0 }), ["4"]);
+    assert.deepEqual(await ids(source, { minPence:0, maxPence:0 }), ["4"]);
+    assert.deepEqual(await ids(source, range, "Wrong customer"), []);
+  }
+  const plans = statements.flatMap(({sql,params}) => sqlite.prepare("EXPLAIN QUERY PLAN " + sql).all(...params));
+  for (const index of ["wholesale_invoices_gross_amount","qb_payment_receipts_amount"]) {
+    assert.ok(plans.some(({ detail }) => detail.includes("SEARCH") && detail.includes(index) && detail.includes(">")),index);
+  }
+  statements.length = 0;
+  for (const source of ["Payments","Invoices","QuickBooks customers"]) {
+    for (const invalid of [{ minPence:1.1 }, { maxPence:-1 }, { minPence:1, maxPence:0 },
+        { minPence:0, amountPence:1 }, { maxPence:Infinity }]) {
+      assert.deepEqual(await ids(source,invalid,"Wren"),[]);
+    }
+    assert.deepEqual(await search(source,"Wren",true,range),[]);
+  }
+  assert.deepEqual(await search("QuickBooks customers","Wren",false,range),[]);
+  assert.equal(statements.length,0);
+  sqlite.exec("UPDATE qb_payment_receipts SET effect='no-cash' WHERE payment_id='2'");
+  assert.deepEqual(await ids("Payments",range),["63811"]);
+  sqlite.exec(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
+    VALUES ('pending','production','101','Payment','63811','update',${now+3000},${now+3000})`);
+  assert.deepEqual(await ids("Payments",range),[]);
+  sqlite.exec("DELETE FROM quickbooks_events; UPDATE qb_payment_sync SET covered_through=1");
+  assert.deepEqual(await ids("Payments",range),[]);
+  assert.deepEqual(await ids("Payments",{ ...range, status:"refresh" }),[]);
+});
+
+test("a customer and a financial reference must match the same record", async t => {
+  const { search, sqlite, entry } = await fixture(t);
+  entry.run("production","101","90001","live",2,"91","ABC/123","2026-11-01");
+  sqlite.exec(`UPDATE qb_payment_receipts SET customer_name='Another cafe' WHERE payment_id='90001';
+    INSERT INTO wholesale_invoices(seq,invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+      VALUES (2,'INV-104830','longer','local','longer','{"totals":{"grossPence":12600}}',1,'fixture')`);
+  const ids = async (source,q,options = {},hidden = false) => (await search(source,q,hidden,options)).map(hit => hit.id);
+  assert.deepEqual(await ids("Payments","Wren #ABC/123"),["63811"]);
+  assert.deepEqual(await ids("Payments","Wren #63811"),["63811"]);
+  assert.deepEqual(await ids("Payments","Wren #90001"),[]);
+  assert.deepEqual(await ids("Payments","Wren #ABC/123",{},true),[]);
+  assert.deepEqual(await ids("Payments","abc/123 Wren",{ intent:"payment" }),["63811"]);
+  assert.deepEqual(await ids("Payments","#63811"),["63811"]);
+  assert.deepEqual(await ids("Invoices","Wren INV-10483"),["1"]);
+  assert.deepEqual(await ids("Invoices","Another cafe INV-10483"),[]);
+  for (const [source,q,id] of [["Invoices","inv-10483 Wren Coffee","1"],["Payments","63811 Wren Coffee","63811"]]) {
+    const intent = source === "Invoices" ? "invoice" : "payment";
+    const options = { intent, minPence:12599, maxPence:12600 };
+    assert.deepEqual(await ids(source,q,options),[id]);
+    assert.deepEqual(await ids(source,q,{...options,maxPence:12599}),[]);
+    assert.deepEqual(await ids(source,q,{...options,dateFrom:"2026-12-12"}),[]);
+    const [hit] = await search(source,q,false,options);
+    const why = hit.details.find(fact => fact.label === "Matched by").value;
+    assert.match(why,/Verified QuickBooks alias/);
+    assert.match(why,/total range/);
+  }
+  sqlite.exec("INSERT INTO qb_history_links VALUES('101','live','another','21',1)");
+  assert.deepEqual(await ids("Payments","Wren Coffee #63811"),[]);
+  assert.deepEqual(await ids("Invoices","Wren Coffee INV-10483"),[]);
+});
+
+test("expanded finance searches respect bounded result windows and keep the initial ordering", async t => {
+  const { sqlite, entry, search } = await fixture(t);
+  const invoice = sqlite.prepare(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+    VALUES (?,?,'local',?,'{"totals":{"grossPence":12600}}',1,'fixture')`);
+  const customer = sqlite.prepare(`INSERT INTO qb_history_identities(run_id,remote_id,display_name,company_name,qualified_name,email,child,eligible)
+    VALUES ('active',?,'Wren','','Wren','',0,1)`);
+  for (let i = 0; i < 40; i++) {
+    const key = "item-" + i;
+    invoice.run("INV-" + key,key,key);
+    // QuickBooks identifiers need not sort in transaction date order.
+    entry.run("production","101",key,"live",2,"21","range",i === 0 ? "2026-12-10" : "2026-11-03");
+    customer.run(key);
+  }
+  for (const source of ["Invoices","Payments","QuickBooks customers"]) {
+    for (const base of source === "QuickBooks customers" ? [{}] : [{},{minPence:100}]) {
+      const ids = async resultLimit => (await search(source,"Wren",false,{ ...base,resultLimit })).map(hit => hit.id);
+      const window = await ids(31);
+      assert.equal(new Set(window).size,31);
+      if (source === "Payments") assert.equal(window[0],"item-0");
+      assert.deepEqual(await ids(9),window.slice(0,9));
+      assert.deepEqual(await ids(undefined),window.slice(0,12));
+      assert.deepEqual(await ids("31; DELETE FROM wholesale_invoices"),window.slice(0,12));
+    }
+  }
+  for (const [source,q] of [["Invoices","INV-item-"], ["Payments","Wren Coffee"]]) {
+    const ids = async resultLimit => (await search(source,q,false,{ resultLimit })).map(hit => hit.id);
+    const window = await ids(31);
+    assert.equal(window.length,31);
+    assert.equal(window[0],source === "Invoices" ? "41" : "item-0");
+    assert.deepEqual(await ids(9),window.slice(0,9));
+  }
+});
+
+test("explicit named receipt searches find the live customer while a reference lookup stays strict", async t => {
+  const {search} = await fixture(t);
+  const byName = await search("Payments", "Wren Foods", false, {intent:"payment",named:true});
+  assert.deepEqual(byName.map(hit => hit.id),["63811"]);
+  assert.deepEqual(await search("Payments","Wren Foods",false,{intent:"payment"}),[]);
 });
