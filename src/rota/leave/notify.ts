@@ -4,7 +4,7 @@
 // admins get one email listing the people at the later stages, and the quarter's extra-hours holiday to review.
 import { Env } from "../../http";
 import { holidayAddedEmail, holidayAdminEmail, holidayReminderEmail } from "../../email/templates";
-import { Outgoing, emailReady, linksFor, prefsOf, recipients, sendAll, wants } from "../../email/send";
+import { Outgoing, adminEmailBase, emailReady, linksFor, prefsOf, recipients, sendAll, wants } from "../../email/send";
 import { deliverStaffEmails, enqueueStaffEmails, type StaffEmail } from "../../email/staffOutbox";
 import { londonToday } from "../util";
 import { STAGE_TEXT, Stage, cutoffDate, dueReminder, riskOf, stageDates } from "./accrualMath";
@@ -119,7 +119,7 @@ export async function runHolidayReminders(env: Env, base: Base, now = new Date()
       if (!wants(r, "holiday") || r.role !== "admin") continue;
       const links = await linksFor(env, base, id, "holiday");
       jobs.push({ role: "admin", outgoing: { to: r, kind: "holiday", links, about: "holiday left to take",
-        mail: holidayAdminEmail({ name: r.name, people: forAdmins, quarter, links }) } });
+        mail: holidayAdminEmail({ name: r.name, people: forAdmins, quarter, manageUrl: adminEmailBase(env, base) + "#schedule/leave-admin", links }) } });
     }
   }
   const batchKey = `holiday:${today}`;

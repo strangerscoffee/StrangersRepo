@@ -139,21 +139,21 @@ export async function replaceRoyalMailLabels(req: Request, env: Env, ctx: { orde
 /** Emails every other active admin (their "requests" emails) that a label was replaced. Best effort. */
 export async function tellAdminsLabelReplaced(env: Env, req: Request, actor: User, order: Order, done: { numbers: string; reason: string; who: string }) {
   try {
-    const { emailReady, linksFor, prefsOf, recipients, send } = await import("./email/send");
+    const { adminEmailBase, emailReady, linksFor, recipients, send, wants } = await import("./email/send");
     const { labelReplacedEmail } = await import("./email/templates");
     const { appLinks } = await import("./hosts");
     if (!emailReady(env)) return;
     const url = new URL(req.url);
     const app = appLinks(url, env.ROTA_HOST, env.ADMIN_HOST, env.PREVIEW_HOST, env.LEGACY_PREVIEW_HOST);
     const base = { rota: new URL(app.rota, url.origin).href, diary: new URL(app.diary, url.origin).href };
-    const orderUrl = base.diary.replace(/\/?$/, "/") + "orders#" + order.id;
+    const orderUrl = adminEmailBase(env, base) + "#wholesale/orders?order=" + encodeURIComponent(order.id);
     const ids = (await env.DB.prepare("SELECT id FROM users WHERE active = 1 AND role = 'admin' AND id <> ?").bind(actor.id).all<{ id: string }>()).results.map(r => r.id);
     const people = await recipients(env, ids);
     for (const id of ids) {
       const r = people.get(id);
-      if (!r || !r.active || !r.email || !prefsOf(r.email_prefs).requests) continue;
+      if (!wants(r, "requests") || r.role !== "admin") continue;
       const links = await linksFor(env, base, id, "requests");
-      await send(env, { to: r as typeof r & { email: string }, kind: "requests", links, about: `Royal Mail label replaced by ${actor.name}`,
+      await send(env, { to: r, kind: "requests", links, about: `Royal Mail label replaced by ${actor.name}`,
         mail: labelReplacedEmail({ name: r.name, who: done.who, business: order.business || "a business", orderId: order.id, cancelled: done.numbers, reason: done.reason, orderUrl, links }) });
     }
   } catch { /* the audit line is the record; email is a courtesy */ }

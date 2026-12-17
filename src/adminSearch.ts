@@ -29,6 +29,7 @@ export type SearchOptions = {
 export type SearchSource = {
   name: string;
   scopes: SearchScope[];
+  supportsSite?: boolean;
   search(env: Env, q: string, hidden: boolean, site?: string, options?: SearchOptions): Promise<SearchHit[]>;
 };
 
@@ -39,11 +40,13 @@ const scopes = new Set<SearchScope>(["all", "orders", "money", "people", "custom
 const roles = new Map([["admin", "Admin"], ["manager", "Manager"], ["staff", "Staff"]]);
 const hitLimit = 8;
 const sourceDeadlineMs = 1200;
+const siteQuery = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const matchName = (value: string, q: string) => value.toLowerCase() === q ? 90 : value.toLowerCase().startsWith(q) ? 70 : 0;
 
 type PersonRow = { id: string; name: string; role: string; primary_site: string | null; sites: string | null; score: number };
 async function searchPeople(env: Env, q: string, _hidden: boolean, site?: string): Promise<SearchHit[]> {
   const lower = q.toLowerCase();
+  const assignment = siteQuery(q);
   const assignedTo = (parameter: string) => `(r.primary_site=${parameter} OR EXISTS (
     SELECT 1 FROM json_each(CASE WHEN json_valid(r.sites) THEN r.sites ELSE '[]' END) WHERE value=${parameter}
   ))`;
@@ -56,7 +59,7 @@ async function searchPeople(env: Env, q: string, _hidden: boolean, site?: string
     WHERE u.active=1 AND u.role IN ('admin','manager','staff') AND score>0
     AND (?5 IS NULL OR ${assignedTo("?5")})
     ORDER BY score DESC,u.name_key LIMIT ?6`)
-    .bind(lower, lower + "\u{10FFFF}", searchWords(q), peopleSites.has(lower) ? lower : null, site ?? null, hitLimit)
+    .bind(lower, lower + "\u{10FFFF}", searchWords(q), peopleSites.has(assignment) ? assignment : null, site ?? null, hitLimit)
     .all<PersonRow>();
   return results.map(row => {
     let otherSites: unknown = [];
@@ -77,7 +80,7 @@ const diarySections = new Map([
   ["extras", "Extra checks"], ["cleaning", "Cleaning"], ["prove", "Prove it"], ["allergens", "Allergens"],
   ["templog", "Temperature log"], ["review", "4-weekly review"], ["deliveries", "Deliveries"],
   ["maintenance", "Maintenance"], ["fire", "Fire safety log"], ["firelog", "Fire safety records"],
-  ["eho", "Last EHO inspection report"], ["plans", "HACCP & risk"], ["suppliers", "Suppliers"],
+  ["accidents", "Accident book"], ["eho", "Last EHO inspection report"], ["plans", "HACCP & risk"], ["suppliers", "Suppliers"],
   ["contacts", "Contacts"], ["staff", "Staff training"], ["onboarding", "Onboarding"], ["setup", "Setup"],
 ]);
 function searchOperations(q: string, site: string | undefined, links: AppLinks, origin: string, options?: SearchOptions): SearchHit[] {
@@ -90,8 +93,9 @@ function searchOperations(q: string, site: string | undefined, links: AppLinks, 
       sites: [...peopleSites.keys()], matchReason: "Rota date", score: 100 });
   }
   if (options?.intent === "rota" || site && !sites.has(site)) return hits;
+  const location = siteQuery(q);
   for (const [id, title] of sites) {
-    const score = matchName(title, lower);
+    const score = matchName(title, location);
     if (score && (!site || site === id)) hits.push({
       kind: "operation", id, title, subtitle: "Site settings", site: id,
       route: "#settings/sites?" + new URLSearchParams({ site: id }), matchReason: "Site name", score,
@@ -179,14 +183,14 @@ export async function handleAdminSearch(req: Request, env: Env, links: AppLinks)
   if (typeof scope !== "string" || !scopes.has(scope as SearchScope)) throw invalid("Choose a search scope.");
   const hidden = body.hidden ?? false;
   if (typeof hidden !== "boolean") throw invalid("Choose a valid display setting.");
-  const site = body.site || undefined;
+  const site = body.site === "" ? undefined : body.site ?? undefined;
   if (site !== undefined && (typeof site !== "string" || !peopleSites.has(site))) throw invalid("Choose a site.");
   const source = body.source;
   const sources: SearchSource[] = [
     ...commerceSearchSources,
     ...financeSearchSources,
-    { name: "People", scopes: ["all", "people"], search: searchPeople },
-    { name: "Operations", scopes: ["all", "people"],
+    { name: "People", scopes: ["all", "people"], supportsSite: true, search: searchPeople },
+    { name: "Operations", scopes: ["all", "people"], supportsSite: true,
       search: async (_env, query, _hidden, site, options) => searchOperations(query, site, links, new URL(req.url).origin, options) },
   ];
   const available = sources.filter(value => value.scopes.includes(scope as SearchScope));
@@ -201,6 +205,8 @@ export async function handleAdminSearch(req: Request, env: Env, links: AppLinks)
   const outcomes = await Promise.all(available
     .filter(value => (source === undefined || source === value.name) &&
       (!intended || intended.includes(value.name)) &&
+      // Never scan whole registers whose records lack a known staff site.
+      (!site || value.supportsSite) &&
       (!hidden || !["Customers", "QuickBooks customers"].includes(value.name)))
     .map(value => runSource(value, env, query, hidden, site, options)));
   const results = outcomes.flatMap(({ hits }) => (hits ?? [])

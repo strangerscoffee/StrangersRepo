@@ -27,13 +27,24 @@ async function dailyPlan(req: Request, env: Env) {
   const search = (params.get("q") || "").trim();
   if (!/^[0-7]$/.test(ahead) || !/^[01]$/.test(undated) || search.length > 100) throw invalid("Check the plan dates or search term.");
   const today = londonToday(), through = addDays(today, Number(ahead));
-  const onlyHeld = params.get("held") === "1";
-  const find = search ? `AND instr(lower(b.code||' '||l.code||' '||l.supplier||' '||l.title||' '||b.operator||' '||b.note),lower(?))>0` : "";
+  // Lot codes are unique only within a coffee. Trace by the stable ID before limiting the ledger.
+  const lotId = params.get("lotId");
+  const filters: string[] = [], bindings: string[] = [];
+  if (lotId !== null) {
+    if (!/^[\w-]{16,64}$/.test(lotId)) throw invalid("Choose a green lot.");
+    filters.push("b.lot_id=?");
+    bindings.push(lotId);
+  }
+  if (params.get("held") === "1") filters.push("b.released_at IS NULL");
+  if (search) {
+    filters.push("instr(lower(b.code||' '||l.code||' '||l.supplier||' '||l.title||' '||b.operator||' '||b.note),lower(?))>0");
+    bindings.push(search);
+  }
   const history = env.DB.prepare(`SELECT b.id, b.code, b.lot_id AS lotId, b.at, b.day, b.operator, b.note,
     b.green AS greenGrams,b.roasted AS roastedGrams,b.released_at AS releasedAt,b.released_by AS releasedBy,
     CASE WHEN b.released_at IS NULL THEN 'held' ELSE 'released' END AS status,
     l.code AS lotCode,l.coffee,l.title,l.supplier FROM roasting_batches b JOIN roasting_lots l ON l.id=b.lot_id
-    WHERE ${onlyHeld ? "b.released_at IS NULL" : "1"} ${find} ORDER BY b.at DESC,b.id DESC LIMIT 101`);
+    WHERE ${filters.join(" AND ") || "1"} ORDER BY b.at DESC,b.id DESC LIMIT 101`);
   // Orders, counts, lots, settings and production all come from the same D1 transaction.
   // The separate catalogue supplies names only. Never calculate demand from current prices or pack sizes.
   const [coffees, cutoff, [open, counts, green, recent, output, config]] = await Promise.all([
@@ -43,7 +54,7 @@ async function dailyPlan(req: Request, env: Env) {
       env.DB.prepare(`SELECT s.coffee,s.revision,s.dirty,c.grams,c.counted_day AS countedDay
         FROM roasting_stock_state s LEFT JOIN insights_stock_counts c ON c.coffee=s.coffee`),
       env.DB.prepare("SELECT id,coffee,title,code,supplier,grams AS availableGrams,version FROM roasting_lots ORDER BY grams>0 DESC,code"),
-      search ? history.bind(search) : history,
+      bindings.length ? history.bind(...bindings) : history,
       env.DB.prepare(`SELECT l.coffee,SUM(b.day=?1) AS batchCount, SUM(b.released_at IS NULL) AS heldCount,
         SUM(CASE WHEN b.released_day=?1 THEN b.roasted ELSE 0 END) AS releasedGrams,
         SUM(CASE WHEN b.released_at IS NULL THEN b.roasted ELSE 0 END) AS heldGrams

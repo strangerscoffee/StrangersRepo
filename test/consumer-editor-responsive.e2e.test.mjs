@@ -106,7 +106,7 @@ test('editor toolbar text and controls stay separate across screen sizes', {time
     await showInspector.click();
     await page.getByRole('region', { name: 'Page inspector', exact: true }).waitFor();
     await page.setViewportSize({ width: 768, height: 852 });
-    await page.getByRole('button', { name: 'Jump to page inspector', exact: true }).click();
+    await page.getByRole('button', { name: 'Edit page · Jump to page inspector', exact: true }).click();
     assert.equal(await page.locator('.ce-inspector-tabs [aria-pressed=true]').evaluate(button => button === document.activeElement), true);
     await page.getByRole('button', { name: 'View page preview', exact: true }).click();
     assert.equal(await page.getByRole('group', { name: 'Preview size', exact: true }).locator('[aria-pressed=true]')

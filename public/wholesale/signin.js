@@ -77,6 +77,8 @@
     const loginForm = ['login', 'register', 'changing', 'invite'].includes(next);
     $('#wholesale-login').hidden = !loginForm;
     $('#registration-fields').hidden = next !== 'register';
+    // Hidden email inputs still participate in native validation unless disabled.
+    for (const input of document.querySelectorAll('#registration-fields input')) input.disabled = next !== 'register';
     for (const name of ['business', 'contact', 'email']) $('#wholesale-login').elements[name].required = next === 'register';
     $('#password-change').hidden = next !== 'changing';
     $('#new-password').required = $('#confirm-password').required = next === 'changing';
@@ -137,9 +139,9 @@
   fetch('/api/wholesale/auth/contact', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(result => {
     if (result && /^[^\s@]+@[^\s@]+$/.test(result.email || '')) $('#contact-link').href = 'mailto:' + result.email;
   }).catch(() => {});
-  async function resultOf(response, fallback) {
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.message || fallback);
+  async function resultOf(response, fallback, accepted = result => result?.ok === true) {
+    const result = await response.json().catch(() => null);
+    if (!response.ok || !accepted(result)) throw new Error(result?.message || fallback);
     return result;
   }
   $('#forgot-form').addEventListener('submit', async event => {
@@ -173,12 +175,16 @@
     busy = true; updateBusy();
     try {
       const response = await fetch('/api/wholesale/auth/' + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
-      const result = await response.json().catch(() => ({}));
-      if (submittedMode === 'login' && result.code === 'password_change_required') {
+      const result = await response.json().catch(() => null);
+      if (submittedMode === 'login' && result?.code === 'password_change_required') {
         render('changing'); $('#new-password').focus(); return;
       }
-      if (!response.ok) throw new Error(result.message || 'Could not sign in. Try again.');
-      if (submittedMode === 'register') { busy = false; form.reset(); hidePasswords(true); render('registered'); $('#registration-toggle').focus({ preventScroll: true }); return; }
+      if (!response.ok) throw new Error(result?.message || 'Could not sign in. Try again.');
+      if (submittedMode === 'register') {
+        if (result?.registered !== true) throw new Error('We couldn’t confirm your request. Contact Strangers before trying again.');
+        busy = false; form.reset(); usernameTyped = false; hidePasswords(true); render('registered'); $('#registration-toggle').focus({ preventScroll: true }); return;
+      }
+      if (result?.ok !== true) throw new Error('We couldn’t confirm your sign-in. Try again.');
       location.replace(home);
     } catch (error) { placeError(connection(error)); }
     finally { busy = false; updateBusy(); }
@@ -201,7 +207,8 @@
     checkingLink = true; render(kind);
     try {
       const response = await fetch('/api/wholesale/auth/' + kind, { cache: 'no-store', headers: { authorization: 'Bearer ' + token } });
-      const result = await resultOf(response, 'This link could not be opened. Ask for a new one.');
+      const result = await resultOf(response, 'This link could not be opened. Ask for a new one.',
+        value => kind === 'reset' ? Boolean(value?.username) : Boolean(value?.business));
       if (generation !== started) return;
       linkBusiness = result.business || 'your business'; resetUsername = result.username || '';
       checkingLink = false; render(kind);
@@ -212,7 +219,9 @@
       invite = reset = null; checkingLink = false; render('login'); say('#login-intro', connection(error));
     }
   }
-  window.addEventListener('pagehide', () => hidePasswords());
+  window.addEventListener('blur', () => hidePasswords());
+  document.addEventListener('visibilitychange', () => { if (document.hidden) hidePasswords(); });
+  window.addEventListener('pagehide', () => hidePasswords(true));
   window.addEventListener('pageshow', () => hidePasswords());
   // Opening an email in an existing sign-in tab can be a same-document navigation.
   // Start the new account flow with fresh fields and requests, just as opening it in a new tab would.

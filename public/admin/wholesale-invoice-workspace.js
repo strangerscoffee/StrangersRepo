@@ -14,6 +14,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   const stages = { issue: "Issue invoices", export: "Issue and post to QuickBooks", email: "Issue, post and email" };
   const statementPath = (id) => root + "/accounts/" + encodeURIComponent(id) + "/statement";
   let active = "today", accountId = "", accountSearch = "", directory = null, searchTimer, accountSheetRequest = 0, statementRequest = 0;
+  let directoryRequest = 0;
   let reviewMonth = "", reviewRequest = 0;
   let picker = null;
   let todayData, todayRequest = 0, recoveryReview, receipts, todayFilter = "all", todaySelection;
@@ -841,10 +842,25 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       </div>`;
   }
 
+  function directoryRow(entry, mode) {
+    const selected = entry.id === accountId;
+    const state = entry.overduePence > 0 ? ["Overdue", "bad"] : entry.balancePence > 0 ? ["Open", ""] : entry.unconfirmed ? ["Needs review", "warn"] : entry.unbilled > 0 ? ["Ready", "acc"] : entry.paidCount > 0 ? ["Paid", "ok"] : [];
+    const detail = [scheduleLabel(entry.cadence), entry.openCount && countLabel(entry.openCount, "open invoice"), entry.unbilled && countLabel(entry.unbilled, "unbilled order")].filter(Boolean).join(" · ");
+    const content = html`<span class="ic acc">${svg("house")}</span><span class="tx"><b>${privateValue(entry.business)}</b><span>${detail}</span><span data-iw-account-feedback aria-live="polite"></span></span>
+      <span class="ph-row-end">${entry.unconfirmed ? privateValue("Unconfirmed") : Number.isSafeInteger(entry.balancePence) ? html`<strong class="num">${privateValue(money(entry.balancePence))}</strong>` : ""}${state.length ? tag(...state) : ""}</span>`;
+    if (mode === "policy") return html`<a class="item ph-row" href="${link("invoices", { tool: "policy", customer: entry.id })}" aria-current="${String(selected)}">${content}</a>`;
+    if (mode === "link") return html`<a class="item ph-row" href="${crmBillingPath(entry.id)}">${content}</a>`;
+    return html`<button class="item ph-row" type="button" data-act="wh-invoice-account" data-id="${entry.id}" aria-pressed="${String(selected)}" data-selected="${String(selected)}" aria-current="${String(selected)}">${content}</button>`;
+  }
+
   const accountLoadProgress = () => html`<div class="glass iw-panel-body"><p class="hint" role="status">Loading billing details…</p></div>`;
   async function accountsView(read = path => api("GET", path), { selection, customer, tool } = {}) {
-    const search = accountSearch;
-    const results = directory || await read(workspaceAccountsPath(search)).catch(() => null);
+    const search = accountSearch, request = ++directoryRequest, route = location.hash;
+    const mode = tool === "policy" ? "policy" : selection ? "link" : "account";
+    // Keep the pages while inspecting accounts, but refresh balances on a new visit.
+    const cached = document.getElementById("iwAccountSearch") && directory;
+    const results = cached || await read(workspaceAccountsPath(search)).catch(() => null);
+    if (request !== directoryRequest || route !== location.hash) return html``;
     if (search !== accountSearch) return accountsView(read, { selection, customer, tool });
     directory = results;
     const customers = results?.customerDirectory ? html`<a href="${crmDirectory}" class="btn soft sm">Open Customers</a>` : "";
@@ -860,21 +876,55 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     const directoryView = html`<section class="iw-panel group glass ph-billing-queue" aria-label="Billing account directory">${header}
       <div class="ph-billing-toolbar"><label class="search ph-search">${svg("search")}<input id="iwAccountSearch" type="search" aria-label="Search billing accounts" placeholder="Search billing accounts" value="${search}" maxlength="120"></label></div>
       ${!results ? html`<p class="hint iw-note" role="alert">The billing account directory could not be loaded.</p>${action("Retry billing accounts", "accounts-refresh")}`
-        : entries.length ? html`<div class="iw-account-list iw-list">${entries.map(entry => {
-          const selected = entry.id === accountId;
-          const state = entry.overduePence > 0 ? ["Overdue", "bad"] : entry.balancePence > 0 ? ["Open", ""] : entry.unconfirmed ? ["Needs review", "warn"] : entry.unbilled > 0 ? ["Ready", "acc"] : entry.paidCount > 0 ? ["Paid", "ok"] : [];
-          const detail = [scheduleLabel(entry.cadence), entry.openCount && countLabel(entry.openCount, "open invoice"), entry.unbilled && countLabel(entry.unbilled, "unbilled order")].filter(Boolean).join(" · ");
-          const content = html`<span class="ic acc">${svg("house")}</span><span class="tx"><b>${privateValue(entry.business)}</b><span>${detail}</span><span data-iw-account-feedback aria-live="polite"></span></span>
-            <span class="ph-row-end">${Number.isSafeInteger(entry.balancePence) ? html`<strong class="num">${privateValue(money(entry.balancePence))}</strong>` : ""}${state.length ? tag(...state) : ""}</span>`;
-          if (tool === "policy") return html`<a class="item ph-row" href="${link("invoices", { tool, customer: entry.id })}" aria-current="${String(selected)}">${content}</a>`;
-          if (selection) return html`<a class="item ph-row" href="${link("invoices", { tool: "accounts", customer: entry.id })}">${content}</a>`;
-          return html`<button class="item ph-row" type="button" data-act="wh-invoice-account" data-id="${entry.id}" aria-pressed="${String(selected)}" data-selected="${String(selected)}" aria-current="${String(selected)}">${content}</button>`;
-        })}</div>` : note("No matching billing accounts.")}
-      ${results?.next ? html`<div class="w-more">${action("More accounts", "accounts-more")}</div>` : ""}
+        : entries.length ? html`<div class="iw-account-list iw-list" data-account-mode="${mode}">${entries.map(entry => directoryRow(entry, mode))}</div>` : note("No matching billing accounts.")}
+      ${results?.next ? html`<div class="w-more"><p class="hint" role="status" hidden></p>${action("More accounts", "accounts-more")}</div>` : ""}
       <nav class="ph-billing-tools" aria-label="Billing account tools"><a class="btn soft sm" href="${link("invoices", { tool: "tabs" })}">Customer tabs</a>
         <a class="btn soft sm" href="${link("invoices", { tool: "settings" })}">Billing schedules</a>${customers}</nav></section>`;
     return html`<div class="iw-accounts ph-accounts-register">${register(directoryView,
       selection || (selected ? html`<div class="iw-stack iw-account-preview" data-iw-account-detail="${selected.id}" tabindex="-1">${accountLoadProgress()}</div>` : ""), !!selection)}</div>`;
+  }
+
+  async function appendAccounts(trigger) {
+    const list = trigger.closest(".ph-billing-queue")?.querySelector(".iw-account-list");
+    if (!list || trigger.getAttribute("aria-disabled") === "true") return;
+    const previous = directory, search = accountSearch, route = location.hash;
+    const notice = trigger.parentElement.querySelector("[role=status]");
+    const current = () => directory === previous && search === accountSearch && route === location.hash && trigger.isConnected;
+    trigger.setAttribute("aria-disabled", "true");
+    list.setAttribute("aria-busy", "true");
+    notice.hidden = true;
+    try {
+      const page = await api("GET", workspaceAccountsPath(search, previous.next));
+      if (!current()) return;
+      if (previous.customerDirectory !== page.customerDirectory || previous.includeDirectory !== page.includeDirectory) {
+        directory = null;
+        await reload();
+        return;
+      }
+      if (page.next === previous.next) throw new Error("The billing account list could not advance.");
+      const seen = new Set(previous.accounts.map(entry => entry.id));
+      const added = page.accounts.filter(entry => {
+        if (seen.has(entry.id)) return false;
+        seen.add(entry.id);
+        return true;
+      });
+      const template = document.createElement("template");
+      put(template, html`${added.map(entry => directoryRow(entry, list.dataset.accountMode))}`);
+      const first = template.content.firstElementChild;
+      list.append(template.content);
+      directory = { ...page, accounts: [...previous.accounts, ...added] };
+      const target = first || (page.next ? null : list.lastElementChild);
+      if (document.activeElement === trigger) target?.focus();
+      if (!page.next) trigger.parentElement.remove();
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 403) { directory = null; await reload(); return; }
+      notice.textContent = "Couldn’t load more billing accounts. Try again.";
+      notice.hidden = false;
+    } finally {
+      list.removeAttribute("aria-busy");
+      trigger.removeAttribute("aria-disabled");
+    }
   }
 
   function mountAccountDetails(host) {
@@ -1816,11 +1866,8 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     }
     if (name === "account-sheet") { await openAccount(id, done, undefined, { handoff: true }); return true; }
     if (name === "accounts-more" && directory?.next) {
-      const previous = directory, search = accountSearch;
-      const page = await api("GET", workspaceAccountsPath(search, previous.next));
-      if (directory !== previous || accountSearch !== search) return true;
-      directory = previous.customerDirectory === page.customerDirectory ? { ...page, accounts: [...previous.accounts, ...page.accounts] } : null;
-      await reload(); return true;
+      await appendAccounts(trigger);
+      return true;
     }
     if (name === "accounts-refresh") { await reload(); return true; }
     if (name === "statement") { await openStatement(id, closeSheet, () => trigger.getClientRects().length && accountId === id); return true; }
@@ -1877,6 +1924,6 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       select(saved.active); accountId = saved.accountId || ""; accountSearch = saved.accountSearch || "";
       reviewMonth = saved.reviewMonth || ""; todayFilter = saved.todayFilter || "all"; todaySelection = saved.todaySelection; directory = null;
     },
-    clear() { resetToday(); accountSheetRequest++; statementRequest++; reviewRequest++; active = "today"; todayFilter = "all"; todaySelection = reviewPresentation = undefined; accountId = accountSearch = reviewMonth = ""; directory = picker = null; clearTimeout(searchTimer); },
+    clear() { resetToday(); accountSheetRequest++; directoryRequest++; statementRequest++; reviewRequest++; active = "today"; todayFilter = "all"; todaySelection = reviewPresentation = undefined; accountId = accountSearch = reviewMonth = ""; directory = picker = null; clearTimeout(searchTimer); },
   };
 };

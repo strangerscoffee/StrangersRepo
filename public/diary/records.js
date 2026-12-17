@@ -92,7 +92,7 @@ function buildTaskForm(kind){
   const msg=el("span",{class:"by"});
   const cancel=el("button",{class:"btn ghost",hidden:true,onclick:()=>editTask(kind,null)},"Cancel edit");
   const del=el("button",{class:"btn ghost danger",hidden:true},"Remove");
-  armDelete(del,"Remove",async()=>{
+  box._disarm=armDelete(del,"Remove",async()=>{
     const draft=box._draft;
     if(await save(()=>D(kind,draft.id).delete())){
       if(box._draft===draft)editTask(kind,null);
@@ -150,6 +150,7 @@ function editTask(kind,t){
   const cfg=TASKS[kind],box=$(cfg.form),id=t?.id||null;
   const pending=id&&pendingTaskSaves.get(taskSaveKey(kind,id));
   const values=pending&&pending.me===S.me?{...pending.v,sites:pending.sites}:t;
+  box._disarm();
   box._draft={id,old:t};
   $(cfg.title).textContent=t?"Edit "+values.name:"Add a "+cfg.noun;
   for(const[k,,type]of cfg.fields)$(`#${kind}_f_${k}`).value=values?.[k]||(type==="freq"?"weekly":"");
@@ -158,7 +159,9 @@ function editTask(kind,t){
   setForm(kind,!!t);
 }
 function renderTasks(kind){
-  const cfg=TASKS[kind],box=$(cfg.list);box.replaceChildren();
+  const cfg=TASKS[kind],box=$(cfg.list),site=S.site,focused=document.activeElement;
+  const notes=new Map([...box.querySelectorAll("input[data-task-note]")].map(input=>[input.dataset.taskNote,input]));
+  box.replaceChildren();
   const R=ro(),ids=[];let over=0;
   const items=[...S[kind]].map(t=>({t,st:taskState(t),due:dueDate(t)}));
   if(!items.length)box.append(el("div",{class:"empty glass",text:`Nothing listed yet.${R?"":` Tap ${FORMS[kind].add} to add your first ${cfg.noun}.`}`}));
@@ -176,7 +179,17 @@ function renderTasks(kind){
     const list=el("div",{class:"list glass"});
     for(const{t,st}of g){
       if(t.lastBy)ids.push(t.lastBy);
-      const note=el("input",{type:"text",placeholder:"Note (optional)",disabled:R,"aria-label":"Note for "+t.name});
+      const noteKey=taskSaveKey(kind,t.id,site);
+      const note=notes.get(noteKey)||el("input",{type:"text",placeholder:"Note (optional)","data-task-note":noteKey});
+      note.setAttribute("aria-label","Note for "+t.name);
+      async function finish(withNote){
+        if(note.pending)return;
+        const value=note.value;
+        note.pending=true;
+        try{
+          if(await completeTask(kind,t,site,withNote?value.trim():"")&&withNote&&note.value===value)note.value="";
+        }finally{note.pending=false}
+      }
       const hist=(t.log||[]).slice(0,10).map((e,i)=>{
         let del=null;
         if(!R){del=el("button",{class:"btn ghost sm danger",type:"button","aria-label":`Delete the entry for ${lastWhen(e.at,e.set)}`},"Delete");armDelete(del,"Delete",()=>deleteTaskEntry(kind,t,S.site,i))}
@@ -188,9 +201,9 @@ function renderTasks(kind){
         title:t.name,
         sub:[(t.freq||"").replace(/^./,c=>c.toUpperCase()),t.who,t.lastAt?`last ${lastWhen(t.lastAt,t.lastSet)}, ${nameOf(t.lastBy)}`:"never done"].filter(Boolean).join(" · "),
         right:[label==="Coming up"||label==="As needed"?el("span",{class:"pill "+(label==="As needed"?"":"ok"),text:label==="As needed"?"As needed":st.text.replace(/^Due /,"")}):el("span",{class:"pill "+st.cls,text:st.overdue?st.text.replace(/^Not done yet · /,"").replace(/^Overdue by (\d+) days?$/,"$1d late"):"Today"}),
-          R?null:el("button",{class:"btn sm",type:"button",onclick:()=>completeTask(kind,t,S.site,"")},"Done")],
+          R?null:el("button",{class:"btn sm",type:"button",onclick:()=>finish(false)},"Done")],
         details:[t.how?el("p",{class:"how",text:t.how}):null,
-          R?null:el("div",{class:"row"},note,el("button",{class:"btn ghost sm",type:"button",onclick:()=>completeTask(kind,t,S.site,note.value.trim())},"Done with note")),
+          R?null:el("div",{class:"row"},note,el("button",{class:"btn ghost sm",type:"button",onclick:()=>finish(true)},"Done with note")),
           R?null:el("div",{class:"row lastdate"},el("label",{class:"label",for:dateId,text:"Last done on"}),dateIn,
             el("button",{class:"btn ghost sm",type:"button",onclick:()=>setTaskDate(kind,t,S.site,dateIn.value)},"Save date")),
           hist.length?el("ul",{class:"hist"},...hist):el("p",{class:"s",text:"Not recorded as done yet."}),
@@ -199,6 +212,7 @@ function renderTasks(kind){
     box.append(el("div",{class:"label"+(label==="Overdue"?" bad":""),text:`${label} · ${g.length}`}),list);
   }
   $(cfg.panel).hidden=R||!formOpen[kind];
+  if(focused?.matches("input[data-task-note]")&&box.contains(focused))focused.focus({preventScroll:true});
   resolveNames(ids);
   return over;
 }

@@ -79,6 +79,12 @@ test("QuickBooks history: imported in chunks, nothing counted twice, products gu
   let ins = (await call("GET", "/api/admin/wholesale/insights")).body;
   assert.equal(ins.sources.unreviewedProducts, 3);
   assert.equal(ins.sources.historyUntil, today, "history stops where site orders start");
+  // The trade views exclude CSV sales from account totals and report distinct documents in their own windows.
+  for (const [view, count] of [["sales-explained", 13], ["followups", 46]]) {
+    const result = await call("GET", "/api/admin/wholesale/insights/" + view);
+    assert.equal(result.status, 200, result.text);
+    assert.equal(result.body.coverage.csvUnassigned, count);
+  }
   const lastWeekGrams = ins.weekly.find((w) => w.week === addDays(thisWeek, -7)).grams;
   assert.equal(lastWeekGrams, 8000 + 3000, "Campo 8 × 1 kg + Rosalina 12 × 250 g; delivery isn't coffee");
   assert.ok(ins.weekly.length >= 31);
@@ -145,6 +151,12 @@ test("one customer: their own sales and forecast, with the whole customer list t
 
 test("roasting settings and where history stops; versioned", async () => {
   let s = (await call("GET", "/api/admin/wholesale/insights")).body.settings;
+  for (const [batchKg, yieldKg] of [[10, 0.001], [10.001, 8], [10, 8.123], [true, 0.5]]) {
+    const result = await call("PUT", "/api/admin/wholesale/insights/settings", { ifVersion: s.version, batchKg, yieldKg });
+    assert.equal(result.status, 400, "accept only whole 10 g increments");
+  }
+  assert.equal((await call("PUT", "/api/admin/wholesale/insights/settings", { ifVersion: s.version, batchKg: 10, yieldKg: 8, historyUntil: "2026-02-30" })).status, 400);
+  assert.deepEqual((await call("GET", "/api/admin/wholesale/insights/settings")).body, s);
   assert.equal((await call("PUT", "/api/admin/wholesale/insights/settings", { ifVersion: s.version, batchKg: 10, yieldKg: 12, historyUntil: null })).status, 400, "can't roast more than went in");
   assert.equal((await call("PUT", "/api/admin/wholesale/insights/settings", { ifVersion: 7, batchKg: 12, yieldKg: 10, historyUntil: null })).status, 409);
   const until = addDays(thisWeek, -14);
@@ -173,7 +185,7 @@ test("removing an import takes its lines (and products only it had) out", async 
 
 test("admins only: staff, customers and signed-out requests can't read or change Insights", async () => {
   for (const cookie of [STAFF, A, null]) {
-    for (const [method, path, body] of [["GET", "/api/admin/wholesale/insights"], ["GET", "/api/admin/wholesale/insights/history"], ["POST", "/api/admin/wholesale/insights/history/rows", { importId: crypto.randomUUID(), fileName: "x", rows: [] }], ["PUT", "/api/admin/wholesale/insights/settings", { ifVersion: 0 }]]) {
+    for (const [method, path, body] of [["GET", "/api/admin/wholesale/insights"], ["GET", "/api/admin/wholesale/insights/followups"], ["GET", "/api/admin/wholesale/insights/sales-explained"], ["GET", "/api/admin/wholesale/insights/history"], ["POST", "/api/admin/wholesale/insights/history/rows", { importId: crypto.randomUUID(), fileName: "x", rows: [] }], ["PUT", "/api/admin/wholesale/insights/settings", { ifVersion: 0 }]]) {
       const r = await call(method, path, body, cookie);
       assert.ok([401, 403].includes(r.status), `${method} ${path}: ${r.status}`);
       assert.ok(!r.text.includes("Café Lune"));

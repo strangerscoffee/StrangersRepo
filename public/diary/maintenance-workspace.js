@@ -1,11 +1,11 @@
 // Reporting, assigning and completing maintenance jobs. Loaded when this section opens.
-let editMt=null;
+let editMt=null,jobEditor;
 function maintForm(){
   const pr=$("#mPri");pr.replaceChildren();
   for(const[k,l,h]of MT_PRI)pr.append(el("button",{type:"button",role:"radio","data-pri":k,onclick:()=>setMtPri(k)},el("b",{text:l}),el("span",{text:h})));
   $("#mSave").addEventListener("click",saveMaint);
   $("#mWho").dataset.v="";
-  armDelete($("#mDelete"),"Remove job",async()=>{if(await save(()=>D("maintenance",editMt).delete())){editMaint(null);toast("Job removed")}});
+  jobEditor=recordEditor("maintenance",$("#mSave"),$("#mDelete"),$("#mMsg"),"Job removed");
   for(const b of document.querySelectorAll("#mScope button"))b.addEventListener("click",()=>{maintAll=b.dataset.scope==="all";renderMaint()});
   editMaint(null);
 }
@@ -19,7 +19,7 @@ function renderMtWho(){
 }
 function setMtPri(k){const box=$("#mPri");box.dataset.v=k;selectDiaryRadio(box,button=>button.dataset.pri===k)}
 function editMaint(m){
-  editMt=m?m.id:null;beginEdit("maintenance",editMt);
+  editMt=m?m.id:null;jobEditor.open(editMt);
   $("#mFormTitle").textContent=m?"Edit "+m.title:"Report a maintenance job";
   $("#mTitle").value=m?m.title:"";$("#mArea").value=m?(m.area||""):"";$("#mDetails").value=m?(m.details||""):"";
   setMtPri(m?m.priority:"soon");$("#mDelete").hidden=!m;$("#mMsg").textContent="";
@@ -27,12 +27,12 @@ function editMaint(m){
   setForm("maintenance",!!m);
 }
 async function saveMaint(){
-  const title=$("#mTitle").value.trim();if(!title){$("#mMsg").textContent="Say what needs doing first.";return}
+  const title=$("#mTitle").value.trim();if(!title){$("#mMsg").textContent="Say what needs doing first.";$("#mTitle").focus();return}
   const who=$("#mWho").dataset.v||"";
   const v={title,area:$("#mArea").value.trim(),details:$("#mDetails").value.trim(),priority:$("#mPri").dataset.v||"soon",
     assignee:who||null,assigneeName:who?($("#mWho").dataset.name||nameOf(who)):null,at:Date.now()};
-  const ok=editMt?await save(()=>saveEdited("maintenance",D("maintenance",editMt),v,"update")):await save(()=>C("maintenance").add({...v,status:"open",reportedBy:S.me,reportedAt:Date.now(),log:[]}));
-  if(ok){toast(`${editMt?"Saved":"Reported"}: ${title}`);editMaint(null)}
+  await jobEditor.run(()=>editMt?saveEdited("maintenance",D("maintenance",editMt),v,"update"):
+    C("maintenance").add({...v,status:"open",reportedBy:S.me,reportedAt:Date.now(),log:[]}),`${editMt?"Saved":"Reported"}: ${title}`);
 }
 // Change who a job is assigned to straight from the list.
 async function assignMaint(m,site,id){

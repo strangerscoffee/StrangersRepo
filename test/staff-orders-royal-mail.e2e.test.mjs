@@ -1025,11 +1025,13 @@ test("Admin can open a held order’s billing account and return to the queue", 
   await page.keyboard.press("Escape");
   await page.waitForURL(url => url.hash === dispatchHash);
   await page.waitForFunction(id => document.activeElement?.closest("[data-queue-order]")?.dataset.queueOrder === id, order.id);
-  // A separate hashchange can arrive after the popstate render has already saved its scroll and queue state.
-  const firstQueue = await stage.elementHandle();
-  await page.evaluate(() => window.dispatchEvent(new HashChangeEvent("hashchange")));
-  await page.waitForFunction(node => !node.isConnected, firstQueue);
-  await page.waitForFunction(id => document.activeElement?.closest("[data-queue-order]")?.dataset.queueOrder === id, order.id);
+  // A delayed companion hashchange must leave the queue restored by popstate in place.
+  assert.ok(await stage.evaluate(async filter => {
+    const focused = document.activeElement;
+    window.dispatchEvent(new HashChangeEvent("hashchange", {newURL: location.href}));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return filter.isConnected && document.activeElement === focused;
+  }), "the restored parcel keeps focus without remounting the queue");
   assert.equal(await action.evaluate(button => document.activeElement === button), true);
   assert.equal(await stage.getAttribute("aria-pressed"), "true");
 });

@@ -166,7 +166,7 @@
   }
 
   function addSignature(brand) {
-    brand.insertAdjacentHTML('beforeend', '<span class="norwich-signature" aria-hidden="true">STRANGERS<small>COFFEE COMPANY</small></span>');
+    brand.insertAdjacentHTML('beforeend', '<span class="norwich-signature" aria-hidden="true">STRANGERS <small>COFFEE COMPANY</small></span>');
   }
 
   function prepareFooter() {

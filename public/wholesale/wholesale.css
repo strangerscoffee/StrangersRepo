@@ -357,7 +357,7 @@ p.history-reference { margin: 0 0 8px; }
 .saved-location { margin-top: 10px; padding: 14px; background: var(--sunk); border-radius: var(--r); }
 .location-row-heading { display: flex; align-items: start; justify-content: space-between; gap: 10px; }
 .location-row-heading > strong { min-width: 0; font-size: 15px; overflow-wrap: anywhere; }
-.location-default { flex-shrink: 0; padding: 3px 8px; border-radius: 99px; background: var(--tint); color: var(--accent); font-size: 11px; font-weight: 650; }
+.location-default { flex-shrink: 0; padding: 3px 8px; border-radius: 99px; background: var(--tint); color: color-mix(in srgb, var(--accent) 78%, var(--fg)); font-size: 11px; font-weight: 650; }
 .saved-location > p { margin-top: 6px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .location-row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px; }
 .location-row-actions .text-button { min-height: 44px; padding-inline: 8px; }

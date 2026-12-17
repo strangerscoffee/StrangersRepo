@@ -74,6 +74,11 @@ export async function recipients(env: Env, ids: string[]): Promise<Map<string, R
 export const wants = (r: Recipient | undefined, kind: EmailKind): r is Recipient & { email: string } =>
   !!r && !!r.active && !!r.email && prefsOf(r.email_prefs)[kind];
 
+/** Only for administrative actions in mail addressed exclusively to admins. */
+export function adminEmailBase(env: Env, base: { diary: string }): string {
+  return env.ADMIN_HOST ? `https://${env.ADMIN_HOST}/` : new URL("/admin", base.diary).href;
+}
+
 /** The links in an email to this person: the rota, their email settings, and a signed one-tap unsubscribe. */
 export async function linksFor(env: Env, base: { rota: string; diary: string }, userId: string, kind: EmailKind | "test"): Promise<Links> {
   const t = await signToken(env, "unsub:", { u: userId, k: kind });

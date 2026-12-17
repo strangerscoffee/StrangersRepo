@@ -106,6 +106,44 @@ test("sites, and copying a Setup to a site that has none", async () => {
   assert.equal(copied.info.address, "122 Ber Street, Norwich, NR1 3ES");
 });
 
+test("Activity searches displayed diary labels and omits private fields and non-text labels", async t => {
+  const at = Date.now();
+  srv.sql(`INSERT INTO docs(path,collection,doc_id,data,source,updated_at,updated_by) VALUES
+    ('sites/cafe/maintenance/audit-1','sites/cafe/maintenance','audit-1','{"name":"Cold room gasket"}','web',${at},'web:Reviewer'),
+    ('sites/cafe/accidents/audit-2','sites/cafe/accidents','audit-2','{"title":"Private incident detail"}','web',${at},'web:Reviewer'),
+    ('sites/cafe/maintenance/audit-3','sites/cafe/maintenance','audit-3','{"name":{"text":"Private nested field"}}','web',${at},'web:Reviewer')`);
+  t.after(() => { srv.sql("DELETE FROM docs WHERE path IN ('sites/cafe/maintenance/audit-1','sites/cafe/accidents/audit-2','sites/cafe/maintenance/audit-3')"); });
+  const query = term => call("GET", "/api/admin/activity?kind=diary&q=" + encodeURIComponent(term));
+  const visible = await query("gasket");
+  assert.equal(visible.status,200);
+  assert.equal(visible.body.items.length,1);
+  assert.match(visible.body.items[0].text,/Cold room gasket/);
+  assert.deepEqual((await query("Private incident detail")).body.items,[]);
+  const all = await query("Reviewer");
+  assert.equal(all.body.items.length,3);
+  assert.doesNotMatch(all.text,/Private incident detail|Private nested field|\[object Object\]/);
+});
+
+test("Activity filters legacy errors and audit entries after redaction, preserving reference lookup and UK dates", async t => {
+  const at = Date.now();
+  const first = Date.UTC(new Date().getUTCFullYear() - 1, 6, 1, 23, 45);
+  srv.sql(`INSERT INTO errors(key,source,app,page,message,first_at,last_at,count)
+    VALUES ('redaction-fixture','page','admin','/sample?token=historicalsecret','Legacy example',${first},${at},2);
+    INSERT INTO audit_log(at,kind,text) VALUES (${at},'redaction_fixture','Legacy example Bearer historicalsecret')`);
+  t.after(() => { srv.sql("DELETE FROM errors WHERE key='redaction-fixture'; DELETE FROM audit_log WHERE kind='redaction_fixture'"); });
+  const find = async (kind, q) => (await call("GET", "/api/admin/activity?kind=" + kind + "&q=" + encodeURIComponent(q))).body.items;
+  for (const kind of ["account","errors"]) {
+    assert.deepEqual(await find(kind, "historicalsecret"), []);
+    const [event] = await find(kind, "legacy example");
+    assert.ok(event);
+    assert.doesNotMatch(JSON.stringify(event), /historicalsecret/);
+    if (kind === "errors") {
+      assert.match(event.where, /times since .*2 Jul/);
+      assert.deepEqual(await find(kind, event.code), [event]);
+    }
+  }
+});
+
 test("account changes, lockouts and failed sign-ins are logged; activity and security show them", async () => {
   await call("PATCH", `/api/admin/users/${ids["Max Moore"]}`, { role: "staff" });
   await call("PATCH", `/api/admin/users/${ids["Max Moore"]}`, { role: "manager" });
@@ -163,13 +201,13 @@ test("the admin host: admins only, its page at /, nothing of the diary's", async
     assert.match(home.text, /admin\.js/);
     const monitoring = ["/admin/crm-intelligence.js", "/admin/reliability.js"];
     const accountScripts = ["directory", "billing", "coffee", "shipping", "support"].map(area => `/admin/crm-account-${area}.js`);
-    for (const p of [...monitoring, "/admin/people.js", "/admin/people.css", "/admin/admin-shell.css", "/admin/roasting.js", "/admin/roasting.css", "/admin/crm-intelligence.css", "/admin/reliability.css", "/admin/admin.js", "/admin/settings.js", "/admin/settings.css", "/admin/payment-hub-allocation.js", "/admin/payment-hub-receipts.js", "/admin/payroll-review.css", "/shared/payroll-review.js", ...accountScripts, "/admin/crm-account-consolidation.css", "/admin/crm-account.js", "/admin/crm-account.css", "/admin/crm.js", "/admin/crm.css", "/admin/overview.js", "/admin/overview.css", "/admin/bike-courier.js", "/admin/bike-courier.css", "/admin/quickbooks.js", "/admin/quickbooks-history.js", "/admin/quickbooks-history-withheld.js", "/admin/quickbooks-history-checks.js", "/admin/quickbooks-history.css", "/admin/wholesale-invoice-workflows.js", "/admin/wholesale-invoice-workspace.js", "/admin/wholesale-invoices.js", "/admin/wholesale-tools.js", "/admin/payment-hub.js", "/admin/wholesale.js", "/admin/admin.css", "/admin/wholesale-invoices.css", "/admin/wholesale-print.js", "/admin/wholesale-print.css", "/admin/wholesale-insights-import.js", "/admin/wholesale-tabs.js", "/admin/wholesale-tabs.css", "/admin/sickness.js", "/admin/sickness.css", "/admin/consumer-collection.js", "/admin/consumer.js", "/admin/consumer.css", "/admin/wholesale-import.js", "/admin/wholesale-insights.js", "/admin/wholesale-insights.css", "/shared/wholesale-packing.js", "/shared/wholesale-packing.css", "/shared/royal-mail-replace.js", "/shared/wholesale-boxes.js", "/shared/wholesale-boxes.css", "/admin/wholesale-shipping.js", "/shared/dispatch-queue.js", "/shared/dispatch-queue.css", "/shared/collection-handover.js", "/shared/collection-handover.css", "/admin/royal-mail-attention.js", "/admin/royal-mail-checks.js", "/admin/royal-mail-tracking.js", "/admin/royal-mail-tracking.css", "/admin/royal-mail-labels.js", "/admin/royal-mail-labels.css", "/admin/label-pdfjs.js", "/admin/label-pdf-worker.js", "/theme.css", "/icon-192.png", "/shared/core.js", "/shared/wholesale-preparation.js", "/shared/wholesale-preparation.css", "/wholesale/images/brazil.webp"]) assert.equal((await get(p, setup)).status, 200, p);
+    for (const p of [...monitoring, "/admin/people.js", "/admin/people.css", "/admin/admin-shell.css", "/admin/roasting.js", "/admin/roasting.css", "/admin/crm-intelligence.css", "/admin/reliability.css", "/admin/admin.js", "/admin/settings.js", "/admin/settings.css", "/admin/payment-hub-allocation.js", "/admin/payment-hub-receipts.js", "/admin/payroll-review.css", "/shared/payroll-review.js", ...accountScripts, "/admin/crm-account-consolidation.css", "/admin/crm-account.js", "/admin/crm-account.css", "/admin/crm.js", "/admin/crm.css", "/admin/overview.js", "/admin/overview.css", "/admin/bike-courier.js", "/admin/bike-courier.css", "/admin/quickbooks.js", "/admin/quickbooks-history.js", "/admin/quickbooks-history-withheld.js", "/admin/quickbooks-history-checks.js", "/admin/quickbooks-history.css", "/admin/wholesale-invoice-workflows.js", "/admin/wholesale-invoice-workspace.js", "/admin/wholesale-invoices.js", "/admin/wholesale-tools.js", "/admin/payment-hub.js", "/admin/wholesale.js", "/admin/admin.css", "/admin/wholesale-invoices.css", "/admin/wholesale-print.js", "/admin/wholesale-print.css", "/admin/wholesale-insights-import.js", "/admin/wholesale-tabs.js", "/admin/wholesale-tabs.css", "/admin/sickness.js", "/admin/sickness.css", "/admin/consumer-collection.js", "/admin/consumer.js", "/admin/consumer.css", "/admin/wholesale-import.js", "/admin/wholesale-insights.js", "/admin/wholesale-insights.css", "/shared/wholesale-packing.js", "/shared/wholesale-packing.css", "/shared/royal-mail-replace.js", "/shared/wholesale-boxes.js", "/shared/wholesale-boxes.css", "/admin/wholesale-shipping.js", "/shared/dispatch-queue.js", "/shared/dispatch-queue.css", "/shared/collection-handover.js", "/shared/collection-handover.css", "/admin/royal-mail-attention.js", "/admin/royal-mail-checks.js", "/admin/royal-mail-tracking.js", "/admin/royal-mail-tracking.css", "/admin/royal-mail-labels.js", "/admin/royal-mail-labels.css", "/admin/label-pdfjs.js", "/admin/label-pdf-worker.js", "/theme.css", "/icon-192.png", "/shared/core.js", "/shared/wholesale-preparation.js", "/shared/wholesale-preparation.css", "/shared/wholesale-order-entry.js", "/shared/wholesale-order-entry.css", "/wholesale/images/brazil.webp"]) assert.equal((await get(p, setup)).status, 200, p);
     const dependencies = [...home.text.matchAll(/<script type="application\/x-sc-script"[^>]+src="([^"]+)"><\/script>/g)].map(([, url]) => {
       const pinned = /^(?:\/_releases\/[0-9a-f]{20}(\/[^?]+)|(\/[^?]+)\?v=[0-9a-f]+)$/.exec(url);
       assert.ok(pinned, `Admin dependency must be pinned: ${url}`);
       return pinned[1] || pinned[2];
     });
-    assert.deepEqual(dependencies, ["/shared/focus.js", "/shared/core.js", "/shared/payroll-review.js", "/shared/wholesale-preparation.js", "/admin/bike-courier.js", "/admin/quickbooks.js", "/admin/quickbooks-history.js", "/admin/quickbooks-history-withheld.js", "/admin/quickbooks-history-checks.js", "/admin/wholesale-invoice-workflows.js", "/admin/payment-hub-allocation.js", "/admin/payment-hub-receipts.js", "/admin/wholesale-invoice-workspace.js", "/admin/wholesale-invoices.js", "/shared/wholesale-packing.js", "/admin/wholesale-print.js", "/admin/wholesale-insights-import.js", "/admin/wholesale-import.js", "/admin/wholesale-insights.js", "/admin/wholesale-tabs.js", "/admin/sickness.js", "/admin/consumer-collection.js", "/admin/consumer.js", "/shared/royal-mail-replace.js", "/shared/wholesale-boxes.js", "/admin/wholesale-shipping.js", "/shared/dispatch-queue.js", "/shared/collection-handover.js", "/admin/royal-mail-attention.js", "/admin/royal-mail-checks.js", "/admin/royal-mail-tracking.js", "/admin/royal-mail-labels.js", "/admin/wholesale-tools.js", "/admin/payment-hub.js", "/admin/wholesale.js", "/admin/settings.js", ...accountScripts, "/admin/crm-account.js", "/admin/crm.js", ...monitoring, "/admin/roasting.js", "/admin/people.js", "/admin/overview.js", "/admin/admin.js"], "the bootstrap keeps core and helpers before their dependants");
+    assert.deepEqual(dependencies, ["/shared/focus.js", "/shared/core.js", "/shared/payroll-review.js", "/shared/wholesale-preparation.js", "/shared/wholesale-order-entry.js", "/admin/bike-courier.js", "/admin/quickbooks.js", "/admin/quickbooks-history.js", "/admin/quickbooks-history-withheld.js", "/admin/quickbooks-history-checks.js", "/admin/wholesale-invoice-workflows.js", "/admin/payment-hub-allocation.js", "/admin/payment-hub-receipts.js", "/admin/wholesale-invoice-workspace.js", "/admin/wholesale-invoices.js", "/shared/wholesale-packing.js", "/admin/wholesale-print.js", "/admin/wholesale-insights-import.js", "/admin/wholesale-import.js", "/admin/wholesale-insights.js", "/admin/wholesale-tabs.js", "/admin/sickness.js", "/admin/consumer-collection.js", "/admin/consumer.js", "/shared/royal-mail-replace.js", "/shared/wholesale-boxes.js", "/admin/wholesale-shipping.js", "/shared/dispatch-queue.js", "/shared/collection-handover.js", "/admin/royal-mail-attention.js", "/admin/royal-mail-checks.js", "/admin/royal-mail-tracking.js", "/admin/royal-mail-labels.js", "/admin/wholesale-tools.js", "/admin/payment-hub.js", "/admin/wholesale.js", "/admin/settings.js", ...accountScripts, "/admin/crm-account.js", "/admin/crm.js", ...monitoring, "/admin/roasting.js", "/admin/people.js", "/admin/overview.js", "/admin/admin.js"], "the bootstrap keeps core and helpers before their dependants");
     for (const p of ["/diary/core.js", "/index.html", "/rota/", "/admin/"]) assert.equal((await get(p, setup)).headers.get("location"), "/", p + " goes to /");
     assert.equal((await call("POST", "/api/db/get", { path: "days/x" }, setup, host.base)).status, 404, "the diary's data API isn't here");
     assert.equal((await get("/api/admin/overview", setup)).status, 200);

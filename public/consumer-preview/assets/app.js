@@ -36,6 +36,7 @@ let menuCloseSequence = 0;
 let navigationFocus;
 let dialogCloseSequence = 0;
 let productQty = 1;
+let quickView;
 const finderDefaults = { brew: '', taste: '', caffeine: 'regular' };
 const validFinderAnswers = answers => Object.entries(finderOptions).every(([group, options]) =>
   options.some(option => option.value === answers?.[group]));
@@ -55,11 +56,12 @@ let cartStock;
 let cartCheck;
 let renderShopExtras;
 
-function bagCount() {
+function bagCount(cartEdited = false) {
+  if (cartEdited) bagMessage = undefined;
   const count = store.selectionCount();
   document.querySelector('#bag-count').textContent = count;
   document.querySelector('[data-bag]').setAttribute('aria-label', `Cart, ${count} ${count === 1 ? 'item' : 'items'}`);
-  refreshCheckoutCart?.();
+  refreshCheckoutCart?.(undefined, cartEdited);
 }
 
 function renderShelf() {
@@ -296,14 +298,20 @@ function resizeQty(group, qty) {
   }
 }
 
-function showProduct(id, opener, { grind: suggestedGrind, fromFinder = false, fromShelf = shelf?.contains(opener) } = {}) {
+function showProduct(id, opener, { grind: suggestedGrind, size: suggestedSize, qty = 1, fromFinder = false, fromShelf = shelf?.contains(opener) } = {}) {
   if (!availability.known) {
     checkDrawerStock(opener, () => showProduct(id, undefined, { grind: suggestedGrind, fromFinder, fromShelf }));
     return;
   }
   const product = currentProduct(id);
-  if (!product) return;
-  productQty = 1;
+  if (!product) {
+    quickView = null;
+    showPanel('product', 'Coffee unavailable', `<div class="stock-drawer"><p role="status">This coffee has left the range.</p>
+      <button type="button" class="button" data-keep-shopping>Browse coffees</button></div>`, opener);
+    return;
+  }
+  quickView = { product, fromFinder, fromShelf };
+  productQty = qty;
   const detailsUrl = new URL(productPath(product), location.href);
   if (fromShelf) {
     saveShelfFilters();
@@ -313,9 +321,9 @@ function showProduct(id, opener, { grind: suggestedGrind, fromFinder = false, fr
   }
   const details = [product.region, product.process].filter(Boolean).map(html);
   const saved = readCoffeeSelection(product);
-  const firstSize = saved && Object.hasOwn(product.prices, saved.size) ? saved.size : Object.keys(product.prices)[0];
+  const firstSize = suggestedSize ?? (saved && Object.hasOwn(product.prices, saved.size) ? saved.size : Object.keys(product.prices)[0]);
   const firstGrind = [suggestedGrind, saved?.grind, 'Whole bean', ...product.grinds].find(grind => product.grinds.includes(grind));
-  const savedOptionMissing = saved && (saved.size !== firstSize || (!suggestedGrind && saved.grind !== firstGrind));
+  const savedOptionMissing = saved && !suggestedSize && (saved.size !== firstSize || (!suggestedGrind && saved.grind !== firstGrind));
   const canPurchase = product.available !== false && firstSize !== undefined && firstGrind !== undefined;
   const actions = canPurchase ? `<div class="form-submit">${quantityMarkup(productQty, product.name)}
     <button class="button" id="add-to-bag" type="submit" form="product-form">Add to cart · ${money(product.prices[firstSize])}</button></div>
@@ -349,14 +357,63 @@ function showProduct(id, opener, { grind: suggestedGrind, fromFinder = false, fr
   }
 }
 
+function setQuickViewStock(state) {
+  const button = dock.querySelector('#add-to-bag');
+  if (!button) return;
+  const error = dock.querySelector('#product-error');
+  if (!state) {
+    delete button.dataset.stock;
+    button.removeAttribute('aria-disabled');
+    updateProductPrice(body.querySelector('#product-form'));
+    return;
+  }
+  button.dataset.stock = state;
+  button.setAttribute('aria-disabled', String(state === 'checking'));
+  button.textContent = state === 'checking' ? 'Checking stock…' : 'Try again';
+  error.textContent = state === 'failed' ? 'We couldn’t check coffee availability.' : '';
+  error.hidden = !error.textContent;
+}
+
+function refreshQuickView() {
+  if (!quickView || !dialog.open || dialog.dataset.view !== 'product' || dialog.classList.contains('is-closing')) return;
+  const { product, fromFinder, fromShelf } = quickView;
+  const fresh = currentProduct(product.id);
+  const options = item => JSON.stringify([item.name, item.available, item.prices, item.grinds]);
+  if (fresh && options(fresh) === options(product)) {
+    if (dock.querySelector('#add-to-bag[data-stock]')) setQuickViewStock();
+    return;
+  }
+  if (fresh && fresh.available !== false && body.querySelector('[data-choose-options]')) return;
+  const form = body.querySelector('#product-form');
+  const size = form?.elements.size.value;
+  const grind = form?.elements.grind.value;
+  if (form && fresh && fresh.available !== false && (!Object.hasOwn(fresh.prices, size) || !fresh.grinds.includes(grind))) {
+    // Don't quietly substitute a different bag size or grind.
+    quickView = { product: fresh, fromFinder, fromShelf };
+    showPanel('product', fresh.name, `<div class="stock-drawer"><p role="status">Your selected size or grind is no longer available.</p>
+      <button class="button" type="button" data-choose-options>Choose new options</button></div>`);
+    return;
+  }
+  const offset = body.scrollTop;
+  const focused = document.activeElement;
+  const selector = focused.name === 'size' ? '[name=size]:checked' : focused.name === 'grind' ? '#grind'
+    : focused.dataset.qty ? `[data-qty="${CSS.escape(focused.dataset.qty)}"]`
+    : focused.matches('[data-product-details]') ? '[data-product-details]' : null;
+  showProduct(product.id, undefined, { fromFinder, fromShelf, size, grind, qty: productQty });
+  const notice = dock.querySelector('#product-error');
+  if (!notice) return;
+  notice.textContent = 'The coffee options or price changed. Review your selection before adding it.';
+  notice.hidden = false;
+  body.scrollTop = offset;
+  if (selector) dialog.querySelector(selector)?.focus({ preventScroll: true });
+}
+
 function updateProductPrice(form) {
   const product = currentProduct(form.dataset.id);
   const { size, grind } = form.elements;
   const price = product?.prices[size.value];
   const media = body.querySelector('.detail-media');
   media?.style.setProperty('--norwich-pack-weight', /^\d{1,5}(?:g|kg)$/i.test(size.value) ? `"${size.value} NET"` : '""');
-  dock.querySelector('#add-to-bag').textContent = price === undefined
-    ? 'Add to cart' : `Add to cart · ${money(price * productQty)}`;
   const link = body.querySelector('[data-product-details]');
   const url = new URL(link.href);
   url.searchParams.set('product', form.dataset.id);
@@ -364,6 +421,10 @@ function updateProductPrice(form) {
   url.searchParams.set('grind', grind.value);
   url.searchParams.set('qty', productQty);
   link.href = url.pathname + url.search;
+  const addButton = dock.querySelector('#add-to-bag');
+  if (addButton.dataset.stock) return;
+  addButton.textContent = price === undefined
+    ? 'Add to cart' : `Add to cart · ${money(price * productQty)}`;
   dock.querySelector('#product-error').hidden = true;
 }
 
@@ -416,6 +477,7 @@ function refreshStockView() {
     showHighlights(availability.display ? products.map(product => ({...product, available:true})) : products);
   });
   renderProductPage?.();
+  refreshQuickView();
   refreshFinderMatch();
   refreshComparison();
   syncCart();
@@ -728,6 +790,7 @@ document.addEventListener('click', event => {
     activeCafe = action.cafe;
     renderCafes();
   } else if (action.product) showProduct(action.product, control);
+  else if (action.chooseOptions !== undefined) showProduct(quickView.product.id, control, { fromFinder: quickView.fromFinder, fromShelf: quickView.fromShelf });
   else if (action.finderBack !== undefined) moveFinder(action.finderBack);
   else if (action.finderAdd) addFinderCoffee(action.finderAdd, control);
   else if (action.finderProduct || action.comparisonProduct) saveFinderReturn(event, control);
@@ -744,8 +807,7 @@ document.addEventListener('click', event => {
     document.querySelector('#coffee').scrollIntoView();
   } else if (action.remove !== undefined) {
     const index = store.cart().findIndex(line => line.key === action.remove);
-    store.remove(action.remove);
-    bagCount();
+    bagCount(store.remove(action.remove));
     const remaining = store.cart();
     const next = remaining[Math.min(Math.max(0, index), remaining.length - 1)];
     updateBag(next ? `[data-remove="${CSS.escape(next.key)}"]` : null);
@@ -756,8 +818,7 @@ document.addEventListener('click', event => {
       resizeQty(control.closest('.qty'), productQty);
       updateProductPrice(document.querySelector('#product-form'));
     } else {
-      store.adjustQty(action.line, delta);
-      bagCount();
+      bagCount(store.adjustQty(action.line, delta));
       const line = store.cart().find(item => item.key === action.line);
       const nextDelta = line?.qty === 1 ? 1 : line?.qty === 99 ? -1 : delta;
       updateBag(`[data-line="${CSS.escape(action.line)}"][data-qty="${nextDelta}"]`);
@@ -793,6 +854,11 @@ body.addEventListener('submit', event => {
     moveFinder(next);
   }
   if (form.id === 'product-form') {
+    const stock = dock.querySelector('#add-to-bag').dataset.stock;
+    if (stock) {
+      if (stock === 'failed') void checkStock(true);
+      return;
+    }
     const product = currentProduct(form.dataset.id);
     const { size, grind } = form.elements;
     const available = availability.known && product && product.available !== false &&
@@ -832,6 +898,7 @@ const stockSurface = shelf || productPage || retailCheckout || home && document.
 const displayCatalogue = !retailCheckout && document.body.hasAttribute('data-retail-catalogue-display');
 let displayCheck;
 async function checkStock(force = false) {
+  setQuickViewStock('checking');
   const addButton = productPage?.querySelector('#retail-product-options [type=submit]');
   if (addButton) {
     addButton.setAttribute('aria-disabled', 'true');
@@ -871,6 +938,7 @@ async function checkStock(force = false) {
     return availability.verified;
   } else {
     const focused = document.activeElement;
+    setQuickViewStock('failed');
     renderProductPage?.();
     if (shelf) {
       shelf.replaceChildren();
@@ -950,10 +1018,14 @@ function syncCart() {
   }
 }
 window.addEventListener('storage', event => {
-  if (event.key === CART_KEY || event.key === null) syncCart();
+  if (event.key === CART_KEY || event.key === null) {
+    bagMessage = undefined;
+    syncCart();
+  }
 });
 window.addEventListener('pageshow', event => {
   if (event.persisted && !restoreFinderReturn()) {
+    bagMessage = undefined;
     if (availability.known && (stockSurface || dialog.open)) {
       void checkStock(true);
       syncCart();

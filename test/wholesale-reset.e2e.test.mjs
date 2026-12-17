@@ -98,6 +98,41 @@ test("forgotten password: ask for a link, open it, choose a new password, signed
   }
 });
 
+test('switching from a partial registration restores sign-in and masks passwords when leaving', async () => {
+  const ctx = await b.newContext({ viewport: { width: 320, height: 740 } });
+  const page = await ctx.newPage(), submissions = [];
+  await page.route('**/api/wholesale/auth/login', route => {
+    submissions.push(route.request().postDataJSON());
+    if (submissions.length === 2) return route.fulfill({ status: 200, contentType: 'text/html', body: '<p>Sign in</p>' });
+    return route.fulfill({ status: 401, json: { message: 'Check your sign-in details.' } });
+  });
+  try {
+    await page.goto(srv.base + '/wholesale/signin');
+    await page.locator('#registration-toggle').click();
+    await page.locator('input[name=email]').fill('unfinished@');
+    await page.locator('input[name=accountsEmail]').fill('accounts@');
+    await page.locator('#registration-toggle').click();
+    await page.locator('#username').fill('returning.buyer');
+    const password = page.locator('#password');
+    await password.fill('test-password');
+    await page.getByRole('button', { name:'Show password', exact:true }).click();
+    await page.evaluate(() => dispatchEvent(new Event('blur')));
+    assert.equal(await password.getAttribute('type'), 'password');
+    assert.equal(await password.inputValue(), 'test-password');
+    await password.press('Enter');
+    await page.getByText('Check your sign-in details.').waitFor();
+    assert.deepEqual(submissions, [{ username:'returning.buyer', password:'test-password' }]);
+    await password.press('Enter');
+    await page.getByText('We couldn’t confirm your sign-in. Try again.').waitFor();
+    assert.equal(await password.inputValue(), 'test-password');
+    await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pagehide', { persisted:true })));
+    assert.equal(await password.inputValue(), '');
+    await page.locator('#registration-toggle').click();
+    assert.equal(await page.locator('input[name=email]').inputValue(), 'unfinished@');
+    assert.ok(await page.locator('input[name=email]').evaluate(input => !input.checkValidity()));
+  } finally { await ctx.close(); }
+});
+
 test('an unknown account gets the same recovery confirmation and retains its details for correction', async () => {
   const ctx = await b.newContext({ viewport: { width: 393, height: 852 } }), p = await ctx.newPage();
   try {

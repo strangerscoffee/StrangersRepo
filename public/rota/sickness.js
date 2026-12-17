@@ -15,12 +15,34 @@ export default function createSicknessUI(c) {
     ["doctor", "Did you see a doctor, nurse or pharmacist?"],
     ["workAccident", "Was it caused by an accident or injury at work?"],
   ];
-  let f = null, key = null, people = null;
+  let f = null, people = null, box = null;
   const fresh = (userId) => ({ userId, kind: "", from: londonToday(), to: londonToday(), leftAt: londonNow(), category: "", details: "", vomiting: null, doctor: null, workAccident: null, declared: false, changes: null, previewError: "", error: "", sent: null });
   const days = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5) + 1;
   const dayText = (d) => d === londonToday() ? "Today" : d === addDays(londonToday(), -1) ? "Yesterday" : d === addDays(londonToday(), 1) ? "Tomorrow" : fmt(d, { weekday: "short", day: "numeric", month: "short" });
   const hours = (n) => `${Math.round(n * 100) / 100} h`;
-  function clear() { f = null; key = null; people = null; asked = ""; box = null; }
+  function clear() { f = null; people = null; box = null; }
+
+  function personPicker(selected = "") {
+    function change(e) {
+      const next = people.find(p => p.id === e.target.value);
+      e.target.value = selected;
+      if (!next || next.id === selected || f?.sending) return;
+      const switchPerson = () => { clear(); go("sick/" + next.id); };
+      if (!f?.kind) return switchPerson();
+      // Never move a draft, its declaration or its retry key to another person.
+      const current = people.find(p => p.id === selected);
+      const cancel = btn("Keep editing", () => { paint(); box.querySelector(".sick-who select").focus(); }, "btn ghost", { "data-w": null });
+      box.replaceChildren(el("section", { class: "sick-step glass" },
+        el("h2", { text: `Discard the form for ${current.name}?` }),
+        el("p", { class: "sick-lead", text: `Switching to ${next.name} will clear all answers and start a blank form.` }),
+        cancel, btn("Discard and switch", switchPerson, "btn danger", { "data-w": null })));
+      cancel.focus();
+    }
+    return el("label", { class: "sick-field sick-who" }, el("span", { text: "Who is this for?" }),
+      el("select", { "data-sick-focus": "person", onchange: change, autocomplete: "off" },
+        !selected ? el("option", { value: "", disabled: true, selected: true, text: "Choose someone" }) : null,
+        ...people.map(p => el("option", { value: p.id, selected: p.id === selected, text: p.id === me().id ? `${p.name} (me)` : p.name }))));
+  }
 
   function choice(name, value, title, sub, icon) {
     const on = f[name] === value;
@@ -43,19 +65,18 @@ export default function createSicknessUI(c) {
 
   // The shifts the form would change. Only an answer for the dates and time still on the form is used.
   const previewQuery = () => new URLSearchParams({ userId: f.userId, kind: f.kind, from: f.from, to: f.kind === "early" ? f.from : f.to, ...(f.kind === "early" ? { leftAt: f.leftAt } : {}) }).toString();
-  let asked = "";
   async function preview() {
     if (!f?.kind) return;
     const query = previewQuery();
-    if (query === asked) return; // already on its way, or answered
-    const form = f;
-    asked = query; f.changes = null; f.previewError = "";
+    if (query === f.preview?.query) return; // already on its way, or answered
+    const request = { query };
+    f.preview = request; f.changes = null; f.previewError = "";
     drawPreview();
     try {
       const r = await get("/api/rota/sickness/preview?" + query);
-      if (f !== form || previewQuery() !== query) return;
+      if (f?.preview !== request) return;
       f.changes = r.changes;
-    } catch (e) { if (f !== form || previewQuery() !== query) return; asked = ""; f.previewError = e.message; }
+    } catch (e) { if (f?.preview !== request) return; f.preview = null; f.previewError = e.message; }
     drawPreview(true);
   }
 
@@ -68,7 +89,7 @@ export default function createSicknessUI(c) {
   }
 
   function shiftsCard() {
-    if (f.previewError) return el("div", { class: "row" }, el("p", { class: "sick-muted", text: f.previewError }), btn("Try again", () => preview(), "btn ghost"));
+    if (f.previewError) return el("div", { class: "row" }, el("p", { class: "sick-muted", text: f.previewError }), btn("Try again", () => preview(), "btn ghost", { "data-w": null }));
     if (f.changes === null) return el("p", { class: "sick-muted", text: "Checking your shifts…" });
     if (!f.changes.length) return el("p", { class: "sick-muted", text: "No shifts on the rota to change. Your sickness is still recorded." });
     return el("div", { class: "sick-shifts" }, el("span", { class: "sick-shifts-h", text: "Your hours on the rota will change to:" }),
@@ -87,7 +108,14 @@ export default function createSicknessUI(c) {
   }
   async function send(e) {
     e?.preventDefault?.();
-    if (f.sending) return;
+    if (!f || f.sending || !e.currentTarget.isConnected || e.currentTarget !== box?.querySelector("form")) return;
+    if (isAdmin() && e.currentTarget.querySelector(".sick-who select")?.value !== f.userId) {
+      f.declared = false;
+      f.error = "Check who this form is for before sending.";
+      paint();
+      box.querySelector(".sick-who select").focus();
+      return;
+    }
     const missing = missingAnswer();
     if (missing) {
       const [field, message] = missing;
@@ -103,23 +131,23 @@ export default function createSicknessUI(c) {
     const form = f;
     f.sending = true;
     paint();
-    key = key || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
-    const body = { requestKey: key, userId: f.userId, kind: f.kind, from: f.from, to: f.kind === "early" ? f.from : f.to, leftAt: f.kind === "early" ? f.leftAt : undefined, category: f.category, details: f.details.trim(), vomiting: f.vomiting, doctor: f.doctor, workAccident: f.workAccident, declared: true };
+    f.requestKey ||= crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2);
+    const body = { requestKey: f.requestKey, userId: f.userId, kind: f.kind, from: f.from, to: f.kind === "early" ? f.from : f.to, leftAt: f.kind === "early" ? f.leftAt : undefined, category: f.category, details: f.details.trim(), vomiting: f.vomiting, doctor: f.doctor, workAccident: f.workAccident, declared: true };
     try {
       const r = await api("POST", "/api/rota/sickness", body);
       if (f !== form) return;
-      f.sent = r; f.error = ""; key = null;
-      toast("Sickness form sent");
+      f.sent = r; f.error = "";
     } catch (err) { if (f !== form) return; f.error = err.message; }
     finally { form.sending = false; }
+    if (!box?.isConnected) return;
     paint();
     if (f.sent) {
+      toast("Sickness form sent");
       SC.reveal(box.firstElementChild);
       box.querySelector("h2").focus({ preventScroll: true });
     }
   }
 
-  let box = null;
   // Any tap or change on the form clears the last "please answer…" message; sending checks again.
   const touched = () => {
     if (f && !f.sent && f.error && !f.error.startsWith("Couldn")) {
@@ -139,14 +167,13 @@ export default function createSicknessUI(c) {
         el("p", { text: "Your form has gone to the office. Only admins can read it." }),
         f.sent.changes?.length ? el("p", { class: "sick-muted", text: `${f.sent.changes.length === 1 ? "1 shift" : f.sent.changes.length + " shifts"} on the rota now ${f.sent.changes.length === 1 ? "shows" : "show"} the hours you worked.` }) : null,
         f.vomiting ? el("p", { class: "sick-warn", text: "Food safety: please don't come back to work until you've had no sickness or diarrhoea for 48 hours." }) : null,
-        el("div", { class: "sick-actions" }, btn("Back to my shifts", () => { clear(); go("mine"); }), btn("Send another form", () => { f = fresh(f.userId); asked = ""; paint(); }, "btn ghost"))));
+        el("div", { class: "sick-actions" }, btn("Back to my shifts", () => { clear(); go("mine"); }), btn("Send another form", () => { f = fresh(f.userId); paint(); }, "btn ghost"))));
       return;
     }
     const span = f.kind === "off" ? days(f.from, f.to) : 0;
-    const form = el("form", { class: "sick-form", novalidate: true, onsubmit: send },
+    const form = el("form", { class: "sick-form", novalidate: true, autocomplete: "off", onsubmit: send },
       el("p", { class: "sick-lead", text: "Off sick or had to go home? Fill this in as soon as you can. It takes a minute, and only the office (admins) can see what you write." }),
-      isAdmin() && people ? el("label", { class: "sick-field sick-who" }, el("span", { text: "Who is this for?" }),
-        el("select", { "data-sick-focus": "person", onchange: (e) => { f.userId = e.target.value; paint(); preview(); } }, ...people.map((p) => el("option", { value: p.id, selected: p.id === f.userId, text: p.id === me().id ? `${p.name} (me)` : p.name })))) : null,
+      isAdmin() ? personPicker(f.userId) : null,
 
       el("section", { class: "sick-step glass" }, el("h2", { text: "What happened?" }),
         el("div", { class: "sick-choices" }, choice("kind", "off", "I'm off sick", "A whole day or more", "off"), choice("kind", "early", "I went home early", "Part-way through a shift", "early"))),
@@ -178,7 +205,7 @@ export default function createSicknessUI(c) {
 
       f.kind ? el("section", { class: "sick-step glass" }, el("h2", { text: "Declaration" }),
         el("label", { class: "sick-declare" }, el("input", { type: "checkbox", "data-sick-focus": "declaration", checked: f.declared, onchange: (e) => { f.declared = e.target.checked; } }),
-          el("span", { text: `I confirm I was unfit for work because of the sickness above, and what I've said is true. Signed: ${me().name}, ${fmt(londonToday(), { day: "numeric", month: "long", year: "numeric" })}.` }))) : null,
+          el("span", { text: `I confirm ${f.userId === me().id ? "I" : who} was unfit for work because of the sickness above, and what I've said is true. Signed: ${me().name}, ${fmt(londonToday(), { day: "numeric", month: "long", year: "numeric" })}.` }))) : null,
 
       el("p", { class: "smsg sick-err", id: "sickFormError", role: "alert", text: f.error }),
       f.kind ? el("div", { class: "sick-send" }, el("button", { type: "submit", class: "btn sick-submit", "data-sick-focus": "submit", "aria-disabled": f.sending ? "true" : null }, f.sending ? "Sending…" : "Send to the office")) : null,
@@ -191,16 +218,26 @@ export default function createSicknessUI(c) {
 
   async function page(args, isCurrent) {
     setHead("sick", "Report sickness", "Self-certified sickness form", { back: ["My shifts", "mine"] });
-    const want = isAdmin() && args?.[0] ? args[0] : me().id;
-    if (!f || f.sent || f.userId !== want) { f = fresh(want); asked = ""; }
-    if (isAdmin() && !people) {
-      try {
-        const w = await get("/api/rota/week?start=" + monday(londonToday()));
-        if (!isCurrent()) return [];
-        people = [...w.people].filter((p) => p.active !== false).sort((a, b) => a.name.localeCompare(b.name));
-      } catch { if (!isCurrent()) return []; people = null; }
-      if (people && !people.some((p) => p.id === me().id)) people.unshift({ id: me().id, name: me().name });
+    const want = args?.[0] || me().id;
+    if (f?.sent || f?.userId !== want) clear();
+    if (!isAdmin() && want !== me().id) {
+      return el("div", { class: "sick-page" }, el("p", { class: "sick-warn", role: "alert", text: "You can only report your own sickness." }),
+        btn("Report my sickness", () => go("sick")));
     }
+    if (isAdmin()) {
+      let week;
+      try {
+        week = await get("/api/rota/week?start=" + monday(londonToday()));
+      } catch { throw new Error("Couldn't load the staff list. Try again to check who this form is for."); }
+      if (!isCurrent()) return [];
+      people = week.people.filter(p => p.active !== false).sort((a, b) => a.name.localeCompare(b.name));
+      if (!people.some(p => p.id === want)) {
+        f = null;
+        return el("div", { class: "sick-page" }, el("p", { class: "sick-warn", role: "alert", text: "This person isn't on the active staff list. Choose someone else or try again." }),
+          personPicker(), btn("Try again", () => go("sick/" + want), "btn ghost"));
+      }
+    }
+    if (!f) f = fresh(want);
     box = el("div", { class: "sick-page" });
     paint();
     if (f.kind) preview();

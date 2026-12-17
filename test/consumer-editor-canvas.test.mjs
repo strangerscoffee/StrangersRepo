@@ -64,7 +64,7 @@ describe('consumer editor sample canvases', () => {
     }
     const shop = await render('shop', 'coffee');
     assert.match(shop, /class="product-quick-view"/);
-    assert.match(shop, /View Brazil Fazenda Bom Jesus Natural/);
+    assert.match(shop, /aria-label="View coffee · Brazil Fazenda Bom Jesus Natural"/);
   });
 
   test('finder, cart, and each checkout step use real shopper presenters and local samples', async () => {

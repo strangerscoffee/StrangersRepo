@@ -241,7 +241,7 @@ test("the Rota account menu stays inside the viewport when switching from deskto
   try {
     await page.goto(srv.base + "/rota/#leave");
     await page.locator("body[data-page=leave] #page[aria-busy=false]").waitFor();
-    const account = page.getByRole("button", { name: "Account", exact: true });
+    const account = page.getByRole("button", { name: /^Account \S+$/ });
     const menu = page.getByRole("menu", { name: "Account" });
     await account.press("ArrowDown");
     await menu.waitFor({ timeout: 3000 });
@@ -1072,7 +1072,7 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     assert.match(await row.innerText(), /\d+(\.\d+)?h planned/, "Alex has hours this month");
     assert.equal(await m.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "Rota fits without sideways scrolling");
     assert.equal(await m.page.getByRole("button", { name: "Sign off payroll" }).count(), 0);
-    await m.page.getByRole("link", { name: "Review payroll in Payment Hub" }).click();
+    await m.page.getByRole("link", { name: "Review payroll in People" }).click();
     await m.page.waitForURL(url => url.hash === `#payment-hub/reconciliation?tool=payroll&mode=month&period=${month}`);
     const hub = m.page.locator("#paymentHubPayroll");
     await hub.locator(".mtable").waitFor();
@@ -1226,6 +1226,31 @@ test("availability time controls announce their expanded state after keyboard ac
   } finally { await ctx.close(); }
 });
 
+async function checkPlannerTable(table, columns) {
+  await table.waitFor();
+  assert.equal(await table.getByRole("columnheader").count(), columns);
+  const rows = await table.evaluate(el => [...el.children].map(row => ({
+    role: row.getAttribute("role"),
+    cells: [...row.children].map(cell => ({
+      role: cell.getAttribute("role"), left: cell.getBoundingClientRect().left, span: cell.getAttribute("aria-colspan"),
+    })),
+  })));
+  assert.ok(rows.length > 1);
+  for (const [index, row] of rows.entries()) {
+    assert.equal(row.role, "row");
+    if (row.cells.length === 1) {
+      assert.equal(row.cells[0].role, "cell");
+      assert.equal(Number(row.cells[0].span), columns, "the setup note spans the grid");
+      continue;
+    }
+    assert.equal(row.cells.length, columns);
+    for (const [column, cell] of row.cells.entries()) {
+      assert.equal(cell.role, !index ? "columnheader" : !column ? "rowheader" : "cell");
+      assert.equal(cell.left, rows[0].cells[column].left, "every column lines up with its heading");
+    }
+  }
+}
+
 test("dragging a rota shift moves the original card, updates cover, and supports a versioned Undo", async () => {
   const mon = "2034-04-03", tue = addDays(mon, 1);
   const { shift } = await call("POST", "/api/rota/shifts", { site: "roastery", day: mon, start: "08:15", end: "14:45", breakMins: 20,
@@ -1239,6 +1264,7 @@ test("dragging a rota shift moves the original card, updates cover, and supports
     const card = page.locator(`[data-shift-id="${shift.id}"]`);
     const writes = [];
     page.on("request", r => { if (r.method() === "PATCH" && r.url().includes("/api/rota/shifts/")) writes.push(r.postDataJSON()); });
+    await checkPlannerTable(page.getByRole("table", {name:"Shifts by site and day"}), 8);
     // Separate the pointer positions so dropping a card in its own cell crosses the native drag threshold.
     const bottom = await source.evaluate(cell => cell.clientHeight - 4);
     await card.evaluate(node => node.addEventListener("dragend", () => { node.dataset.dragEnded = "yes"; }, { once: true }));
@@ -1264,6 +1290,9 @@ test("dragging a rota shift moves the original card, updates cover, and supports
       return button.getAttribute("aria-pressed") === "true" && Boolean(document.querySelector(".pgrid [data-shift-id]"));
     });
     assert.ok(switched, "the selected view and its actual draggable cards change together");
+    const people = page.getByRole("table", {name:"Shifts by person and day"});
+    await checkPlannerTable(people, 9);
+    assert.ok(await people.getByRole("cell").locator("button.offcell").count() > 0, "open days remain buttons inside cells");
     const row = page.locator(`[data-move-person="${ALEX_ID}"][data-move-day="${tue}"]`);
     await page.locator(`.pgrid [data-shift-id="${shift.id}"]`).dragTo(row);
     await row.locator("[data-shift-id]").waitFor();

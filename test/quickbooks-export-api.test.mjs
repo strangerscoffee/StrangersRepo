@@ -129,7 +129,7 @@ test('a refused invoice write only runs again through its original durable expor
 });
 test('Remote financial differences enter review without another create or false sandbox evidence',async()=>{
  const invoice=await issued({basis:'exclusive'});provider.state.createTransform=remote=>{remote.TotalAmt+=0.01;remote.Balance=remote.TotalAmt;};const sent=await send(invoice),saved=await settled(sent.body.export.id);provider.state.createTransform=null;
- assert.equal(saved.state,'review');assert.match(saved.lastError,/amounts differ/);assert.ok(saved.remoteId);const before=posts().length,retried=await retry(saved);assert.equal(retried.state,'review');assert.equal(posts().length,before);assert.equal(srv.sql('SELECT sandbox_eligible FROM quickbooks_exports WHERE id='+saved.id)[0].sandbox_eligible,0);
+ assert.equal(saved.state,'review');assert.match(saved.lastError,/amounts differ/);assert.ok(saved.remoteId);const before=posts().length,retried=await retry(saved);assert.equal(retried.state,'review');assert.equal(posts().length,before);assert.equal(srv.readSql('SELECT sandbox_eligible FROM quickbooks_exports WHERE id='+saved.id)[0].sandbox_eligible,0);
 });
 test('An existing manual invoice requires explicit matching adoption and is never recreated',async()=>{
  const invoice=await issued(),manual=structuredClone(template);manual.Id='5000';manual.DocNumber=invoice.number;manual.PrivateNote='Existing bookkeeping entry';provider.state.invoices.sandbox.set(manual.Id,manual);
@@ -176,7 +176,7 @@ test('A customer or coffee linked by another order while this one is sending doe
   const processing=call('POST',root+'/exports/'+sent.body.export.id+'/process',{});
   for(let i=0;i<400&&provider.state.readGate;i++)await new Promise(resolve=>setTimeout(resolve,25));assert.equal(provider.state.readGate,null,'paused before sending');
   // Automatic invoicing linking another order's customer saves the same references with a new version.
-  srv.sql("UPDATE quickbooks_environment_mappings SET version=version+1 WHERE environment='sandbox'");
+  await srv.sqlAsync("UPDATE quickbooks_environment_mappings SET version=version+1 WHERE environment='sandbox'");
   release();await processing;
   const saved=await settled(sent.body.export.id);assert.equal(saved.state,'linked',JSON.stringify(saved));assert.equal(posts().length,before+1);
  }finally{release?.();provider.state.readGate=null;}
@@ -194,8 +194,8 @@ test('Sandbox payment evidence and explicit company review are required before L
  await ok('PUT',root+'/mode',{ifVersion:approved.modeVersion,environment:'production',reviewed:true});assert.equal((await state('production')).activeEnvironment,'production');assert.equal((await state('production')).capabilities.invoiceExport,true);assert.equal((await state()).capabilities.invoiceExport,false);
 });
 test('Live exports and payment balances are environment scoped, customer owned and financially immutable',async()=>{
- const before=srv.sql('SELECT data,paid FROM wholesale_invoices WHERE seq='+first.id)[0],sent=await send(first,'production');assert.equal(sent.status,202,sent.text);const saved=await settled(sent.body.export.id,'production');assert.equal(saved.state,'linked',JSON.stringify(saved));assert.equal(saved.remoteId,'1000','same remote IDs may exist in different environments');
- const sandbox=(await ok('GET',root+'/exports?invoiceId='+first.id)).body.exports[0];assert.notEqual(sandbox.id,saved.id);assert.notEqual(srv.sql('SELECT request_id FROM quickbooks_exports WHERE id='+sandbox.id)[0].request_id,srv.sql('SELECT request_id FROM quickbooks_exports WHERE id='+saved.id)[0].request_id);
+ const before=srv.readSql('SELECT data,paid FROM wholesale_invoices WHERE seq='+first.id)[0],sent=await send(first,'production');assert.equal(sent.status,202,sent.text);const saved=await settled(sent.body.export.id,'production');assert.equal(saved.state,'linked',JSON.stringify(saved));assert.equal(saved.remoteId,'1000','same remote IDs may exist in different environments');
+ const sandbox=(await ok('GET',root+'/exports?invoiceId='+first.id)).body.exports[0];assert.notEqual(sandbox.id,saved.id);assert.notEqual(srv.readSql('SELECT request_id FROM quickbooks_exports WHERE id='+sandbox.id)[0].request_id,srv.readSql('SELECT request_id FROM quickbooks_exports WHERE id='+saved.id)[0].request_id);
  const pdfBefore=Buffer.from(await(await fetch(srv.base+`/api/wholesale/invoices/${first.id}/pdf`,{headers:{cookie:BUYER}})).arrayBuffer());
  provider.state.pay('production',saved.remoteId,18);await ok('POST',root+`/exports/${saved.id}/refresh`,{},ADMIN,'production');let own=(await ok('GET','/api/wholesale/invoices/'+first.id,undefined,BUYER)).body.invoice;
  assert.equal(own.payment.status,'part-paid');assert.equal(own.payment.outstandingPence,1800);assert.equal(own.payment.paidPence,1800);assert.equal(own.payment.source,'quickbooks');for(const key of ['exportId','reason'])assert.equal(own.accounting[key],undefined);
@@ -204,7 +204,7 @@ test('Live exports and payment balances are environment scoped, customer owned a
  assert.equal((await call('GET','/api/wholesale/invoices/'+first.id,undefined,buyer)).status,404);const others=(await ok('GET','/api/wholesale/invoices',undefined,buyer)).body;assert.equal(others.count,0);assert.equal(others.summary.outstandingPence,0);
  provider.state.pay('production',saved.remoteId,0);await ok('POST',root+`/exports/${saved.id}/refresh`,{},ADMIN,'production');own=(await ok('GET','/api/wholesale/invoices/'+first.id,undefined,BUYER)).body.invoice;assert.equal(own.payment.paid,true);assert.equal(own.payment.outstandingPence,0);
  assert.equal((await call('PATCH',`/api/admin/wholesale/invoices/${first.id}/payment`,{ifVersion:own.payment.version,paid:false})).status,409,'managed payment metadata cannot be changed through the local paid toggle');
- assert.deepEqual(srv.sql('SELECT data,paid FROM wholesale_invoices WHERE seq='+first.id)[0],before);const pdfAfter=Buffer.from(await(await fetch(srv.base+`/api/wholesale/invoices/${first.id}/pdf`,{headers:{cookie:BUYER}})).arrayBuffer());assert.deepEqual(pdfAfter,pdfBefore);
+ assert.deepEqual(srv.readSql('SELECT data,paid FROM wholesale_invoices WHERE seq='+first.id)[0],before);const pdfAfter=Buffer.from(await(await fetch(srv.base+`/api/wholesale/invoices/${first.id}/pdf`,{headers:{cookie:BUYER}})).arrayBuffer());assert.deepEqual(pdfAfter,pdfBefore);
 });
 const live = "production";
 const todayPath = "/api/admin/wholesale/invoicing/today";
@@ -506,8 +506,8 @@ test('A verified unsent Live conflict can take the next number once, on the same
   const sent=await send(invoice,production),held=await settled(sent.body.export.id,production);
   assert.equal(held.state,'review');
   assert.equal(posts(production).length,before);
-  const beforeExport=srv.sql(`SELECT request_id,source_hash,payload FROM quickbooks_exports WHERE id=${held.id}`)[0];
-  const coverage=srv.sql(`SELECT order_id,invoice_id FROM wholesale_invoice_coverage WHERE invoice_id=${invoice.id}`);
+  const beforeExport=srv.readSql(`SELECT request_id,source_hash,payload FROM quickbooks_exports WHERE id=${held.id}`)[0];
+  const coverage=srv.readSql(`SELECT order_id,invoice_id FROM wholesale_invoice_coverage WHERE invoice_id=${invoice.id}`);
   const route=root+`/exports/${held.id}/correct-number`;
   const review=(await ok('GET',route,undefined,ADMIN,production)).body;
   assert.equal(review.number,'10293');
@@ -524,10 +524,10 @@ test('A verified unsent Live conflict can take the next number once, on the same
   provider.state.invoices.production.set(allocatedElsewhere.Id,allocatedElsewhere);
   assert.equal((await call('POST',route,confirm,ADMIN,production)).status,409,'the displayed number has been taken');
   provider.state.invoices.production.delete(allocatedElsewhere.Id);
-  srv.sql(`INSERT INTO qb_history_aliases(realm,generation,remote_id,local_id,enabled,source,display_name,evidence_id,verified_at,mutation)
+  await srv.sqlAsync(`INSERT INTO qb_history_aliases(realm,generation,remote_id,local_id,enabled,source,display_name,evidence_id,verified_at,mutation)
     SELECT realm_id,generation,'99','${customer.id}',1,'reviewed','Owner alias','fixture',${Date.now()},'fixture-correction' FROM quickbooks_connections WHERE environment='production'`);
   assert.equal((await call('POST',route,confirm,ADMIN,production)).status,409,'a known QuickBooks alias can belong to the same wholesale business');
-  srv.sql("DELETE FROM qb_history_aliases WHERE mutation='fixture-correction'");
+  await srv.sqlAsync("DELETE FROM qb_history_aliases WHERE mutation='fixture-correction'");
   const mappedCustomer=provider.state.customers.find(record=>record.Id==='3');
   mappedCustomer.Active=false;
   try {
@@ -535,12 +535,12 @@ test('A verified unsent Live conflict can take the next number once, on the same
    assert.equal(unavailable.status,400);
    assert.match(unavailable.body.message,/active QuickBooks customer/);
   }finally{mappedCustomer.Active=true;}
-  srv.sql(`UPDATE wholesale_invoices SET payment_version=2 WHERE seq=${invoice.id}`);
+  await srv.sqlAsync(`UPDATE wholesale_invoices SET payment_version=2 WHERE seq=${invoice.id}`);
   assert.equal((await call('POST',route,confirm,ADMIN,production)).status,409,'past payment activity disqualifies the correction');
-  srv.sql(`UPDATE wholesale_invoices SET payment_version=1 WHERE seq=${invoice.id}`);
-  srv.sql(`UPDATE quickbooks_exports SET write_attempted_at=1 WHERE id=${held.id}`);
+  await srv.sqlAsync(`UPDATE wholesale_invoices SET payment_version=1 WHERE seq=${invoice.id}`);
+  await srv.sqlAsync(`UPDATE quickbooks_exports SET write_attempted_at=1 WHERE id=${held.id}`);
   assert.equal((await call('POST',route,confirm,ADMIN,production)).status,409,'a prior rejected write is still a write attempt');
-  srv.sql(`UPDATE quickbooks_exports SET write_attempted_at=0 WHERE id=${held.id}`);
+  await srv.sqlAsync(`UPDATE quickbooks_exports SET write_attempted_at=0 WHERE id=${held.id}`);
 
   const results=await Promise.all([ok('POST',route,confirm,ADMIN,production),ok('POST',route,confirm,ADMIN,production)]);
   assert.equal(results.filter(result=>!result.body.correction.repeated).length,1);
@@ -548,7 +548,7 @@ test('A verified unsent Live conflict can take the next number once, on the same
   assert.equal(row.id,held.id);
   assert.equal(row.number,'10294');
   assert.equal(posts(production).length,before,'confirmation queues the reviewed export');
-  assert.deepEqual(srv.sql(`SELECT order_id,invoice_id FROM wholesale_invoice_coverage WHERE invoice_id=${invoice.id}`),coverage);
+  assert.deepEqual(srv.readSql(`SELECT order_id,invoice_id FROM wholesale_invoice_coverage WHERE invoice_id=${invoice.id}`),coverage);
   const corrected=(await ok('GET','/api/wholesale/invoices/'+invoice.id,undefined,BUYER)).body.invoice;
   assert.equal(corrected.number,'10294');
   assert.equal(corrected.originalInvoiceNumber,'10293');
@@ -559,7 +559,7 @@ test('A verified unsent Live conflict can take the next number once, on the same
     .map(match=>new TextDecoder('windows-1252').decode(Buffer.from(match[1],'hex'))).join('\n');
   assert.match(pdfText,/Replaces invoice\s+10293/);
   assert.match(pdfText,/10294/);
-  const audit=srv.sql(`SELECT original_number,corrected_number,original_invoice,original_export FROM wholesale_invoice_number_corrections WHERE invoice_id=${invoice.id}`);
+  const audit=srv.readSql(`SELECT original_number,corrected_number,original_invoice,original_export FROM wholesale_invoice_number_corrections WHERE invoice_id=${invoice.id}`);
   assert.equal(audit.length,1);
   assert.equal(audit[0].original_number,'10293');
   assert.equal(audit[0].corrected_number,'10294');
@@ -819,7 +819,7 @@ test('Live payment status survives invoice edits and reports the QuickBooks bala
  provider.state.pay('production',linked.remoteId,23);
  remote.DueDate='2020-03-01';
  remote.TotalAmt=108;
- srv.sql(`UPDATE wholesale_invoices SET paid=1 WHERE seq=${invoice.id}`);
+ await srv.sqlAsync(`UPDATE wholesale_invoices SET paid=1 WHERE seq=${invoice.id}`);
  await ok('POST',route,{},ADMIN,'production');
  const current=(await ok('GET',customerPath,undefined,BUYER)).body.invoice;
  assert.equal(current.payment.status,'part-paid');
@@ -869,7 +869,7 @@ const waitBalance=(invoiceId,expected)=>waitForInvoice(invoiceId,invoice=>invoic
 async function cron(){const response=await fetch(srv.base+'/__scheduled?cron='+encodeURIComponent('*/5 * * * *'));assert.equal(response.status,200,await response.text());await new Promise(r=>setTimeout(r,50));}
 test('Webhook signatures, environment isolation, unknown companies and unsupported employee data fail closed',async()=>{
  const before=provider.state.calls.length;
- const eventKeys=()=>srv.sql('SELECT event_key FROM quickbooks_events ORDER BY event_key');
+ const eventKeys=()=>srv.readSql('SELECT event_key FROM quickbooks_events ORDER BY event_key');
  const existingEvents=eventKeys();
  const bad=await fetch(srv.base+'/api/quickbooks/webhook/production',{method:'POST',headers:{'content-type':'application/json','intuit-signature':'invalid'},body:'{}'});assert.equal(bad.status,401);
  assert.equal((await webhook('production',event('wrong-key','1000'),'sandbox-verifier-secret-for-tests')).status,401);
@@ -881,14 +881,14 @@ test('Signed invoice events update only Live balances and exact webhook replays 
  const live=(await ok('GET',root+'/exports?invoiceId='+first.id,undefined,ADMIN,'production')).body.exports[0];provider.state.pay('production',live.remoteId,18);
  const payload=event('live-invoice-event',live.remoteId),before=provider.state.calls.filter(c=>c.path==='/production/v3/company/1234567890/invoice/'+live.remoteId).length;
  assert.equal((await webhook('production',payload)).status,200);await waitBalance(first.id,1800);assert.equal((await webhook('production',payload)).status,200);
- await new Promise(r=>setTimeout(r,50));assert.equal(srv.sql("SELECT COUNT(*) AS n FROM quickbooks_events WHERE event_key LIKE 'production:%:live-invoice-event'")[0].n,1);
+ await new Promise(r=>setTimeout(r,50));assert.equal(srv.readSql("SELECT COUNT(*) AS n FROM quickbooks_events WHERE event_key LIKE 'production:%:live-invoice-event'")[0].n,1);
  assert.equal(provider.state.calls.filter(c=>c.path==='/production/v3/company/1234567890/invoice/'+live.remoteId).length-before,1);
  const sandbox=(await ok('GET',root+'/exports?invoiceId='+first.id)).body.exports[0];provider.state.pay('sandbox',sandbox.remoteId,10);assert.equal((await webhook('sandbox',event('sandbox-invoice-event',sandbox.remoteId))).status,200);await new Promise(r=>setTimeout(r,75));assert.equal((await ok('GET','/api/wholesale/invoices/'+first.id,undefined,BUYER)).body.invoice.payment.outstandingPence,1800);
 });
 test('Legacy and CloudEvents test wrappers are accepted without persisting provider addresses or private fields',async()=>{
  const live=(await ok('GET',root+'/exports?invoiceId='+first.id,undefined,ADMIN,'production')).body.exports[0];provider.state.pay('production',live.remoteId,0);
  const legacy={eventNotifications:[{realmId:'1234567890',dataChangeEvent:{entities:[{name:'Invoice',id:live.remoteId,operation:'Update',lastUpdated:new Date().toISOString(),private:'NEVER-PERSIST-WEBHOOK-PRIVATE'}]}}]};
- assert.equal((await webhook('production',[{specversion:'1.0',type:'qbo.invoice.updated.v1',data:legacy}])).status,200);await waitBalance(first.id,0);assert.ok(!JSON.stringify(srv.sql('SELECT * FROM quickbooks_events')).includes('NEVER-PERSIST-WEBHOOK-PRIVATE'));
+ assert.equal((await webhook('production',[{specversion:'1.0',type:'qbo.invoice.updated.v1',data:legacy}])).status,200);await waitBalance(first.id,0);assert.ok(!JSON.stringify(srv.readSql('SELECT * FROM quickbooks_events')).includes('NEVER-PERSIST-WEBHOOK-PRIVATE'));
 });
 test('Payment creates and deletions reconcile linked invoices without creating money transactions',async()=>{
  const live=(await ok('GET',root+'/exports?invoiceId='+first.id,undefined,ADMIN,'production')).body.exports[0],before=posts('production').length;
@@ -924,7 +924,7 @@ test('A verified voided payment shows alongside the reopened Live balance with c
  assert.equal(fresh.payment.paidPence,1300);
  assert.equal((await ok('GET',root+`/exports/${live.id}`,undefined,ADMIN,'production')).body.export.observation.payment_voided,1);
  assert.equal((await webhook('production',notice)).status,200);
- assert.equal(srv.sql("SELECT COUNT(*) AS n FROM quickbooks_payment_voids WHERE environment='production' AND payment_id='910'")[0].n,1);
+ assert.equal(srv.readSql("SELECT COUNT(*) AS n FROM quickbooks_payment_voids WHERE environment='production' AND payment_id='910'")[0].n,1);
 });
 test('A reopened balance checks saved invoice payment links even when the void notification is missed',async()=>{
  const live=(await ok('GET',root+'/exports?invoiceId='+first.id,undefined,ADMIN,'production')).body.exports[0];
@@ -932,19 +932,19 @@ test('A reopened balance checks saved invoice payment links even when the void n
  remote.LinkedTxn=[{TxnType:'Payment',TxnId:'911'}];
  const refresh=()=>ok('POST',root+`/exports/${live.id}/refresh`,{},ADMIN,'production');
  await refresh();
- assert.equal(srv.sql("SELECT COUNT(*) AS n FROM quickbooks_payment_links WHERE payment_id='911'")[0].n,1);
+ assert.equal(srv.readSql("SELECT COUNT(*) AS n FROM quickbooks_payment_links WHERE payment_id='911'")[0].n,1);
  provider.state.pay('production',live.remoteId,36);
  remote.LinkedTxn=[];
  provider.state.payments.production.set('911',{Id:'911',TotalAmt:0,PrivateNote:'Voided',Line:[]});
  await refresh();
- const confirmed=()=>srv.sql("SELECT COUNT(*) AS n FROM quickbooks_payment_voids WHERE environment='production' AND payment_id='911'")[0].n;
+ const confirmed=()=>srv.readSql("SELECT COUNT(*) AS n FROM quickbooks_payment_voids WHERE environment='production' AND payment_id='911'")[0].n;
  for(let count=0;count<10&&!confirmed();count++)await cron();
  assert.equal(confirmed(),1);
  assert.equal((await waitBalance(first.id,3600)).payment.hasVoidedPayment,true);
 });
 test('Scheduled change capture recovers missed notifications using only saved invoice links',async()=>{
  const live=(await ok('GET',root+'/exports?invoiceId='+first.id,undefined,ADMIN,'production')).body.exports[0];provider.state.pay('production',live.remoteId,12.34);
- srv.sql('UPDATE quickbooks_reconciliation SET updated_at=0');
+ await srv.sqlAsync('UPDATE quickbooks_reconciliation SET updated_at=0');
  for(let count=0;count<12;count++){await cron();const own=(await ok('GET','/api/wholesale/invoices/'+first.id,undefined,BUYER)).body.invoice;if(own.payment.outstandingPence===1234)break;}
  assert.equal((await ok('GET','/api/wholesale/invoices/'+first.id,undefined,BUYER)).body.invoice.payment.outstandingPence,1234);assert.ok(provider.state.calls.some(c=>c.path.endsWith('/cdc')));
 });
@@ -954,7 +954,7 @@ test('Zeroed invoice totals require review until QuickBooks confirms a void',asy
  const original=before.invoices.find(invoice=>invoice.id===first.id);
  const remote=provider.state.pay('production',live.remoteId,0);
  remote.TotalAmt=0;
- srv.sql(`UPDATE wholesale_invoices SET paid=1,paid_date='2026-11-10' WHERE seq=${first.id}`);
+ await srv.sqlAsync(`UPDATE wholesale_invoices SET paid=1,paid_date='2026-11-10' WHERE seq=${first.id}`);
  await ok('POST',root+`/exports/${live.id}/refresh`,{},ADMIN,'production');
  const unknown=await waitForInvoice(first.id,invoice=>invoice.payment.status==='review');
  assert.equal(unknown.payment.paid,false);
@@ -981,12 +981,12 @@ test('Zeroed invoice totals require review until QuickBooks confirms a void',asy
 });
 test('Missed-event reconciliation receives a scheduled turn even with an older notification backlog',async()=>{
  // An earlier scheduled run keeps reading in the background after its request returns: let it finish first.
- for(let i=0;i<100&&srv.sql("SELECT COUNT(*) AS n FROM quickbooks_events WHERE state='processing' OR (state='queued' AND retry_at<="+Date.now()+")")[0].n;i++)await new Promise(r=>setTimeout(r,100));
+ for(let i=0;i<100&&srv.readSql("SELECT COUNT(*) AS n FROM quickbooks_events WHERE state='processing' OR (state='queued' AND retry_at<="+Date.now()+")")[0].n;i++)await new Promise(r=>setTimeout(r,100));
  await new Promise(r=>setTimeout(r,300));
- srv.sql("UPDATE quickbooks_reconciliation SET updated_at=0,retry_at=0,lease_owner=NULL,lease_until=0;WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10) INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at) SELECT 'fairness-fixture:'||x,'production','1234567890','Invoice','999999','refresh',1,1 FROM n");
+ await srv.sqlAsync("UPDATE quickbooks_reconciliation SET updated_at=0,retry_at=0,lease_owner=NULL,lease_until=0;WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10) INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at) SELECT 'fairness-fixture:'||x,'production','1234567890','Invoice','999999','refresh',1,1 FROM n");
  const before=provider.state.calls.filter(call=>call.path.endsWith('/cdc')).length;await cron();
- assert.ok(provider.state.calls.filter(call=>call.path.endsWith('/cdc')).length>before);assert.equal(srv.sql("SELECT COUNT(*) AS n FROM quickbooks_events WHERE event_key LIKE 'fairness-fixture:%' AND state='queued'")[0].n,10,'catch-up was not starved by the old queue');
- srv.sql("DELETE FROM quickbooks_events WHERE event_key LIKE 'fairness-fixture:%'");
+ assert.ok(provider.state.calls.filter(call=>call.path.endsWith('/cdc')).length>before);assert.equal(srv.readSql("SELECT COUNT(*) AS n FROM quickbooks_events WHERE event_key LIKE 'fairness-fixture:%' AND state='queued'")[0].n,10,'catch-up was not starved by the old queue');
+ await srv.sqlAsync("DELETE FROM quickbooks_events WHERE event_key LIKE 'fairness-fixture:%'");
 });
 test('An admin losing access while a queued export is checked cannot create its remote invoice',async()=>{
  const invoice=await issued(),reviewed=await review(invoice),owner=(await ok('GET','/api/auth/me',undefined,OTHER)).body.user;
@@ -1001,13 +1001,13 @@ test('An admin losing access while a queued export is checked cannot create its 
 });
 test('A changed frozen request cannot be sent on retry, and customer invoice DTOs omit employee/payment notes',async()=>{
  const invoice=await issued();provider.state.rateLimitNext=true;const sent=await send(invoice),saved=await settled(sent.body.export.id);assert.equal(saved.state,'uncertain');const before=posts().length;
- srv.sql("UPDATE quickbooks_exports SET payload='{}' WHERE id="+saved.id);const checked=await retry(saved);assert.equal(checked.state,'review');assert.match(checked.lastError,/saved export changed/);assert.equal(posts().length,before);
+ await srv.sqlAsync("UPDATE quickbooks_exports SET payload='{}' WHERE id="+saved.id);const checked=await retry(saved);assert.equal(checked.state,'review');assert.match(checked.lastError,/saved export changed/);assert.equal(posts().length,before);
  await ok('PATCH',`/api/admin/wholesale/invoices/${invoice.id}/payment`,{ifVersion:invoice.payment.version,paid:true,reference:'INTERNAL-PAYMENT-REFERENCE'});
  for(const url of ['/api/wholesale/invoices/'+invoice.id,'/api/wholesale/orders/'+invoice.orderId+'/invoice']){const own=(await ok('GET',url,undefined,BUYER)).body.invoice;assert.equal(own.issuedBy,null);assert.equal(own.payment.reference,'');}
  const listed=(await ok('GET','/api/wholesale/invoices',undefined,BUYER)).body.invoices.find(value=>value.id===invoice.id);assert.equal(listed.issuedBy,null);assert.equal(listed.payment.reference,'');
 });
 test('Runtime backups preserve original operations and links while excluding credentials, leases and active Live state',async()=>{
- srv.sql("INSERT INTO qb_history_aliases(realm,generation,local_id,remote_id,enabled,source,verified_at,evidence_id,display_name,mutation) VALUES('backup-test','old-generation','business','250',0,'reviewed',10,'','Private directory name','mutation-token')");
+ await srv.sqlAsync("INSERT INTO qb_history_aliases(realm,generation,local_id,remote_id,enabled,source,verified_at,evidence_id,display_name,mutation) VALUES('backup-test','old-generation','business','250',0,'reviewed',10,'','Private directory name','mutation-token')");
  const created=(await ok('POST','/api/admin/backups',{})).body,data=(await ok('GET','/api/admin/backups/'+created.backup.id)).body,qb=data.quickbooks;
  assert.equal(qb.mode,'disconnected-on-restore');assert.equal(qb.settings.active_environment,'sandbox');assert.equal(qb.settings.live_approval,null);assert.ok(qb.exports.length>=10);
  for(const row of qb.exports){assert.ok(row.request_id&&row.payload&&row.source_hash);assert.ok(!('lease_owner'in row));assert.ok(!('lease_until'in row));assert.ok(['linked','review'].includes(row.state));}
@@ -1017,19 +1017,19 @@ test('Runtime backups preserve original operations and links while excluding cre
  const linked=qb.exports.find(row=>row.environment==='production'&&row.invoice_id===first.id);assert.ok(linked.remote_id);assert.ok(linked.company_name);assert.ok(qb.observations.some(row=>row.export_id===linked.id));
 });
 test('Payment backup retains providers and holds and restores in-flight applications and splits as uncertain',async()=>{
- srv.sql(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,currency,
+ await srv.sqlAsync(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,currency,
    amount_pence,requested_pence,status,created_at,updated_at,updated_by)
    VALUES('backup-hold','sandbox','1234567890','919','WS-BACKUP','fixture-business','3','GBP',1200,1200,'reserved',1,1,'fixture')`);
- srv.sql(`INSERT INTO qb_payment_applications(id,reservation_id,environment,realm_id,payment_id,invoice_id,provider_invoice_id,
+ await srv.sqlAsync(`INSERT INTO qb_payment_applications(id,reservation_id,environment,realm_id,payment_id,invoice_id,provider_invoice_id,
    connection_generation,connection_version,receipt_version,reservation_version,export_id,export_version,order_version,
    payment_token,amount_pence,payment_before_pence,invoice_before_pence,baseline_links,payload,provider,status,submitted_at,actor,created_at)
    VALUES('backup-application','backup-hold','sandbox','1234567890','919',12,'123','backup-generation',1,1,1,13,1,1,
    '2',1200,1200,1200,'{}','{}','fixture','sending',1,'fixture',1)`);
- srv.sql(`INSERT INTO qb_payment_splits(id,environment,realm_id,payment_id,customer_id,local_customer_id,total_pence,
+ await srv.sqlAsync(`INSERT INTO qb_payment_splits(id,environment,realm_id,payment_id,customer_id,local_customer_id,total_pence,
    receipt_version,payment_token,before_pence,after_pence,baseline,targets,provider,generation,connection_version,actor,created_at,status)
    VALUES('backup-split','sandbox','1234567890','920','3','fixture-business',600,1,'2',1000,400,'[]',
    '[{"invoiceId":12,"amountPence":600}]','fixture','backup-generation',1,'fixture',1,'sending')`);
- srv.sql(`INSERT INTO qb_payment_evidence_holds(environment,realm_id,payment_id,customer_id,active,version,changed_at,changed_by)
+ await srv.sqlAsync(`INSERT INTO qb_payment_evidence_holds(environment,realm_id,payment_id,customer_id,active,version,changed_at,changed_by)
    VALUES('sandbox','1234567890','921','3',1,2,3,'fixture')`);
  const created=(await ok('POST','/api/admin/backups',{})).body;
  const qb=(await ok('GET','/api/admin/backups/'+created.backup.id)).body.quickbooks;
@@ -1050,7 +1050,7 @@ test('Payment backup retains providers and holds and restores in-flight applicat
 });
 test('Export history pages original companies without mixing Sandbox and Live or losing invoice lookup after reconnect',async()=>{
  const initial=(await ok('GET',root+'/exports')).body.exports.length;
- srv.sql(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<55) INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,created_at,updated_at) SELECT 'sandbox','previous-test-company','Previous sandbox',e.company_vat,10000+n.x,'history-test-'||n.x,e.fingerprint,e.payload,e.payload_hash,e.source_hash,e.created_by,e.preview,e.profiles,e.connection_generation,e.mapping_version,'review',e.created_at,e.updated_at FROM n CROSS JOIN quickbooks_exports e WHERE e.id=(SELECT MIN(id) FROM quickbooks_exports)`);
+ await srv.sqlAsync(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<55) INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,created_at,updated_at) SELECT 'sandbox','previous-test-company','Previous sandbox',e.company_vat,10000+n.x,'history-test-'||n.x,e.fingerprint,e.payload,e.payload_hash,e.source_hash,e.created_by,e.preview,e.profiles,e.connection_generation,e.mapping_version,'review',e.created_at,e.updated_at FROM n CROSS JOIN quickbooks_exports e WHERE e.id=(SELECT MIN(id) FROM quickbooks_exports)`);
  let cursor=null;const found=[];do{const page=(await ok('GET',root+'/exports'+(cursor?'?cursor='+cursor:''))).body;assert.ok(page.exports.length<=50);found.push(...page.exports);cursor=page.nextCursor;}while(cursor);
  assert.equal(found.length,initial+55);assert.equal(new Set(found.map(row=>row.id)).size,found.length);assert.ok(found.every(row=>row.environment==='sandbox'));assert.equal(found.filter(row=>row.realmId==='previous-test-company').length,55);
  const old=(await ok('GET',root+'/exports?invoiceId=10001')).body.exports;assert.equal(old.length,1);assert.equal(old[0].realmId,'previous-test-company');assert.equal((await call('GET',root+'/exports?cursor=invalid')).status,400);

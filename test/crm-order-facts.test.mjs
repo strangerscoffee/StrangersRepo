@@ -111,4 +111,26 @@ test("Insights keeps personal records out of the report input and preserves line
   assert.equal(report.facts[0].locationName, "North");
   assert.equal(report.facts[0].business, "Bakery");
   assert.deepEqual(report.open, []);
+  const facts = await siteOrders({ DB }, "2026-12-15", "facts");
+  assert.doesNotMatch(data, /PRIVATE|New bakery name|accountName/);
+  assert.deepEqual(facts.facts, report.facts);
+  assert.equal(facts.first, report.first);
+  assert.deepEqual(facts.lines, []);
+  assert.deepEqual(facts.open, []);
+});
+
+test("Forecast evidence reads no orders until a saved week has closed", async () => {
+  const { forecastReview } = await bundle("insightsPlanningStore");
+  const saved = [];
+  const env = { DB: { prepare: sql => sql, batch: async () => [{ results: saved }, { results: [] }] } };
+  let reads = 0;
+  const load = async () => { reads++; return []; };
+  const review = () => forecastReview(env, "2026-12-15", load);
+  assert.deepEqual((await review()).weeks, []);
+  saved.push({ week:"2026-12-14", at:1, data:'[{"coffee":"campo"}]' });
+  assert.equal((await review()).weeks[0].rows[0].actual, null);
+  assert.equal(reads, 0);
+  saved.push({ week:"2026-12-07", at:2, data:'[{"coffee":"campo"}]' });
+  assert.equal((await review()).weeks[1].rows[0].actual, 0);
+  assert.equal(reads, 1);
 });

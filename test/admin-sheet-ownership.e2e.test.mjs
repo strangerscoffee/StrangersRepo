@@ -239,7 +239,7 @@ test("the account dialog restores focus to the visible account or menu control a
     const page = await context.newPage();
     await page.goto(admin + "/#overview");
     await page.locator('#adminMenu[data-go="more"]').click();
-    await page.locator('#main #meBtn[aria-label^="Signed in as "]').waitFor();
+    await page.locator('#main #meBtn[aria-label*="Signed in as "]').waitFor();
     const dialog = page.getByRole("dialog");
     for (const [id, width, nextId] of [["meBtn", 1440, "whoBtn"], ["whoBtn", 390, "adminMenu"]]) {
       const opener = page.locator("#" + id);

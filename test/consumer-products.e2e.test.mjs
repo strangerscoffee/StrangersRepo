@@ -193,7 +193,7 @@ describe("consumer product management through both local Workers", {
         await shopper.locator("#search").fill(name);
         const heading = shopper.getByRole("heading", {name, exact:true});
         await heading.waitFor();
-        await shopper.getByRole("link", {name:"View " + name, exact:true}).click();
+        await shopper.getByRole("link", {name:"View coffee · " + name, exact:true}).click();
         await shopper.getByRole("heading", {name, level:1}).waitFor();
         const productUrl = shopper.url();
         assert.ok(productUrl.startsWith(retail + "/coffee/"));

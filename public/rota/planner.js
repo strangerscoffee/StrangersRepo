@@ -5,7 +5,7 @@ import { coverBands, hoursFromMinutes, paidMinutes, shiftPresence, sumWorkedMinu
 import { coverRange, createFortnight, linkedCover } from "./fortnight.js";
 
 export default function createPlanner({
-    R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide,
+    R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide, replaceRoute, workspaceTarget, inAdmin, notifyAdmin,
     api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus, refreshAfterSheet, refreshPage, sheetContext,
     avatar, btn, ghost, label, empty, seg, dayStrip, twoTap, openDays, hueStyle,
     fmt, short, shortM, longD, weekLabel, weekNav, first, plural, joinAnd,
@@ -170,39 +170,53 @@ export default function createPlanner({
   }
   const siteHours = (site) => (site.opensAt && site.closesAt ? `${site.opensAt}–${site.closesAt}` : "");
 
+  // Keep real row elements in the accessibility tree. Grid tracks are shared in CSS.
+  const gridRow = (...cells) => el("div", { role: "row" }, ...cells);
+
+  function setupLink(sites) {
+    const url = new URL(inAdmin ? window.parent.location.href : R.links.diary, location.origin);
+    if (inAdmin) {
+      url.hash = "settings/sites" + (sites.length === 1 ? "?site=" + encodeURIComponent(sites[0].id) : "");
+    } else {
+      if (sites.length === 1) url.searchParams.set("site", sites[0].id);
+      url.hash = "setup";
+    }
+    return el("a", { class: "btn sm soft", href: url.href, target: workspaceTarget }, inAdmin ? "Open site settings" : "Set up in the diary");
+  }
   function siteGrid(d, ro) {
     const clashes = clashIds(d);
     const today = londonToday();
     const td = (day) => (day === today ? " td" : "");
     const used = d.sites.filter((s) => s.inUse), unused = d.sites.filter((s) => !s.inUse);
     const g = el("div", { class: "rgrid sgrid", role: "table", "aria-label": "Shifts by site and day" });
-    g.append(el("div", { class: "gh corner", role: "columnheader", text: "Site" }),
-      ...d.days.map((day) => el("div", { class: "gh" + (day === today ? " now td" : ""), role: "columnheader" }, el("b", { text: short(day) }), el("span", { text: day === today ? "Today" : "\u00a0" }))));
+    g.append(gridRow(el("div", { class: "gh corner", role: "columnheader", text: "Site" }),
+      ...d.days.map((day) => el("div", { class: "gh" + (day === today ? " now td" : ""), role: "columnheader" }, el("b", { text: short(day) }), el("span", { text: day === today ? "Today" : "\u00a0" })))));
     for (const site of used) {
-      g.append(el("div", { class: "gsite", role: "rowheader" },
+      const row = gridRow(el("div", { class: "gsite", role: "rowheader" },
         el("b", {}, el("i", { class: "sq tone-" + (SITE_TONE[site.id] || ""), "aria-hidden": "true" }), site.name),
         siteHours(site) ? el("span", { text: siteHours(site) }) : null,
         el("span", { text: site.adHoc ? "Used as needed" : openDays(site.open.map((o, i) => o || !!site.closedWhy[i])) }),
         site.minPeople && !site.adHoc ? el("span", { text: `Min ${site.minPeople} on shift` }) : null));
+      g.append(row);
       d.days.forEach((day, i) => {
         if (!site.open[i]) {
           const here = d.shifts.filter((s) => s.site === site.id && s.day === day);
-          g.append(el("div", { class: "gcell closed" + td(day) }, el("span", { class: "cl", text: site.closedWhy[i] ? `Closed: ${site.closedWhy[i]}` : "Closed" }), ...here.map((s) => shiftCard(d, s, { clash: true, ro, compact: true }))));
+          row.append(el("div", { role: "cell", class: "gcell closed" + td(day) }, el("span", { class: "cl", text: site.closedWhy[i] ? `Closed: ${site.closedWhy[i]}` : "Closed" }), ...here.map((s) => shiftCard(d, s, { clash: true, ro, compact: true }))));
           return;
         }
         const list = d.shifts.filter((s) => s.site === site.id && s.day === day).sort((a, b) => effS(a).localeCompare(effS(b)));
-        const add = ro ? null : el("button", { type: "button", class: "gadd", "data-w": "", "aria-label": `Add a shift at ${site.name} on ${longD(day)}`, onclick: () => newShift(d, site.id, day) }, svgi(ICON.plus));
-        const cell = el("div", { ...(!ro && { "data-move-day": day, "data-move-site": site.id }), class: "gcell" + td(day) + (ro ? "" : " addable") + (!list.length ? " empty-cell" : ""), onclick: ro ? null : (e) => { if (e.target === cell) newShift(d, site.id, day); } },
+        const add = ro ? null : el("button", { type: "button", class: "gadd", "data-w": "", "aria-label": `Add shift at ${site.name} on ${longD(day)}`, onclick: () => newShift(d, site.id, day) }, svgi(ICON.plus));
+        const cell = el("div", { role: "cell", ...(!ro && { "data-move-day": day, "data-move-site": site.id }), class: "gcell" + td(day) + (ro ? "" : " addable") + (!list.length ? " empty-cell" : ""), onclick: ro ? null : (e) => { if (e.target === cell) newShift(d, site.id, day); } },
           ro ? null : coverBar(d, site, day, add),
           ...list.map((s) => shiftCard(d, s, { clash: clashes.has(s.id), ro, compact: true })));
-        g.append(cell);
+        row.append(cell);
       });
     }
-    g.append(el("div", { class: "gsite gtot", role: "rowheader" }, el("span", { text: "People on" })),
-      ...d.days.map((day) => el("div", { class: "gtot" + td(day), text: plural(peoplePresent(d.shifts.filter(s => s.day === day), d.timeOff), "person", "people") })));
+    g.append(gridRow(el("div", { class: "gsite gtot", role: "rowheader" }, el("span", { text: "People on" })),
+      ...d.days.map((day) => el("div", { role: "cell", class: "gtot" + td(day), text: plural(peoplePresent(d.shifts.filter(s => s.day === day), d.timeOff), "person", "people") }))));
     if (unused.length && !ro) {
-      g.append(el("div", { class: "gfoot" }, el("span", { text: `${joinAnd(unused.map((s) => s.name))} ${unused.length === 1 ? "isn't" : "aren't"} set up in the diary yet, so ${unused.length === 1 ? "it can't" : "they can't"} have shifts.` }),
-        el("a", { class: "btn sm soft", href: R.links.diary }, "Set up in the diary")));
+      g.append(gridRow(el("div", { class: "gfoot", role: "cell", "aria-colspan": d.days.length + 1 }, el("span", { text: `${joinAnd(unused.map((s) => s.name))} ${unused.length === 1 ? "isn't" : "aren't"} set up in the diary yet, so ${unused.length === 1 ? "it can't" : "they can't"} have shifts.` }),
+        setupLink(unused))));
     }
     return el("div", { class: "glass gridcard" }, el("div", { class: "gridwrap", tabindex: 0, role: "region", "aria-label": "Shifts by site" }, g));
   }
@@ -227,24 +241,31 @@ export default function createPlanner({
   function personGrid(d) {
     const clashes = clashIds(d);
     const g = el("div", { class: "rgrid pgrid", role: "table", "aria-label": "Shifts by person and day" });
-    g.append(el("div", { class: "gh corner", text: "Person" }), el("div", { class: "gh", text: "Hours" }), ...d.days.map((day) => el("div", { class: "gh" }, el("b", { text: short(day) }))));
+    g.append(gridRow(el("div", { class: "gh corner", role: "columnheader", text: "Person" }),
+      el("div", { class: "gh", role: "columnheader", text: "Hours" }),
+      ...d.days.map(day => el("div", { class: "gh", role: "columnheader" }, el("b", { text: short(day) })))));
     for (const { p, mine, h, ot, short } of personRows(d)) {
-      g.append(el("div", { class: "gperson" }, avatar(p.name), el("span", { class: "t" }, el("b", { text: p.name }), el("span", { class: "s", text: ROLE[p.role] || "" }))),
-        el("div", { class: "ghours" + (ot ? " over" : "") }, el("b", {}, hrs(h), contractLabel(p) ? [" / ", el("span", { class: "contract-range", text: contractLabel(p) + "h" })] : "h"),
+      const row = gridRow(el("div", { class: "gperson", role: "rowheader" }, avatar(p.name), el("span", { class: "t" }, el("b", { text: p.name }), el("span", { class: "s", text: ROLE[p.role] || "" }))),
+        el("div", { role: "cell", class: "ghours" + (ot ? " over" : "") }, el("b", {}, hrs(h), contractLabel(p) ? [" / ", el("span", { class: "contract-range", text: contractLabel(p) + "h" })] : "h"),
           ot ? el("span", { class: "otag", text: `${hrs(ot)}h overtime` }) : short ? el("span", { class: "shortx", text: `${hrs(short)}h short` }) : null, hoursBar(h, p)));
+      g.append(row);
       d.days.forEach((day) => {
         const target = { "data-move-day": day, "data-move-person": p.id };
         const list = mine.filter((s) => s.day === day);
-        if (list.length) { g.append(el("div", { class: "gcell", ...target }, ...list.map((s) => shiftCard(d, s, { clash: clashes.has(s.id), showSite: true, showName: false, compact: true })))); return; }
+        if (list.length) { row.append(el("div", { class: "gcell", role: "cell", ...target }, ...list.map((s) => shiftCard(d, s, { clash: clashes.has(s.id), showSite: true, showName: false, compact: true })))); return; }
         const [w, c] = offWord(d, p, day);
-        g.append(el("button", { type: "button", class: "gcell offcell " + c, ...target, "data-w": "", "aria-label": `${p.name}, ${longD(day)}: ${w}. Add a shift`, onclick: () => newShift(d, p.sites?.[0] || firstOpenSite(d, day), day, p.id) }, w));
+        row.append(el("div", { role: "cell", class: "off-slot" },
+          el("button", { type: "button", class: "gcell offcell " + c, ...target, "data-w": "",
+            "aria-label": `${p.name}, ${longD(day)}: ${w}. Add a shift`,
+            onclick: () => newShift(d, p.sites?.[0] || firstOpenSite(d, day), day, p.id) }, w)));
       });
     }
     // Open shifts, so they're not lost in this view.
     const open = d.shifts.filter((s) => !s.userId);
     if (open.length) {
-      g.append(el("div", { class: "gperson" }, el("span", { class: "t" }, el("b", { text: "Open shifts" }), el("span", { class: "s", text: plural(open.length, "to fill", "to fill") }))), el("div", { class: "ghours" }));
-      d.days.forEach((day) => g.append(el("div", { class: "gcell", "data-move-day": day, "data-move-person": "" }, ...open.filter((s) => s.day === day).map((s) => shiftCard(d, s, { showSite: true, showName: false, compact: true })))));
+      const row = gridRow(el("div", { class: "gperson", role: "rowheader" }, el("span", { class: "t" }, el("b", { text: "Open shifts" }), el("span", { class: "s", text: plural(open.length, "to fill", "to fill") }))), el("div", { role: "cell", class: "ghours" }));
+      g.append(row);
+      d.days.forEach((day) => row.append(el("div", { class: "gcell", role: "cell", "data-move-day": day, "data-move-person": "" }, ...open.filter((s) => s.day === day).map((s) => shiftCard(d, s, { showSite: true, showName: false, compact: true })))));
     }
     return el("div", { class: "glass gridcard" }, el("div", { class: "gridwrap", tabindex: 0, role: "region", "aria-label": "Shifts by person" }, g));
   }
@@ -262,6 +283,7 @@ export default function createPlanner({
     const strip = dayStrip(d.days, R.pday, (index) => {
       if (index === R.pday) return;
       R.pday = index;
+      if (inAdmin && !ro) notifyAdmin("admin-rota-route");
       for (const [i, button] of [...strip.children].entries()) {
         button.classList.toggle("today", i === index);
         button.setAttribute("aria-pressed", String(i === index));
@@ -302,7 +324,7 @@ export default function createPlanner({
         el("div", { class: "scard-site" }, el("b", { text: site.name }), editable ? coverBar(d, site, day) : null),
         editable ? el("div", { class: "scardr" },
           el("button", { type: "button", class: "btn ghost sm", onclick: () => go(`day/${site.id}/${day}`) }, "Day view"),
-          el("button", { type: "button", class: "btn soft sm addshift", "data-w": "", "aria-label": `Add a shift at ${site.name} on ${longD(day)}`,
+          el("button", { type: "button", class: "btn soft sm addshift", "data-w": "", "aria-label": `Add shift at ${site.name} on ${longD(day)}`,
             onclick: () => newShift(d, site.id, day) }, svgi(ICON.plus), "Add shift")) : null);
       if (!site.open[i]) {
         out.push(el("section", { class: "panel sitecard" }, head, el("p", { class: "note", text: site.closedWhy[i] ? `Closed: ${site.closedWhy[i]}` : "Closed" }),
@@ -314,7 +336,7 @@ export default function createPlanner({
         list.length ? el("div", { class: "shlist" }, ...list.map((s) => shiftCard(d, s, { clash: clashes.has(s.id), ro }))) : el("p", { class: "note", text: "No shifts yet." })));
     }
     const unused = d.sites.filter((x) => !x.inUse);
-    if (unused.length && !ro) out.push(el("p", { class: "note", text: `${joinAnd(unused.map((x) => x.name))} ${unused.length === 1 ? "isn't" : "aren't"} set up in the diary yet, so ${unused.length === 1 ? "it can't" : "they can't"} have shifts.` }));
+    if (unused.length && !ro) out.push(el("div", { class: "site-setup-note" }, el("p", { class: "note", text: `${joinAnd(unused.map((x) => x.name))} ${unused.length === 1 ? "isn't" : "aren't"} set up in the diary yet, so ${unused.length === 1 ? "it can't" : "they can't"} have shifts.` }), setupLink(unused)));
     if (!ro && R.view !== "person") out.push(peoplePanel(d));
     return out;
   }
@@ -508,7 +530,11 @@ export default function createPlanner({
       return fortnight.view(R.week, isCurrent);
     }
     // #week/<date> (from the admin section) opens that week; the address then goes back to #week.
-    if (/^\d{4}-\d{2}-\d{2}$/.test(day || "")) { R.week = monday(day); try { history.replaceState(null, "", "#week"); } catch (e) { /* ignore */ } }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(day || "")) {
+      R.week = monday(day);
+      if (inAdmin) R.pday = dow(day);
+      try { replaceRoute("week"); } catch (e) { /* ignore */ }
+    }
     const editorContext = sheetContext();
     const d = await loadWeek(R.week, true, isCurrent, loaded);
     if (!isCurrent()) return [];
@@ -1234,7 +1260,7 @@ export default function createPlanner({
     const sitePick = sites.length > 1 ? seg(sites.map((x) => [x.id, x.name]), site, (v) => { if (v !== site) go(`day/${v}/${day}`); }, "Site") : null;
     if (!s.inUse) return [sitePick, strip, gap?.show(), el("section", { class: "panel day-closed" },
       el("h2", { text: `${s.name} needs setting up` }), el("p", { class: "note", text: "Set up this site in the Kitchen Diary before planning shifts here." }),
-      el("a", { class: "btn soft", href: R.links.diary }, "Open Kitchen Diary"))];
+      setupLink([s]))];
     if (!s.open[i]) return [sitePick, strip, gap?.show(), el("section", { class: "panel day-closed" }, el("h2", { text: `${s.name} is closed` }),
       el("p", { class: "note", text: s.closedWhy[i] || `Closed on ${DAY_NAMES[dow(day)]}s.` }))];
 
@@ -1265,7 +1291,7 @@ export default function createPlanner({
             el("span", { class: "tl-bar" + (!x.userId ? " open" : "") + (clashes.has(x.id) ? " clash" : "") + (x.overtime > 0 ? " ot" : "") + (x.adjusted ? " amended" : "") + (amendWhy(x)?.key === "sick" && !clashes.has(x.id) ? " why-sick" : ""),
               "aria-hidden": "true", style: `left:${pos(xs)}%;width:${pos(xe) - pos(xs)}%` }, el("span", { class: "tl-bar-label", text })))));
     });
-    rows.push(el("button", { type: "button", class: "btn soft tl-add", "data-w": "", "aria-label": `Add a shift at ${s.name} on ${longD(day)}`, onclick: () => newShift(d, site, day) }, svgi(ICON.plus), "Add shift"));
+    rows.push(el("button", { type: "button", class: "btn soft tl-add", "data-w": "", "aria-label": `Add shift at ${s.name} on ${longD(day)}`, onclick: () => newShift(d, site, day) }, svgi(ICON.plus), "Add shift"));
     // Opening and closing bound the minimum, and actual presence sets the other boundaries.
     const bars = el("div", { class: "tl-bars" });
     const bands = coverBands(list, hhmm(a), hhmm(b), { timeOff: d.timeOff, boundaries: [oh.opensAt, oh.closesAt] });

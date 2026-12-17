@@ -140,7 +140,7 @@ async function link(env:Env,row:ExportOperation,owner:string|null,remote:any,cre
 export async function retryExport(req:Request,env:Env,id:number,body:Record<string,any>,user:User){
   const old=await operation(env,id);if(old.version!==version(body.ifVersion))throw changed();if(body.reviewed!==true)throw invalid('Review the original saved export before retrying.');
   if(old.state==='linked')return old;if(old.lease_until>Date.now())throw new ApiError(409,'quickbooks_busy','This export is already being processed.');
-  if(needsRecovery(old))throw new ApiError(409,'quickbooks_recovery_required','Check the original posting in Invoicing → Today before retrying.');
+  if(needsRecovery(old))throw new ApiError(409,'quickbooks_recovery_required','Check the original posting in Payment Hub → Today before retrying.');
   const row=await connection(env,old.environment);if(row.status!=='connected'||row.realm_id!==old.realm_id)throw new ApiError(409,'quickbooks_company_changed','Connect the original company before retrying this export.');
   await requireExportMode(req,env,row,JSON.parse(old.profiles),version(body.modeVersion));
   const paidReview=old.environment==='production'||old.auto ? paidReviewVersion(await issuedInvoice(env,old.invoice_id),body) : 0;
@@ -353,7 +353,7 @@ async function recoveryRead(read: Read, row: ExportOperation, preview: ExportPre
   return { empty: false, remote: matches ? remote : null };
 }
 
-const unresolvedPosting = 'QuickBooks did not confirm the original posting. Check the invoice in Invoicing → Today.';
+const unresolvedPosting = 'QuickBooks did not confirm the original posting. Check the invoice in Payment Hub → Today.';
 
 export async function recoveryResult(env: Env, row: ExportOperation) {
   const [invoice, scope] = await Promise.all([
@@ -585,7 +585,7 @@ export async function processExport(req:Request,env:Env,id:number){
       const saved=await env.DB.prepare(`UPDATE quickbooks_exports SET state='review',write_started_at=0,retry_at=0,
         recovery_refusal=?,last_error=?,lease_owner=NULL,lease_until=0,updated_at=?,version=version+1
         WHERE id=? AND lease_owner=? AND lease_until>? AND state='sending' AND write_attempted_at=? RETURNING *`)
-        .bind(await refusalProof(row,row.write_attempted_at),'QuickBooks rejected the original posting. Check it in Invoicing → Today.',at,id,owner,at,row.write_attempted_at).first<ExportOperation>();
+        .bind(await refusalProof(row,row.write_attempted_at),'QuickBooks rejected the original posting. Check it in Payment Hub → Today.',at,id,owner,at,row.write_attempted_at).first<ExportOperation>();
       if(saved)return saved;
       return operation(env,id);
     }
@@ -606,7 +606,7 @@ export async function processExport(req:Request,env:Env,id:number){
 export async function adoptExisting(req:Request,env:Env,id:number,body:Record<string,any>,user:User){
   const old=await operation(env,id);if(old.version!==version(body.ifVersion))throw changed();if(body.reviewed!==true)throw invalid('Review the existing invoice and its financial details before linking.');
   if(old.state==='linked')return old;if(old.lease_until>Date.now())throw new ApiError(409,'quickbooks_busy','This export is already being processed.');
-  if(needsRecovery(old))throw new ApiError(409,'quickbooks_recovery_required','Check the original posting in Invoicing → Today before linking.');
+  if(needsRecovery(old))throw new ApiError(409,'quickbooks_recovery_required','Check the original posting in Payment Hub → Today before linking.');
   const preview=JSON.parse(old.preview) as ExportPreview,remoteId=String(body.remoteId||'');if(!/^\d{1,32}$/.test(remoteId))throw invalid('Choose the existing QuickBooks invoice ID.');
   const company=await connection(env,old.environment);if(company.realm_id!==old.realm_id)throw new ApiError(409,'quickbooks_company_changed','Connect the original company before linking.');
   const modeState=await requireExportMode(req,env,company,JSON.parse(old.profiles),version(body.modeVersion));

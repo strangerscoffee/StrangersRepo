@@ -355,8 +355,13 @@ function subscribeMaintAll(){
 // Fire safety records (admins): every site's fire checks with their logs.
 function subscribeFireAll(){
   if(S.fireAll||S.role!=="admin"||!S.db)return;
-  S.fireAll={};
-  for(const x of SITES)C("fire",x.id).onSnapshot(q=>{S.fireAll[x.id]=q.docs.map(d=>({id:d.id,...d.data()}));if(S.tab==="firelog")renderDiaryFeature();renderNav()},()=>{});
+  S.fireAll={};S.fireFailed=new Set();
+  for(const x of SITES)C("fire",x.id).onSnapshot(q=>{
+    S.fireFailed.delete(x.id);
+    S.fireAll[x.id]=q.docs.map(d=>({id:d.id,...d.data()}));
+    if(S.tab==="firelog")renderDiaryFeature();
+    renderNav();
+  },()=>{S.fireFailed.add(x.id);if(S.tab==="firelog")renderDiaryFeature()});
 }
 function subscribeShared(){
   if(sharedReady)diaryLoading.ready.add("shared");
@@ -377,6 +382,7 @@ function subscribeShared(){
 window.addEventListener("diary:connection",event=>{
   if(diarySessionEnded)return;
   diaryOffline=event.detail?.offline===true;updateDiaryLoading();
+  if(S.tab==="firelog")queueDiaryRender(renderDiaryFeature);
   if(S.tab==="records"||S.tab==="more")queueDiaryRender(renderNav);
 });
 function chooseDiaryDate(tab,date){

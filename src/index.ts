@@ -19,7 +19,7 @@ import { deliverDiaryReminders } from "./slackDiary";
 import { appForHost, appLinks, authorize, isAdminSharedFile, isPreviewFile, isPublicAsset, isPublicCode, isRotaManager, isRotaSharedFile, limitWrites, recordId, requireUser, unifiedSignin } from "./access";
 import { handleAdmin } from "./admin";
 import { handleConsumerAdmin } from "./consumerAdmin";
-import { handleStaffOrders } from "./staffOrders";
+import { handleOrderEntry, handleStaffOrders } from "./staffOrders";
 import { requireStaffOrders } from "./staffOrdersAccess";
 import { handleAdminView, warmOverview } from "./adminView";
 import { beginStaffTransfer, handleAuth, SessionUnavailableError } from "./auth";
@@ -131,9 +131,10 @@ export default {
     const brandedBrewGuide = url.origin === BRANDED_RETAIL_ORIGIN && url.pathname === "/brewguides/";
     const crmEmailImage = res.ok && /^image\/(?:jpeg|png)(?:;|$)/.test(res.headers.get("content-type") || "") &&
       appForHost(url.hostname, env.ROTA_HOST, env.ADMIN_HOST, env.PREVIEW_HOST, env.LEGACY_PREVIEW_HOST) === "admin" && CRM_EMAIL_IMAGE.test(url.pathname);
-    const storefrontHtml = url.origin === BRANDED_RETAIL_ORIGIN && res.ok && !/^\/(?:account|checkout)\//.test(url.pathname) &&
-      /^text\/html(?:;|$)/i.test(res.headers.get("content-type") || "");
-    return withSecurityHeaders(res, local, brandedBrewGuide, crmEmailImage, storefrontHtml);
+    const html = /^text\/html(?:;|$)/i.test(res.headers.get("content-type") || "");
+    const storefrontHtml = html && url.origin === BRANDED_RETAIL_ORIGIN && res.ok && !/^\/(?:account|checkout)\//.test(url.pathname);
+    const plannerHtml = html && res.status === 200 && req.method === "GET" && url.pathname === ADMIN_PLANNER_PATH;
+    return withSecurityHeaders(res, { local, brandedBrewGuide, crmEmailImage, storefrontHtml, plannerHtml });
   },
 
   async queue(batch, env) {
@@ -366,12 +367,17 @@ const rotaPage = (req: Request, env: Env, url: URL) => env.ASSETS.fetch(pageRequ
 const adminPage = (req: Request, env: Env, url: URL) => env.ASSETS.fetch(pageRequest(req,new URL("/admin/", url))).then(noStore).then((r) => withFingerprints(r, env, url, undefined, { includeVersion: true, assetProfile: "admin" }));
 const wholesalePage = (req: Request, env: Env, url: URL) => env.ASSETS.fetch(pageRequest(req,new URL("/wholesale/", url))).then(noStore).then((r) => withFingerprints(r, env, url));
 const ADMIN_PAGES = new Set(["/admin", "/admin/", "/admin.html", "/admin/index.html"]);
+const ADMIN_PLANNER_PATH = "/admin/rota-planner";
 const WHOLESALE_PAGES = new Set(["/wholesale", "/wholesale/", "/wholesale/index.html"]);
 const CRM_EMAIL_IMAGE = /^\/admin\/crm-media\/(?:(?:brazil-fazenda-bom-jesus-natural-3|house-blend|roastery|brew-v60)\.jpg|mark\.png)$/;
 const OLD_WHOLESALE_DASHBOARD = new Set(["/wholesale/dashboard", "/wholesale/dashboard/", "/wholesale/dashboard/index.html"]);
 async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL, measure: ReturnType<typeof workspaceMeasurement>): Promise<Response> {
   const isGet = req.method === "GET" || req.method === "HEAD";
   const app = appForHost(url.hostname, env.ROTA_HOST, env.ADMIN_HOST, env.PREVIEW_HOST, env.LEGACY_PREVIEW_HOST);
+  if (url.pathname === ADMIN_PLANNER_PATH) {
+    if (app !== "admin" && (env.ADMIN_HOST || app !== "diary")) return new Response("Not found", { status: 404 });
+    if (req.method !== "GET") return new Response(null, { status: 405, headers: { allow: "GET" } });
+  }
   if (url.origin === BRANDED_RETAIL_ORIGIN) {
     // The retail hostname only serves its own routes. Shared-domain staff cookies cannot reach staff or
     // wholesale handlers here, including through old paths or a release's archived assets.
@@ -606,6 +612,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL, me
     return new Response(null, { status: 302, headers: { location: "/signin" + next, "cache-control": "no-store" } });
   }
   const user = caller.user;
+  if (p === ADMIN_PLANNER_PATH) return user.role === "admin" ? rotaPage(req, env, url) : redirect(links.diary);
   if (measure?.database) env = measure.database(env);
   if (p === ADMIN_SEARCH_PATH) {
     if (app !== "admin" && (env.ADMIN_HOST || app !== "diary")) throw new ApiError(404, "not_found", "Open Search on the Admin address.");
@@ -712,7 +719,11 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL, me
     const trade = r === "wholesale" || r.startsWith("wholesale/");
     if (trade) {
       if (!isGet) await limitWrites(req, env, ctx, user.id);
-      res = await handleWholesaleAdmin(req, env, r === "wholesale" ? "" : r.slice("wholesale/".length), user, links, ctx, caller);
+      if (r.startsWith("wholesale/order-entry/")) {
+        if (env.ADMIN_HOST && app !== "admin") throw new ApiError(404, "not_found", "Open Orders on the Admin address.");
+        res = await handleOrderEntry(req, env, r.slice("wholesale/order-entry/".length), user, links, ctx, caller);
+        if (!res) throw new ApiError(404, "not_found", "Unknown order entry action.");
+      } else res = await handleWholesaleAdmin(req, env, r === "wholesale" ? "" : r.slice("wholesale/".length), user, links, ctx, caller);
     } else res = (await handleAdminView(req, env, r, user, links)) ?? (await handleAdmin(req, env, r, caller));
     // Accounts and sites show on the rota too (names, who's switched off, opening hours).
     if (!isGet && res.ok) await bumpChanges(env, ctx, p, ...(trade ? ["accounts"] : ["accounts", "rota"]));
@@ -774,7 +785,9 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL, me
   return staticFile(req, env, p);
 }
 
-function withSecurityHeaders(res: Response, local: boolean, brandedBrewGuide: boolean, crmEmailImage: boolean, storefrontHtml: boolean): Response {
+function withSecurityHeaders(res: Response, { local, brandedBrewGuide, crmEmailImage, storefrontHtml, plannerHtml }: {
+  local: boolean; brandedBrewGuide: boolean; crmEmailImage: boolean; storefrontHtml: boolean; plannerHtml: boolean;
+}): Response {
   const out = new Response(res.body, res);
   const h = out.headers;
   // The server's time: pages run on it, not the device's clock (public/shared/core.js). Only on responses the
@@ -785,14 +798,16 @@ function withSecurityHeaders(res: Response, local: boolean, brandedBrewGuide: bo
   h.set("x-content-type-options", "nosniff");
   if (h.get("referrer-policy") !== "no-referrer") h.set("referrer-policy", "same-origin");
   h.set("cross-origin-resource-policy", crmEmailImage ? "cross-origin" : "same-origin");
-  // Only the site's own scripts run (no inline or third-party scripts), it only talks to itself, and it can't be framed.
+  // Only the authenticated planner can be framed, and only by the same origin.
+  if (plannerHtml) h.set("x-frame-options", "SAMEORIGIN");
   // Defence in depth: even if text someone typed into a record were ever shown as HTML, it couldn't run as script.
   h.set("content-security-policy", [
     "default-src 'self'",
     // Exact, non-executable speculation rules from storefront-head.js. Other inline scripts stay blocked.
     storefrontHtml ? "script-src 'self' 'sha256-DzKmGqLSzTGrHzO34WoegZTLWXyJajuQSlNG6sdjzco='" : "script-src 'self'",
     "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:",
-    "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
+    "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'self'",
+    plannerHtml ? "frame-ancestors 'self'" : "frame-ancestors 'none'",
     ...(brandedBrewGuide ? ["frame-src https://www.youtube-nocookie.com"] : []),
   ].join("; "));
   if (!local) h.set("strict-transport-security", "max-age=31536000");

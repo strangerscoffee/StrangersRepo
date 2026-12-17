@@ -147,7 +147,15 @@ function renderProve(){
         const facts=xfacts([["Action",r.action],["Recorded by",nameOf(r.by)+(r.at?", "+when(r.at):"")],["Rule",rule.hint]]);
         if(ro())return [facts];
         const del=el("button",{class:"btn ghost sm danger",type:"button"},"Delete this record");
-        armDelete(del,"Delete this record",async()=>{if(await save(()=>D("proveit",r.id).delete()))toast(`Deleted: ${r.food}, ${short(r.date)}`,["Undo",()=>save(()=>D("proveit",r.id).set(storableRec(r)))])});
+        armDelete(del,"Delete this record",async()=>{
+          const ref=D("proveit",r.id),visit=diaryRouteGeneration;
+          const current=()=>!diarySessionEnded&&S.tab==="prove"&&visit===diaryRouteGeneration;
+          const onError=e=>{if(current())fail(e)};
+          del.disabled=true;
+          if(await save(()=>ref.delete(),onError)&&current())
+            toast(`Deleted: ${r.food}, ${short(r.date)}`,["Undo",()=>{if(current())return save(()=>ref.set(storableRec(r)),onError)}]);
+          else if(del.isConnected)del.disabled=false;
+        });
         return [facts,el("div",{class:"row"},del)];
       }});
     box.append(row);return row;
@@ -171,7 +179,16 @@ function renderFireLog(){
   subscribeFireAll();
   selectDiaryRadio($("#flSites"),button=>button.dataset.s===FL.site);
   selectDiaryRadio($("#flChips"),button=>button.dataset.r===FL.range);
-  const sites=SITES.filter(x=>FL.site==="all"||x.id===FL.site),loading=sites.some(x=>!(S.fireAll&&S.fireAll[x.id]));
+  const sites=SITES.filter(x=>FL.site==="all"||x.id===FL.site),waiting=sites.filter(x=>!S.fireAll?.[x.id]);
+  // A subtotal while one site is still loading can make overdue checks disappear.
+  if(waiting.length){
+    const names=waiting.map(x=>x.name).join(", ");
+    $("#flStats").replaceChildren();
+    box.replaceChildren(el("div",{class:"empty glass",role:"status",text:diaryOffline||waiting.some(x=>S.fireFailed?.has(x.id))?
+      `Couldn't load fire safety checks for ${names}. Check your connection or select a different site.`:
+      `Loading fire safety checks for ${names}…`}));
+    return;
+  }
   const t=today(),from=FL.range==="all"?"":addDays(t,-(Number(FL.range)-1)),ids=[];
   const checks=sites.flatMap(x=>(S.fireAll&&S.fireAll[x.id]||[]).map(f=>({f,site:x.id})));
   const overdue=checks.map(c=>({...c,st:taskState(c.f)})).filter(c=>c.st.overdue).sort((a,b)=>(a.f.lastAt||0)-(b.f.lastAt||0));
@@ -179,7 +196,6 @@ function renderFireLog(){
   box.replaceChildren();
   const stat=(n,l,c)=>el("div",{class:"stat glass"},el("b",{class:c||"",text:n}),el("span",{text:l}));
   $("#flStats").replaceChildren(stat(String(entries.length),entries.length===1?"check done":"checks done"),stat(String(overdue.length),"overdue now",overdue.length?"bad":"ok"),stat(String(checks.length),checks.length===1?"check set up":"checks set up"));
-  if(loading&&!checks.length){box.append(el("div",{class:"empty glass",text:"Loading every site's fire safety checks…"}));return}
   const where=x=>FL.site==="all"?siteOf(x).name:"";
   if(overdue.length){
     box.append(el("div",{class:"label bad",text:`Overdue now · ${overdue.length}`}));

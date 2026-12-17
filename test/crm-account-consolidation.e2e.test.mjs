@@ -128,7 +128,7 @@ test('Customers layout keeps source, branch, and parcel context through phone an
       const addCustomer = page.getByRole('link', { name: 'Add customer', exact: true });
       await addCustomer.waitFor();
       assert.equal(await page.locator('.crm-heading-tools [data-crm-add-customer]').count(), 1);
-      assert.equal(await addCustomer.getAttribute('href'), '#wholesale/customers/new');
+      assert.equal(await addCustomer.getAttribute('href'), '#crm/customers/new');
       assert.equal(await page.locator('#main').getByText(/^(?:New|Add) customer$/i).count(), 1, 'one customer creation action in the directory');
       assert.equal(await page.locator('.crm-direct[href="#payment-hub/payments"]').count(), 1);
       assert.match(await commercial.innerText(), /Wholesale/i);
@@ -169,7 +169,7 @@ test('Customers layout keeps source, branch, and parcel context through phone an
       }
 
       const tools = page.locator('.crm-directory-tools summary');
-      const toolsLink = page.getByRole('link', { name: 'Wholesale customer tools' });
+      const toolsLink = page.getByRole('button', { name: 'Import from QuickBooks', exact: true });
       assert.equal(await toolsLink.isVisible(), false);
       await tools.scrollIntoViewIfNeeded();
       const layout = () => page.locator('.crm-directory-tools summary, .crm-directory-row').evaluateAll(nodes =>

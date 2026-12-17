@@ -276,7 +276,8 @@ test('an order arriving or changing after a tab review cannot commit a partial c
      catch (error) { db.exec('ROLLBACK'); throw error; }
     },
    };
-   await assert.rejects(clearTab({DB},'buyer',{orderIds:['selected'],seen:['selected','kept']},'Test operator'),error => error.status === 409);
+   const allowed = {sql:' AND ?=1',args:[1],async check(){}};
+   await assert.rejects(clearTab({DB},'buyer',{orderIds:['selected'],seen:['selected','kept']},'Test operator',allowed),error => error.status === 409);
    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM wholesale_tabs').get().n,0);
    assert.equal(db.prepare("SELECT version FROM wholesale_preview WHERE id='selected'").get().version,1);
    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM wholesale_preview WHERE json_extract(data,'$.tabClearedId') IS NOT NULL").get().n,0);

@@ -16,6 +16,7 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
   const badge = (label, tone) => html`<span class="pill ov-pill ${tone || ""}">${label}</span>`;
   const wholesale = id => ({ act: "overview-wholesale", id });
   const diarySite = id => ({ act: "overview-site", id });
+  const leaveManagement = { href: "#schedule/leave-admin" };
 
   function link(a, className, content, id) {
     const identity = id ? html`id="${id}"` : "";
@@ -45,7 +46,7 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
     if (href.startsWith("#payment-hub") || href.startsWith("#crm") || href === "#wholesale/invoices") return "customers";
     if (act === "overview-wholesale") return ["invoices", "invoice-review", "pending-applications"].includes(id) ? "customers" : "orders";
     if (act === "overview-site" && id === "roastery") return "roasting";
-    if (href.startsWith(links().rota + "#") || act === "overview-approvals") return "people";
+    if (href.startsWith("#schedule") || act === "overview-approvals") return "people";
     return "other";
   }
 
@@ -192,7 +193,7 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
     };
     const shiftRequests = {
       title: "Shift requests", icon: "people", value: amount("approvals", x.shiftRequests),
-      action: { href: l.rota + "#requests" },
+      action: { href: "#schedule/requests" },
     };
     const timedSites = x.sites.filter(site => !site.done && !site.closed && !site.overdue && site.dueAt)
       .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
@@ -200,17 +201,28 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
       const id = notice.dismiss.split(":")[1];
       return { ...notice, action: x.sites.some(site => site.id === id) ? diarySite(id) : notice.action };
     });
+    // Cover alerts still use the staff app's site/day URL. Keep the same shift
+    // context in People for both the Today card and its notification.
+    const alerts = x.alerts.map(item => {
+      const notice = hidden ? privateNotice(item) : item;
+      const target = notice.action.href;
+      if (!target?.startsWith(l.rota + "#day/")) return notice;
+      const day = target.slice(l.rota.length + 1);
+      const href = /^day\/[\w-]+\/\d{4}-\d{2}-\d{2}$/.test(day) ? "#schedule/" + day : "#schedule";
+      return {...notice, action:{...notice.action, href}};
+    });
     const operationalNotices = [
-      ...(hidden ? x.alerts.map(privateNotice) : x.alerts),
+      ...alerts,
       ...closures,
       ...attention.filter(notice => notice.action.href === "#payment-hub" || notice.action.href?.startsWith("#payment-hub?tool=automatic") || notice.action.href === "#wholesale/invoices" || notice.action.href?.startsWith("#crm/customers/")),
     ];
     // Leave deadlines and accrual reviews belong with the routine requests. Scheduled rota publication is in Next up.
-    const peopleNotices = attention.filter(notice => notice.action.href === l.rota + "#leave-admin");
+    const peopleNotices = attention.filter(notice => notice.action.href === l.rota + "#leave-admin" || notice.action.href === leaveManagement.href)
+      .map(notice => ({...notice, action:leaveManagement}));
     // New sickness forms sit with the people reviews, each with its own dismiss (src/rota/sickness.ts).
     const sicknessNotices = attention.filter(notice => notice.dismiss?.startsWith("sickness:"));
     const backgroundNotices = attention.filter(notice => !notice.dismiss?.startsWith("closed:") && !notice.dismiss?.startsWith("sickness:") &&
-      (notice.dismiss || notice.icon === "user" || notice.icon === "lock" || notice.action.go === "sites"));
+      (notice.dismiss || notice.icon === "user" || notice.icon === "lock" || notice.action.go === "sites" || notice.action.href?.startsWith("#settings/sites?")));
     const due = [
       x.orders.late > 0 && {
         title: "Late dispatch", detail: ["Oldest due " + shortDay(x.orders.oldestLateDay), "Open orders past their dispatch date"].join(" · "),
@@ -247,7 +259,7 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
       },
       x.leave.annual + x.leave.other > 0 && {
         title: "Time off requests", detail: "Review holiday and other absences", total: x.leave.annual + x.leave.other,
-        priority: 3, at: approvalAt.oldestAbsence, status: "Approval", tone: "acc", action: { href: l.rota + "#leave-admin" },
+        priority: 3, at: approvalAt.oldestAbsence, status: "Approval", tone: "acc", action: leaveManagement,
       },
       x.shiftRequests > 0 && {
         ...shiftRequests, value: undefined, total: x.shiftRequests, priority: 3, at: approvalAt.oldestShiftRequest, status: "Approval", tone: "acc",
@@ -280,9 +292,9 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
 
   function reviewQueues(x, available, shiftRequests) {
     const requests = [
-      { title: "Holiday requests", icon: "cal", value: x.leave.annual, action: { href: links().rota + "#leave-admin" } },
+      { title: "Holiday requests", icon: "cal", value: x.leave.annual, action: leaveManagement },
       shiftRequests,
-      { title: "Other absence requests", icon: "cal", value: x.leave.other, action: { href: links().rota + "#leave-admin" } },
+      { title: "Other absence requests", icon: "cal", value: x.leave.other, action: leaveManagement },
       { title: "Wholesale applications", icon: "people", value: x.pendingAccounts, action: { act: "wh-pending" } },
       { title: "Standing order requests", icon: "coffee", value: x.orders.standingRequests || 0, action: wholesale("standing-requests") },
     ];
@@ -340,7 +352,7 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
 
   function view(d) {
     const pins = shortcuts();
-    const x = d.daily, l = links();
+    const x = d.daily;
     const { available, overdueCount, pendingApprovals, amount, shiftRequests, timedSites, peopleNotices, sicknessNotices, backgroundNotices, priorityRows } = overviewModel(d);
     const shown = filterRows(priorityRows);
     const roast = x.roast?.next;
@@ -375,7 +387,7 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
           <nav id="ov-shortcuts" aria-label="My shortcuts" ${pins.selected.length ? "" : html`hidden`}>${shortcutLinks(pins)}</nav>
           <section class="ov-section ov-work ov-surface glass" aria-labelledby="ov-work-title">
             <header><h2 id="ov-work-title">Wholesale queues</h2>
-              <a class="ov-shortcut" href="#roasting">${svg("roasting")}Roasting Hub</a>
+              <a class="ov-shortcut" href="#roasting">${svg("roasting")}Roastery</a>
             </header>
             <div class="ov-fulfilment">
               ${row({
@@ -406,20 +418,20 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
           </section>
           <section class="ov-section ov-planning ov-surface glass" aria-labelledby="ov-coming-title">
             <header><h2 id="ov-coming-title">Next up</h2></header>
-            ${!x.thisWeekPublished ? row({ title: "Publish this week’s rota", action: { href: `${l.rota}#week/${d.week}` }, icon: "warn", tone: "warn" }) : ""}
+            ${!x.thisWeekPublished ? row({ title: "Publish this week’s rota", action: { href: `#schedule/week/${d.week}` }, icon: "warn", tone: "warn" }) : ""}
             ${row({
               title: "Next week’s rota",
               detail: `Week of ${shortDay(x.nextWeek.week)} · ${count(x.nextWeek.shifts, "shift")}${x.nextWeek.open ? ` · ${x.nextWeek.open} unassigned` : ""}`,
               icon: "cal", status: x.nextWeek.published ? "Published" : "Draft", tone: x.nextWeek.published ? "ok" : "",
-              action: { href: `${l.rota}#week/${x.nextWeek.week}` },
+              action: { href: `#schedule/week/${x.nextWeek.week}` },
             })}
             ${row({
-              title: "Next roast plan", detail: roastDetail, id: "ov-roast-plan",
+              title: "Dispatch roast plan", detail: roastDetail, id: "ov-roast-plan",
               icon: "coffee", status: x.roast && !x.roast.available ? "Unavailable" : "", action: { act: "overview-roast" },
             })}
             ${x.annualLeaveMonday ? row({
               title: count(x.annualLeaveMonday, "person", "people") + " on annual leave Monday",
-              icon: "people", action: { href: l.rota + "#leave" },
+              icon: "people", action: leaveManagement,
             }) : ""}
           </section>
           <section class="ov-section ov-sites ov-surface glass" aria-labelledby="ov-sites-title">
@@ -449,7 +461,7 @@ window.AdminOverview = function ({ html, svg, openSheet, closeSheet, put, getDat
             <h2 id="ov-accounts">${svg("people")}Accounts</h2>
             <p>${count(d.stats.people.active, "active account")} · ${d.stats.people.notSignedIn} yet to sign in</p>
             <div class="ov-background-actions">
-              <button class="btn soft" type="button" data-go="people">People</button>
+              <button class="btn soft" type="button" data-go="people">Team</button>
               <button class="btn soft" type="button" data-go="sites">Site setup</button>
             </div>
           </section>

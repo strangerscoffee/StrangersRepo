@@ -1,5 +1,5 @@
 // The staff admin workspace for the separate consumer storefront.
-window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, openSection, onPanelChange }) => {
+window.AdminConsumer = ({ api, html, raw, svg, put, head, orderTabs, toast, confirmSheet, openSection, onPanelChange }) => {
   const endpoint = "/api/admin/consumer";
   const previewUrl = "https://preview.staffstrangerscoffee.com/";
   const tabs = [
@@ -359,13 +359,13 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   };
   function panel() {
     if (section === "diagnostics") return checkoutDiagnostics();
-    if (!data.connected) return html`<section class="group glass consumer-card consumer-unconnected" aria-label="Storefront connection">
+    if (!data.connected) return html`${section === "orders" ? orderTabs("Online") : ""}<section class="group glass consumer-card consumer-unconnected" aria-label="Storefront connection">
       <span class="ic warn">${svg("warn")}</span>
       <div><h2>Storefront connection unavailable</h2><p>${data.readiness[0]?.detail || "Set up the preview connection to manage demo orders, customer profiles and catalogue availability."}</p></div>
       <button class="btn soft" id="consumerRefresh" type="button" data-act="consumer-refresh">Try again</button>
     </section>`;
     if (section === "overview") return overview();
-    if (section === "orders") return html`<div id="consumerResults">${orders()}</div>`;
+    if (section === "orders") return html`${orderTabs("Online")}<div id="consumerResults">${orders()}</div>`;
     if (section === "collection") return collections.view();
     const [title, note, label, placeholder] = listOptions[section];
     return html`<section class="group glass consumer-card" aria-label="${title}">
@@ -375,17 +375,23 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     </section>`;
   }
 
+  const workspaceTitle = () => section === "orders" ? "Online orders · Preview" : "Consumer (Preview)";
   function workspace() {
+    const toolbar = html`<div class="consumer-toolbar">${data.connected ? navigation() : html`
+      <button class="btn soft" type="button" data-act="consumer-tab" data-id="diagnostics">Checkout diagnostics</button>
+      <button class="btn soft" type="button" data-act="consumer-tab" data-id="products">Products</button>
+      <button class="btn soft" type="button" data-act="consumer-tab" data-id="editor">Site editor</button>`}</div>`;
     return html`
-      ${head("Consumer (Preview)", "", html`<div class="consumer-actions">
+      ${head(workspaceTitle(), "", html`<div class="consumer-actions">
         <a class="btn soft" href="${storefront()}" target="_blank" rel="noopener" aria-label="Open storefront" title="Open storefront">${svg("external")}<span>Open storefront</span></a>
         ${data.connected ? html`<button class="btn soft consumer-refresh" id="consumerRefresh" type="button" data-act="consumer-refresh" ${updating || writes.size ? raw("disabled") : ""} aria-label="Refresh consumer preview data" title="Refresh consumer preview data">
           ${svg("refresh")}<span>Refresh</span>
         </button>` : ""}
       </div>`)}
-      ${data.connected ? html`<div class="consumer-toolbar">${navigation()}</div>` : html`<div class="consumer-toolbar"><button class="btn soft" type="button" data-act="consumer-tab" data-id="diagnostics">Checkout diagnostics</button><button class="btn soft" type="button" data-act="consumer-tab" data-id="products">Products</button><button class="btn soft" type="button" data-act="consumer-tab" data-id="editor">Site editor</button></div>`}
+      ${section === "orders" ? "" : toolbar}
       <p class="consumer-message" id="consumerMessage" role="status" ${message ? "" : raw("hidden")}>${message}</p>
-      <div id="consumerPanel" aria-busy="${String(updating)}">${panel()}</div>`;
+      <div id="consumerPanel" aria-busy="${String(updating)}">${panel()}</div>
+      ${section === "orders" ? toolbar : ""}`;
   }
 
   async function load() {
@@ -598,6 +604,8 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     clearTimeout(searchTimer);
     orderDrilledIn = false;
     browseScroll = 0;
+    const workspaceRoot = find("consumerWorkspace");
+    workspaceRoot.querySelector(".pagehead h1").textContent = workspaceTitle();
     const tabGroup = find("consumerTabs");
     for (const button of tabGroup.querySelectorAll("button")) button.setAttribute("aria-pressed", button.dataset.id === id);
     const picker = find("consumerSection");
@@ -605,8 +613,13 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     const panelRoot = find("consumerPanel");
     report("");
     put(panelRoot, panel());
+    // Keep the Orders navigation first for keyboard users as well as visually.
+    const toolbar = workspaceRoot.querySelector(".consumer-toolbar");
+    if (id === "orders") toolbar.before(find("consumerMessage"), panelRoot);
+    else if (panelRoot.nextElementSibling === toolbar) toolbar.after(find("consumerMessage"), panelRoot);
     SC.reveal(panelRoot, { offset: 5 });
-    if (!opener.isConnected) {
+    if (id === "orders") panelRoot.querySelector('.w-hub-tabs [aria-current="page"]')?.focus();
+    else if (!opener.isConnected) {
       const control = picker.getClientRects().length ? picker : tabGroup.querySelector('[aria-pressed="true"]');
       control?.focus({ preventScroll: true });
     }

@@ -1,5 +1,5 @@
 import type { Env } from "./http";
-import { addDays, mondayOf, type Pack, type SaleLine } from "./insightsMath";
+import { addDays, mondayOf, type Pack } from "./insightsMath";
 import type { DispatchOrder } from "./insightsOperations";
 import { customerFollowups, type TradeAccount, type TradeLine } from "./insightsTradeMath";
 import { historyCoffeeItems } from "./quickbooks/historyInsights";
@@ -46,7 +46,18 @@ async function reviewedCoffee(env: Env, from: string, until: string, cutover: st
 
 const activeOrders = (order: DispatchOrder) => ["New", "Preparing", "Ready"].includes(order.status);
 
-export async function tradeInsights(env: Env, today: string, site: Source, view: "sales" | "followups", csv: SaleLine[]) {
+// Imported CSV sales have no verified account. These views only need a distinct document count.
+// Keep the same document key and coffee eligibility as historyLines in insights.ts.
+async function unassignedDocuments(env: Env, from: string, until: string) {
+  if (until <= from) return 0;
+  const row = await env.DB.prepare(`SELECT COUNT(DISTINCT h.kind || ':' || COALESCE(NULLIF(h.doc,''),h.date || h.customer)) AS n
+    FROM sales_history h JOIN sales_history_products p ON p.product=h.product
+    WHERE h.date>=? AND h.date<? AND json_extract(p.data,'$.pack') IS NOT 'ignore'
+      AND CAST(json_extract(p.data,'$.grams') AS REAL)>0`).bind(from, until).first<{n:number}>();
+  return row?.n ?? 0;
+}
+
+export async function tradeInsights(env: Env, today: string, site: Source, view: "sales" | "followups") {
   const [saved, titles] = await Promise.all([
     env.DB.prepare(`SELECT id,json_extract(data,'$.business') AS name,json_extract(data,'$.status')='On hold' AS hold,
       json_extract(data,'$.hidePrices')=1 AS internal FROM wholesale_preview WHERE kind='customer'`)
@@ -72,13 +83,15 @@ export async function tradeInsights(env: Env, today: string, site: Source, view:
     }));
   });
   const until = site.first && site.first < week ? site.first : week;
-  const reviewed = await reviewedCoffee(env, historyFrom, week, until, names);
+  const [reviewed, csvUnassigned] = await Promise.all([
+    reviewedCoffee(env, historyFrom, week, until, names),
+    unassignedDocuments(env, historyFrom, until),
+  ]);
   for (const row of reviewed.lines) if (row.account && accountMap.get(row.account)?.internal) row.channel = "shops";
-  const unresolvedCsv = csv.filter(line => line.day >= historyFrom && line.day < until);
   const lines = [...local, ...reviewed.lines];
   const generatedAt = Date.now();
   const coverage = { generatedAt, siteFrom: site.first, historyFrom: reviewed.coveredFrom, historyTo: reviewed.coveredTo && reviewed.coveredTo >= until ? addDays(until, -1) : reviewed.coveredTo,
-    csvUnassigned: new Set(unresolvedCsv.map(line => line.order)).size, unresolved: reviewed.unread, adjustmentThrough: reviewed.adjustmentThrough,
+    csvUnassigned, unresolved: reviewed.unread, adjustmentThrough: reviewed.adjustmentThrough,
     legacyMissingDispatch: site.facts.filter(order => order.status === "Dispatched" && !order.dispatched && order.placed >= prior && order.placed < week).length,
     noDispatchDate: site.facts.filter(order => activeOrders(order) && !order.promised).length };
   if (view === "followups") return { ...customerFollowups(today, lines.filter(row => row.channel !== "shops"), site.facts, accounts), coverage };

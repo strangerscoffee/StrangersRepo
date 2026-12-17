@@ -761,7 +761,7 @@ test('Staff and Admin order commits require the original session and current per
   env.DISPATCH_EMAIL_QUEUE = { async send(signal) { signals.push(signal); } };
   const ctx = { waitUntil(work) { jobs.push(work); } };
   const perform = (method, path, cookie, body, host = 'staff.example') => worker.fetch(new Request(`https://${host}${path}`, {
-    method, headers: { 'content-type': 'application/json', ...(cookie && { cookie }) },
+    method, headers: { 'content-type': 'application/json', ...(cookie && { cookie }), ...(path.startsWith('/api/admin/crm/') && {origin: 'https://' + host}) },
     ...(body !== undefined && { body: JSON.stringify(body) }),
   }), env, ctx);
   const send = async (...args) => {
@@ -805,8 +805,8 @@ test('Staff and Admin order commits require the original session and current per
     delay = { match, entered, resume };
     const pending = action();
     try {
-      const held = await Promise.race([entered.promise.then(() => true), pending.then(() => false)]);
-      assert.equal(held, true, 'request reached the expected database write');
+      const early = await Promise.race([entered.promise.then(() => null), pending]);
+      if (early) assert.fail(`Request returned ${early.status} before ${match}: ${await early.text()}`);
       await revoke();
     } finally { resume.resolve(); }
     return pending;
@@ -869,4 +869,57 @@ test('Staff and Admin order commits require the original session and current per
   assert.deepEqual([current.enabled, current.version], [true, 3]);
   const revised = await (await admin('PUT', accessPath, grant)).json();
   assert.deepEqual([revised.enabled, revised.version], [false, 4]);
+
+  // Revoking access between review and commit must also protect a tab
+  // change and the transaction that settles its orders together.
+  const tabBuyer = '2363ab71-c236-4890-a50f-5c811dc53d0c';
+  const tabOrder = 'WS-' + '2'.repeat(32);
+  const tabPath = '/api/staff-orders/orders/' + tabOrder + '/tab';
+  insert.run('customer', tabBuyer, JSON.stringify({ business: 'Test buyer', status: 'Active' }));
+  insert.run('order', tabOrder, JSON.stringify({ customerId: tabBuyer, preview: false, status: 'Preparing', delivery: 'Roastery collection',
+    business: 'Test buyer', grams: 1000, packs: 1, pence: 1800, lines: [{ title: 'Fixture coffee', pack: 'kilo', quantity: 1 }] }));
+  const readTab = () => sqlite.prepare("SELECT version, json_type(data,'$.tab') AS tab, json_extract(data,'$.tabClearedId') AS cleared FROM wholesale_preview WHERE id=?").get(tabOrder);
+  const addTab = { ifVersion: 1, onTab: true };
+  const tabStaff = await login(staff.username);
+  await setAccess(true, 4);
+  await assertRefused(await finish(orderWrite, () => perform('PUT', tabPath, tabStaff, addTab),
+    () => setAccess(false, 5)), 403, 'permission_denied');
+  assert.deepEqual({ ...readTab() }, { version: 1, tab: null, cleared: null });
+  await setAccess(true, 6);
+  await send('PUT', tabPath, tabStaff, addTab);
+  const settle = { orderIds: [tabOrder], seenVersions: { [tabOrder]: 2 } };
+  const claim = /^INSERT INTO wholesale_tabs /;
+  const clearPath = '/tabs/' + tabBuyer + '/clear';
+  await assertRefused(await finish(claim, () => perform('POST', '/api/staff-orders' + clearPath, tabStaff, settle),
+    () => setAccess(false, 7)), 403, 'permission_denied');
+  const tabAdmin = await login(delegate.username);
+  await assertRefused(await finish(claim, () => perform('POST', '/api/admin/wholesale' + clearPath, tabAdmin, settle, env.ADMIN_HOST),
+    () => send('POST', '/api/auth/logout', tabAdmin, {})), 401, 'unauthenticated');
+
+  // CRM must honour the feature switches and their dependencies at the instant
+  // of the write. The original admin session stays valid during each change.
+  const toggle = (feature, enabled) => admin('PUT', 'crm/features/' + feature, { enabled });
+  for (const feature of ['workspace', 'customers', 'sources.wholesale', 'account.people', 'account.access', 'account.tab', 'account.rules']) await toggle(feature, true);
+  const commerce = '/api/admin/crm/customers/' + encodeURIComponent('wholesale:' + tabBuyer) + '/account/coffee/';
+  const attempt = (action, data, cookie = owner) => perform(action === 'tab-clear' ? 'POST' : 'PUT', commerce + action, cookie, data, env.ADMIN_HOST);
+  const change = { revision: 1, autoTab: true };
+  const clear = { ...settle, seen: [tabOrder] };
+  for (const [match, action, data, feature] of [
+    [claim, 'tab-clear', clear, 'account.tab'],
+    [orderWrite, 'tab', change, 'sources.wholesale'],
+    [orderWrite, 'rules', { revision: 1, noMinimumOrder: true, hidePrices: true }, 'account.rules'],
+  ]) {
+    await assertRefused(await finish(match, () => attempt(action, data), () => toggle(feature, false)), 409, 'crm_feature_off');
+    await toggle(feature, true);
+  }
+  for (const [match, action, data] of [[claim, 'tab-clear', clear], [orderWrite, 'tab', change]]) {
+    const session = await login(delegate.username);
+    await assertRefused(await finish(match, () => attempt(action, data, session),
+      () => send('POST', '/api/auth/logout', session, {})), 401, 'unauthenticated');
+  }
+  assert.equal(sqlite.prepare("SELECT version FROM wholesale_preview WHERE kind='customer' AND id=?").get(tabBuyer).version, 1);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM audit_log WHERE kind='crm_account_commerce'").get().n, 0);
+  assert.deepEqual({ ...readTab() }, { version: 2, tab: 'object', cleared: null });
+  assert.equal(sqlite.prepare('SELECT COUNT(*) n FROM wholesale_tabs').get().n, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM audit_log WHERE kind='wholesale_tab_cleared'").get().n, 0);
 });

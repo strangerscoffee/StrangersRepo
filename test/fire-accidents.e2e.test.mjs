@@ -165,3 +165,101 @@ test("fire safety records: admins see every site's fire checks in one log; staff
     await d.ctx.close();
   }
 });
+
+for (const [tab, field, submit] of [["accidents", "#aPerson", "#aSave"], ["maintenance", "#mTitle", "#mSave"],
+  ["suppliers", "#s_name", "#sForm .btn:not(.ghost)"], ["contacts", "#c_name", "#cForm .btn:not(.ghost)"]]) {
+  test("A pending " + tab + " save cannot duplicate a record or clear another site's draft", { timeout: 60000 }, async () => {
+    const { ctx, page, errors } = await device(["contacts", "suppliers"].includes(tab) ? ADMIN : ALEX, { viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+    const held = Promise.withResolvers(), release = Promise.withResolvers(), writes = [];
+    try {
+      await page.route("**/api/db/set", async route => {
+        const body = route.request().postDataJSON();
+        if (!body.path.startsWith(tab + "/")) return route.continue();
+        writes.push(body);
+        held.resolve();
+        await release.promise;
+        await route.continue();
+      });
+      await page.goto(srv.base + "/?site=roastery#" + tab);
+      await page.locator("#addBtn").click();
+      await page.locator(field).fill("Initial " + tab);
+      if (tab === "accidents") await page.locator("#aWhat").fill("First fixture");
+      if (tab === "contacts") {
+        await page.locator("#c_phone").fill("01603 654321");
+        await page.locator("#c_visibility").selectOption("shared-business");
+      }
+      const save = page.locator(submit);
+      await save.click();
+      await held.promise;
+      assert.ok(await save.isDisabled());
+      assert.ok(await page.locator(field).evaluate(el => !!el.closest("[inert]")));
+      await save.evaluate(button => button.click());
+      await page.locator("[data-sitebtn]:visible").click();
+      await page.locator('#siteList [data-site="cafe"]').click();
+      await page.locator("#addBtn").click();
+      await page.locator(field).fill("New cafe draft");
+      assert.ok(await save.isEnabled());
+      const reply = page.waitForResponse(r => r.url().endsWith("/api/db/set") && r.request().postDataJSON().path === writes[0].path);
+      release.resolve();
+      await (await reply).finished();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.ok(await page.locator(field).isVisible());
+      assert.equal(await page.locator(field).inputValue(), "New cafe draft");
+      assert.equal(writes.length, 1);
+      assert.deepEqual(errors, []);
+    } finally { release.resolve(); await ctx.close(); }
+  });
+}
+
+test("Accident entry stays private and ready to retry after a temporary save refusal", { timeout: 60000 }, async () => {
+  const { ctx, page, errors } = await device(ALEX, { viewport: { width: 390, height: 844 } });
+  try {
+    await page.goto(srv.base + "/#accidents");
+    await page.locator("#addBtn").click();
+    const submit = page.locator("#aSave");
+    await submit.click();
+    assert.equal(await page.evaluate(() => document.activeElement.id), "aPerson");
+    await page.locator("#aPerson").fill("Private test person");
+    await page.locator("#aWhat").fill("Private incident fixture");
+    await page.route("**/api/db/set", route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+    await submit.click();
+    await page.locator("#aMsg[role=status]", { hasText: "draft is still here" }).waitFor();
+    assert.equal(await page.locator("#aWhat").inputValue(), "Private incident fixture");
+    assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes("Private incident fixture")), false);
+    await submit.click();
+    await page.locator("#aList .xrow", { hasText: "Private test person" }).waitFor();
+    assert.ok(await page.locator("#aFormPanel").isHidden());
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+test("Fire notes keep focus across live updates and totals wait for every selected site", { timeout: 60000 }, async () => {
+  const { ctx, page, errors } = await device(ADMIN, { viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+  try {
+    const check = name => ({ name, how: "", freq: "weekly", who: "", createdAt: Date.now() });
+    await call("POST", "/api/db/set", { path: "fire/fixture-one", data: check("Initial fixture check") });
+    await page.goto(srv.base + "/#fire");
+    const row = page.locator("#fList .xrow", { hasText: "Initial fixture check" });
+    await row.locator(".xmain").click();
+    const note = row.getByLabel("Note for Initial fixture check");
+    await note.fill("Draft fire note");
+    await call("POST", "/api/db/set", { path: "fire/fixture-two", data: check("Second fixture check") });
+    await page.locator("#fList .xrow", { hasText: "Second fixture check" }).waitFor();
+    assert.equal(await note.inputValue(), "Draft fire note");
+    assert.ok(await note.evaluate(el => document.activeElement === el));
+    await page.route("**/api/db/poll", async route => {
+      const q = route.request().postDataJSON().queries.find(q => q.path === "sites/cafe/fire");
+      if (!q) return route.continue();
+      const response = await route.fetch(), json = await response.json();
+      delete json.results[q.key];
+      await route.fulfill({ response, json });
+    });
+    await page.goto(srv.base + "/#firelog");
+    await page.locator("#flList [role=status]", { hasText: "for Cafe…" }).waitFor();
+    assert.equal(await page.locator("#flStats .stat").count(), 0);
+    await page.locator("#flSites button", { hasText: "Roastery" }).click();
+    await page.locator("#flList .xrow", { hasText: "Initial fixture check" }).waitFor();
+    assert.equal(await page.locator("#flStats .stat").count(), 3);
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});

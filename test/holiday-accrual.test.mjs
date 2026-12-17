@@ -177,6 +177,8 @@ test("the daily run reminds staff once per stage, lists them for admins and reco
   assert.match(toAlice[0].text, /twice as long as the holiday/);
   assert.equal(mine.filter((m) => m.to[0] === "beth@example.test").length, 0);
   assert.equal(toOwner.length, 1);
+  for (const body of [toOwner[0].text, toOwner[0].html]) assert.match(body, /\/admin#schedule\/leave-admin/);
+  assert.doesNotMatch(toAlice[0].text + toAlice[0].html, /#schedule/);
   assert.match(toOwner[0].text, /Alice Part: 20 days \(Three months left/);
   assert.doesNotMatch(toAlice[0].text, /Beth/);
   refuseReminder = false;

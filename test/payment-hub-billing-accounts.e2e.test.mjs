@@ -125,6 +125,54 @@ async function checkSheetHeader(page) {
   assert.ok(header.y >= mast.y + mast.height - 1, JSON.stringify({ mast, header }));
 }
 
+test('Billing account paging keeps the selected details, handles retries and opens invoices from the directory', { timeout:45_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  await seedAccounts(fixture);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, { width:1440, height:920 }, true);
+  const page = await context.newPage();
+  page.setDefaultTimeout(12000);
+  const accounts = '/api/admin/wholesale/invoicing/accounts';
+  const first = { id:'beech', business:invoiceBusiness, balancePence:1700, openCount:1 };
+  const second = { id:'acacia', business:shortBusiness, balancePence:0, unconfirmed:1 };
+  const reads = [];
+  let details = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname === accounts + '/beech') details++; });
+  await page.route(url => url.pathname === accounts, route => {
+    const cursor = new URL(route.request().url()).searchParams.get('after');
+    reads.push(cursor);
+    if (reads.length === 2) return route.fulfill({ status:503, json:{ message:'Report temporarily unavailable' } });
+    return route.fulfill({ json:{ includeDirectory:true, customerDirectory:true, accounts:cursor ? [first, second] : [first], next:cursor ? null : 'first' } });
+  });
+  await enterDirectory(page);
+  const preview = page.locator('[data-iw-account-detail]');
+  await heading(preview, invoiceBusiness).waitFor();
+  const more = page.getByRole('button', { name:'More accounts' });
+  await more.press('Enter');
+  await page.getByText('Couldn’t load more billing accounts. Try again.').waitFor();
+  await more.press('Enter');
+  const next = accountRow(page, shortBusiness);
+  await next.waitFor();
+  assert.equal(await next.evaluate(node => node === document.activeElement), true);
+  assert.match(await next.innerText(), /Unconfirmed/);
+  assert.doesNotMatch(await next.innerText(), /£0\.00/);
+  assert.equal(await accountRow(page, invoiceBusiness).count(), 1);
+  assert.equal(details, 1, 'paging does not request the selected account again');
+  assert.deepEqual(reads, [null, 'first', 'first']);
+  await preview.getByRole('button', { name:'Open invoice', exact:true }).click();
+  await heading(page.locator('#sheet'), invoiceNumber).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('link', { name:'Back to Invoices' }).click();
+  await page.getByRole('navigation', { name:'Invoice account tools' }).getByRole('link', { name:'Billing accounts', exact:true }).click();
+  await more.waitFor();
+  assert.deepEqual(reads, [null, 'first', 'first', null], 'reopening the directory refreshes its totals');
+  await page.getByRole('link', { name:'Import emails', exact:true }).click();
+  const accountLink = page.locator('.iw-account-list a').filter({ hasText:invoiceBusiness });
+  assert.equal(await accountLink.getAttribute('href'), '#payment-hub/invoices?tool=account&customer=beech&branch=all');
+});
+
 test('Billing accounts uses a single phone pane and preserves the desktop directory', { timeout:60_000 }, async t => {
   const fixture = await startEditorFixture();
   t.after(() => fixture.stop());

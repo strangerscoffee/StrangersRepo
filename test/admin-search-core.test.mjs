@@ -70,6 +70,26 @@ test("people search ranks exact names and matches all partial words in any order
   assert.deepEqual(await find("smith % unrelated"), []);
 });
 
+test("site filters only read records that carry assignments and match the café by its accented name", async t => {
+  const { sqlite, queries, search } = await fixture(t);
+  sqlite.exec(`
+    INSERT INTO users (id,name,name_key,role,pin_hash,pin_salt,active,created_at,updated_at)
+      VALUES ('pat','Pat','pat','staff','','',1,1,1);
+    INSERT INTO rota_people(user_id,primary_site,sites,updated_at) VALUES ('pat','cafe','[]',1);
+  `);
+  const response = await search("Café", { site:"cafe" });
+  assert.deepEqual(response.unavailable, []);
+  assert.deepEqual(response.results.map(hit => hit.route), ["#settings/sites?site=cafe", "#people?person=pat"]);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0].sql, /FROM users/);
+  for (const scope of ["orders", "money", "customers"]) {
+    assert.deepEqual(await search("coffee", { scope, site:"cafe" }), { results:[], unavailable:[] });
+    assert.equal(queries.length, 0, scope);
+  }
+  await assert.rejects(search("coffee", {site:false}), /Choose a site/);
+  assert.equal(queries.length, 0);
+});
+
 test("pasted labels narrow search before dispatch and preserve scope and source retry", async t => {
   const { sqlite, queries, search } = await fixture(t);
   const orderId = "WS-F0000000000000000000000000000001";
@@ -150,4 +170,14 @@ test("reversed partial words find a diary section for the selected kitchen", asy
   const { results, unavailable } = await search("diary log temp", { scope: "people", source: "Operations", site: "cafe" });
   assert.deepEqual(unavailable, []);
   assert.deepEqual(results.map(hit => [hit.id, hit.route]), [["diary:templog", links.diary + "?site=cafe#templog"]]);
+});
+
+test("Accident book search only links to the selected kitchen's page and reads no entries", async t => {
+  const { search, queries } = await fixture(t);
+  const options = { scope: "people", source: "Operations", site: "cafe" };
+  const { results, unavailable } = await search("accident book", options);
+  assert.deepEqual(unavailable, []);
+  assert.deepEqual(results.map(hit => [hit.id, hit.route]), [["diary:accidents", links.diary + "?site=cafe#accidents"]]);
+  assert.deepEqual(await search("accident book", {...options, site:"office"}), {results:[], unavailable:[]});
+  assert.equal(queries.length, 0);
 });

@@ -427,6 +427,12 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
         markFields(dialogueScope,overlay,desired);
       } else dialog?.removeAttribute('data-consumer-theme');
       applyFields(desired);
+      // Gift link text and titles are independently editable. Follow both on edit and undo.
+      if (baseScope === 'shop') for (const link of doc.querySelectorAll('.shop-gift-copy a[aria-label]')) {
+        const title = link.closest('.shop-gift-copy').querySelector('h3')?.textContent;
+        const name = [link.textContent, title].filter(Boolean).join(' · ');
+        if (name && link.getAttribute('aria-label') !== name) link.setAttribute('aria-label', name);
+      }
       if (preview) for (const node of previousTargets.keys()) {
         if (!targets.has(node)) unmark(node);
       }

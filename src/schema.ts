@@ -1188,6 +1188,16 @@ const MIGRATIONS: Migration[] = [
     await env.DB.prepare(`CREATE INDEX IF NOT EXISTS wholesale_invoice_followups_due
       ON ${table}(json_extract(collection_case,'$.reviewOn'),invoice_id) WHERE collection_case IS NOT NULL`).run();
   } },
+  { id: 125, name: "Search current QuickBooks receipt names and references", run: async env => {
+    await env.DB.batch([
+      env.DB.prepare(`CREATE INDEX IF NOT EXISTS qb_receipts_search_reference ON qb_payment_receipts(
+        realm_id,connection_generation,connection_version,reference COLLATE NOCASE,payment_id)
+        WHERE environment='production' AND currency='GBP' AND reference<>''`),
+      env.DB.prepare(`CREATE INDEX IF NOT EXISTS qb_receipts_search_name ON qb_payment_receipts(
+        realm_id,connection_generation,connection_version,customer_name,payment_id)
+        WHERE environment='production' AND currency='GBP'`),
+    ]);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

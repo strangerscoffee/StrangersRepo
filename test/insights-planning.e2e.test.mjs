@@ -17,6 +17,74 @@ const coffeeLine = (quantity, pack = "kilo", price = 2400) => ({
   productId: "campo", title: "Colombia Campo Santo Washed", pack, quantity, price, grams: pack === "half" ? 500 : 1000, grind: "beans",
 });
 
+test("Roast planning saves 10 g steps and a delayed save leaves a replacement draft open", async t => {
+  const fixture = await startEditorFixture({ assetsDirectory: process.env.STRANGERS_ASSETS_DIRECTORY });
+  t.after(() => fixture.stop());
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, { width: 390, height: 844 }, true);
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  const writes = [], errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("request", request => {
+    if (request.method() === "PUT" && request.url() === admin + path + "/settings") writes.push(request.postDataJSON());
+  });
+  await page.goto(admin + "/#settings/roasting");
+  const open = page.getByRole("button", { name: "Edit batch settings" });
+  await open.click();
+  const green = page.locator("#insBatchKg"), roasted = page.locator("#insYieldKg");
+  const save = page.getByRole("dialog").getByRole("button", { name: "Save", exact: true });
+  await green.fill("11.41");
+  for (const weight of ["0.001", "8.123", "11.42", ""]) {
+    await roasted.fill(weight);
+    await save.click();
+    assert.equal(await roasted.evaluate(field => field.validity.valid), false);
+  }
+  assert.deepEqual(writes, []);
+  await roasted.fill("9.61");
+  await roasted.press("Enter");
+  await page.getByText("9.61 kg", { exact: true }).waitFor();
+  const snapshot = await (await fixture.request(admin, "/api/admin/roasting", "GET", undefined, fixture.cookie)).json();
+  assert.deepEqual([snapshot.settings.chargeGrams, snapshot.settings.yieldGrams], [11410, 9610]);
+
+  // Reopening Insights immediately after a Roastery change must use the new batch size.
+  const batch = page.getByRole("button", { name: /kg green.*kg roasted/ });
+  await page.evaluate(() => { location.hash = "wholesale/insights"; });
+  assert.match(await batch.innerText(), /11\.41 kg green.*9\.61 kg roasted/);
+  await page.evaluate(() => { location.hash = "roasting"; });
+  await page.locator(".rh-hub").waitFor();
+  const updated = await fixture.request(admin, "/api/admin/roasting", "POST", {
+    action: "settings", requestId: crypto.randomUUID(), ifVersion: snapshot.settings.version,
+    chargeGrams: 11700, yieldGrams: 9700,
+  }, fixture.cookie);
+  assert.ok(updated.ok);
+  await page.evaluate(() => { location.hash = "wholesale/insights"; });
+  assert.match(await batch.innerText(), /11\.7 kg green.*9\.7 kg roasted/);
+  await batch.click();
+  assert.equal(await green.inputValue(), "11.7");
+
+  const release = Promise.withResolvers();
+  await page.route(admin + path + "/settings", async route => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    await release.promise;
+    return route.fulfill({ json: { ok: true } });
+  });
+  const first = await page.locator("#insBatchForm").elementHandle();
+  try {
+    await Promise.all([
+      page.waitForRequest(request => request.method() === "PUT" && request.url() === admin + path + "/settings"),
+      save.click(),
+    ]);
+    await page.keyboard.press("Escape");
+    await open.click();
+    await green.fill("11.85");
+  } finally { release.resolve(); }
+  await page.waitForFunction(form => !form.dataset.busy, first);
+  assert.equal(await green.inputValue(), "11.85");
+  assert.deepEqual(errors, []);
+});
+
 test("dispatch, saved forecasts, account identity and revenue drivers work from warehouse records", async t => {
   const fixture = await startEditorFixture({ assetsDirectory: process.env.STRANGERS_ASSETS_DIRECTORY });
   t.after(() => fixture.stop());
@@ -175,7 +243,11 @@ test("dispatch, saved forecasts, account identity and revenue drivers work from 
       await page.getByRole("button", { name: "Customer follow-ups", exact: true }).click();
       await page.getByRole("heading", { name: "Customer follow-ups" }).waitFor();
       await page.locator(".ins-followup-row summary").first().click();
-      await page.getByRole("link", { name: "Open customer history" }).waitFor();
+      const historyLink = page.getByRole("link", { name: "Open customer history" });
+      await historyLink.waitFor();
+      const [route, query] = (await historyLink.getAttribute("href")).split("?");
+      assert.equal(decodeURIComponent(route), "#crm/customers/wholesale:" + buyerA);
+      assert.equal(new URLSearchParams(query).get("tab"), "history");
       await page.getByText("Market Branch", { exact: true }).waitFor();
       const filters = page.getByRole("group", { name: "Filter customer follow-ups" });
       const account = page.locator(".ins-followup-row").first();
@@ -261,5 +333,22 @@ test("dispatch, saved forecasts, account identity and revenue drivers work from 
     await page.locator("#insCustSearch").fill("107 cafe");
     assert.match(await page.locator("#insPickList .ins-pick-row").innerText(), /Café 107/);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    // Failure to read a single customer must not silently replace the report with every account.
+    const scopes = [];
+    const requested = customers.at(-1);
+    await page.route(url => url.pathname === path, route => {
+      scopes.push(new URL(route.request().url()).searchParams.get("customer"));
+      const status = [403, 503][scopes.length - 1];
+      return status ? route.fulfill({ status, json: { message: "Customer report unavailable " + status } })
+        : route.fulfill({ json: { ...start, customers, customer: requested } });
+    });
+    await page.locator("#insPickList .ins-pick-row").click();
+    for (const status of [403, 503]) {
+      await page.getByText("Customer report unavailable " + status, { exact: true }).waitFor();
+      assert.equal(await page.locator(".ins-workspace").count(), 0);
+      await page.getByRole("button", { name: "Try again", exact: true }).click();
+    }
+    await page.locator('[data-act="wh-ins-pick"]').filter({ hasText: requested.name }).waitFor();
+    assert.deepEqual(scopes, Array(3).fill(requested.key));
   } finally { await context.close(); }
 });

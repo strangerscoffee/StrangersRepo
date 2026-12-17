@@ -158,7 +158,9 @@ test("Replace label cancels the Click & Drop order and frees the order for a new
   const audit = await db.prepare("SELECT actor, text FROM audit_log WHERE kind='royal_mail_label_replaced'").all();
   assert.equal(audit.results.length, 1);
   assert.match(audit.results[0].text, /Packing Staff \(staff\) replaced .* Reason: Customer added two bags/);
-  assert.ok(emails.some(mail => /Royal Mail label cancelled for Example Coffee Bar by Packing Staff/.test(mail.subject)), JSON.stringify(emails.map(m => m.subject)));
+  const notification = emails.find(mail => /Royal Mail label cancelled for Example Coffee Bar by Packing Staff/.test(mail.subject));
+  assert.ok(notification, JSON.stringify(emails.map(m => m.subject)));
+  for (const content of [notification.html, notification.text]) assert.ok(content.includes(admin + "/#wholesale/orders?order=" + single));
   const fresh = await (await staff(single)).json();
   assert.equal(fresh.canCreate, true, "a new label can be requested");
   assert.equal(fresh.canReplaceLabel, false);

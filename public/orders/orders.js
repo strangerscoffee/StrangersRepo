@@ -34,24 +34,6 @@
  const packProblems=new Map(),shippingSummaries=new Map(),labelRequests=new Map();
  let activeOrder=null,heldOrder=null,mobilePacking=false,deskTotals=null,totalsMode='remaining',dispatchReview=null,shippingReview=null,totalsSequence=0;
  let orderingIdentity=null,packingTrigger=null;
- const pendingPrefix=()=>orderingIdentity?'sc.staffOrders.pending.'+orderingIdentity+'.':null;
- const pendingKey=p=>pendingPrefix()+p.payload.requestId;
- function savedAttempts(){
-  const prefix=pendingPrefix(),found=[];if(!prefix)return found;
-  for(let i=0;i<localStorage.length;i++){
-   const key=localStorage.key(i);if(!key?.startsWith(prefix))continue;
-   const p=JSON.parse(localStorage.getItem(key));
-   if(p?.identity!==orderingIdentity||typeof p.business!=='string'||!p.payload||!/^[a-f0-9-]{36}$/i.test(p.payload.requestId)||!Array.isArray(p.payload.lines)||!p.payload.lines.length||key!==prefix+p.payload.requestId)throw new Error('Saved order recovery data needs checking. Ask an admin to check recent orders before placing another.');
-   found.push(p);
-  }
-  return found.sort((a,b)=>(a.at||0)-(b.at||0));
- }
- function retainAttempt(p){localStorage.setItem(pendingKey(p),JSON.stringify(p));}
- function removeAttempt(p){
-  if(p.identity!==orderingIdentity)return;
-  const key=pendingKey(p),saved=JSON.parse(localStorage.getItem(key)||'null');
-  if(saved?.identity===p.identity&&saved.payload?.requestId===p.payload.requestId)localStorage.removeItem(key);
- }
  const paths={chev:'<path d="m9 6 6 6-6 6"/>',warn:'<path d="m12 3 10 18H2zM12 9v5M12 17h.01"/>',info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',coffee:'<path d="M5 8h12v7a6 6 0 0 1-12 0V8ZM17 9h2a3 3 0 0 1 0 6h-2"/>',doc:'<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',ok:'<path d="m5 12 5 5 9-10"/>',user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',...iconPaths};
  const svg=key=>svgi(paths[key]||paths.coffee);
  const filters=[['open','Open orders'],['prepare','To pack'],['New','New'],['Preparing','Preparing'],['Ready','Ready'],['Dispatched','Dispatched'],['Cancelled','Cancelled'],['history','History'],['attention','Attention'],['all','All orders']];
@@ -90,7 +72,6 @@
  const findOrder=id=>rows.find(row=>row.id===id)||(heldOrder?.id===id?heldOrder:null);
  let tabs={open:[],cleared:[],threshold:6000},tabSelected=null,tabConfirm=false;
  const picked=new Set();
- let draft=null; // the order being taken for a customer (in memory only)
  let batch=null; // {status, confirm, running, done} while marking selected orders
  const kilos=new Intl.NumberFormat('en-GB',{maximumFractionDigits:2});
  const weight=grams=>kilos.format(grams/1000)+' kg';
@@ -144,7 +125,7 @@
   document.documentElement.setAttribute('data-orders-locked','');closeDialogs();
   if(clear){packingTrigger=null;setOrderTools(false);displayDispatchMode('single');sequence++;rows=[];customers=[];customerRequest++;tabs={open:[],cleared:[],threshold:6000};tabSelected=null;$('tabList').replaceChildren();$('clearedList').replaceChildren();$('tabDetail').replaceChildren();selected=null;cursor=null;picked.clear();picking=false;editing=false;batch=null;
    activeOrder=heldOrder=null;mobilePacking=false;deskTotals=null;totalsSequence++;packProblems.clear();shippingSummaries.clear();labelRequests.clear();dispatchReview=null;shippingReview=null;
-   for(const id of ['orderList','orderDetail','orderEdit','orderDialogAction','mobilePacking','packingDesk','deskBagTotals','deskDispatchBody','shippingBody','shippingPrimary','customerList','customerDetail','customerActions','customerCount','tabCount','totalsBody','newOrderForm','newOrderFoot'])$(id).replaceChildren();draft=null;
+   for(const id of ['orderList','orderDetail','orderEdit','orderDialogAction','mobilePacking','packingDesk','deskBagTotals','deskDispatchBody','shippingBody','shippingPrimary','customerList','customerDetail','customerActions','customerCount','tabCount','totalsBody','newOrderForm','newOrderFoot'])$(id).replaceChildren();orderEntry.reset();
    for(const trigger of accountTriggers){trigger.textContent='';trigger.removeAttribute('aria-label');trigger.hidden=true;}
    $('ordersContent').hidden=true;renderedOrdersKey='';}
  }
@@ -170,7 +151,7 @@
   $('signedIn').textContent=name;
   $('signedInInitials').textContent=SC.initials(name);
   for(const trigger of accountTriggers){
-   trigger.setAttribute('aria-label',name+' — account menu');
+   trigger.setAttribute('aria-label',(trigger.id==='signedInInitials'?SC.initials(name)+' · ':'')+name+' — account menu');
    trigger.hidden=false;
   }
  }
@@ -1054,19 +1035,23 @@
  let amend=null;
  async function openAmend(row){
   editing=true;
-  const current=amend={row,catalogue:null,lines:row.lines.map(l=>({productId:l.productId,pack:l.pack,grind:l.grind,quantity:l.quantity})),scope:'once',busy:false,error:''};
+  const current=amend={row,catalogue:null,lines:row.lines.map(l=>({productId:l.productId,pack:l.pack,grind:l.grind,grindLabel:l.grindLabel,quantity:l.quantity})),scope:'once',busy:false,error:''};
   drawAmend();$('amendHeading').focus();
   try{
    const data=await staffJson('GET','catalogue?customer='+encodeURIComponent(row.customerId));
    if(amend!==current)return;
-   // Coffees already on the order stay choosable even if no longer listed (they keep their saved price).
-   for(const l of row.lines)if(!data.products.some(p=>p.id===l.productId))data.products.unshift({id:l.productId,title:l.title,packs:[l.pack],grinds:[{id:l.grind,label:l.grindLabel}],inStock:true});
+   // Preserve retired coffees on their existing lines, without offering them as new choices.
+   for(const l of row.lines)if(!data.products.some(p=>p.id===l.productId))data.products.unshift({id:l.productId,title:l.title,packs:[],grinds:[],inStock:false,retired:true});
    current.catalogue=data;drawAmend(true);
   }catch(e){if(!e.quiet&&amend===current){current.error=e.message;drawAmend(true);}}
  }
  const amendBags=()=>amend.lines.reduce((n,l)=>n+(Number(l.quantity)||0),0);
  const amendGrams=()=>amend.lines.reduce((n,l)=>n+(PACK[l.pack]?.grams||0)*(Number(l.quantity)||0),0);
- function amendTotals(){const box=$('amendTotals');if(box)box.textContent=`${amendBags()} ${amendBags()===1?'bag':'bags'} · ${weight(amendGrams())}`;const b=$('saveAmend');if(b)b.disabled=amend.busy||!amendBags();}
+ function amendTotals(){
+  const error=orderEntry.bagError(amend.lines),box=$('amendTotals');
+  if(box)box.textContent=error||`${amendBags()} ${amendBags()===1?'bag':'bags'} · ${weight(amendGrams())}`;
+  const b=$('saveAmend');if(b)b.disabled=amend.busy||!!error;
+ }
  function drawAmend(keepFocus=false){
   if(!amend)return;const row=amend.row;
   const active=keepFocus?document.activeElement?.id:null;
@@ -1089,8 +1074,8 @@
  function closeAmend(){const row=amend&&findOrder(amend.row.id);amend=null;editing=false;if(row){renderEdit(row);$('changeBags')?.focus();}}
  async function saveAmend(){
   if(!amend||amend.busy)return;
-  const row=amend.row,lines=amend.lines.filter(l=>l.productId&&l.quantity>0).map(({productId,pack,grind,quantity})=>({productId,pack,grind,quantity}));
-  if(!lines.length){amend.error='Keep at least one bag. To stop this delivery, skip it or cancel the order.';drawAmend();return;}
+  if(orderEntry.bagError(amend.lines)){amendTotals();return;}
+  const row=amend.row,lines=amend.lines.map(({productId,pack,grind,quantity})=>({productId,pack,grind,quantity}));
   amend.busy=true;amend.error='';drawAmend();
   const button=$('saveAmend'),owner=orderingIdentity;
   try{
@@ -1489,11 +1474,6 @@
   openListDialog($('customerDialog'),'customers','#customerList [data-customer-id="'+CSS.escape(id)+'"]','customerSearch');
  }
 
- // Taking an order for a customer who emailed, phoned or came to the door. Bags and grinds only: the catalogue's
- // prices apply, as on the ordering site. One request ID per order, kept if the answer is lost, so a retry can't
- // place it twice.
- const kgText=grams=>weight(grams);
- const PACK={quarter:{label:'250 g',grams:250},kilo:{label:'1 kg',grams:1000}};
  async function staffJson(method,path,body,{signal}={}){
   const response=await fetch('/api/staff-orders/'+path,{method,signal,cache:'no-store',headers:{'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
   const data=method==='HEAD'?{}:await response.json().catch(()=>({}));
@@ -1503,204 +1483,20 @@
   if(!response.ok)throw Object.assign(new Error(data.message||'That could not be done. Check your connection and try again.'),{code:data.code,status:response.status});
   return data;
  }
+ const orderEntry=SCWholesaleOrderEntry({
+  root:$('newOrderDialog'), identity:()=>started&&orderingIdentity, request:staffJson, weight, toast,
+  close:()=>$('newOrderDialog').close(),
+  async placed(order){
+   status='open';$('search').value='';
+   if(view!=='orders')showView('orders',{url:true,fetchData:false});else saveNavigation();
+   await load();
+   if(rows.some(r=>r.id===order.id))openOrder(order.id);
+  },
+ });
+ const {PACK,blankLine,lineRow}=orderEntry;
  function newOrder(customer){
-  try{
-   const p=savedAttempts()[0];
-   if(p){draft={customer:{id:p.payload.customerId,business:p.business},pending:{...p,uncertain:true},sending:false,error:''};drawNewOrder();openDialog($('newOrderDialog'));return;}
-  }catch(e){draft={blockedRecovery:true,error:e.message||'Browser storage is unavailable. Enable it before placing orders, so an interrupted order can be recovered.',sending:false};drawNewOrder();openDialog($('newOrderDialog'));return;}
-  draft={customer:customer||null,catalogue:null,lines:[],source:'Email',onTab:false,delivery:'Roastery collection',locationId:null,reference:'',note:'',emailCustomer:true,requestId:crypto.randomUUID(),sending:false,error:'',search:'',searchRequest:0};
-  drawNewOrder();openDialog($('newOrderDialog'));
-  if(customer)chooseCustomer(customer);else $('newOrderForm').querySelector('input')?.focus();
- }
- function searchOrderCustomers(current,immediate=false){
-  const results=$('noFound');
-  const request=++current.searchRequest,q=current.search.trim();
-  const isCurrent=()=>draft===current&&!current.customer&&current.searchRequest===request;
-  clearTimeout(current.timer);
-  results.setAttribute('aria-busy','true');
-  results.replaceChildren(SC.skeleton({label:q?'Searching customers…':'Loading customers…',rows:2}));
-  const load=async()=>{
-   if(!isCurrent())return;
-   try{
-    const data=await staffJson('GET','customers'+(q?'?q='+encodeURIComponent(q):''));
-    if(!isCurrent())return;
-    const matches=data.customers.slice(0,30);
-    if(!matches.length){results.replaceChildren(el('p',{class:'empty',role:'status'},q?'No matching customers.':'No customers yet.'));return;}
-    results.replaceChildren(...matches.map(x=>el('button',{type:'button',class:'order-row',disabled:x.status==='On hold',onclick:()=>chooseCustomer(x)},
-     el('span',{},el('b',{},x.business),el('span',{class:'row-meta'},[x.contact,x.locations?.[0]?.postcode].filter(Boolean).join(' · '))),
-     el('span',{class:'row-end'},x.status==='On hold'?pill('On hold'):svg('chev')))));
-   }catch(e){
-    if(!e.quiet&&isCurrent())results.replaceChildren(el('p',{class:'edit-error',role:'alert'},e.message),
-     el('button',{type:'button',class:'btn soft no-retry',onclick:()=>{searchOrderCustomers(current,true);$('noSearch').focus();}},'Retry search'));
-   }finally{
-    if(isCurrent())results.setAttribute('aria-busy','false');
-   }
-  };
-  if(immediate)void load();else current.timer=setTimeout(load,250);
- }
- async function chooseCustomer(c){
-  const current=draft;
-  if(current.delivery!=='Roastery collection')current.delivery=c.localBikeDelivery?BIKE_DELIVERY:'Delivery';
-  current.customer=c;current.catalogue=null;current.lines=[];current.error='';current.locationId=c.defaultLocationId||'primary';current.emailCustomer=!!c.email&&current.source==='Email';
-  const request=current.requestId=crypto.randomUUID();drawNewOrder();
-  try{
-   const data=await staffJson('GET','catalogue?customer='+encodeURIComponent(c.id));
-   if(draft!==current||current.requestId!==request||current.customer?.id!==c.id)return;
-   current.catalogue=data;current.lines=[blankLine()];drawNewOrder();
-   $('noCoffee-1')?.focus({preventScroll:true});
-  }catch(e){if(!e.quiet&&draft===current&&current.requestId===request){current.error=e.message;drawNewOrder();}}
- }
- function blankLine(st=draft){const p=st.catalogue?.products.find(p=>p.inStock);return {productId:p?.id||'',pack:p?.packs.includes('kilo')?'kilo':p?.packs[0]||'kilo',grind:p?.grinds[0]?.id||'beans',quantity:1};}
- const productOf=(id,st=draft)=>st?.catalogue?.products.find(p=>p.id===id);
- const draftGrams=()=>draft.lines.reduce((sum,l)=>sum+(productOf(l.productId)?(PACK[l.pack]?.grams||0)*(Number(l.quantity)||0):0),0);
- const draftBags=()=>draft.lines.reduce((sum,l)=>sum+(productOf(l.productId)?Number(l.quantity)||0:0),0);
- function lineRow(line,i,st=draft,redraw=drawNewOrder,changed=drawTotals){
-  const p=productOf(line.productId,st),taking=st===draft;
-  const coffeePrefix=taking?'noCoffee-':'amendCoffee-';
-  const coffee=el('select',{id:coffeePrefix+(i+1),'aria-label':`Coffee ${i+1}`,onchange:()=>{line.productId=coffee.value;const np=productOf(line.productId,st);if(np){if(!np.packs.includes(line.pack))line.pack=np.packs[0];if(!np.grinds.some(g=>g.id===line.grind))line.grind=np.grinds[0]?.id||'beans';}redraw(true);}},
-   ...st.catalogue.products.map(x=>el('option',{value:x.id,disabled:!x.inStock,...(x.id===line.productId?{selected:true}:{})},x.title+(x.yours?' (their coffee)':'')+(x.decaf?' · decaf':'')+(x.inStock?'':' · out of stock'))));
-  const size=el('select',{'aria-label':`Bag size for coffee ${i+1}`,onchange:()=>{line.pack=size.value;changed()}},...(p?.packs||['kilo']).map(k=>el('option',{value:k,...(k===line.pack?{selected:true}:{})},PACK[k].label)));
-  const grind=el('select',{'aria-label':`Grind for coffee ${i+1}`,onchange:()=>{line.grind=grind.value}},...(p?.grinds||[]).map(g=>el('option',{value:g.id,...(g.id===line.grind?{selected:true}:{}),...(g.hint?{title:g.hint}:{})},g.label)));
-  const qty=el('input',{type:'number',min:'1',max:'999',step:'1',inputmode:'numeric',value:String(line.quantity),'aria-label':`Bags of coffee ${i+1}`,oninput:()=>{line.quantity=Math.max(0,Math.min(999,Math.floor(Number(qty.value)||0)));changed()}});
-  const coffeeField=el('label',{class:'field no-coffee'},el('span',{},'Coffee'),coffee);
-  const bagField=el('label',{class:'field'},el('span',{},'Bag size'),size);
-  const grindField=el('label',{class:'field no-grind'},el('span',{},'Grind'),grind);
-  const qtyField=el('label',{class:'field no-qty'},el('span',{},'Bags'),qty);
-  const remove=st.lines.length>1?el('button',{type:'button',class:'btn soft sm no-remove','aria-label':`Remove coffee ${i+1}`,onclick:()=>{
-   st.lines.splice(i,1);redraw();
-   $(coffeePrefix+Math.min(i+1,st.lines.length))?.focus({preventScroll:true});
-  }},'Remove'):null;
-  if(!taking)return el('div',{class:'no-line'},coffeeField,bagField,grindField,qtyField,remove);
-  return el('div',{class:'no-line no-coffee-card'},
-   el('div',{class:'no-line-heading'},el('b',{},`Coffee ${i+1}`),p?.yours?el('span',{class:'pill preparing'},'Customer’s coffee'):null,remove),
-   coffeeField,el('div',{class:'no-line-options'},bagField,grindField,qtyField));
- }
- function drawTotals(){
-  const box=$('noTotals');if(!box||!draft?.catalogue)return;
-  const grams=draftGrams(),bags=draftBags();
-  box.replaceChildren(el('b',{},`${bags} ${bags===1?'bag':'bags'} · ${kgText(grams)}`),el('span',{class:'hint'},draft.delivery));
-  const place=$('placeOrder');if(place)place.disabled=draft.sending||!bags;
- }
- function drawNewOrder(keepFocus=false){
-  if(!draft)return;
-  if(draft.pending||draft.blockedRecovery){
-   const p=draft.pending;
-   $('newOrderForm').replaceChildren(el('h3',{},p?'Check submitted order':'Order recovery unavailable'),
-    p?el('p',{},`${p.business} · ${p.payload.lines.reduce((n,l)=>n+l.quantity,0)} bags`):'',
-    el('p',{class:'hint'},p?'The submitted bags and request stay fixed until we confirm the outcome. Check the same order again; closing this window or reloading keeps its recovery details for this account.':'Recovery details could not be verified. Check recent orders before trying to place another.'),
-    draft.closePrompt?el('p',{class:'detail-note'},'If this order was already saved, it will be recovered. Otherwise the unplaced request will be closed so a delayed copy cannot arrive later. You can then review a new order.'):'',
-    draft.error?el('p',{class:'edit-error',role:'alert'},draft.error):'');
-   const actions=[el('button',{type:'button',class:'btn soft',onclick:()=>$('newOrderDialog').close()},'Keep for later')];
-   if(p&&!draft.removedConfirmed)actions.push(el('button',{type:'button',class:'btn soft',disabled:draft.sending,onclick:()=>{draft.closePrompt=!draft.closePrompt;drawNewOrder();}},draft.closePrompt?'Keep checking':'Close if unplaced'));
-   if(p)actions.push(el('button',{type:'button',class:'btn',id:'placeOrder',disabled:draft.sending,onclick:draft.removedConfirmed?()=>{try{removeAttempt(p);draft=null;$('newOrderDialog').close();toast('Removed order acknowledged. You can start a new order.');}catch{draft.error='Recovery details could not be cleared. Try again.';drawNewOrder();}}:draft.closePrompt?closeUnplacedAttempt:placeNewOrder},draft.removedConfirmed?'Acknowledge removal':draft.sending?'Checking…':draft.closePrompt?'Confirm close if unplaced':'Check submitted order'));
-   $('newOrderFoot').replaceChildren(el('span',{}),el('div',{class:'edit-actions'},...actions));
-   return;
-  }
-  const form=$('newOrderForm'),c=draft.customer,active=keepFocus?document.activeElement?.id:null,scroll=form.scrollTop;
-  const parts=[];
-  if(!c){
-   const search=el('input',{id:'noSearch',type:'search',maxlength:'120',placeholder:'Business, contact or postcode',value:draft.search,autocomplete:'off','aria-label':'Find the customer',oninput:()=>{
-    draft.search=search.value;searchOrderCustomers(draft);
-   }});
-   parts.push(el('section',{class:'no-customer-search','aria-labelledby':'noFindTitle'},el('h3',{id:'noFindTitle'},'Find the customer'),search,
-    el('div',{id:'noFound',class:'order-list glass no-found'})));
-  }else{
-   const locs=c.locations||[],loc=locs.find(l=>l.id===draft.locationId)||locs[0];
-   parts.push(el('div',{class:'no-customer'},el('div',{class:'no-customer-name'},el('span',{class:'no-customer-icon','aria-hidden':'true'},svg('user')),el('div',{},el('span',{class:'row-meta'},'Customer'),el('b',{},c.business))),
-    el('button',{type:'button',class:'btn soft sm',onclick:()=>{
-     draft.customer=null;draft.catalogue=null;draft.lines=[];draft.error='';drawNewOrder();$('noSearch')?.focus();
-    }},'Change customer')));
-   if(!draft.catalogue){
-    if(!draft.error)parts.push(SC.skeleton({label:'Loading coffees…',rows:2}));
-    else parts.push(el('button',{type:'button',class:'btn soft',onclick:()=>chooseCustomer(c)},'Retry catalogue'));
-   }else{
-    const selectField=(label,id,options,value,set)=>el('label',{class:'field'},el('span',{},label),
-     el('select',{id,onchange:event=>{set(event.target.value);drawNewOrder(true)}},...options.map(([key,text])=>el('option',{value:key,selected:key===value},text))));
-    const source=selectField('Order source','noSource',['Email','In person','Phone','Other'].map(v=>[v,v]),draft.source,v=>{draft.source=v;draft.emailCustomer=!!c.email&&v==='Email'});
-    const delivery=c.localBikeDelivery?BIKE_DELIVERY:'Delivery';
-    const method=selectField('Fulfilment','noDelivery',[['Roastery collection','Roastery collection'],[delivery,delivery]],draft.delivery,v=>{draft.delivery=v});
-    const location=locs.length>1||draft.delivery!=='Roastery collection'?selectField('Location','noLocation',locs.map(l=>[l.id,[l.name,l.postcode].filter(Boolean).join(' · ')]),loc?.id,v=>{draft.locationId=v}):null;
-    const address=draft.delivery!=='Roastery collection'?el('p',{class:loc?.address&&loc?.postcode?'no-address':'no-address account-banner review'},loc?.address&&loc?.postcode?[loc.address,loc.postcode].join(', '):'No delivery address saved. Choose collection or ask an admin to add the address.'):null;
-    const ref=el('input',{id:'noRef',maxlength:'80',value:draft.reference,oninput:()=>{draft.reference=ref.value}});
-    const note=el('textarea',{id:'noNote',rows:'3',maxlength:'1000',oninput:()=>{draft.note=note.value}});note.value=draft.note;
-    const mail=el('input',{type:'checkbox',class:'switch',id:'noEmail',disabled:!c.email,checked:!!(draft.emailCustomer&&c.email),onchange:()=>{draft.emailCustomer=mail.checked}});
-    const tab=el('input',{type:'checkbox',class:'switch',id:'noTab',disabled:!!draft.catalogue.autoTab,checked:!!(draft.onTab||draft.catalogue.autoTab),onchange:()=>{draft.onTab=tab.checked}});
-    parts.push(el('div',{class:'no-workspace'},
-     el('section',{class:'no-card','aria-labelledby':'noCoffeeTitle'},
-      el('header',{class:'no-card-heading'},el('h3',{id:'noCoffeeTitle'},'Coffee'),el('p',{class:'hint'},'No minimum for staff-entered orders.')),
-      el('div',{class:'no-lines'},...draft.lines.map((line,index)=>lineRow(line,index))),
-      el('button',{type:'button',class:'btn soft no-add-coffee',onclick:()=>{
-       draft.lines.push(blankLine());drawNewOrder();$('noCoffee-'+draft.lines.length)?.focus();
-      }},'Add another coffee')),
-     el('section',{class:'no-card no-details','aria-labelledby':'noDetailsTitle'},el('h3',{id:'noDetailsTitle'},'Order details'),
-      el('div',{class:'no-details-grid'},source,method,location,address),
-      el('label',{class:'field'},el('span',{},'Customer reference (optional)'),ref),
-      el('label',{class:'field'},el('span',{},'Customer comments (optional)'),note,el('small',{},'Visible to the customer.')),
-      el('div',{class:'no-preferences'},el('label',{class:'check'},el('span',{},el('b',{},'Email confirmation'),el('small',{},c.email||'No email saved')),mail),
-       el('label',{class:'check'},el('span',{},draft.catalogue.autoTab?'Always goes on the customer’s tab':'Put on the customer’s tab'),tab)))));
-   }
-  }
-  if(draft.error)parts.push(el('p',{class:'edit-error',role:'alert'},draft.error));
-  form.replaceChildren(...parts);
-  if(!c)searchOrderCustomers(draft,true);
-  $('newOrderFoot').replaceChildren(c&&draft.catalogue?el('div',{class:'no-totals',id:'noTotals','aria-live':'polite'}):el('span',{}),
-   el('div',{class:'edit-actions'},el('button',{type:'button',class:'btn soft',onclick:()=>$('newOrderDialog').close()},'Cancel'),
-    c&&draft.catalogue?el('button',{type:'button',class:'btn',id:'placeOrder',onclick:placeNewOrder},draft.sending?'Placing…':'Place order'):null));
-  drawTotals();
-  if(keepFocus){form.scrollTop=scroll;if(active)$(active)?.focus({preventScroll:true});}
- }
- async function closeUnplacedAttempt(){
-  const current=draft,p=current?.pending;if(!p||current.sending||p.identity!==orderingIdentity)return;
-  current.sending=true;current.error='';drawNewOrder();
-  try{
-   const id='WS-'+p.payload.requestId.replaceAll('-','').toUpperCase();
-   const result=await staffJson('POST','attempts/'+id+'/close',{customerId:p.payload.customerId});
-   if(!started||p.identity!==orderingIdentity)return;
-   if(result.order){current.sending=false;current.closePrompt=false;p.uncertain=true;if(draft?.pending?.payload.requestId===p.payload.requestId)await placeNewOrder();return;}
-   if(result.closed!==true)throw new Error('The outcome could not be verified. Check the submitted order again.');
-   removeAttempt(p);if(draft?.pending?.payload.requestId===p.payload.requestId){draft=null;$('newOrderDialog').close();toast('Unplaced request closed. You can review a new order.');}
-  }catch(e){if(e.quiet||!started||p.identity!==orderingIdentity)return;current.sending=false;current.closePrompt=false;current.error=e.message;if(draft===current)drawNewOrder();}
- }
- async function placeNewOrder(){
-  if(!draft?.customer||draft.sending)return;
-  const current=draft;
-  if(!current.pending){
-   const lines=current.lines.filter(l=>productOf(l.productId)&&l.quantity>0).map(l=>({productId:l.productId,pack:l.pack,grind:l.grind,quantity:l.quantity}));
-   if(!lines.length){current.error='Add at least one bag.';drawNewOrder();return;}
-   try{
-    if(savedAttempts().length){newOrder(current.customer);return;}
-    current.pending={identity:orderingIdentity,business:current.customer.business,at:Date.now(),uncertain:false,payload:{requestId:current.requestId,customerId:current.customer.id,source:current.source,emailCustomer:current.emailCustomer,onTab:current.onTab,lines,delivery:current.delivery,locationId:current.locationId||'primary',reference:current.reference.trim(),customerNote:current.note.trim()}};
-    retainAttempt(current.pending); // Persist before POST. Failure here must never create an order.
-   }catch{current.pending=null;current.error='This browser could not save order recovery details. Enable browser storage, then try again.';drawNewOrder();return;}
-  }
-  const attempt=current.pending,wasUncertain=attempt.uncertain;
-  const receiptPath='orders/WS-'+attempt.payload.requestId.replaceAll('-','').toUpperCase()+'/receipt';
-  current.sending=true;current.error='';drawNewOrder();
-  const finish=async order=>{
-   if(!order||order.id!=='WS-'+attempt.payload.requestId.replaceAll('-','').toUpperCase()||order.customerId!==attempt.payload.customerId)throw new Error('The saved order receipt could not be verified. Check the same submitted order again.');
-   if(!started||attempt.identity!==orderingIdentity)return;
-   try{removeAttempt(attempt);}catch{current.error='Order confirmed, but recovery details could not be cleared. Check the same order again before starting another.';current.sending=false;if(draft===current)drawNewOrder();return;}
-   if(draft?.pending?.payload.requestId!==attempt.payload.requestId)return;
-   draft=null;$('newOrderDialog').close();toast(`Order placed for ${attempt.business}`);
-   status='open';$('search').value='';if(view!=='orders')showView('orders',{url:true,fetchData:false});else saveNavigation();await load();if(rows.some(r=>r.id===order.id))openOrder(order.id);
-  };
-  try{
-   if(wasUncertain){
-    try{const {order}=await staffJson('GET',receiptPath);await finish(order);return;}
-    catch(e){if(e.status!==404)throw e;}
-   }
-   const {order}=await staffJson('POST','orders',attempt.payload);await finish(order);
-  }catch(e){
-   if(e.quiet||!started||attempt.identity!==orderingIdentity)return;
-   current.sending=false;
-   if(e.status===410&&e.code==='order_deleted'){current.removedConfirmed=true;current.error=e.message;if(draft===current)drawNewOrder();return;}
-   // Even a refused retry cannot exclude an older in-flight POST in another tab.
-   // Only an owned receipt or atomic close-if-unplaced resolves the original ID.
-   if(e.status&&e.status<500)try{const {order}=await staffJson('GET',receiptPath);await finish(order);return;}catch(check){if(check.quiet)return;if(check.status===410){current.removedConfirmed=true;current.error=check.message;if(draft===current)drawNewOrder();return;}}
-   attempt.uncertain=true;try{retainAttempt(attempt);}catch{}
-   current.error=e.status?e.message:'The result is not confirmed. Check the submitted order again to recover it, or retry the identical request.';
-   if(draft===current)drawNewOrder();
-  }
+  openDialog($('newOrderDialog'));
+  orderEntry.open(customer);
  }
  async function loadCustomers(){
   const current=sequence,request=++customerRequest,q=$('customerSearch').value.trim();
@@ -1757,9 +1553,9 @@
   const generation=dispatchGeneration,owner=orderingIdentity;
   return ()=>started&&view==='dispatch'&&dispatchMode===mode&&generation===dispatchGeneration&&owner===orderingIdentity;
  }
- async function openQueueParcel(item, manual = false){
-  const owner=orderingIdentity,request=++queueAction;
-  const current=()=>request===queueAction&&owner===orderingIdentity&&started&&view==='dispatch'&&dispatchMode==='single'&&!document.documentElement.hasAttribute('data-orders-locked');
+ async function openQueueParcel(item, opener, manual = false){
+  const owner=orderingIdentity,request=++queueAction,action=detailAction;
+  const current=()=>request===queueAction&&currentOrderWorkspace(owner,action)&&opener.isConnected&&view==='dispatch'&&dispatchMode==='single';
   if(!current())return;
   let row=findOrder(item.id);
   if(!Array.isArray(row?.lines)||row.version!==item.version||packProblems.has(item.id)){
@@ -1819,8 +1615,8 @@
      throw error;
     }
    },
-   onAction:item=>openQueueParcel(item),
-   onManualDispatch:staffAccount?.user.role==='admin'?item=>openQueueParcel(item,true):null,
+   onAction:openQueueParcel,
+   onManualDispatch:staffAccount?.user.role==='admin'?(item,opener)=>openQueueParcel(item,opener,true):null,
   });
   return first;
  }
@@ -2155,8 +1951,7 @@
  $('closeTotals').onclick=()=>$('totalsDialog').close();
  for(const button of document.querySelectorAll('[data-new-order]'))button.onclick=()=>newOrder(null);
  $('closeNewOrder').onclick=()=>$('newOrderDialog').close();
- $('newOrderDialog').addEventListener('close',()=>{if(!$('newOrderDialog').open&&draft&&!draft.sending){clearTimeout(draft.timer);draft=null;}});
- $('newOrderForm').addEventListener('submit',e=>e.preventDefault());
+ $('newOrderDialog').addEventListener('close',()=>{if(!$('newOrderDialog').open)orderEntry.reset();});
  // Printing moves focus to the print dialog: that isn't leaving the page, so it doesn't lock it.
  let printing=false;addEventListener('beforeprint',()=>{printing=true});addEventListener('afterprint',()=>{setTimeout(()=>{printing=false},500)});
  let workspaceAway=false,resumeTimer=null,resumeRead=null,resumeOrder=null;
@@ -2241,7 +2036,7 @@
   SCStaffNavigation.render('orders',staffAccount.links,workspaceAccess);
   restoreNavigation();started=true;lock();orderLine=SC.live(queueHint);const granted=await load();
   if(!started)return;
-  if(granted){try{if(savedAttempts().length)newOrder(null);else await openFromLink();}catch{newOrder(null);}}
+  if(granted){if(SCWholesaleOrderEntry.hasPending(orderingIdentity))newOrder(null);else await openFromLink();}
   timer=setInterval(()=>{
    if(!canRefresh())return;
    if(view==='orders'){if(dueForCheck())scheduleQueueCheck();}

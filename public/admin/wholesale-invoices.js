@@ -2,8 +2,10 @@
 window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, closeSheet, reload, toast, closePaymentHubReceipt, revealFigures }) {
   const $ = (selector) => document.querySelector(selector);
   const root = "/api/admin/wholesale";
-  const money = (pence) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format((pence || 0) / 100);
-  const date = (value) => value ? new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Europe/London" }).format(new Date(value + "T12:00:00Z")) : "Not set";
+  const pounds = new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" });
+  const calendar = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Europe/London" });
+  const money = (pence) => pounds.format((pence || 0) / 100);
+  const date = (value) => value ? calendar.format(new Date(value + "T12:00:00Z")) : "Not set";
   const today = () => new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Europe/London" }).format(new Date());
   const clone = (value) => JSON.parse(JSON.stringify(value));
   const percent = (basisPoints) => new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 }).format(basisPoints / 100) + "%";
@@ -27,7 +29,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
   let queue = "all", query = "", selectedInvoiceId = "", searchTimer, searchRequest, generation = 0, invoiceOpenRequest = 0, savingPreference = false;
   let scope = {}, routeOrder = "", routeStatement = false, detailOpen = false, detailFocus, detailScroll, detailRequest = 0;
   const invoiceFilters = [["all", "All"], ["review", "Needs review"], ["open", "Open"], ["overdue", "Overdue"], ["soon", "Due in 7 days"], ["settled", "Settled"]];
-  const primaryInvoiceFilters = [["all", "All"], ["overdue", "Overdue"], ["open", "Open"], ["settled", "Paid"]];
+  const primaryInvoiceFilters = [["all", "All"], ["overdue", "Overdue"], ["open", "Open"], ["settled", "Settled"]];
   const additionalInvoiceFilters = [["soon", "Due in 7 days"], ["review", "Needs review"]];
   const pendingReviews = new Map();
   function setFilter(value) {
@@ -221,6 +223,9 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
 
   async function invoiceDetail(id, read = path => api("GET", path)) {
     const { invoice, evidence } = await read(invoicePath(id) + scopedParams());
+    if (String(invoice?.id) !== String(id) || !invoice?.payment || !invoice?.billTo || !evidence) {
+      throw new Error("Couldn't verify the invoice details. Select the invoice again to retry.");
+    }
     return { ...invoice, ...evidence };
   }
   async function orderRecord(orderId) {
@@ -241,7 +246,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
         if (order.customerId !== customer || branch && selectedBranch !== location) throw new Error("This order is unavailable for the selected account and location.");
       }
       const { invoice: existing, billingPolicy } = await api("GET", `${root}/orders/${encodeURIComponent(id)}/invoice`);
-      if (existing) return registerPreview(customer ? await invoiceDetail(existing.id) : existing, back);
+      if (existing) return registerPreview(await invoiceDetail(existing.id), back);
       order ||= await orderRecord(id);
       if (order.invoice?.id && !order.invoice.paired) return registerPreview(await invoiceDetail(order.invoice.id), back);
       const reference = order.reference || order.id;
@@ -324,20 +329,28 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     if (started !== generation) return html``;
     configCache = config;
     let { invoices, nextCursor, count } = first, pages = 1;
-    for (; pages < requestedPages && nextCursor; pages++) {
-      const next = await read(invoicePageUrl(path, nextCursor));
-      if (started !== generation) return html``;
-      invoices = [...new Map([...invoices, ...next.invoices].map(invoice => [invoice.id, invoice])).values()];
-      ({ nextCursor, count } = next);
+    if (requestedPages > 1 && nextCursor) {
+      const records = new Map(invoices.map(invoice => [invoice.id, invoice]));
+      const visited = new Set();
+      for (; pages < requestedPages && nextCursor; pages++) {
+        if (visited.has(nextCursor)) throw new Error("The invoice register could not advance.");
+        visited.add(nextCursor);
+        const next = await read(invoicePageUrl(path, nextCursor));
+        if (started !== generation) return html``;
+        for (const invoice of next.invoices) records.set(invoice.id, invoice);
+        ({ nextCursor, count } = next);
+      }
+      invoices = [...records.values()];
     }
-    let selected = invoices.find(invoice => String(invoice.id) === selectedInvoiceId) || invoices[0];
-    let issue = "";
-    if (selectedInvoiceId || selected) {
-      try { selected = await invoiceDetail(selectedInvoiceId || selected.id, read); }
-      catch (error) { if (selectedInvoiceId && !invoices.some(invoice => String(invoice.id) === selectedInvoiceId)) { selected = null; issue = error.message; } }
+    // The register omits receipt evidence. Never offer a reminder from the list row after a failed detail read.
+    const requestedInvoice = routeOrder ? "" : selectedInvoiceId || String(invoices[0]?.id ?? "");
+    let selected, issue = "";
+    if (requestedInvoice) {
+      try { selected = await invoiceDetail(requestedInvoice, read); }
+      catch (error) { issue = error.message || "Couldn't load invoice details. Select the invoice again to retry."; }
     }
     if (started !== generation) return html``;
-    selectedInvoiceId = selected ? String(selected.id) : "";
+    selectedInvoiceId = requestedInvoice;
     const scoped = first.scope;
     const activeAdditionalFilter = additionalInvoiceFilters.find(([id]) => id === filter);
     const tools = html`<nav class="ph-billing-tools" aria-label="Invoice account tools">
@@ -410,6 +423,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
       current.nextCursor = next.nextCursor;
       listPages++;
       count.textContent = `${current.invoices.length} of ${next.count}`;
+      panel.querySelector(".ph-billing-count").textContent = next.count;
       if (document.activeElement === trigger && (keyboard || !next.nextCursor)) {
         const target = first || (next.nextCursor ? null : list.lastElementChild?.querySelector(".wi-invoice-row") || panel.querySelector("#wiListTitle"));
         target?.focus({ preventScroll: true });
@@ -1019,11 +1033,19 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     }
     invoiceForm({ ...row, billing: existing.billing }, config, back);
   }
-  async function openInvoice(id, back, returnToRegister = false) {
+  async function openInvoice(id, back, returnToRegister = false, opener) {
     const opened = ++invoiceOpenRequest;
-    const route = location.hash, view = workspace.current();
+    const route = location.hash, view = workspace.current(), selection = detailRequest;
     const result = await api("GET", invoicePath(id) + (returnToRegister ? scopedParams() : ""));
-    if (opened !== invoiceOpenRequest || (returnToRegister && (route !== location.hash || view !== workspace.current()))) return;
+    if (opened !== invoiceOpenRequest || route !== location.hash || view !== workspace.current()) return;
+    if (opener && !opener.isConnected) {
+      // A live refresh can replace the register while the document is loading.
+      // Only the same visible invoice action can take over as the sheet opener.
+      if (!returnToRegister || selection !== detailRequest || !$("#scrim").hidden) return;
+      const current = $('#iwRegisterPreview [data-act="wh-invoice-document"]');
+      if (current?.dataset.id !== id || !current.getClientRects().length) return;
+      current.focus({ preventScroll: true });
+    }
     return showIssued(result.invoice, back, null, true, returnToRegister);
   }
   async function openBillingReview(id) {
@@ -1150,15 +1172,15 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
         else await save();
         return true;
       }
-      if (name === "wh-invoice-document" || name === "wh-invoice-open" && workspace.current() !== "invoices") {
-        await openInvoice(id, () => { closeSheet(); trigger?.focus({ preventScroll: true }); }, workspace.current() === "invoices");
+      if (name === "wh-invoice-document" || name === "wh-invoice-open" && !trigger?.closest("[data-invoice-list]")) {
+        await openInvoice(id, () => { closeSheet(); trigger?.focus({ preventScroll: true }); }, !!trigger?.closest("#iwRegisterPreview"), trigger);
         return true;
       }
       if (name === "wh-invoice-open") {
-        const request = ++detailRequest, preview = $("#iwRegisterPreview");
-        if (!preview) return true;
+        const request = ++detailRequest, preview = $("#iwRegisterPreview"), register = invoiceRegister;
+        if (!preview || !register) return true;
         const started = generation, route = location.hash, path = listUrl(queue);
-        const active = () => request === detailRequest && started === generation && preview.isConnected &&
+        const active = () => request === detailRequest && started === generation && preview.isConnected && register === invoiceRegister &&
           location.hash === route && listUrl(queue) === path;
         const replaceDetail = content => {
           const focused = preview.contains(document.activeElement);
@@ -1169,8 +1191,9 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
             else showDetail(trigger);
           }
         };
-        const row = invoiceRegister?.invoices.find(invoice => String(invoice.id) === id);
+        const row = register.invoices.find(invoice => String(invoice.id) === id);
         selectedInvoiceId = id; routeOrder = "";
+        register.incomingReceipt = undefined;
         put(preview, ui.detail({
           title: row?.billTo.name || "Invoice",
           subtitle: row ? `${row.number} · ${date(row.invoiceDate)}` : "",
@@ -1181,7 +1204,10 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
         preview.setAttribute("aria-busy", "true");
         try {
           const invoice = await invoiceDetail(id);
-          if (active()) replaceDetail(registerPreview(invoice));
+          if (active()) {
+            register.incomingReceipt = invoice.incomingReceipt;
+            replaceDetail(registerPreview(invoice));
+          }
         } catch (error) {
           if (active()) replaceDetail(ui.detail({ title: "Invoice unavailable", back: "Back to invoices", body: ui.note(error.message) }));
         } finally { if (request === detailRequest) preview.removeAttribute("aria-busy"); }

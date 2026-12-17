@@ -187,3 +187,31 @@ test('a Prove it draft belongs to the site where it was entered',{timeout:30000}
   await page.locator('#pSave').click();
   assert.equal((await(await post('/api/db/query',{path:'sites/cafe/proveit'})).json()).docs.length,0);
 });
+
+test("A delayed Prove it deletion never offers Undo at a different site", { timeout: 60000 }, async t => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+  t.after(() => context.close());
+  await context.addCookies([{ name: "sfbb_session", value: cookie.split("=")[1], url: server.base }]);
+  const page = await context.newPage(), held = Promise.withResolvers(), resume = Promise.withResolvers();
+  await page.goto(server.base + "/#prove");
+  await page.locator("#pFood").fill("Delayed deletion");
+  await page.locator("#pReading").fill("82");
+  await page.locator("#pSave").click();
+  const row = page.locator("#pList .xrow", { hasText: "Delayed deletion" });
+  await row.locator(".xmain").click();
+  await page.route("**/api/db/delete", async route => { held.resolve(); await resume.promise; await route.continue(); });
+  const remove = row.locator(".danger");
+  await remove.click();
+  await remove.click();
+  try {
+    await held.promise;
+    await page.locator("[data-sitebtn]:visible").click();
+    await page.locator('#siteList [data-site="cafe"]').click();
+    await page.locator('[data-panel="prove"][aria-busy="false"]').waitFor();
+    const reply = page.waitForResponse("**/api/db/delete");
+    resume.resolve();
+    await (await reply).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.locator("#toast button", { hasText: "Undo" }).isVisible(), false);
+  } finally { resume.resolve(); }
+});

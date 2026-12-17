@@ -294,7 +294,14 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     collectionDate = '';
   }
 
-  function refreshCart(requested) {
+  function refreshCart(requested, cartEdited = false) {
+    // A shopper editing quantities from Review should see the updated total
+    // when the cart closes, before being asked to place the order.
+    if (cartEdited && phase === 'review' && reviewed && !sameSelection(reviewed.payload.lines, store.cart())) {
+      reviewed = null;
+      renderDetails(false, 'Your cart changed. Review your order again.');
+      return;
+    }
     const selected = fulfilmentMethod(requested);
     if (selected && method !== selected && (phase === 'details' || phase === 'review')) {
       method = selected;

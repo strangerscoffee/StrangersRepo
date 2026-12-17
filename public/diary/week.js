@@ -21,8 +21,8 @@ function renderWeek(){
     const lbl=day.toLocaleDateString("en-GB",{weekday:"short"});
     const status=weekDayStatuses[cls];
     if(status.mark)seen.add(cls);
-    strip.append(el("button",{class:"wday "+cls,type:"button",disabled:date>t,title:status.detail,"aria-label":`${nice(date)}: ${status.detail}`,"aria-current":date===t?"date":null,onclick:()=>goDay(date)},
-      el("span",{text:lbl}),el("b",{text:String(day.getDate())}),el("span",{class:"day-status","aria-hidden":"true"},
+    strip.append(el("button",{class:"wday "+cls,type:"button",disabled:date>t,title:status.detail,"aria-label":`${lbl} ${day.getDate()} ${status.label}, ${day.toLocaleDateString("en-GB",{month:"long",year:"numeric"})}`,"aria-current":date===t?"date":null,onclick:()=>goDay(date)},
+      el("span",{text:lbl})," ",el("b",{text:String(day.getDate())})," ",el("span",{class:"day-status","aria-hidden":"true"},
         status.mark?el("span",{class:"day-mark",text:status.mark}):null,
         el("span",{class:status.mark?"day-word":"",text:status.label}))));
   }

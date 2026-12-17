@@ -3,26 +3,26 @@
 
 /* ---------- suppliers ---------- */
 const SUP_FIELDS=[["name","Supplier name","text","e.g. Green Valley Dairy"],["supplies","What they supply","text","e.g. Milk, cream, butter"],["contact","Contact name","text",""],["phone","Phone","tel",""],["email","Email","email",""],["address","Address","text",""],["rating","Food hygiene rating","text","e.g. 5 (checked Oct 2026)"],["notes","Notes","text","e.g. Delivers Tue & Fri, order by 2pm"]];
-let editSup=null;
+let editSup=null,supplierEditor;
 function supForm(){
   const box=$("#sForm");const f=el("div",{class:"fields"});
   for(const[k,lbl,type,ph]of SUP_FIELDS)f.append(el("div",{class:"field"+(k==="address"||k==="notes"?" wide":"")},el("label",{class:"label",for:"s_"+k,text:lbl}),el("input",{type,id:"s_"+k,placeholder:ph})));
   const msg=el("span",{class:"by"});
   const cancel=el("button",{class:"btn ghost",hidden:true,onclick:()=>editSupplier(null)},"Cancel edit");
   const del=el("button",{class:"btn ghost danger",hidden:true},"Remove supplier");
-  armDelete(del,"Remove supplier",async()=>{if(await save(()=>D("suppliers",editSup).delete())){editSupplier(null);toast("Supplier removed")}});
   const saveBtn=el("button",{class:"btn",onclick:async()=>{
     const v={};for(const[k]of SUP_FIELDS)v[k]=$("#s_"+k).value.trim();
-    if(!v.name){msg.textContent="Add the supplier's name first.";return}
+    if(!v.name){msg.textContent="Add the supplier's name first.";$("#s_name").focus();return}
     v.by=S.me;v.at=Date.now();
-    const r=await multiSave("suppliers",pick.get(),v,{editId:editSup,old:editSup?S.suppliers.find(x=>x.id===editSup):null});
-    if(r){msg.textContent="";toast(`Saved ${v.name}${r.where}.${r.warn}`);editSupplier(null)}
+    await supplierEditor.run(onError=>multiSave("suppliers",pick.get(),v,{editId:editSup,old:editSup?S.suppliers.find(x=>x.id===editSup):null,onError}),
+      r=>`Saved ${v.name}${r.where}.${r.warn}`);
   }},"Save supplier");
   const pick=sitePicker("s_sites");
+  supplierEditor=recordEditor("suppliers",saveBtn,del,msg,"Supplier removed");
   box.append(f,pick.el,el("div",{class:"row"},saveBtn,cancel,del,msg));box._cancel=cancel;box._del=del;box._pick=pick;
 }
 function editSupplier(s){
-  editSup=s?s.id:null;beginEdit("suppliers",editSup);$("#sFormTitle").textContent=s?"Edit "+s.name:"Add a supplier";
+  editSup=s?s.id:null;supplierEditor.open(editSup);$("#sFormTitle").textContent=s?"Edit "+s.name:"Add a supplier";
   for(const[k]of SUP_FIELDS)$("#s_"+k).value=s?(s[k]||""):"";
   $("#sForm")._cancel.hidden=true;$("#sForm")._del.hidden=!s;$("#sForm")._pick.set(s&&s.sites);
   setForm("suppliers",!!s);
@@ -42,7 +42,7 @@ function renderSuppliers(){
 /* ---------- contacts ---------- */
 const CON_TYPES=["Local council / environmental health","Pest control","Fridge & freezer engineer","Coffee machine technician","Equipment repairs","Gas engineer","Electrician","Plumber","Water supplier","Electricity supplier","Waste collection","Landlord / building manager","Insurance","Doctor / NHS 111","Key holder / manager","Other"];
 const CON_FIELDS=[["type","Type","select"],["name","Name or company","text","e.g. City council food safety team"],["person","Contact person","text",""],["phone","Phone","tel",""],["outOfHours","Out-of-hours / emergency number","tel",""],["email","Email","email",""],["account","Account or reference number","text","e.g. contract no. for pest control"],["notes","Notes","text","e.g. Visits monthly; call for any sighting"]];
-let editCon=null,contactPrivacy={};
+let editCon=null,contactPrivacy={},contactEditor;
 function conForm(){
   const box=$("#cForm");const f=el("div",{class:"fields"});
   const privacy=el("div",{id:"cPrivacy"});
@@ -55,24 +55,28 @@ function conForm(){
   const msg=el("span",{class:"by"});
   const cancel=el("button",{class:"btn ghost",hidden:true,onclick:()=>editContact(null)},"Cancel edit");
   const del=el("button",{class:"btn ghost danger",hidden:true},"Remove contact");
-  armDelete(del,"Remove contact",async()=>{if(await save(()=>D("contacts",editCon).delete())){editContact(null);toast("Contact removed")}});
   const saveBtn=el("button",{class:"btn",onclick:async()=>{
     const old=editCon?S.contacts.find(x=>x.id===editCon):null;
     if(!employeeAdmin()&&!privateRecordEditable(old))return;
     const v={};for(const[k]of CON_FIELDS)v[k]=$("#c_"+k).value.trim();
-    if(!v.name){msg.textContent="Add a name or company first.";return}
-    if(!v.phone&&!v.email&&!v.outOfHours){msg.textContent="Add a phone number or email so people can reach them.";return}
+    if(!v.name){msg.textContent="Add a name or company first.";$("#c_name").focus();return}
+    if(!v.phone&&!v.email&&!v.outOfHours){msg.textContent="Add a phone number or email so people can reach them.";$("#c_phone").focus();return}
     v.by=S.me;v.at=Date.now();
     if(employeeAdmin()){const error=validateRecordPrivacy(contactPrivacy);if(error){msg.textContent=error;return}Object.assign(v,contactPrivacy)}
-    const r=employeeAdmin()?await multiSave("contacts",pick.get(),v,{editId:editCon,old,match:false}):await save(()=>saveEdited("contacts",D("contacts",editCon),v,"update"));
-    if(r){msg.textContent="";toast(employeeAdmin()?`Saved ${v.name}${r.where}.${r.warn}`:`Saved ${v.name}`);editContact(null)}
+    await contactEditor.run(onError=>employeeAdmin()?multiSave("contacts",pick.get(),v,{editId:editCon,old,match:false,onError}):
+      saveEdited("contacts",D("contacts",editCon),v,"update"),r=>employeeAdmin()?`Saved ${v.name}${r.where}.${r.warn}`:`Saved ${v.name}`);
   }},"Save contact");
   const pick=sitePicker("c_sites");
+  contactEditor=recordEditor("contacts",saveBtn,del,msg,"Contact removed");
   box.append(privacy,f,pick.el,el("div",{class:"row"},saveBtn,cancel,del,msg));box._cancel=cancel;box._del=del;box._msg=msg;box._pick=pick;
 }
 function editContact(c,typeOnly){
-  if(S.role&&S.role!=="admin"&&(!c||!privateRecordEditable(c))){editCon=null;contactPrivacy={};BASE.contacts=null;setForm("contacts",false);return}
-  editCon=c?c.id:null;beginEdit("contacts",editCon);$("#cFormTitle").textContent=c?"Edit "+c.name:"Add a contact";
+  if(S.role&&S.role!=="admin"&&(!c||!privateRecordEditable(c))){
+    editCon=null;contactPrivacy={};contactEditor.open(null);
+    for(const[k]of CON_FIELDS)$("#c_"+k).value="";
+    setForm("contacts",false);return;
+  }
+  editCon=c?c.id:null;contactEditor.open(editCon);$("#cFormTitle").textContent=c?"Edit "+c.name:"Add a contact";
   contactPrivacy={visibility:c?.visibility||"",ownerUserId:c?.ownerUserId||null};
   $("#cPrivacy").replaceChildren(...(employeeAdmin()?[recordPrivacyFields("c",contactPrivacy)]:[]));
   for(const[k]of CON_FIELDS)$("#c_"+k).value=c?(c[k]||(k==="type"?"Other":"")):(k==="type"?(typeOnly||CON_TYPES[0]):"");
@@ -88,7 +92,7 @@ function copyBtn(text){
 }
 function renderContacts(){
   if(!employeeAdmin()&&editCon&&!S.contacts.some(c=>c.id===editCon&&privateRecordEditable(c))){
-    editContact(null);for(const[k]of CON_FIELDS)$("#c_"+k).value="";
+    editContact(null);
     toast("This contact is no longer available to your account.");
   }
   const box=$("#cList");box.replaceChildren();
@@ -403,15 +407,15 @@ function renderReview(){
    and only admins remove one (kept at least 3 years). Fields follow the HSE accident book. */
 const ACC_FIELDS=[["date","aDate"],["time","aTime"],["place","aPlace"],["person","aPerson"],["personType","aType"],["contact","aContact"],["what","aWhat"],["injury","aInjury"],["firstAid","aFirstAid"],["hospital","aHospital"],["timeOff","aTimeOff"],["witnesses","aWitnesses"],["action","aAction"],["riddor","aRiddor"],["riddorDate","aRiddorDate"],["riddorRef","aRiddorRef"]];
 const ACC_DEFAULTS={personType:"Employee",hospital:"No",timeOff:"None",riddor:"Not reportable"};
-let editAcc=null;
+let editAcc=null,accidentEditor;
 function accidentForm(){
   $("#aSave").addEventListener("click",saveAccident);
   $("#aRiddor").addEventListener("change",accRiddorFields);
-  armDelete($("#aDelete"),"Remove entry",async()=>{if(await save(()=>D("accidents",editAcc).delete())){editAccident(null);toast("Entry removed")}});
+  accidentEditor=recordEditor("accidents",$("#aSave"),$("#aDelete"),$("#aMsg"),"Entry removed");
 }
 function accRiddorFields(){const on=$("#aRiddor").value==="Reported to the HSE";$("#aRiddorDateF").hidden=!on;$("#aRiddorRefF").hidden=!on}
 function editAccident(a){
-  editAcc=a?a.id:null;beginEdit("accidents",editAcc);
+  editAcc=a?a.id:null;accidentEditor.open(editAcc);
   $("#aFormTitle").textContent=a?"Edit accident entry":"Record an accident";
   for(const[k,id]of ACC_FIELDS)$("#"+id).value=a?(a[k]||ACC_DEFAULTS[k]||""):(k==="date"?today():ACC_DEFAULTS[k]||"");
   if(!a)$("#aTime").value=new Date().toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit",timeZone:"Europe/London"});
@@ -421,14 +425,13 @@ function editAccident(a){
 }
 async function saveAccident(){
   const v=Object.fromEntries(ACC_FIELDS.map(([k,id])=>[k,$("#"+id).value.trim()]));
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(v.date)){$("#aMsg").textContent="Choose the date it happened.";return}
-  if(v.date>today()){$("#aMsg").textContent="That date is in the future.";return}
-  if(!v.person||!v.what){$("#aMsg").textContent="Say who was hurt and what happened.";return}
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(v.date)){$("#aMsg").textContent="Choose the date it happened.";$("#aDate").focus();return}
+  if(v.date>today()){$("#aMsg").textContent="That date is in the future.";$("#aDate").focus();return}
+  if(!v.person||!v.what){$("#aMsg").textContent="Say who was hurt and what happened.";$(v.person?"#aWhat":"#aPerson").focus();return}
   if(v.riddor!=="Reported to the HSE"){v.riddorDate=null;v.riddorRef=""}else if(!v.riddorDate)v.riddorDate=null;
   v.at=Date.now();
-  const ok=editAcc?await save(()=>saveEdited("accidents",D("accidents",editAcc),v,"update"))
-    :await save(()=>C("accidents").add({...v,by:S.me,byName:S.myName,ownerUserId:S.myUserId}));
-  if(ok){toast(editAcc?"Accident entry saved":"Accident recorded");editAccident(null)}
+  await accidentEditor.run(()=>editAcc?saveEdited("accidents",D("accidents",editAcc),v,"update"):
+    C("accidents").add({...v,by:S.me,byName:S.myName,ownerUserId:S.myUserId}),editAcc?"Accident entry saved":"Accident recorded");
 }
 function renderAccidents(){
   const box=$("#aList");if(!box)return;box.replaceChildren();

@@ -9,6 +9,32 @@
 
   // Shared with the diary and the admin section (public/shared/core.js): the page, dates in Europe/London, the session.
   const { $, el, svgi, initials, makeToast, dOf, addDays, dow, monday, londonToday, londonNow, goSignIn, signOut } = SC;
+  const inAdmin = location.pathname === "/admin/rota-planner" && window.parent !== window;
+  const workspaceTarget = inAdmin ? "_top" : null;
+  if (inAdmin) {
+    // Admin supplies the navigation and account controls. Keep the rota's own editors and page actions.
+    document.documentElement.classList.add("admin-rota");
+    document.querySelectorAll("[data-staff-skip], #appbar, #sidebar, .staff-workspaces-dock, #tabbar, #peopleSheet, #acctMenu")
+      .forEach(node => node.remove());
+  }
+
+  function syncAdminTheme() {
+    const root = document.documentElement, admin = window.parent.document.documentElement;
+    const sync = () => {
+      if (admin.dataset.theme) root.dataset.theme = admin.dataset.theme;
+      else root.removeAttribute("data-theme");
+      // Use the active Admin palette without applying its shell layout to the planner.
+      const palette = window.parent.getComputedStyle(admin);
+      for (const name of ["bg", "surface", "sunk", "line", "fg", "muted", "accent", "accent-ink", "admin-primary", "tint",
+        "ok", "ok-bg", "warn", "warn-bg", "bad", "bad-bg", "workspace-selected", "workspace-highlight"]) {
+        root.style.setProperty("--" + name, palette.getPropertyValue("--" + name));
+      }
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(admin, { attributes: true, attributeFilter: ["data-theme"] });
+    window.addEventListener("pagehide", event => { if (!event.persisted) observer.disconnect(); });
+  }
   const ICON = {
     week: '<rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M9 3v4M15 3v4M8 14h.01M12 14h.01M16 14h.01M8 17h.01M12 17h.01"/>',
     mine: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.9 3.1-6.5 7-6.5s7 2.6 7 6.5"/>',
@@ -89,7 +115,8 @@
     if (m < 24 * 60) return `${Math.round(m / 60)} h ago`;
     return new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" });
   };
-  const wide = matchMedia("(min-width:1024px)");
+  // The Admin viewport already excludes its sidebar.
+  const wide = matchMedia(inAdmin ? "(min-width:740px)" : "(min-width:1024px)");
 
   const toast = makeToast(2600);
 
@@ -105,6 +132,21 @@
   const mgr = isAdmin;
   const siteManager = () => isAdmin() || R.auth?.user.role === "manager";
 
+  let adminWeek, adminDay;
+  function notifyAdmin(type, updates) {
+    if (!inAdmin) return;
+    adminWeek = R.week;
+    adminDay = location.hash === "#week" ? addDays(R.week, R.pday) : undefined;
+    window.frameElement?.dispatchEvent(new CustomEvent(type, { detail: { hash: location.hash, week: R.week, day: adminDay, updates } }));
+  }
+  let invalidated = false;
+  function signedOut() {
+    if (!inAdmin) return goSignIn();
+    if (invalidated) return;
+    invalidated = true;
+    notifyAdmin("admin-rota-invalid");
+  }
+
   function setOffline(v) {
     if (R.offline === v) return;
     R.offline = v;
@@ -116,15 +158,15 @@
   async function api(method, url, body, { optionalDependency = false } = {}) {
     let res;
     try {
-      res = await fetch(url, { method, headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+      res = await fetch(url, { method, redirect: "manual", headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
     } catch (e) {
       if (!optionalDependency) setOffline(true);
       throw Object.assign(new Error("Couldn't reach the rota. Check your connection."), { code: "unavailable" });
     }
-    if (res.status === 401) { goSignIn(); throw new Error("Signed out."); }
+    if (res.status === 401) { signedOut(); throw new Error("Signed out."); }
     if (res.status >= 502 && res.status <= 504 && !optionalDependency) { setOffline(true); throw Object.assign(new Error("The rota didn't respond. Try again."), { code: "unavailable" }); }
     if (!optionalDependency) setOffline(false);
-    const data = await res.json().catch(() => ({}));
+    const data = await SC.apiBody(res, method);
     if (!res.ok) throw Object.assign(new Error(data.message || "Something went wrong."), data, { code: data.code, status: res.status });
     return data;
   }
@@ -170,6 +212,11 @@
     return { page: p, args: rest };
   }
   function go(hash) { if (location.hash === "#" + hash) render(); else location.hash = hash; }
+  function replaceRoute(hash) {
+    history.replaceState(null, "", "#" + hash);
+    // Replacing a consumed shortcut does not produce a hashchange event.
+    notifyAdmin("admin-rota-route");
+  }
 
   function rememberFocus(root) {
     const before = document.activeElement;
@@ -189,6 +236,7 @@
   // Week updates and the requests poll often leave every navigation control unchanged.
   let navState;
   function renderNav() {
+    if (inAdmin) return;
     const cur = R.tab;
     const state = [cur, R.auth?.user.role, R.badge].join("|");
     if (navState === state && $("#snav").childElementCount && $("#tabbar").childElementCount) return;
@@ -248,7 +296,7 @@
   async function refreshBadge() {
     // The Requests view is already reading the same queue. Its result owns both
     // the badge and the review list, including when an older badge read arrives late.
-    if (!mgr() || R.tab === "requests") return;
+    if (inAdmin || !mgr() || R.tab === "requests") return;
     const owner = R.auth, request = ++badgeRequest;
     try {
       const r = await get("/api/rota/requests");
@@ -299,7 +347,7 @@
     const restore = page === R.tab ? rememberFocus($("#main")) : () => {};
     if (page !== R.tab) {
       if (R.tab) window.scrollTo({ top: 0 });
-      SCStaffNavigation.save("rota", R.auth?.user.id, TABS().includes(page) ? page : PAGES[page].parent || page);
+      if (!inAdmin) SCStaffNavigation.save("rota", R.auth?.user.id, TABS().includes(page) ? page : PAGES[page].parent || page);
     }
     R.tab = page;
     renderNav();
@@ -336,9 +384,11 @@
       if (changed || animate) SC.reveal(box);
       restore();
       afterMount?.();
+      // The date switcher and moves across weeks can update the planner without changing the hash.
+      if (adminWeek && (adminWeek !== R.week || location.hash === "#week" && adminDay !== addDays(R.week, R.pday))) notifyAdmin("admin-rota-route");
       // The shortcut uses the same loaded, permission-checked request button as Holidays.
       if (requestLeave && leaveContext() && location.hash === "#leave/request" && !activeOverlay) {
-        history.replaceState(null, "", "#leave");
+        replaceRoute("leave");
         const trigger = $('#pageAction [data-rota-focus="request-leave"]');
         if (trigger && !trigger.disabled && !R.offline) trigger.click();
       }
@@ -427,8 +477,8 @@
     days.forEach((d, i) => box.append(el("button", {
       type: "button", class: "wday" + (i === idx ? " today" : "") + (marks[i] ? " " + marks[i] : ""), "aria-pressed": String(i === idx),
       "data-rota-focus": "day:" + d,
-      "aria-label": longD(d) + (marks[i] === "bad" ? ", has problems" : marks[i] === "part" ? ", has warnings" : ""), onclick: () => onpick(i),
-    }, fmt(d, { weekday: "short" }), el("b", { text: fmt(d, { day: "numeric" }) }), el("span", { class: "d", "aria-hidden": "true" }))));
+      "aria-label": shortM(d) + (marks[i] === "bad" ? ", has problems" : marks[i] === "part" ? ", has warnings" : ""), onclick: () => onpick(i),
+    }, fmt(d, { weekday: "short" }) + " ", el("b", { text: fmt(d, { day: "numeric" }) }), el("span", { class: "d", "aria-hidden": "true" }))));
     return box;
   }
 
@@ -476,12 +526,17 @@
     const renderAtStart = renderSeq, overlayAtStart = overlayRevision;
     return () => renderAtStart === renderSeq && overlayAtStart === overlayRevision;
   }
-  const overlayBackground = ["#main", "#appbar", "#sidebar", ".staff-workspaces-dock"];
+  const overlayBackground = inAdmin ? ["#main"] : ["#main", "#appbar", "#sidebar", ".staff-workspaces-dock"];
   function fitShiftEditor() {
-    const viewport = window.visualViewport;
-    if (!viewport || !activeOverlay?.querySelector(".shift-editor")) return;
-    activeOverlay.style.setProperty("--shift-viewport-height", viewport.height + "px");
-    activeOverlay.style.setProperty("--shift-keyboard-inset", Math.max(0, innerHeight - viewport.height - viewport.offsetTop) + "px");
+    if (!activeOverlay || (!inAdmin && !activeOverlay.querySelector(".shift-editor"))) return;
+    // Only the outer visual viewport shrinks when the on-screen keyboard opens over an iframe.
+    const viewport = inAdmin ? window.parent.visualViewport : window.visualViewport;
+    if (!viewport) return;
+    const frame = inAdmin && window.frameElement?.getBoundingClientRect();
+    const bottom = Math.max(0, (frame ? frame.bottom : innerHeight) - viewport.height - viewport.offsetTop);
+    const height = frame ? frame.height - bottom - Math.max(0, viewport.offsetTop - frame.top) : viewport.height;
+    activeOverlay.style.setProperty("--shift-viewport-height", height + "px");
+    activeOverlay.style.setProperty("--shift-keyboard-inset", bottom + "px");
     const field = document.activeElement;
     const scroller = field?.closest(".shift-fields");
     if (scroller && activeOverlay.contains(scroller)) {
@@ -941,9 +996,12 @@
     R.approvers = me.approvers;
     setHead("swaps", "Open shifts", "Pickups and covers need approval before they’re added to your rota.");
     const weekMinutes = (day) => sumShiftMinutes(mine.shifts.filter((s) => monday(s.day) === monday(day)));
+    // A shared staff tablet can have several people using it over the day. The
+    // old device-wide list has no owner, so never apply it to another account.
+    const hiddenKey = "rota.notForMe." + u.id;
     let hidden = [];
-    try { const saved = JSON.parse(localStorage.getItem("rota.notForMe") || "[]"); if (Array.isArray(saved)) hidden = saved; } catch (e) {}
-    const saveHidden = () => { try { localStorage.setItem("rota.notForMe", JSON.stringify(hidden.slice(-200))); } catch (e) {} };
+    try { const saved = JSON.parse(localStorage.getItem(hiddenKey) || "[]"); if (Array.isArray(saved)) hidden = saved; } catch (e) {}
+    const saveHidden = () => { try { localStorage.setItem(hiddenKey, JSON.stringify(hidden.slice(-200))); } catch (e) {} };
     const ap = approverText();
     const out = [];
 
@@ -1014,7 +1072,9 @@
     const address = el("textarea", { id: "pf_address", "data-rota-focus": "profile:address", autocomplete: "street-address", maxlength: 300, rows: 4, placeholder: "House, street, town, postcode" });
     address.value = p.address;
     const msg = el("p", { class: "smsg", role: "alert" });
-    const save = btn("Save my details", null, "btn", { type: "submit", "data-rota-focus": "profile:save" });
+    // A failed PUT leaves this private draft mounted. Allow a tap to retry even
+    // before the next successful request clears the offline indicator.
+    const save = btn("Save my details", null, "btn", { type: "submit", "data-rota-focus": "profile:save", "data-w": null });
     const submit = async (event) => {
       event.preventDefault();
       if (save.hasAttribute("aria-disabled")) return;
@@ -1335,13 +1395,13 @@
     return el("div", { class: "rota-tools-grid" },
       tools("Manage the rota",
         isAdmin() ? row("Holiday management", "Review leave, balances and absence history", "plane", "indigo", () => go("leave-admin")) : null,
-        isAdmin() ? row("Hours", "Weekly hours against contracts, monthly hours for payroll", "hours", "blue", () => go("hours")) : null,
+        isAdmin() ? row("Hours", "Weekly hours against contracts, monthly hours for payroll", "hours", "blue", () => go(hoursWeekLink(R.hoursWeek || R.week))) : null,
         row(isAdmin() ? "Rota settings" : "Site rota settings", isAdmin() ? "Opening times, minimum cover and contract hours" : "Opening times and minimum cover", "setup", "grey", () => go("settings"))),
       tools("Your work", row("Open shifts", "Shifts you could pick up", "swap", "teal", () => go("swaps")),
         row("When I can work", "Your weekly pattern and time off", "avail", "indigo", () => go("avail")),
         row("Report sickness", "Record sickness or an early finish", "sick", "red", () => go("sick")),
         row("My profile", "Your contact details and start date", "profile", "blue", () => go("profile"))),
-      tools("Account", ...accountItems().map(([t, ic, fn, danger]) => el("button", { class: "lrow" + (danger ? " danger" : ""), type: "button", onclick: fn },
+      !inAdmin && tools("Account", ...accountItems().map(([t, ic, fn, danger]) => el("button", { class: "lrow" + (danger ? " danger" : ""), type: "button", onclick: fn },
         el("span", { class: "tile " + (danger ? "red" : "grey") }, svgi(ICON[ic])), el("span", { class: "t" }, el("b", { text: t }), danger ? el("span", { class: "s", text: "Signed in as " + R.auth.user.name }) : null)))));
   }
 
@@ -1349,21 +1409,36 @@
   const monthAdd = (m, n) => { const d = new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)) - 1 + n, 1)); return d.toISOString().slice(0, 7); };
   const monthLabel = (m) => fmt(m + "-01", { month: "long", year: "numeric" });
   const hoursMonthLink = (month) => "hours/month/" + month;
+  const hoursWeekLink = (week) => inAdmin ? "hours/week/" + week : "hours";
   const payrollWeekLink = (week) => "hours/pay-week/" + week;
+  const adminPayroll = (mode, period) => {
+    const hub = new URL(inAdmin ? window.parent.location.href : R.links.admin || "/admin", location.origin);
+    hub.hash = "payment-hub/reconciliation?" + new URLSearchParams({tool:"payroll", mode, period});
+    return hub.href;
+  };
   const hoursSwitch = () => el("div", { class: "row hmode" }, seg([["week", "Week"], ["month", "Month"]], R.hoursMode || "week", (v) => {
     R.hoursMode = v;
-    go(v === "month" ? hoursMonthLink(R.hoursMonth || londonToday().slice(0, 7)) : "hours");
+    go(v === "month" ? hoursMonthLink(R.hoursMonth || londonToday().slice(0, 7)) : hoursWeekLink(R.hoursWeek || R.week));
   }, "Show hours for"));
 
-  async function renderHours([mode, month], isCurrent) {
-    if (mode === "pay-week" && /^\d{4}-\d{2}-\d{2}$/.test(month)) {
-      R.hoursMode = "week";
-      R.hoursWeek = month;
-      return renderPayrollHours(month, false, isCurrent);
+  async function renderHours([mode, period, ...extra], isCurrent) {
+    // Admin links carry the exact Monday selected in Payroll, including on refresh and Back.
+    if (inAdmin && !mode) R.hoursMode = "week";
+    const datedWeek = inAdmin && (mode === "week" || mode === "pay-week");
+    if (datedWeek) {
+      if (extra.length || !/^\d{4}-\d{2}-\d{2}$/.test(period) || !Number.isFinite(Date.parse(period)) || monday(period) !== period) {
+        throw new Error("Choose a valid week starting on Monday.");
+      }
+      R.week = period;
     }
-    if (mode === "month" && /^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    if (datedWeek || (mode === "pay-week" && /^\d{4}-\d{2}-\d{2}$/.test(period))) {
+      R.hoursMode = "week";
+      R.hoursWeek = period;
+      if (mode === "pay-week") return renderPayrollHours(period, false, isCurrent);
+    }
+    if (mode === "month" && /^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
       R.hoursMode = mode;
-      R.hoursMonth = month;
+      R.hoursMonth = period;
     }
     if (R.hoursMode === "month") {
       const month = R.hoursMonth || (R.hoursMonth = londonToday().slice(0, 7));
@@ -1374,7 +1449,11 @@
     if (!isCurrent()) return [];
     setHead("hours", "Hours", `All sites${r.published ? "" : " · draft"}`, {
       back: ["More", "more"],
-      actions: weekNav(r.week, (week) => { R.hoursWeek = week; render({ animate: week !== r.week }); }),
+      actions: weekNav(r.week, (week) => {
+        if (inAdmin) return go(hoursWeekLink(week));
+        R.hoursWeek = week;
+        render({ animate: week !== r.week });
+      }),
     });
     const names = { roastery: "Roastery", cafe: "Cafe", asg: "ASG", factory: "Factory", office: "Office" };
     const stats = el("div", { class: "stat3 hstats" }, ...Object.entries(r.siteTotals).filter(([id, h]) => h || !["factory", "office"].includes(id)).map(([id, h]) => el("div", { class: "stat glass" }, el("b", { text: hrs(h) }), el("span", { text: names[id] }))));
@@ -1388,7 +1467,7 @@
     return [hoursSwitch(), stats, el("section", { class: "panel tablepanel", tabindex: 0, "aria-label": "Weekly hours by person" }, table),
       el("p", { class: "note", text: `Paid hours on the rota (unpaid breaks taken off), including changes not yet published. Overtime (+) is anything over someone's maximum contracted hours; − is hours short of their minimum.${r.people.some((p) => p.amended) ? " * Includes shifts amended on the day." : ""}${r.openHours ? ` ${hrs(r.openHours)} hours of open shifts aren't counted.` : ""}` }),
       el("div", { class: "row hdl" },
-        el("a", { class: "btn", href: "#" + payrollWeekLink(r.week) }, "Review this week for payroll"),
+        el("a", { class: "btn", href: inAdmin ? adminPayroll("week", r.week) : "#" + payrollWeekLink(r.week), target: workspaceTarget }, "Review this week for payroll"),
         el("a", { class: "btn ghost", href: `/api/rota/hours?start=${r.week}&format=csv`, download: `rota-hours-${r.week}.csv` }, "Download rota hours CSV"))];
   }
 
@@ -1400,18 +1479,16 @@
     const setMonth = (value) => go(hoursMonthLink(value));
     const dateRange = `${shortM(r.from)}–${shortM(r.to)} ${r.to.slice(0, 4)}`;
     setHead("hours", monthly ? "Hours" : "Payroll", `${monthly ? monthLabel(r.month) + " · all sites · for payroll" : dateRange + " · all sites"}`, {
-      back: monthly ? ["More", "more"] : ["Weekly rota hours", "hours"],
+      back: monthly ? ["More", "more"] : ["Weekly rota hours", hoursWeekLink(period)],
       actions: monthly ? [periodNav("month", {
         label: monthLabel(r.month), value: r.month + "-01", select: day => setMonth(day.slice(0, 7)),
         previous: () => setMonth(monthAdd(r.month, -1)), next: () => setMonth(monthAdd(r.month, 1)),
         reset: r.month === month ? null : () => setMonth(month), resetLabel: "This month",
       })] : weekNav(r.from, week => go(payrollWeekLink(week))),
     });
-    const hub = new URL(R.links.admin || "/admin", location.origin);
-    hub.hash = "payment-hub/reconciliation?" + new URLSearchParams({tool:"payroll", mode:monthly ? "month" : "week", period});
-    return [monthly ? hoursSwitch() : el("div", { class: "row hmode" }, el("a", { class: "btn ghost", href: "#hours" }, "Weekly rota hours")),
+    return [monthly ? hoursSwitch() : el("div", { class: "row hmode" }, el("a", { class: "btn ghost", href: "#" + hoursWeekLink(period) }, "Weekly rota hours")),
       ...SCPayroll.review(r, monthly),
-      el("div", { class: "row hdl" }, el("a", { class: "btn", href: hub.href }, "Review payroll in Payment Hub"))];
+      el("div", { class: "row hdl" }, el("a", { class: "btn", href: adminPayroll(monthly ? "month" : "week", period), target: workspaceTarget }, "Review payroll in People"))];
   }
 
   async function renderSettings([siteId], isCurrent) {
@@ -1479,11 +1556,11 @@
     if (isAdmin()) {
       // Which days and sites people work is set in the admin section (Admin → People → Edit availability).
       out.push(label("When people can work"));
-      out.push(el("div", { class: "list glass" }, el("a", { class: "lrow", href: (R.links.admin || "/admin") + "#people" }, svgi(ICON.avail),
+      out.push(el("div", { class: "list glass" }, el("a", { class: "lrow", href: (R.links.admin || "/admin") + "#people", target: workspaceTarget }, svgi(ICON.avail),
         el("span", { class: "t" }, el("b", { text: "Change in Admin" }), el("span", { class: "s", text: "Admin → People → open someone → Edit availability" })), svgi(ICON.chevR))));
     }
     out.push(el("p", { class: "note", text: "Hours over someone's maximum show as overtime on the rota, in Hours and in their own shifts. Under the minimum shows as a note while planning." }));
-    out.push(el("p", { class: "note", text: "Everyone with an active account can be on the rota. Add people and change roles on the diary's Admin page." }));
+    out.push(el("p", { class: "note", text: "Everyone with an active account can be on the rota. Add people and change roles in Admin → People." }));
     }
     return out;
   }
@@ -1537,7 +1614,7 @@
     el, svgi, btn, api, get, setHead, go, toast, fmt, addDays, monday, londonToday, londonNow, isAdmin, me: () => R.auth.user,
   }));
   const Planner = rotaFeature('planner', create => create({
-    R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide,
+    R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide, replaceRoute, workspaceTarget, inAdmin, notifyAdmin,
     api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus, refreshAfterSheet, refreshPage, sheetContext,
     avatar, btn, ghost, label, empty, seg, dayStrip, twoTap, openDays, hueStyle,
     fmt, short, shortM, longD, weekLabel, weekNav, first, plural, joinAnd,
@@ -1595,7 +1672,27 @@
   /* ---------- start ---------- */
 
   // Safari can bring the page back from memory after the session has ended: check, and go to sign-in if so.
-  SC.recheckOnPageshow(() => goSignIn());
+  SC.recheckOnPageshow(signedOut);
+  if (inAdmin) window.addEventListener("sc:session-invalid", signedOut, { once: true });
+
+  function startStaffNavigation() {
+    const u = R.auth.user;
+    $("#avatarBtn").replaceChildren(el("span", { class: "sc-sr-only", text: "Account " }), initials(u.name));
+    SCStaffNavigation.watch("rota", { userId: u.id, role: u.role, links: R.links, ordersAccess: R.auth.capabilities?.staffOrders === true });
+    const lastPage = SCStaffNavigation.read("rota", u.id);
+    if (!location.hash && typeof lastPage === "string" && allowed(lastPage)) replaceRoute(lastPage);
+    $("#avatarBtn").addEventListener("click", (e) => openAcctMenu(e.currentTarget));
+    $("#avatarBtn").addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown") return;
+      e.preventDefault();
+      openAcctMenu(e.currentTarget);
+    });
+    $("#closePeopleSheet").addEventListener("click", closeSheets);
+    $("#snav").addEventListener("click", (e) => { const a = e.target.closest("a[href^='#']"); if (a) { e.preventDefault(); go(a.getAttribute("href").slice(1)); } });
+    window.addEventListener("resize", () => {
+      if (activeOverlay === $("#acctMenu")) positionAccountMenu(overlayTrigger);
+    });
+  }
 
   async function start() {
     try {
@@ -1605,36 +1702,38 @@
         R.focusPerson = null; R.peopleQuery = ""; R.waitingRequestsOpen = undefined;
         for (const key of Object.keys(HUE.id)) delete HUE.id[key]; for (const key of Object.keys(HUE.name)) delete HUE.name[key];
         closeSheets(); for (const id of ["#page", "#sheet", "#peopleList", "#acctMenu", "#snav", "#tabbar", "#avatarBtn"]) $(id)?.replaceChildren();
-        SCStaffNavigation.clear();
+        if (!inAdmin) SCStaffNavigation.clear();
         $("#pageTitle").textContent = ""; $("#pageSub").textContent = ""; $("#pageAction").replaceChildren();
       } });
       if (!auth) return;
+      if (inAdmin) {
+        // A different admin could have signed in between opening the workspace and loading the planner.
+        const expected = window.frameElement && window.parent.SC?.sessionHeaders();
+        if (auth.user.role !== "admin" || expected?.["x-expected-user-role"] !== "admin" ||
+            expected["x-expected-user-id"] !== auth.user.id) return signedOut();
+        syncAdminTheme();
+      }
       R.auth = auth; R.links = auth.links || R.links;
     } catch (e) {
       $("#page").replaceChildren(el("div", { class: "empty", text: e.message || "Couldn't load the rota." }));
       return;
     }
-    const u = R.auth.user;
-    $("#avatarBtn").textContent = initials(u.name);
-    SCStaffNavigation.watch("rota", { userId: R.auth.user.id, role: R.auth.user.role, links: R.links, ordersAccess: R.auth.capabilities?.staffOrders === true });
-    const lastPage = SCStaffNavigation.read("rota", R.auth.user.id);
-    if (!location.hash && typeof lastPage === "string" && allowed(lastPage)) history.replaceState(null, "", "#" + lastPage);
-    $("#avatarBtn").addEventListener("click", (e) => openAcctMenu(e.currentTarget));
-    $("#avatarBtn").addEventListener("keydown", (e) => {
-      if (e.key !== "ArrowDown") return;
-      e.preventDefault();
-      openAcctMenu(e.currentTarget);
-    });
+    if (!inAdmin) startStaffNavigation();
     $("#sheetVeil").addEventListener("click", closeSheets);
-    $("#closePeopleSheet").addEventListener("click", closeSheets);
     document.addEventListener("keydown", handleOverlayKeys);
-    $("#snav").addEventListener("click", (e) => { const a = e.target.closest("a[href^='#']"); if (a) { e.preventDefault(); go(a.getAttribute("href").slice(1)); } });
     window.addEventListener("hashchange", render);
-    window.addEventListener("resize", () => {
-      if (activeOverlay === $("#acctMenu")) positionAccountMenu(overlayTrigger);
-    });
     window.visualViewport?.addEventListener("resize", fitShiftEditor);
     window.visualViewport?.addEventListener("scroll", fitShiftEditor);
+    if (inAdmin) {
+      const viewport = window.parent.visualViewport;
+      viewport?.addEventListener("resize", fitShiftEditor);
+      viewport?.addEventListener("scroll", fitShiftEditor);
+      window.addEventListener("pagehide", event => {
+        if (event.persisted) return;
+        viewport?.removeEventListener("resize", fitShiftEditor);
+        viewport?.removeEventListener("scroll", fitShiftEditor);
+      });
+    }
     wide.addEventListener("change", () => {
       if (R.tab === "week" || R.tab === "mine") render({ preserveOverlay: true });
     });
@@ -1656,11 +1755,30 @@
       if (await SC.ensureSession() && !busy()) refreshPage();
     });
     // Rota revisions include staff account changes. Wait until the planner is idle to redraw.
-    SC.watchChanges(10000, (c) => c.rota, () => !busy(), () => { if (R.weekData) R.weekData._at = 0; refreshBadge(); return refreshPage(); }, true);
+    // An embedded planner shares Admin’s socket and change polling. Keep its
+    // own editor, identity and draft checks in the document that owns them.
+    const canRefresh = () => R.auth && !invalidated && !busy() && !document.documentElement.hasAttribute("data-sc-session-locked");
+    const refresh = () => {
+      if (!canRefresh()) return;
+      if (R.weekData) R.weekData._at = 0;
+      refreshBadge();
+      return refreshPage();
+    };
+    if (!inAdmin) SC.watchChanges(10000, (c) => c.rota, canRefresh, refresh, true);
     // Typing into a page's form marks it, so a refresh doesn't throw it away.
     $("#page").addEventListener("input", (e) => { if (e.target.matches("input,select,textarea")) e.target.setAttribute("data-dirty", ""); });
-    render();
+    const initialRender = render();
     refreshBadge();
+    if (inAdmin) {
+      await initialRender;
+      if (!R.auth || invalidated) return;
+      notifyAdmin("admin-rota-ready", {canRefresh, refresh});
+      // A shortcut can open its editor while the frame is still hidden by the loading message.
+      if (activeOverlay) {
+        fitShiftEditor();
+        activeOverlay.focus({ preventScroll: true });
+      }
+    }
   }
   start();
 })();

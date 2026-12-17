@@ -110,6 +110,72 @@ test("no minimum for orders staff take (the customer's own checkout keeps it); s
   assert.equal(own.status, 409); assert.equal(own.body.code, "below_minimum");
 });
 
+test("Admin order entry shares customer options and submission recovery, with an admin-only route", async () => {
+  const root = "/api/admin/wholesale/order-entry/";
+  for (const path of ["customers?q=Door", "catalogue?customer=" + C.id]) {
+    const result = await ok("GET", root + path);
+    assert.deepEqual(result.body, (await ok("GET", "/api/staff-orders/" + path, undefined, STAFF)).body);
+    assert.equal((await call("GET", root + path, undefined, STAFF)).status, 403);
+  }
+  const body = order({ source: "Phone", onTab: true });
+  assert.equal((await call("POST", root + "orders", body, STAFF)).status, 403);
+  const stale = await fetch(srv.base + root + "orders", { method: "POST", body: JSON.stringify(body),
+    headers: { cookie: ADMIN, "content-type": "application/json", "x-expected-user-id": staffId } });
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, "session_changed");
+  const placed = await ok("POST", root + "orders", body);
+  assert.equal(placed.status, 201);
+  const { id, customerId, takenSource, onTab } = placed.body.order;
+  assert.deepEqual([customerId, takenSource, onTab], [C.id, "Phone", true]);
+  assert.equal((await ok("POST", "/api/staff-orders/orders", body)).body.created, false);
+  assert.equal((await ok("GET", root + "orders/" + id + "/receipt")).body.order.id, id);
+  assert.equal((await ok("POST", root + "attempts/" + id + "/close", { customerId })).body.closed, false);
+  const unplaced = order();
+  const unplacedId = "WS-" + unplaced.requestId.replaceAll("-", "").toUpperCase();
+  assert.equal((await ok("POST", root + "attempts/" + unplacedId + "/close", { customerId })).body.closed, true);
+  assert.equal((await call("POST", root + "orders", unplaced)).status, 409);
+  assert.equal((await call("GET", root + "orders/" + unplacedId + "/receipt")).status, 410);
+  const another = (await ok("POST", "/api/staff-orders/orders", order(), STAFF)).body.order;
+  assert.equal((await call("GET", root + "orders/" + another.id + "/receipt")).status, 404);
+  for (const path of ["orders", "orders/" + id, "tabs", "dispatch-queue"]) {
+    assert.equal((await call("GET", root + path)).status, 404, path);
+  }
+});
+
+test("an edited customer must be reviewed before a new order, while an existing receipt can still be recovered", async () => {
+  const root = "/api/admin/wholesale/order-entry/";
+  const original = (await ok("POST", "/api/admin/wholesale/customers", {
+    business:"Moved Café", contact:"Sam", email:"moved@example.test", status:"Active",
+    address:"1 Former Street", postcode:"NR3 1HN", note:"Never send to Staff",
+  })).body.customer;
+  const reviewed = (await ok("GET", root + "catalogue?customer=" + original.id)).body.customer;
+  assert.equal(reviewed.version, original.version);
+  assert.equal(reviewed.locations[0].address, "1 Former Street");
+  assert.equal(reviewed.note, undefined);
+  const body = order({ customerId: original.id, customerVersion:reviewed.version, delivery:"Delivery" });
+  const placed = await ok("POST", root + "orders", body);
+  const updated = (await ok("PUT", "/api/admin/wholesale/customers/" + original.id, {
+    business:original.business, contact:original.contact, email:original.email, status:original.status,
+    ifVersion: original.version, address:"2 Current Road",
+  })).body.customer;
+  const retry = await ok("POST", root + "orders", body);
+  assert.equal(retry.body.order.id, placed.body.order.id);
+  assert.equal(retry.body.created, false);
+  assert.equal(retry.body.order.address, "1 Former Street");
+  const pending = {...body, requestId:crypto.randomUUID()};
+  for (const [route, cookie] of [[root,ADMIN], ["/api/staff-orders/",STAFF]]) {
+    const stale = await call("POST", route + "orders", pending, cookie);
+    assert.equal(stale.status,409);
+    assert.equal(stale.body.code,"account_changed");
+  }
+  const current = (await ok("GET", "/api/staff-orders/catalogue?customer=" + original.id, undefined, STAFF)).body.customer;
+  assert.equal(current.version, updated.version);
+  const result = await ok("POST", "/api/staff-orders/orders", {...pending,customerVersion:current.version}, STAFF);
+  assert.equal(result.body.order.address, "2 Current Road");
+  assert.equal((await call("GET", "/api/wholesale/orders/" + result.body.order.id, undefined, CUSTOMER)).status, 404,
+    "the same member of staff taking an order for another business never grants the first buyer access");
+});
+
 test("the same checks as the ordering site; only staff with access and admins", async () => {
   for (const bad of [order({ source: "Fax" }), order({ customerId: "00000000-0000-0000-0000-000000000000" }), order({ lines: [{ productId: "nope", pack: "kilo", grind: "beans", quantity: 1 }] }), order({ lines: [] }), order({ delivery: "Drone" })]) {
     const r = await call("POST", "/api/staff-orders/orders", bad, STAFF);
@@ -126,7 +192,7 @@ test("the same checks as the ordering site; only staff with access and admins", 
   // Revoking access stops it.
   await ok("PUT", `/api/admin/users/${staffId}/orders-access`, { ifVersion: 1, enabled: false });
   assert.equal((await call("POST", "/api/staff-orders/orders", order(), STAFF)).status, 403);
-  const taken = (await ok('GET', '/api/admin/wholesale')).body.orders.find(o => o.takenFor && o.createdBy === staffId);
+  const taken = (await ok('GET', '/api/admin/wholesale')).body.orders.find(o => o.takenFor && o.createdBy === staffId && o.customerId === C.id);
   assert.ok(taken);
   assert.equal((await ok('GET', '/api/wholesale/orders', undefined, STAFF)).body.count, 0);
   assert.deepEqual((await ok('GET', '/api/wholesale/orders/repeat', undefined, STAFF)).body, { order: null });

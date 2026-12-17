@@ -217,7 +217,7 @@ export function keepBikePickup(env: Env, id: string, version: number, at: number
     .bind("Switched back to the bike courier before the cancellation was sent.", at, id, id, version, at);
 }
 
-const waitingForCancel = "Waiting for the cancellation template to be approved and verified in Admin → Bike courier.";
+const waitingForCancel = "Waiting for the cancellation template to be approved and verified in Admin → Settings → Bike courier.";
 async function drainCancellations(env: Env, week: Awaited<ReturnType<typeof courierHours>>, fetcher: typeof fetch) {
   const now = Date.now();
   const { results } = await env.DB.prepare("SELECT id FROM bike_courier_cancellations WHERE state='pending' AND next_at<=? ORDER BY next_at LIMIT 10")

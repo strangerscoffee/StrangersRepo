@@ -117,6 +117,32 @@ async function save(page, action, fields) {
   await page.locator('#main[aria-busy="false"] .rh-hub').waitFor();
 }
 
+test("A late Roastery refresh keeps the trace search draft and selection until Enter", async t => {
+  const { page, errors } = await visit(t, 1440, 1024, "light");
+  await tab(page, "trace");
+  const query = page.locator("#rhQuery");
+  const pause = Promise.withResolvers();
+  await page.route("**" + hub, async route => {
+    await pause.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await page.locator("[data-act=rh-refresh]").click();
+    await page.locator('#main[aria-busy="true"]').waitFor();
+    await query.fill("BR-2641");
+    await query.evaluate(input => input.setSelectionRange(3, 7, "backward"));
+  } finally { pause.resolve(); }
+  await page.locator('#main[aria-busy="false"]').waitFor();
+  assert.deepEqual(await query.evaluate(input => [document.activeElement === input, input.value,
+    input.selectionStart, input.selectionEnd, input.selectionDirection]), [true, "BR-2641", 3, 7, "backward"]);
+  assert.equal(await page.locator("[data-act=rh-clear]").count(), 0);
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Clear “BR-2641”" }).waitFor();
+  await page.locator("[data-act=rh-clear]").click();
+  await page.waitForFunction(() => document.activeElement?.id === "rhQuery" && !document.activeElement.value);
+  assert.deepEqual(errors, []);
+});
+
 test("Admin turns open demand into a roast plan and traces a held batch through release", { timeout: 90000 }, async t => {
   const { page, errors } = await visit(t, 1440, 1024, "light");
   const act = key => page.locator('.rh-hub [data-act="rh-' + key + '"]');
@@ -281,4 +307,88 @@ test("Planning a roast carries the selected lot and charge forward without recor
   await shot(page, "purchase-review");
   assert.deepEqual(writes, []);
   assert.deepEqual(errors, []);
+});
+
+test("Find batches by lot keeps the selected coffee when another lot has the same code", async t => {
+  const code = "IMPORT-42";
+  for (const [coffee, supplier] of [["rocko", "First Farm"], ["decaf", "Second Farm"]]) {
+    const lotId = crypto.randomUUID();
+    await api({ action: "lot", requestId: lotId, coffee, code, supplier, grams: 12000 });
+    await api({ action: "batch", requestId: crypto.randomUUID(), lotId, ifVersion: 1, greenGrams: 8000,
+      roastedGrams: 6500, status: "held", note: "Control roast" });
+  }
+  const { page, errors } = await visit(t, 390, 844, "light");
+  await tab(page, "stock");
+  await page.locator(".rh-lots button").filter({ hasText: "First Farm" }).click();
+  await page.getByRole("button", { name: "Find batches by lot" }).click();
+  await page.locator(".rh-history").filter({ hasText: "First Farm" }).waitFor();
+  assert.equal(await page.locator(".rh-history").count(), 1);
+  await fits(page, "exact lot trace");
+  await tab(page, "batches");
+  await page.fill("#rhQuery", code);
+  await page.locator("#rhQuery").press("Enter");
+  await page.getByRole("button", { name: /Clear “IMPORT-42”/ }).waitFor();
+  assert.equal(await page.locator(".rh-history").count(), 1);
+  await page.getByRole("button", { name: "Clear lot" }).click();
+  await page.locator(".rh-history").nth(1).waitFor();
+  assert.equal(await page.locator("#rhQuery").inputValue(), code);
+  assert.deepEqual(errors, []);
+});
+
+test("Stock and batch drafts stay with the selected coffee or lot through a delayed save and a lost reply", async t => {
+  const {page,errors} = await visit(t, 390, 844, "light");
+  const lots = (await api()).lots;
+  const [first, second] = ["ET-202", "CO-012"].map(code => lots.find(l => l.code === code).id);
+  const form = page.locator("#sheet .rh-form");
+  const field = name => form.locator('[name="' + name + '"]');
+  await page.locator(".rh-title [data-act=rh-log]").click();
+  await field("lotId").selectOption(first);
+  await field("greenGrams").fill("3");
+  await field("roastedGrams").fill("2.54");
+  await field("status").selectOption("released");
+  await field("note").fill("ET-202 release only");
+  await field("lotId").selectOption(second);
+  assert.equal(await field("roastedGrams").inputValue(),"");
+  assert.equal(await field("status").inputValue(),"held");
+  assert.equal(await field("note").inputValue(),"");
+  await field("lotId").selectOption(first);
+  assert.equal(await field("roastedGrams").inputValue(),"2.54");
+  assert.equal(await field("status").inputValue(),"released");
+  assert.equal(await field("note").inputValue(),"ET-202 release only");
+  await page.keyboard.press("Escape");
+  await tab(page,"purchasing");
+  await page.locator(".rh-title [data-act=rh-count]").click();
+  await field("coffee").selectOption("rocko");
+  await field("grams").fill("3.005");
+  await field("coffee").selectOption("decaf");
+  assert.equal(await field("grams").inputValue(),"");
+  await field("coffee").selectOption("rocko");
+  assert.equal(await field("grams").inputValue(),"3.005");
+  const posts = [], pause = Promise.withResolvers();
+  await page.route("**"+hub,async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    posts.push(route.request().postDataJSON());
+    if (posts.length > 1) return route.continue();
+    await route.fetch();
+    await pause.promise;
+    await route.abort("failed");
+  });
+  const submit = form.locator('button[type="submit"]');
+  try {
+    await submit.click();
+    await form.locator('select[name="coffee"]:disabled').waitFor();
+    assert.equal(await field("grams").isDisabled(),true);
+    assert.equal(await submit.isDisabled(),true);
+  } finally { pause.resolve(); }
+  await form.getByRole("alert").waitFor();
+  const stock = async () => (await api()).rows.find(r => r.coffee === "rocko");
+  const saved = await stock();
+  assert.equal(saved.stockGrams,3005);
+  assert.equal(await field("grams").inputValue(),"3.005");
+  await submit.click();
+  await form.waitFor({state:"detached"});
+  assert.equal(posts.length,2);
+  assert.deepEqual(posts[1],posts[0]);
+  assert.equal((await stock()).stockVersion,saved.stockVersion);
+  assert.deepEqual(errors,[]);
 });

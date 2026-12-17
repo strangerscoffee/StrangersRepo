@@ -263,3 +263,9 @@
   .consumer-diagnostics-stages>li{grid-template-columns:minmax(0,1.6fr) minmax(1.75rem,1fr) auto}
   .consumer-diagnostics-totals>div{padding:9px;font-size:13px}
 }
+
+/* Keep fulfilment navigation in sight, including when the shop connection needs attention. */
+#consumerPanel>.w-hub-tabs { margin-bottom:var(--workspace-panel-gap,12px); }
+@media(max-width:880px) {
+  #consumerPanel:has(.consumer-orders[data-drilldown="true"])>.w-hub-tabs { display:none; }
+}

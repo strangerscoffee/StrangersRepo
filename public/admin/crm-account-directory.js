@@ -62,7 +62,7 @@
   }
 
   function access(ui) {
-    const {customer, has, signal, accountRequest, el, block, row, rows, note, badge, action, dayLabel, editor} = ui;
+    const {customer, has, signal, accountRequest, el, block, row, rows, note, badge, action, dayLabel, editor, openCustomerTool} = ui;
     if (customer.source !== 'wholesale' || !has('access')) return null;
 
     const content = el('div', {}, el('p', {class: 'ac-note', role: 'status'}, 'Loading shared sign-in…'));
@@ -75,6 +75,7 @@
     };
 
     async function load() {
+      if (signal.aborted) return;
       try {
         const {account, application} = await accountRequest('/access', {signal});
         if (!signal.aborted && content.isConnected) draw(account, application);
@@ -162,31 +163,57 @@
     }
 
     function draw(account, application) {
+      const message = el('p', {class:'ac-note', role:'status'});
+      function option(label, tool) {
+        const opener = action(label, async () => {
+          if (message.hasAttribute('aria-busy')) return;
+          message.setAttribute('aria-busy','true');
+          message.textContent = 'Checking sign-in…';
+          try {
+            await openCustomerTool(tool, {opener, id:customer.id.slice('wholesale:'.length),
+              accountVersion:account?.version, signal, onSaved:load});
+            message.textContent = '';
+          } catch (error) {
+            if (!signal.aborted) message.textContent = error.message || 'Unable to open this tool. Try again.';
+          } finally { message.removeAttribute('aria-busy'); }
+        });
+        opener.setAttribute('aria-haspopup','dialog');
+        if (tool === 'signin') opener.id = 'crmSignInAction';
+        return opener;
+      }
       if (!account) {
         content.replaceChildren(note('This business has no wholesale sign-in.'));
+        if (!openCustomerTool) return;
+        const controls = el('div', {class:'ac-access-actions'}, option('Create sign-in', 'signin'));
+        if (customer.email) controls.append(option('Invite to order online', 'invite'));
+        else content.append(note('To send an invitation, add a business email in Edit customer.'));
+        content.append(controls, message);
         return;
       }
       const status = account.accessStatus;
       const pending = status === 'pending';
       const actions = pending ? [action('Decline registration', () => confirmDecision('decline', account)),
         action('Approve access', () => confirmDecision('approve', account), true)] : [];
+      if (openCustomerTool) actions.push(option('Manage sign-in', 'signin'));
       if (status === 'active' || status === 'disabled') {
         const decision = status === 'active' ? 'disable' : 'enable';
         const reset = action('Reset shared password', () => resetPassword(account));
         reset.dataset.resetPassword = '';
-        actions.push(action(decisions[decision][0], () => confirmDecision(decision, account)), reset);
+        actions.push(reset, action(decisions[decision][0], () => confirmDecision(decision, account)));
       }
       const detail = pending ? 'Applied ' + dayLabel(account.appliedAt) : account.lastLoginAt
         ? 'Last signed in ' + dayLabel(account.lastLoginAt) : 'No sign-in recorded';
       // A refresh can finish after the dialog hands focus back to the previous button.
       const restoreResetFocus = content.querySelector('[data-reset-password]') === document.activeElement;
+      const restoreSignInFocus = content.querySelector('#crmSignInAction') === document.activeElement;
       content.replaceChildren(note('One shared sign-in for the whole business.'), rows(
         row(account.username, detail, badge(accessLabels[status], accessTones[status]),
           account.mustChange ? 'A password change is required at the next sign-in.' : null),
         application && (application.contact || application.phone)
           ? row('Application contact', [application.contact, application.phone].filter(Boolean).join(' · ')) : null,
-        actions.length ? el('div', {class: 'ac-row-actions ac-access-actions'}, ...actions) : null));
+        actions.length ? el('div', {class: 'ac-access-actions'}, ...actions) : null), message);
       if (restoreResetFocus) content.querySelector('[data-reset-password]')?.focus({preventScroll: true});
+      if (restoreSignInFocus) content.querySelector('#crmSignInAction')?.focus({preventScroll: true});
     }
 
     void load();

@@ -37,13 +37,14 @@
   const names = {task:'Task',contact:'Contact',onboarding:'Onboarding',equipment:'Equipment',training:'Training',preferences:'Coffee preferences'};
   const stageNames = ['Enquiry','Sample sent','Tasting','Pricing agreed','First order'];
   const roles = ['Purchasing','Delivery','Billing','Manager'];
-  function mount(host,{customer,data,accountRequest,signal,item,history=[],back,route={},financeOnly=false,onBranch,onAccountLocationChange}) {
+  function mount(host,{customer,data,accountRequest,signal,item,history=[],back,route={},financeOnly=false,onBranch,onAccountLocationChange,onAccountView,openCustomerTool}) {
     const tabNames={overview:'Overview',coffee:'Coffee & orders',billing:'Billing & delivery',people:data.features.includes('access')?'People & access':'People',
       onboarding:'Onboarding',service:'Service & training',preferences:'Coffee preferences',history:'History'};
     let state=data, tab=tabNames[route.tab] || 'Overview', branch='all', orderId=route.order, viewController, completedOpen=false;
     if (data.wholesale?.locations.some(l=>l.id===route.branch)) branch=route.branch;
     signal.addEventListener('abort',()=>viewController?.abort(),{once:true});
     const wholesale=!!state.wholesale;
+    const editable=wholesale&&/^wholesale:[a-f0-9-]{36}$/.test(customer.id);
     const has = key => state.features.includes(key);
     const sections = () => [
       'Overview', (has('standing')||has('prices')||has('tab')||has('rules')||has('buying')) && 'Coffee & orders', has('billing') && 'Billing & delivery',
@@ -64,6 +65,25 @@
     host.replaceChildren(shell);
     const choices=()=>[['all','Whole account'],...locs().map(l=>[l.id,l.name])];
     const showStatus=s=>{status.textContent=s;};
+    const edit=action('Edit customer',async()=>{
+      if(edit.hasAttribute('aria-busy'))return;
+      const opening=viewController.signal;
+      edit.setAttribute('aria-busy','true');
+      showStatus('Opening customer editor…');
+      try {
+        await openCustomerTool('edit',{opener:edit,signal:opening,id:customer.id.replace(/^wholesale:/,''),onSaved:async saved=>{
+          if(signal.aborted)return;
+          customer.name=saved.business;
+          customer.email=saved.email;
+          try { await refresh(); }
+          catch { showStatus('Customer saved. Reload this page to see the latest details.'); }
+        }});
+        if(!signal.aborted)showStatus('');
+      } catch(error) {
+        if(!signal.aborted)showStatus(opening.aborted?'':error.message||'The customer editor could not open. Try again.');
+      } finally { edit.removeAttribute('aria-busy'); }
+    });
+    edit.setAttribute('aria-haspopup','dialog');
     function focusSection() {
       const current=[...shell.querySelectorAll('.ac-nav [aria-current], .ac-mobile-nav select, [data-hub-billing-title]')].find(node=>node.getClientRects().length);
       current?.focus({preventScroll:true});
@@ -74,8 +94,14 @@
       const active=document.activeElement;
       const hadFocus=shell.contains(active);
       const taskId=active?.dataset.overviewRecord;
-      state=fresh;draw();
+      state=fresh;
+      if(branch!=='all' && !locs().some(location=>location.id===branch)){
+        branch='all';
+        onAccountLocationChange?.(branch);
+      }
+      draw();
       if(!hadFocus||document.activeElement!==document.body)return;
+      if(active===edit){edit.focus({preventScroll:true});return;}
       const replacement=taskId&&[...shell.querySelectorAll('[data-overview-record]')].find(node=>node.dataset.overviewRecord===taskId);
       if(replacement){
         const completed=replacement.closest('.ac-completed-tasks');
@@ -96,7 +122,8 @@
       const viewSignal=viewController.signal;
       const context={customer,state,branch,has,signal:viewSignal,item,orderId,financeOnly,statement:route.statement,billingHref,
         accountRequest:(path='',options={})=>accountRequest(path,{signal:viewSignal,...options}),
-        refresh,showStatus,el,block,row,rows,note,badge,action,field,input,select,money,dayLabel,locationName,editor,openSection};
+        refresh,showStatus,el,block,row,rows,note,badge,action,field,input,select,money,dayLabel,locationName,editor,openSection,
+        openCustomerTool:editable&&has('access')?openCustomerTool:null};
       async function load() {
         holder.setAttribute('aria-busy','true');
         try {
@@ -112,6 +139,7 @@
       void load();
       return holder;
     }
+    let lastView;
     function draw() {
       const previousCompleted=shell.querySelector('.ac-completed-tasks');
       if(previousCompleted)completedOpen=previousCompleted.open;
@@ -129,6 +157,11 @@
         stage.replaceChildren(has('billing') || has('ledger') ? billing() : note('Billing tools are unavailable for this account.'));
         return;
       }
+      // The hash is the return path from invoices and payment tools. Replace
+      // this entry so Back still returns to the worklist, not to every tab.
+      const view={tab:Object.keys(tabNames).find(key=>tabNames[key]===tab),branch:wholesale?branch:undefined,order:tab==='History'?orderId:undefined};
+      if(lastView && (lastView.tab!==view.tab || lastView.branch!==view.branch || lastView.order!==view.order)) onAccountView?.(view);
+      lastView=view;
       if (chooser) chooser.onchange=()=>{
         if(onAccountLocationChange?.(chooser.value)===false){
           chooser.value=branch;
@@ -153,7 +186,8 @@
       const switcher=select(tabs,tab);
       switcher.onchange=()=>{tab=switcher.value;draw();shell.querySelector('.ac-mobile-nav select').focus({preventScroll:true});};
       const mobileNav=el('div',{class:'ac-mobile-nav'},field('Account section',switcher));
-      shell.replaceChildren(el('div',{class:'ac-top'},el('a',{href:back.href},'‹  '+back.label),chooser?field('Location',chooser):null),hero,nav,mobileNav,status,stage);
+      shell.replaceChildren(el('div',{class:'ac-top'},el('a',{href:back.href},'‹  '+back.label),
+        editable&&has('access')?edit:null,chooser?field('Location',chooser):null),hero,nav,mobileNav,status,stage);
       const views={'Overview':overview,'Coffee & orders':coffeeOrders,'Billing & delivery':billing,[tabNames.people]:people,'Onboarding':onboarding,'Service & training':service,'Coffee preferences':preferences,'History':()=>el('div',{class:'ac-history'},
         has('shipping')?extension('crm-shipping','AdminCrmAccountShipping','history'):null,
         has('support')?extension('crm-support','AdminCrmAccountSupport','history'):null,...history)};

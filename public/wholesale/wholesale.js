@@ -283,8 +283,8 @@ function renderProducts(preserveDrafts) {
     </div><div class="product-info">${product.yours ? '<p class="product-yours">Your coffee</p>' : product.whiteLabel ? '<p class="product-yours">White label</p>' : ""}<div class="product-meta"><p class="product-origin">${escape(product.origin)}</p><p class="product-stock ${product.inStock ? "" : "out"}">${product.inStock ? "In stock" : "Out of stock"}</p></div><h3 class="product-name" id="name-${product.id}">${escape(product.name)}</h3>${product.process && product.process !== product.badge ? `<p class="product-process">${escape(product.process)}</p>` : ''}<p class="tasting-notes">${escape(product.notes)}</p></div>
     <form class="product-config" data-product="${product.id}">
       <fieldset class="pack-options${packsFor(product).length === 1 ? " one-size" : ""}" hidden><legend>Bag weight for ${escape(product.name)}</legend>${packsFor(product).map(([id, pack]) => `<input type="radio" name="pack" value="${id}" ${id === sizeFor(product, bagSize) ? "checked" : ""} aria-label="${escape(pack.label)}">`).join("")}</fieldset>
-      <div class="variant-fields"><button class="pack-picker" type="button" data-pack-open aria-haspopup="menu" aria-controls="coffee-choice-menu" aria-expanded="false" aria-label="Choose bag weight for ${escape(product.name)}" ${packsFor(product).length === 1 ? 'disabled' : ''}><span><small>Bag weight</small><strong data-pack-label>${escape(packs[sizeFor(product, bagSize)].short)} bag${packsFor(product).length === 1 ? 's only' : ''}</strong></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
-      <div class="grind-field"><select name="grind" hidden aria-label="Grind for ${escape(product.name)}">${availableGrinds(product).map(option => `<option value="${escape(option.id)}">${escape(option.label)}</option>`).join("")}</select><button class="grind-picker" type="button" data-grind-open aria-haspopup="menu" aria-controls="coffee-choice-menu" aria-expanded="false" aria-label="Choose grind for ${escape(product.name)}"><span class="grind-current"><small>Bean / grind</small><strong data-grind-label>${escape(availableGrinds(product)[0]?.label || "Unavailable")}</strong><span data-grind-hint hidden>${escape(availableGrinds(product)[0]?.hint || "")}</span></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></div></div>
+      <div class="variant-fields"><button class="pack-picker" type="button" data-pack-open aria-haspopup="menu" aria-controls="coffee-choice-menu" aria-expanded="false" aria-labelledby="bag-choice-${product.id} name-${product.id}" ${packsFor(product).length === 1 ? 'disabled' : ''}><span id="bag-choice-${product.id}"><small>Bag weight</small> <strong data-pack-label>${escape(packs[sizeFor(product, bagSize)].short)} bag${packsFor(product).length === 1 ? 's only' : ''}</strong></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+      <div class="grind-field"><select name="grind" hidden aria-label="Grind for ${escape(product.name)}">${availableGrinds(product).map(option => `<option value="${escape(option.id)}">${escape(option.label)}</option>`).join("")}</select><button class="grind-picker" type="button" data-grind-open aria-haspopup="menu" aria-controls="coffee-choice-menu" aria-expanded="false" aria-labelledby="grind-choice-${product.id} name-${product.id}"><span class="grind-current" id="grind-choice-${product.id}"><small>Bean / grind</small> <strong data-grind-label>${escape(availableGrinds(product)[0]?.label || "Unavailable")}</strong><span data-grind-hint hidden>${escape(availableGrinds(product)[0]?.hint || "")}</span></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></div></div>
       <div class="product-price"><strong data-price>${money(unitPrice(product, sizeFor(product, bagSize)))}</strong><span data-price-unit>per ${escape(packs[sizeFor(product, bagSize)].label)}</span></div>
       <div class="add-row">${stepper(`qty-${product.id}`, 1, product.name, `error-${product.id}`)}<button class="button button-dark" type="submit" aria-label="Add ${escape(product.name)} to order" ${isAvailable(product) ? "" : "disabled"}><span data-add-label>${product.inStock ? 'Add' : 'Out of stock'}</span><span data-add-symbol aria-hidden="true">+</span><svg data-add-check viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button></div>
       <p class="quantity-error" id="error-${product.id}" hidden role="status">Choose a whole number of packs, from 1 to ${MAX_QUANTITY}.</p>
@@ -1045,12 +1045,14 @@ async function confirmedOrderingSession(withLocationDrafts = false) {
 async function confirmIdentity() { return !!await confirmedOrderingSession(); }
 async function resumeAttempt() {
   const attempt = pendingAttempt;
+  const revision = basketReviewRevision;
+  const current = () => revision === basketReviewRevision && pendingAttempt === attempt && $("#basket-dialog").open;
   try { if (!await confirmIdentity()) return; } catch (error) { toast(error.message); return; }
-  if (pendingAttempt !== attempt) return;
+  if (!current()) return;
   const id = (session.preview ? "PREVIEW-" : "WS-") + attempt.payload.requestId.replaceAll("-", "").toUpperCase();
   try {
     const result = await api("/api/wholesale/orders/" + id);
-    if (pendingAttempt !== attempt) return;
+    if (!current()) return;
     showReceipt(result);
     if (!attempt.sitePlanId && attempt.more?.length && !sitePlan()?.remaining.length) {
       storeSitePlan({ id: attempt.payload.requestId, source: attempt, remaining: attempt.more, done: [{ id: result.order.id, pence: orderTotal(result.order), site: attempt.locationLabel }],
@@ -1058,7 +1060,7 @@ async function resumeAttempt() {
       renderBasket();
     }
     offerRemaining(attempt); return;
-  } catch (error) { if (error.status === 401 || pendingAttempt !== attempt) return; }
+  } catch (error) { if (error.status === 401 || !current()) return; }
   const form = $("#review-form");
   $("#review-items").innerHTML = attempt.summary.map(line => `<div class="review-line"><div><h3>${escape(line.title)}</h3><p>${escape(line.description)}</p></div>${pricesShown() ? `<strong>${money(line.pence)}</strong>` : ""}</div>`).join("");
   $("#review-total").textContent = money(attempt.payload.lines.reduce((sum,line) => sum + line.price * line.quantity, 0));
@@ -1075,6 +1077,8 @@ async function resumeAttempt() {
   $("#delivery-summary").textContent = attempt.deliverySummary;
   $("#review-payment-terms").textContent = attempt.terms;
   $("#review-account").hidden = !session.customer;
+  reviewNeedsRefresh = false;
+  $("#submit-preview-order").disabled = false;
   lockReview(true);
   $("#preview-submit-error").textContent = "The previous submission is awaiting confirmation. Retry checks the same order and cannot create a second copy.";
   $("#preview-submit-error").hidden = false;
@@ -1085,7 +1089,11 @@ async function resumeAttempt() {
 $("#review-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (saving || reviewNeedsRefresh || !ready || (!basket.length && !pendingAttempt) || (!pendingAttempt && (reviewAddressMissing() || reviewSecondaryAddressesMissing().length))) return;
-  if (pendingAttempt) { try { if (!await confirmIdentity()) return; } catch (error) { toast(error.message); return; } }
+  if (pendingAttempt) {
+    const attempt = pendingAttempt;
+    try { if (!await confirmIdentity()) return; } catch (error) { toast(error.message); return; }
+    if (pendingAttempt !== attempt || !$("#review-dialog").open) return;
+  }
   if (saving) return;
   saving = true;
   const button = $("#submit-preview-order"), form = $("#review-form");
@@ -1094,6 +1102,26 @@ $("#review-form").addEventListener("submit", async (event) => {
   const currentPlan = sitePlan(), site = form.elements.locationId.value;
   const selectedMore = moreSites();
   const starting = !pendingAttempt;
+  // The review is frozen while open. A peer tab may have changed the basket
+  // or already started this order. Never overwrite its recovery identifier.
+  if (starting && !remainingReview) {
+    const otherAttempt = readAttempt();
+    const saved = storageAvailable && loadBasket();
+    if (otherAttempt || (saved && storageAvailable && basketSnapshot(saved) !== basketSnapshot(basket))) {
+      saving = false;
+      reviewNeedsRefresh = true;
+      if (otherAttempt) {
+        pendingAttempt = otherAttempt;
+        basket = sanitiseBasket(otherAttempt.payload.lines);
+        renderBasket();
+      }
+      $("#preview-submit-error").textContent = otherAttempt
+        ? "Another tab started an order. Close this review and choose Check submitted order before ordering again."
+        : "Your basket changed in another tab. No order was sent. Close this review and check the updated basket.";
+      $("#preview-submit-error").hidden = false;
+      return;
+    }
+  }
   if (starting && (remainingReview
     ? currentPlan?.id !== remainingReview.id || [site, ...selectedMore].some(id => !currentPlan.remaining.includes(id) || !currentPlan.requestIds?.[id])
     : currentPlan?.remaining.length)) {
@@ -1279,7 +1307,8 @@ async function openAccount() {
     accountUnconfirmed = [];
     renderAccountConflicts([]);
     renderAccountLocations();
-    $("#account-error").hidden = $("#password-error").hidden = true;
+    $("#account-error").hidden = true;
+    clearAccountPasswords();
     $("#account-dialog").showModal();
     $("#account-body").scrollTop = 0;
   } catch (error) { if (currentView()) toast(error.message); }
@@ -1437,17 +1466,34 @@ $("#account-form").addEventListener("submit", async (event) => {
     }
   }
 });
-$("#account-password-form").addEventListener("submit", async (event) => {
+const accountPasswordForm = $("#account-password-form");
+function clearAccountPasswords() {
+  accountPasswordForm.reset();
+  accountPasswordForm.closest("details").open = false;
+  $("#password-error").hidden = true;
+}
+$("#account-dialog").addEventListener("close", () => {
+  if (!$("#account-dialog").open) clearAccountPasswords();
+});
+window.addEventListener("pagehide", clearAccountPasswords);
+accountPasswordForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.target, button = form.querySelector('[type="submit"]');
+  if (button.disabled || accountSaving || !$("#account-dialog").open || !session?.customer) return;
+  const revision = accountViewRevision, identity = session.me.id;
+  const current = () => revision === accountViewRevision && session?.me.id === identity && $("#account-dialog").open;
   button.disabled = true;
+  button.setAttribute("aria-busy", "true");
   $("#password-error").hidden = true;
   try {
     if (form.elements.newPassword.value !== form.elements.confirmPassword.value) throw new Error("The new passwords do not match.");
-    await api("/api/wholesale/auth/change-password", { username: session.me.username, password: form.elements.password.value, newPassword: form.elements.newPassword.value });
-    form.reset(); toast("Password changed. Your other sessions have been signed out.");
-  } catch (error) { $("#password-error").textContent = error.message; $("#password-error").hidden = false; }
-  finally { button.disabled = false; }
+    const result = await api("/api/wholesale/auth/change-password", { username: session.me.username, password: form.elements.password.value, newPassword: form.elements.newPassword.value });
+    if (result?.ok !== true) throw new Error("We couldn’t confirm your password change.");
+    if (current()) form.reset();
+    if (session?.me.id === identity) toast("Password changed. Your other sessions have been signed out.");
+  } catch (error) {
+    if (current()) { $("#password-error").textContent = error.message; $("#password-error").hidden = false; }
+  } finally { button.disabled = false; button.removeAttribute("aria-busy"); }
 });
 
 const bagCount = (value) => `${value} ${value === 1 ? "bag" : "bags"}`;

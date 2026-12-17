@@ -208,6 +208,46 @@ for (const [layout, width, height] of [['desktop', 1440, 920], ['mobile', 390, 8
   });
 }
 
+test('Invoice actions require current receipt evidence and Balances follows the selection', { timeout:30_000 }, async () => {
+  const context = await openLocalBrowser(fixture, browser, { width:1440, height:920 }, true);
+  const page = await context.newPage();
+  const overdue = { ...first, payment:{ ...first.payment, source:'quickbooks', status:'overdue', overdue:true } };
+  const incomingReceipt = { paymentId:'6100', realmId:company.realmId };
+  const requests = [];
+  try {
+    await context.route(url => url.pathname === invoicePath, route =>
+      route.fulfill({ json:invoicePage([overdue, second], null, 2) }));
+    await context.route(url => new RegExp(`^${invoicePath}/\\d+$`).test(url.pathname), route => {
+      const id = Number(new URL(route.request().url()).pathname.split('/').at(-1));
+      requests.push(id);
+      if (requests.length === 1) return route.fulfill({ status:503, json:{ message:'Receipt evidence unavailable.' } });
+      return route.fulfill({ json:id === first.id ? { invoice:overdue, evidence:{ incomingReceipt } } : { invoice:second, evidence:{} } });
+    });
+    await page.goto(hub + '/invoices');
+    const preview = page.locator('#iwRegisterPreview');
+    const panel = page.getByRole('region', { name:'Invoice register' });
+    const row = record => panel.getByRole('button', { name:new RegExp(record.number) });
+    const balanceWarning = async expected => {
+      await panel.getByRole('button', { name:'Balances' }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByText('Invoice balances').waitFor();
+      assert.equal(await dialog.getByText('Incoming payment to review').count(), expected);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state:'hidden' });
+    };
+    await preview.getByText('Receipt evidence unavailable.').waitFor();
+    assert.doesNotMatch(await preview.ariaSnapshot(), /Preview reminder|Open invoice|PDF/);
+    await panel.getByRole('button', { name:'Settled', exact:true }).waitFor();
+    await row(first).click();
+    await preview.getByRole('link', { name:'Review receipt' }).waitFor();
+    await balanceWarning(1);
+    await row(second).click();
+    await preview.locator(`[data-act="wh-invoice-document"][data-id="${second.id}"]`).waitFor();
+    await balanceWarning(0);
+    assert.deepEqual(requests, [first.id, first.id, second.id]);
+  } finally { await context.close(); }
+});
+
 test('Late invoice pages cannot alter a new search or another Payment Hub view', { timeout:30_000 }, async () => {
   const context = await openLocalBrowser(fixture, browser, { width:1440, height:920 }, true);
   const page = await context.newPage();

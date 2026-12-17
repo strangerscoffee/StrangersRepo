@@ -68,7 +68,7 @@ export async function saveInsightStock(req: Request, env: Env, actor: string, to
 }
 
 interface ForecastRow { week: string; at: number; data: string }
-export async function forecastReview(env: Env, today: string, orders: DispatchOrder[]) {
+export async function forecastReview(env: Env, today: string, readOrders: () => Promise<DispatchOrder[]>) {
   const [saved, recorded] = await env.DB.batch([
     env.DB.prepare("SELECT week,captured_at AS at,data FROM insights_forecast_decisions ORDER BY week DESC LIMIT 26"),
     env.DB.prepare(`SELECT week,coffee,data,version,updated_at AS updatedAt FROM insights_forecast_observations
@@ -77,6 +77,8 @@ export async function forecastReview(env: Env, today: string, orders: DispatchOr
   const forecasts = (saved.results as unknown as ForecastRow[]).map(row => ({ week: row.week, at: row.at, rows: JSON.parse(row.data) as CapturedCoffee[] }));
   const observations = (recorded.results as unknown as (Omit<ForecastObservation, "condition" | "topUps" | "leftoverGrams"> & { data: string })[])
     .map(({week, coffee, version, updatedAt, data}) => ({ ...JSON.parse(data), week, coffee, version, updatedAt }) as ForecastObservation);
+  // Only closed forecasts can have an actual outcome. Avoid reading every order for a new planner.
+  const orders = forecasts.some(row => addDays(row.week, 7) <= today) ? await readOrders() : [];
   return dispatchAccuracy(today, orders, forecasts, observations);
 }
 

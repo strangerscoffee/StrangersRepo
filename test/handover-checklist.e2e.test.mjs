@@ -371,3 +371,40 @@ test("the next published shift carries only this shop's unfinished handover and 
   const other = (await call("POST", "/api/db/get", { path: "sites/cafe/handover/carried" }, STAFF)).body;
   assert.equal(other.data.cleared, null);
 });
+
+test("A slow tick cannot overtake a later untick on the same handover item", { timeout: 60000 }, async () => {
+  const path = "handover/rapid";
+  await call("POST", "/api/db/set", { path, data: { kind: "checklist", text: "Ordering fixture", day: "2026-01-01",
+    by: "web:Will Owner", at: Date.now() - DAY, cleared: null, items: { milk: { t: "Order milk", n: 0, done: null }, tea: { t: "Order tea", n: 1, done: null } } } });
+  const ctx = await staffContext({ width: 390, height: 844 }, true, "light");
+  const page = await ctx.newPage(), held = Promise.withResolvers(), resume = Promise.withResolvers(), writes = [];
+  await page.route("**/api/db/update", async route => {
+    const { patch } = route.request().postDataJSON();
+    if (patch.items?.milk) {
+      writes.push(!!patch.items.milk.done);
+      if (writes.length === 1) { held.resolve(); await resume.promise; }
+    }
+    await route.continue();
+  });
+  try {
+    await page.goto(srv.base + "/");
+    const card = page.locator("#handCard");
+    await card.getByText(/Ordering fixture/).first().waitFor();
+    if (await page.locator("#handList").isHidden()) await card.locator(".sec").click();
+    const milk = card.getByLabel("Order milk");
+    await milk.check();
+    await held.promise;
+    await milk.uncheck();
+    const tea = page.waitForResponse(r => r.url().endsWith("/api/db/update") && r.request().postDataJSON().patch.items?.tea);
+    await card.getByLabel("Order tea").check();
+    await tea;
+    assert.deepEqual(writes, [true], "other items can save while milk waits its turn");
+    const untick = page.waitForResponse(r => r.url().endsWith("/api/db/update") && r.request().postDataJSON().patch.items?.milk?.done === null);
+    resume.resolve();
+    assert.ok((await untick).ok());
+    assert.deepEqual(writes, [true, false]);
+    const saved = (await call("POST", "/api/db/get", { path })).body.data;
+    assert.equal(saved.items.milk.done, null);
+    assert.ok(saved.items.tea.done);
+  } finally { resume.resolve(); await ctx.close(); }
+});

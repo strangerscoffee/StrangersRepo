@@ -140,16 +140,23 @@ for (const [label, viewport, scheme] of [["phone", { width: 393, height: 852 }, 
     await roastery.uncheck();
     await a.page.getByRole("group", { name: "Monday", exact: true }).getByRole("button", { name: "Can't work", exact: true }).click();
     await shot(a.page, `profile-avail-${label}-${scheme}`);
-    await a.page.locator("#sheet button[type=submit]").click();
+    const [updated] = await Promise.all([
+      a.page.waitForResponse(response => new URL(response.url()).pathname === "/api/rota/people/" + ALEX_ID &&
+        response.request().method() === "PUT"),
+      a.page.locator("#sheet button[type=submit]").click(),
+    ]);
+    assert.ok(updated.ok());
     await a.page.locator("#toast", { hasText: "Saved" }).waitFor();
     const person = (await call("GET", "/api/admin/people")).people.find((p) => p.id === ALEX_ID);
     assert.equal(person.rota.primarySite, originalSites.primarySite);
     assert.deepEqual(person.rota.sites, originalSites.sites);
     assert.equal(person.rota.pattern.mon, "off");
     assert.equal(person.profile.startDate, start);
-    await a.page.locator("text=Can also work at").first().waitFor();
-    await a.page.waitForTimeout(300);
-    await a.page.locator("section[aria-label='Staff profile']").scrollIntoViewIfNeeded();
+    const rota = a.page.getByRole("region", { name: "Rota", exact: true });
+    await rota.getByText("Can also work at", { exact: true }).waitFor();
+    await rota.getByTitle("Monday: can't work", { exact: true }).waitFor();
+    await a.page.locator('#main[aria-busy="false"]').waitFor();
+    await card.evaluate(node => node.scrollIntoView({ block:"nearest" }));
     assert.ok(await noOverflow(a.page), "no sideways scroll");
     await shot(a.page, `profile-admin-${label}-${scheme}`);
     assert.deepEqual(a.errors, []);
@@ -191,4 +198,42 @@ test("an in-flight rota refresh keeps a newly focused profile Save button and a 
     resume.resolve();
     await ctx.close();
   }
+});
+
+test("Staff can tap Save again after a temporary profile failure without losing private edits", { timeout: 60000 }, async () => {
+  const { ctx, page, errors } = await pageFor({ width: 390, height: 844 }, ALEX, "dark");
+  try {
+    await page.goto(srv.base + "/rota/#profile");
+    await page.locator("#pf_phone").fill("01603 456789");
+    await page.route("**/api/rota/me/profile", route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+    const save = page.getByRole("button", { name: "Save my details" });
+    await save.tap();
+    await page.locator(".profile-form [role=alert]", { hasText: "Try again" }).waitFor();
+    assert.equal(await page.locator("#pf_phone").inputValue(), "01603 456789");
+    await save.tap({ timeout: 5000 });
+    await page.locator("#toast", { hasText: "Saved" }).waitFor();
+    assert.equal((await call("GET", "/api/rota/me/profile", undefined, ALEX)).profile.phone, "01603 456789");
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+test("Not for me hides an open shift only for the staff member who dismissed it on this device", { timeout: 60000 }, async () => {
+  const { ctx, page } = await pageFor({ width: 390, height: 844 }, ALEX, "light");
+  try {
+    const shift = { id: "shared-shift", site: "cafe", siteName: "Cafe", start: "09:00", end: "15:00", hours: 6,
+      day: new Date(Date.now() + 864e5).toLocaleDateString("en-CA", { timeZone: "Europe/London" }) };
+    await ctx.route("**/api/rota/open", route => route.fulfill({ json: { shifts: [shift] } }));
+    const url = srv.base + "/rota/#swaps";
+    await page.goto(url);
+    await page.getByRole("button", { name: "Not for me" }).tap();
+    await page.getByText(/None right now/).waitFor();
+    await page.reload();
+    await page.getByText(/None right now/).waitFor();
+    await page.close();
+    const [name, value] = ADMIN.split("=");
+    await ctx.addCookies([{ name, value, url: srv.base }]);
+    const colleague = await ctx.newPage();
+    await colleague.goto(url);
+    await colleague.getByRole("button", { name: "Not for me" }).waitFor();
+  } finally { await ctx.close(); }
 });

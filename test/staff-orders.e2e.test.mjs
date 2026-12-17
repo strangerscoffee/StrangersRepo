@@ -166,7 +166,7 @@ test('switching from the Wholesale account menu to a colleague without order acc
   const pad=page.locator('.pp-sheet[open]');
   for(const digit of '4826')await pad.getByRole('button',{name:digit,exact:true}).click();
   await page.waitForURL(url=>url.pathname==='/',{timeout:15000});
-  await page.getByRole('button',{name:'Account',exact:true}).click();
+  await page.getByRole('button',{name:'Account DO',exact:true}).click();
   const menu=page.getByRole('menu',{name:'Account',exact:true});
   await menu.getByText(name,{exact:true}).waitFor();
   assert.equal(await menu.getByRole('menuitem',{name:'Admin',exact:true}).count(),0);
@@ -646,6 +646,45 @@ for(const [action,method,suffix,width,outcome] of [
   }finally{release.resolve();await context.close();first.remove();}
  });
 }
+
+test('Staff amendments retain saved 500 g bags and grinds without offering retired options on new lines',{timeout:60000},async()=>{
+ await setAccess(true);
+ const first=addFirstQueueOrder(),context=await contextFor(STAFF,{width:390,height:844},'light');
+ try{
+  srv.sql(`UPDATE wholesale_preview SET data=json_set(data,
+   '$.lines[0].pack','half','$.lines[0].packLabel','500 g bag','$.lines[0].grams',500,
+   '$.lines[1].pack','half','$.lines[1].packLabel','500 g bag','$.lines[1].grams',500,
+   '$.lines[1].productId','retired-roast','$.lines[1].grindLabel','Old cafetiere','$.grams',26000)
+   WHERE kind='order' AND id='${first.id}'`);
+  const page=await context.newPage(),errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.goto(srv.base+'/orders#'+first.id);
+  await page.locator('#changeBags').click();
+  const editor=page.locator('#orderEdit');
+  for(const n of [1,2]){
+   const size=editor.getByLabel('Bag size for coffee '+n);
+   assert.equal(await size.inputValue(),'half');
+   assert.equal(await size.locator('option:checked:disabled').textContent(),'500 g');
+  }
+  assert.equal(await editor.getByLabel('Grind for coffee 2').locator('option:checked').textContent(),'Old cafetiere');
+  assert.equal(await editor.locator('#amendTotals').textContent(),'52 bags · 26 kg');
+  await editor.getByRole('button',{name:'Add another coffee'}).click();
+  assert.notEqual(await editor.locator('#amendCoffee-3').inputValue(),'retired-roast');
+  assert.equal(await editor.getByLabel('Bag size for coffee 3').locator('option[value=half]').count(),0);
+  await editor.getByRole('button',{name:'Remove coffee 3'}).click();
+  await editor.getByLabel('Bags of coffee 1').fill('48');
+  assert.equal(await editor.locator('#amendTotals').textContent(),'50 bags · 25 kg');
+  const [response]=await Promise.all([
+   page.waitForResponse('**/api/staff-orders/orders/'+first.id+'/lines'),
+   editor.locator('#saveAmend').click(),
+  ]);
+  assert.ok(response.ok(),await response.text());
+  const {order}=await response.json();
+  assert.equal(order.grams,25000);
+  assert.deepEqual(order.lines.map(line=>line.pack),['half','half']);
+  assert.deepEqual(errors,[]);
+ }finally{await context.close();first.remove();}
+});
 
 test('a refused order save keeps its draft and keyboard retry in the current drawer',{timeout:60000},async()=>{
  await setAccess(true);

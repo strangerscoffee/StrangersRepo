@@ -338,14 +338,14 @@ export function authField(name, mode) {
   return `<div class="field">
     <label for="account-auth-password">${newPassword ? 'New password' : 'Password'}</label>
     <div class="account-password-field">
-      <input id="account-auth-password" name="password" type="password" autocomplete="${newPassword ? 'new-password' : 'current-password'}" maxlength="128"${newPassword ? ` minlength="${passwordMin}" aria-describedby="account-password-hint"` : ''} required>
-      <button type="button" data-account-show-password aria-label="Show password" aria-pressed="false">Show</button>
+      <input id="account-auth-password" name="password" type="password" spellcheck="false" autocorrect="off" autocapitalize="none" autocomplete="${newPassword ? 'new-password' : 'current-password'}" maxlength="128"${newPassword ? ` minlength="${passwordMin}" aria-describedby="account-password-hint"` : ''} required>
+      <button type="button" data-account-show-password aria-controls="account-auth-password" aria-label="Show password" aria-pressed="false">Show</button>
     </div>
     ${newPassword ? `<p class="account-password-hint" id="account-password-hint">Use at least ${passwordMin} characters.</p>` : ''}
   </div>`;
 }
 
-async function authRequest(action, values) {
+async function authRequest(action, values, profileSession) {
   let response;
   try {
     response = await fetch('/consumer-auth/' + action, {
@@ -353,7 +353,8 @@ async function authRequest(action, values) {
       cache: 'no-store',
       credentials: 'same-origin',
       redirect: 'error',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json',
+        ...(action === 'logout' ? { 'X-Retail-Profile-Session': profileSession || 'unverified' } : {}) },
       signal: AbortSignal.timeout(10000),
       body: JSON.stringify(values),
     });
@@ -366,7 +367,7 @@ async function authRequest(action, values) {
     ? body?.accepted === true
     : body?.signedIn === (action !== 'logout');
   if (!response.ok || !accepted) {
-    throw new Error(body?.message || 'We couldn’t complete that request. Try again.');
+    throw Object.assign(new Error(body?.message || 'We couldn’t complete that request. Try again.'), { code: body?.error });
   }
 }
 
@@ -490,6 +491,7 @@ export function setupAccount(root, reorder) {
     dashboardStatus.textContent = '';
     syncProfileControls();
     showAccessStatus('Loading your account…');
+    authFields.replaceChildren();
     delete authForm.dataset.loginPhase;
   }
 
@@ -588,15 +590,18 @@ export function setupAccount(root, reorder) {
     }
   });
 
-  authForm.addEventListener('click', event => {
-    const toggle = event.target.closest('[data-account-show-password]');
-    if (!toggle) return;
+  function showPassword(visible, clear = false) {
     const password = authForm.elements.password;
-    const visible = password.type === 'password';
+    const toggle = authForm.querySelector('[data-account-show-password]');
+    if (!password || !toggle) return;
     password.type = visible ? 'text' : 'password';
+    if (clear) password.value = '';
     toggle.textContent = visible ? 'Hide' : 'Show';
     toggle.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
     toggle.setAttribute('aria-pressed', String(visible));
+  }
+  authForm.addEventListener('click', event => {
+    if (event.target.closest('[data-account-show-password]')) showPassword(authForm.elements.password.type === 'password');
   });
 
   function syncCafeField() {
@@ -835,30 +840,43 @@ export function setupAccount(root, reorder) {
     syncTab();
     resumeAccount();
   });
-  window.addEventListener('hashchange', syncTab);
+  window.addEventListener('hashchange', () => {
+    // A second email link can open in the same tab without running account-head.js again.
+    if ((requestedMode === 'setup' || requestedMode === 'reset') && new URLSearchParams(location.hash.slice(1)).has('token')) {
+      showPassword(false, true);
+      location.reload();
+      return;
+    }
+    syncTab();
+  });
   syncTab();
 
   retry.addEventListener('click', () => {
     if (retry.getAttribute('aria-disabled') === 'true') return;
+    signOut.disabled = false;
     showAccessStatus('Checking your account…', true);
     retry.setAttribute('aria-disabled', 'true');
     void refreshOrders();
   });
 
   signOut.addEventListener('click', async () => {
-    if (signOut.disabled) return;
+    if (signOut.disabled || !accountVisible || !currentSession) return;
+    const profileSession = currentSession;
     signOut.disabled = true;
     loadSequence += 1;
-    concealAccount('Signing out…');
+    showAccess();
+    showAccessStatus('Signing out…');
     try {
-      await authRequest('logout', {});
+      await authRequest('logout', {}, profileSession);
       announceAuthChange();
       showAuth('login');
       window.location.replace('/account/');
     } catch (error) {
-      signOut.disabled = false;
-      await refreshOrders();
-      (accountVisible ? dashboardStatus : accessStatus).textContent = error.message;
+      // Keep automatic refresh paused until the person explicitly asks
+      // to check the account. Never repeat a logout against a new session.
+      showAccessStatus(error.code === 'account_changed' ? error.message
+        : 'We couldn’t confirm sign-out. Check your account and try again.', true);
+      retry.focus({ preventScroll: true });
     }
   });
 
@@ -1000,8 +1018,9 @@ export function setupAccount(root, reorder) {
   } else {
     void refreshOrders();
   }
-  function suspendAccount() {
+  function suspendAccount(event) {
     loadSequence += 1;
+    showPassword(false, event?.type === 'pagehide');
     concealAccount();
   }
 

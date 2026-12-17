@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {after, before, test} from "node:test";
 import {mkdir} from "node:fs/promises";
+import {gzipSync} from "node:zlib";
 import {chromium} from "playwright";
 import {admin, retail, openLocalBrowser, startEditorFixture} from "./editor-integration-fixture.mjs";
 
@@ -229,6 +230,11 @@ test("Desktop deep links open the same editors and only the selected function is
   await page.goto(admin + "/#settings");
   await page.getByRole("heading",{name:"My account",exact:true}).waitFor();
   assert.ok(!reads.some(path => /^\/api\/admin\/(consumer|wholesale|crm|people|backups)$/u.test(path)));
+  for (const [name, hash] of [["Change password","#change"],["Passkeys","#passkeys"]]) {
+    const signin = new URL(await page.getByRole("link", {name:new RegExp("^" + name)}).getAttribute("href"));
+    assert.equal(signin.hash, hash);
+    assert.equal(signin.searchParams.get("next"), admin + "/#settings/account");
+  }
   const directory = page.getByRole("navigation",{name:"Settings categories"});
   await directory.getByRole("link",{name:"Invoice settings",exact:true}).click();
   await page.getByRole("switch",{name:"Invoices for customers"}).waitFor();
@@ -334,6 +340,41 @@ test("every settings function opens on a phone, and draft edits preserve concurr
   await page.getByRole("switch",{name:"New Royal Mail bookings"}).waitFor();
   await capture(page,"settings-iphone-shipping-dark");
   assert.deepEqual(errors,[]);
+});
+
+test("Settings can download older retained backups and keeps exports within reach on a phone", async t => {
+  const files = await fixture.runtime.getKVNamespace("FILES");
+  const ids = [];
+  t.after(() => Promise.all(ids.map(id => files.delete("backup:" + id))));
+  for (let index = 0; index < 12; index++) {
+    const at = Date.UTC(2026, 10, 30 - index, 3, 17);
+    const id = new Date(at).toISOString().replace(".000Z", "Z").replaceAll(":", "-");
+    const copy = gzipSync(JSON.stringify({id}));
+    await files.put("backup:" + id, copy, {metadata:{id, at, by:"daily", bytes:copy.length, docs:index}});
+    ids.push(id);
+  }
+  const context = await openLocalBrowser(fixture, browser, {width:320,height:780}, true);
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(admin + "/#settings/data");
+  const history = page.locator(".backup-history");
+  const older = history.locator("summary");
+  await older.waitFor();
+  assert.equal(await older.innerText(), "Older backups (2)");
+  const downloads = history.getByRole("link", {name:/Download backup from/});
+  assert.equal(await downloads.count(), 10);
+  await older.press("Enter");
+  assert.equal(await downloads.count(), 12);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  const oldest = downloads.last();
+  assert.equal(await oldest.getAttribute("download"), "");
+  const download = await fixture.request(admin, await oldest.getAttribute("href"), "GET", undefined, fixture.cookie);
+  assert.equal(download.status, 200);
+  assert.match(download.headers.get("content-disposition"), /^attachment/);
+  assert.deepEqual(await download.json(), {id:ids.at(-1)});
+  await older.click();
+  assert.equal(await downloads.count(), 10);
+  assert.ok(await page.getByRole("button", {name:"Download all shifts CSV"}).isVisible());
 });
 
 test("shift exports fit Settings and both payroll period controls fit Payment Hub", async t => {
@@ -446,6 +487,22 @@ test("slow settings navigation honours a later category or sidebar focus", async
     await ready.waitFor();
     assert.equal(await destination.evaluate(node => node === document.activeElement), true);
   }
+});
+
+test("retrying a site setting keeps the linked site open and focused", async t => {
+  const context = await openLocalBrowser(fixture, browser, {width:390,height:844}, true);
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.route("**/api/admin/sites", route => route.fulfill({status:503, json:{error:"Unavailable"}}), {times:1});
+  const hash = "#settings/sites?site=cafe";
+  await page.goto(admin + "/" + hash);
+  const retry = page.getByRole("button", {name:"Try again"});
+  await retry.waitFor();
+  const entry = await page.evaluate(() => history.state.adminEntry);
+  await retry.click();
+  await page.locator('[data-preserve-open="site-cafe"][open] > summary:focus').waitFor();
+  assert.equal(new URL(page.url()).hash, hash);
+  assert.equal(await page.evaluate(() => history.state.adminEntry), entry);
 });
 
 test("retrying a settings detail keeps keyboard navigation in the recovered detail", async t => {
@@ -635,4 +692,35 @@ for (const width of [320, 1440]) test(`Settings jumps between categories and exp
     const box = await nav.locator('[aria-current=page]').boundingBox(), frame = await nav.boundingBox();
     assert.ok(box.y >= frame.y && box.y + box.height <= Math.min(frame.y + frame.height + 1, 700));
   }
+});
+
+test("Backups never report success for an unreadable save acknowledgement", async t => {
+  const context = await openLocalBrowser(fixture, browser, {width:390,height:800}, true);
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(12000);
+  let posts = 0;
+  await page.route("**/api/admin/backups", route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    posts++;
+    if (posts === 1) return route.fulfill({status:200, contentType:"text/html", body:"<html>Reconnect</html>"});
+    if (posts === 2) return route.fulfill({status:200, json:{}});
+    return route.fulfill({status:303, headers:{location:"/backup-redirect"}});
+  });
+  await page.goto(admin + "/#settings/data");
+  const save = page.getByRole("button", {name:"Back up now"});
+  await save.click();
+  await page.getByText(/Couldn’t confirm the change/).waitFor();
+  assert.equal(posts,1);
+  assert.equal(await save.isEnabled(),true);
+  assert.equal(await page.getByText("Backup made",{exact:true}).count(),0);
+  await save.click();
+  await page.getByText(/Couldn’t confirm the backup/).waitFor();
+  assert.equal(await save.isEnabled(),true);
+  await page.route("**/backup-redirect", route => route.fulfill({json:{backup:{id:"wrong-endpoint"}}}));
+  await save.click();
+  await page.getByText(/Couldn’t confirm the change/).waitFor();
+  assert.equal(posts,3);
+  assert.equal(await save.isEnabled(),true);
+  assert.equal(await page.getByText("Backup made",{exact:true}).count(),0);
 });

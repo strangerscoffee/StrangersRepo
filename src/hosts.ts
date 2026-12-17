@@ -56,7 +56,8 @@ export function isPublicCode(app: string, path: string): boolean {
   }
   if (path.startsWith("/admin/")) return (app === "admin" || app === "diary") && /^\/admin\/[\w-]+\.(?:js|css)$/.test(path);
   if (!/\.(js|css|svg|png|webmanifest)$/.test(path)) return false;
-  if (app === "admin") return isSharedCode(path);
+  // The embedded planner uses the same data-free modules and styles as the rota. Keep its pages private.
+  if (app === "admin") return isSharedCode(path) || path === "/app.css" || path === "/ui.css" || /^\/rota\/[\w-]+\.(?:js|css)$/.test(path);
   return app === "rota" ? isRotaSharedFile(path) : app === "diary";
 }
 

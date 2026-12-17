@@ -124,6 +124,8 @@
 .system-protections[open]>summary{border-bottom:1px solid var(--line)}
 .system-protections>.group{border-radius:0}
 .backup-latest{background:var(--sunk)}
+.backup-older>summary{cursor:pointer;min-height:44px}
+.backup-older[open]>summary>.i{transform:rotate(90deg)}
 .backup-exports{container:exports / inline-size}
 .backup-exports .item .tx .inline{margin-top:8px}
 .backup-exports .seg button,.backup-exports .inline select{min-height:44px}

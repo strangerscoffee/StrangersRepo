@@ -36,7 +36,9 @@ test("Overview links its approval total to the review list and its overdue total
   assert.ok(await page.evaluate(() => window.scrollY) > scrollBefore);
   assert.match(await page.locator(".ov-reviews header").innerText(), /3 requests/);
   await page.keyboard.press("Tab");
-  assert.equal(await page.evaluate(() => document.activeElement.hash), "#leave-admin");
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute("href")), "#schedule/leave-admin");
+  assert.match(await page.getByRole("link", {name:/Next week’s rota/}).getAttribute("href"), /^#schedule\/week\/\d{4}-\d{2}-\d{2}$/);
+  assert.ok(await page.locator(".admin-overview a").evaluateAll(links => links.every(a => a.origin === location.origin)));
   const overdue = page.locator('.admin-overview [data-id="invoices"]');
   assert.equal(await overdue.count(), 1);
   await overdue.press("Enter");
@@ -227,14 +229,40 @@ test("People beside an open profile: names keep their width, badges sit under th
  }
 });
 
+test("Today opens the site named in a setup notice and links to that kitchen's Setup", async () => {
+ const {ctx,page,errors}=await open(393,"light");
+ try {
+  await page.locator("#overview-system > summary").click();
+  const notice=page.locator(".ov-background-notices .item").filter({hasText:"Factory"});
+  await notice.getByRole("link",{name:"Set up",exact:true}).click();
+  const panel=page.locator('[data-preserve-open="site-factory"][open]');
+  await panel.locator("summary:focus").waitFor();
+  assert.equal(new URL(page.url()).hash,"#settings/sites?site=factory");
+  const setup=new URL(await panel.getByRole("link",{name:"Open Setup"}).getAttribute("href"));
+  assert.equal(setup.search+setup.hash,"?site=factory#setup");
+  assert.deepEqual(errors,[]);
+ } finally { await ctx.close(); }
+});
+
 test("People opens a focused profile at intermediate desktop widths", async () => {
  const {ctx,page,errors}=await open(1100,"light");
  try {
+  await page.route("**/api/admin/people",async route=>{
+   const response=await route.fetch();
+   const data=await response.json();
+   for(const person of data.people){
+    person.training.sites=["Cafe","ASG"];
+    person.rota.primarySite="roastery";
+   }
+   await route.fulfill({response,json:data});
+  });
   await page.locator('#sideNav [data-go="people"]').click();
   const row=page.locator(".people-directory [data-person]").first();
   const id=await row.getAttribute("data-person");
   await row.press("Enter");
   await page.waitForFunction(() => document.activeElement.matches('[data-act="person-back"]'));
+  const training=page.getByRole("region",{name:"Kitchen Diary"}).getByRole("link");
+  assert.deepEqual(await training.evaluateAll(links=>links.map(a=>a.search+a.hash)),["?site=cafe#staff","?site=asg#staff"]);
   assert.equal(await page.locator(".people-directory").isHidden(),true);
   assert.equal(await page.getByRole("searchbox",{name:"Search people"}).isHidden(),true);
   await page.getByRole("button",{name:"Back to people"}).click();
@@ -384,6 +412,31 @@ test("Activity search keeps the selected text and an open report through a redra
   await original.dispose();
   assert.equal(await report.getAttribute("open"),"");
   assert.deepEqual(await search.evaluate(input=>[input===document.activeElement,input.selectionStart,input.selectionEnd]),[true,1,4]);
+  assert.deepEqual(errors,[]);
+ } finally { await ctx.close(); }
+});
+
+test("See errors from Today clears stale Activity filters", async () => {
+ const {ctx,page,errors}=await open(393,"light");
+ try {
+  const data=await (await page.request.get(srv.base+"/api/admin/overview")).json();
+  data.attention=[{title:"1 error on the site in the last day",tone:"warn",icon:"warn",dismiss:"errors",action:{label:"See errors",act:"errors"}}];
+  await page.route("**/api/admin/overview",route=>route.fulfill({json:data}));
+  await page.locator("#adminMenu").click();
+  await page.locator('#main [data-go="activity"]').click();
+  const search=page.getByRole("searchbox",{name:"Search activity"});
+  const from=page.getByLabel("Activity from date");
+  const filtered=page.waitForResponse(r=>r.url().includes("/api/admin/activity?")&&new URL(r.url()).searchParams.get("q")==="stale");
+  await search.fill("stale");
+  await filtered;
+  await page.locator('#main[aria-busy="false"]').waitFor();
+  await from.fill("2025-01-01");
+  await page.getByRole("button",{name:"Clear dates"}).waitFor();
+  await page.locator('[data-go="overview"]:visible').first().click();
+  await page.locator("#overview-system > summary").click();
+  await page.getByRole("button",{name:"See errors",exact:true}).click();
+  await page.locator('[data-feed="errors"][aria-pressed="true"]').waitFor();
+  assert.deepEqual([await search.inputValue(),await from.inputValue()], ["",""]);
   assert.deepEqual(errors,[]);
  } finally { await ctx.close(); }
 });
@@ -608,7 +661,7 @@ test("Overview keeps urgent work visible and lets the keyboard disclose lower pr
     assert.ok(Math.abs(sizes[0][0] - sizes[1][0]) <= 1);
     assert.equal(sizes[0][1], sizes[1][1]);
     assert.ok(sizes[0][1] >= 44);
-    await page.locator(".ov-work").getByRole("link", { name: "Roasting Hub" }).press("Enter");
+    await page.locator(".ov-work").getByRole("link", { name: "Roastery" }).press("Enter");
     await page.locator(".rh-hub .rh-hero").waitFor();
     assert.deepEqual(errors, []);
   } finally { await ctx.close(); }
@@ -656,6 +709,11 @@ for (const width of [320, 1440]) test(`Overview shortcuts are ordered, editable 
     await shortcuts.waitFor();
     await edit.click();
     for (const id of ids) await pick(id).uncheck();
+    await pick("rota").check();
+    await save.click();
+    assert.deepEqual(await routes(), ["#schedule/week"]);
+    await edit.click();
+    await pick("rota").uncheck();
     await save.click();
     assert.equal(await shortcuts.isVisible(), false);
     assert.deepEqual(errors, []);

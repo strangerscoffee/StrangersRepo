@@ -96,7 +96,7 @@
   border-radius:var(--workspace-radius-control,10px);cursor:pointer;
 }
 .ps-week button[aria-current=date]:not([aria-pressed=true]) {box-shadow:inset 0 0 0 1px var(--accent)}
-.ps-week button[aria-pressed=true] {background:var(--primary,var(--workspace-highlight));color:white}
+.ps-week button[aria-pressed=true] {background:var(--admin-primary,var(--workspace-highlight));color:white}
 .ps-week span,.ps-week small {font-size:13px;line-height:1.35;color:var(--muted)}
 .ps-week small {display:none;font-size:12px}
 .ps-week button[aria-pressed=true] :is(span,small) {color:inherit}
@@ -214,8 +214,7 @@
 @media (max-width:760px) {
   #peopleSchedule .ps-intro {flex-direction:column;align-items:stretch;gap:22px}
   .ps-intro p {font-size:14px}
-  .admin-v2 .ps-tabs {gap:clamp(12px,calc(16vw - 50px),19px);margin-bottom:16px;scrollbar-width:none}
-  #peopleSchedule .ps-tabs {gap:clamp(16px,5vw,24px)}
+  .admin-v2 .ps-tabs {gap:clamp(6px,calc(14vw - 42px),22px);margin-bottom:16px;scrollbar-width:none}
   .admin-v2 .ps-tabs > :is(a,button) {font-size:14px;min-height:46px;padding-block:10px 13px}
   .ps-week {gap:4px}
   .ps-week span {font-size:12px}
@@ -242,6 +241,8 @@
   .ps-links {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px}
 }
 @media (max-width:365px) {
+  .admin-v2 .ps-tabs > :is(a,button) {font-size:13px;padding-inline:0}
+  .admin-v2 .ps-tabs {justify-content:space-between;gap:4px}
   #peopleSchedule .ps-panel {padding-inline:12px}
   .ps-week button {min-height:54px}
   .ps-week span {font-size:11px}
@@ -255,3 +256,36 @@
   .ps-week button[aria-pressed=true],.ps-metrics > [aria-pressed=true] {outline:2px solid ButtonText}
   .ps-week i {background:ButtonText}
 }
+
+/* The Admin header and mobile dock remain in place while the planner scrolls. */
+.admin-v2 #main:has(> #psPlanner) { max-width:none; padding:0; }
+#psPlanner {
+  block-size:calc(100vh - var(--ps-inset, 128px));
+  block-size:calc(100dvh - var(--ps-inset, 128px));
+  min-block-size:240px;
+  display:grid;
+  grid-template-rows:auto minmax(0,1fr);
+  min-width:0;
+}
+.ps-planner-nav {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:var(--workspace-gap);
+  border-bottom:1px solid var(--line);
+  padding:8px var(--workspace-gutter);
+}
+.ps-planner-nav a svg { transform:rotate(180deg); }
+.ps-planner-nav :is(.btn, select) { min-height:var(--workspace-control-min); border-radius:var(--workspace-radius-control); }
+.ps-planner-nav select {
+  background-color:var(--surface);
+  width:min(220px,62%);
+  min-width:0;
+  padding-inline:12px 28px;
+  font-weight:600;
+  font-size:var(--workspace-control-font);
+}
+.ps-planner-content { min-height:0; position:relative; }
+#psPlannerFrame { border:0; width:100%; height:100%; display:block; }
+#psPlannerFrame[aria-hidden=true] { visibility:hidden; }
+.ps-planner-message { position:absolute; inset:0; padding:var(--workspace-gutter); color:var(--muted); }

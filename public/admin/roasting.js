@@ -32,7 +32,7 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
   const bean = html`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3C10-1 0 11 3 17s11 6 16-1c4-6 2-11-2-13zM18 4c-8 4-2 12-12 16"/></svg>`;
   const printIcon = html`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8V3h12v5M6 17H4q-2 0-2-2v-5q0-2 2-2h16q2 0 2 2v5q0 2-2 2h-2M6 14h12v7H6zM17 11h.1"/></svg>`;
 
-  let tab = "today", ahead = 0, undated = false, search = "", held = false, data;
+  let tab = "today", ahead = 0, undated = false, search = "", held = false, traceLot = "", data;
   const coffee = id => data.rows.find(r => r.coffee === id);
   const lot = id => data.lots.find(l => l.id === id);
   const title = id => coffee(id)?.title || id;
@@ -252,10 +252,14 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
   }
   function history(t) {
     const tracing = tab === "trace";
+    const selected = traceLot && lot(traceLot);
     const resultCount = data.moreBatches ? "Latest " + data.batches.length : count(data.batches.length, "batch");
     return html`${tracing ? "" :
       numbers([["Logged today", sum(data.rows, "batchCount")], ["Released today", kg(t.released)], ["All on hold", kg(t.held)]])}
       ${card(tracing ? "Lot to batch" : "Recent batches", html`
+        ${traceLot && html`<div class="rh-filter">
+          <strong>${selected ? "Lot " + selected.code + " · " + title(selected.coffee) : "Lot unavailable"}</strong>
+          ${press("Clear lot", "trace-clear", "", "x", "rh-text")}</div>`}
         <form class="rh-find" role="search" aria-label="Search batches">
           <label class="search">${svg("search")}<input type="search" id="rhQuery" maxlength="100" value="${search}"
             placeholder="Batch, lot or coffee" aria-label="Batch, lot, supplier, coffee, operator or note" enterkeyhint="search"></label>
@@ -264,14 +268,15 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
         </form>
         ${(held || data.heldCount > 0 || search) && html`<div class="rh-filter">
           ${(held || data.heldCount > 0) && html`<button type="button" class="rh-text" data-act="rh-held" aria-pressed="${String(held)}">
-            ${svg(held ? "ok" : "tune")}On hold${search ? "" : " (" + data.heldCount + ")"}</button>`}
+            ${svg(held ? "ok" : "tune")}On hold${search || traceLot ? "" : " (" + data.heldCount + ")"}</button>`}
           ${search && press(html`<span>Clear “${search}”</span>`, "clear", "", "x", "rh-text")}
         </div>`}
         ${data.batches.length ? data.batches.map(b => press(html`
           ${product(b, b.code + " · " + b.lotCode)}
           ${stack(kg(b.roastedGrams), b.status === "held" ? badge("On hold", "warn") : badge("Released", "ok"))}
           ${stack(tracing ? b.supplier : b.operator, stamp(b.at))}${svg("chev")}`, "batch", b.id, null, "rh-row rh-entry rh-history")) :
-          empty(search && held ? "No held batches match. Turn off On hold to include released batches." :
+          empty((search || traceLot) && held ? "No held batches match. Turn off On hold to include released batches." :
+            traceLot ? search ? "No matching batches in this lot." : "No batches recorded for this lot." :
             search ? "No matching batches. Try a lot code or the coffee name." : held ? "No batches on hold. Turn off On hold to see released coffee." :
             "Log your first roast to track its lot, weight and quality status here.")}
         ${data.moreBatches && empty("Showing the latest matches. Narrow your search to find an older roast.")}`,
@@ -371,7 +376,7 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
       if (!active() || !owner.isConnected) return;
       if (act !== "submit") return action("rh-" + act, owner.dataset.id, owner);
       if (!submit) return;
-      const error = owner.querySelector(".rh-error");
+      const error = owner.querySelector(".sheetform-actions .rh-error");
       error.hidden = true;
       try { await submit(Object.fromEntries(new FormData(owner)), owner); }
       catch (e) {
@@ -393,12 +398,25 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
       const payload = fields(values);
       const key = JSON.stringify(payload);
       if (identity !== key) { requestId = crypto.randomUUID(); identity = key; }
-      const result = await api("POST", root, { ...payload, requestId });
-      if (!active()) return;
-      if (!result.ok) throw new Error("Couldn’t confirm this save. Retry the same details.");
-      if (form.isConnected) closeSheet();
-      toast(saved);
-      await reload();
+      // The shell locks Submit. Also keep the visible values aligned with the pending command.
+      const controls = [...form.querySelectorAll("input:enabled,select:enabled,textarea:enabled")];
+      controls.forEach(control => { control.disabled = true; });
+      form.setAttribute("aria-busy", "true");
+      try {
+        const result = await api("POST", root, { ...payload, requestId });
+        if (!active()) return;
+        if (result?.ok !== true) throw new Error("Couldn’t confirm this save. Retry the same details.");
+        if (form.isConnected) {
+          closeSheet();
+          toast(saved);
+        }
+        await reload();
+      } finally {
+        if (form.isConnected) {
+          controls.forEach(control => { control.disabled = false; });
+          form.removeAttribute("aria-busy");
+        }
+      }
     });
   }
   const textField = (name, label, max) => html`<label class="field"><span>${label}</span>
@@ -410,6 +428,23 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
     <select name="${name}" required>${choices.map(([value, label]) =>
       html`<option value="${value}" ${value === selected && html`selected`}>${label}</option>`)}</select></label>`;
   const chooser = id => select("coffee", "Coffee", [["", "Choose coffee"], ...data.rows.map(r => [r.coffee, r.title])], id);
+  // An observed weight or quality decision belongs to one coffee or lot. Switching back
+  // within this form restores the operator's draft without applying it to a different record.
+  function separateDrafts(selector, controls) {
+    let selected = selector.value;
+    const drafts = new Map();
+    const snapshot = () => controls.map(control => control.value);
+    const defaults = snapshot();
+    selector.addEventListener("change", () => {
+      if (selected === selector.value) return;
+      if (selected) drafts.set(selected, snapshot());
+      if (drafts.size) {
+        const values = drafts.get(selector.value) || defaults;
+        controls.forEach((control, index) => { control.value = values[index]; });
+      }
+      selected = selector.value;
+    });
+  }
   function settings() {
     const s = data.settings;
     const form = record("Set batch size", html`<p>Enter both weights in 10 g steps. These settings also apply to Wholesale Insights.</p>
@@ -440,6 +475,7 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
       hint.textContent = !row ? "" : row.stockChanged ? "Packing has changed since the last count. Count again." :
         row.stockGrams != null ? kg(row.stockGrams) + " recorded today." : "No confirmed count today.";
     }
+    separateDrafts(form.elements.coffee, [form.elements.grams]);
     form.elements.coffee.addEventListener("change", previous);
     previous();
   }
@@ -524,6 +560,8 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
         ["Weight loss", valid ? kg(g - r) : "—"], ["Green left", chargeOK ? kg(l.availableGrams - g) : "—"]])}
         ${error && html`<p class="rh-error">${error}</p>`}`);
     }
+    separateDrafts(lotId, [greenGrams, roastedGrams, form.elements.status, form.elements.note]);
+    lotId.addEventListener("change", calculate);
     form.addEventListener("input", calculate);
     calculate();
   }
@@ -556,7 +594,7 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
     const r = coffee(l.coffee);
     sheet("Green lot " + l.code, html`${product(r, l.supplier)}
       ${info([["Available in lot", kg(l.availableGrams)], ["All green for coffee", kg(r.greenGrams)], ["Needed for plan", kg(needGreen(r))]])}
-      ${secondary("find", "Find batches by lot", l.code)}`,
+      ${secondary("find", "Find batches by lot", l.id)}`,
       html`${secondary("close", "Done")}${secondary("recount", "Recount lot", l.id)}`);
   }
   function filters() {
@@ -569,9 +607,16 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
   }
   // Keep the previous rendering and its exact filters until the new read has succeeded.
   let pending;
+  function refreshSearchId() {
+    // Only refreshes preserve drafts. Search, Clear and tab changes apply their own values.
+    if (pending) return "";
+    if (tab === "trace" || tab === "batches") return "rhQuery";
+    if (tab === "stock" || tab === "purchasing") return "rhLotQuery";
+    return "";
+  }
   async function change(values, focusSearch = false) {
     closeSheet();
-    const next = pending = { tab, ahead, undated, search, held, ...values };
+    const next = pending = { tab, ahead, undated, search, held, traceLot, ...values };
     try {
       if (!await reload() || !active() || next !== pending) return;
       if (focusSearch) document.querySelector("#rhQuery")?.focus({ preventScroll: true });
@@ -582,16 +627,17 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
     } finally { if (next === pending) pending = undefined; }
   }
   async function view(read) {
-    const next = pending || { tab, ahead, undated, search, held };
+    const next = pending || { tab, ahead, undated, search, held, traceLot };
     const params = new URLSearchParams();
     if (next.ahead) params.set("ahead", next.ahead);
     if (next.undated) params.set("undated", 1);
     if (next.search) params.set("q", next.search);
+    if (next.traceLot) params.set("lotId", next.traceLot);
     if (next.held) params.set("held", 1);
     const snapshot = await read(root + (params.size ? "?" + params : ""));
     if (!active()) return html``;
     if (next.tab !== tab) lotQuery = "";
-    ({ tab, ahead, undated, search, held } = next);
+    ({ tab, ahead, undated, search, held, traceLot } = next);
     data = snapshot;
     return render();
   }
@@ -599,7 +645,7 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
     if (!active() || !data) return;
     // A background refresh can finish while a detail sheet is opening.
     if ((["rh-release", "rh-batch"].includes(name) && !data.batches.some(b => b.id === id)) ||
-        (["rh-recount", "rh-lot"].includes(name) && !lot(id)) ||
+        (["rh-recount", "rh-lot", "rh-find"].includes(name) && !lot(id)) ||
         (name === "rh-coffee" && !coffee(id))) {
       closeSheet();
       toast("This record has changed. Choose it again.");
@@ -609,7 +655,7 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
       case "rh-tab":
         if (Object.hasOwn(sections, id) || Object.hasOwn(tools, id)) {
           // Batch and trace views share the same ledger. Keep its applied filters when switching columns.
-          return change(id === "batches" || id === "trace" ? {tab: id} : {tab: id, search: "", held: false});
+          return change(id === "batches" || id === "trace" ? {tab: id} : {tab: id, search: "", held: false, traceLot: ""});
         }
         break;
       case "rh-held": return tab !== "trace" && tab !== "batches" ? change({tab: "batches", held: true}) :
@@ -646,12 +692,13 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
           f => ({ action: "recount", lotId: id, grams: grams(f.grams), ifVersion: l.version }), "Lot updated");
       }
       case "rh-search": return change({search: document.querySelector("#rhQuery").value.trim()});
-      case "rh-find": return change({ tab: "trace", search: id, held: false });
+      case "rh-find": return change({ tab: "trace", traceLot: id, search: "", held: false });
+      case "rh-trace-clear": return change({ traceLot: "" }, true);
       case "rh-clear": return change({ search: "" }, true);
       case "rh-issues":
         return sheet("Check order lines", data.issues.map(i => html`<div>${stack(i.reference || i.id,
           (i.line == null ? "" : "Line " + (i.line + 1) + " · ") + i.reason)}</div>`));
     }
   }
-  return { view, action, filterLots };
+  return { view, action, filterLots, refreshSearchId };
 };

@@ -324,9 +324,9 @@ const baseOpts=kind=>BASE[kind]&&BASE[kind].ver?{ifVersion:BASE[kind].ver}:undef
 // save stops with a message, and saving again replaces it.
 const BOOKKEEPING=new Set(["id","by","at","updatedAt","updatedBy","createdAt","linkId","sites"]);
 async function saveEdited(kind,ref,v,op="set"){
+  const b=BASE[kind];
   try{return await(op==="set"?ref.set(v,baseOpts(kind)):ref.update(v,baseOpts(kind)))}
   catch(e){
-    const b=BASE[kind];
     if(!(e&&e.code==="conflict"&&e.current&&e.current.exists&&b&&b.orig&&b.path===ref.path))throw e;
     const cur=e.current.data,orig=b.orig,norm=x=>x===""||x===undefined?null:x,same=(x,y)=>JSON.stringify(norm(x))===JSON.stringify(norm(y)); // an empty field and no field are the same
     const mine=Object.fromEntries(Object.entries(v).filter(([k,x])=>BOOKKEEPING.has(k)||!same(x,orig[k])));
@@ -394,6 +394,55 @@ function armDelete(btn,label,fn,confirmLabel="Tap again to remove"){
     if(event.key!=="Escape"||btn.dataset.armed!=="1")return;
     event.preventDefault();reset();
   });
+  return reset;
+}
+
+// These panels reuse the same controls for Add and Edit at every site. A late
+// write belongs only to the draft that started it, even if the same row reopens.
+function recordEditor(kind,submit,remove,msg,removed){
+  const panel=$(FORMS[kind].panel);
+  msg.setAttribute("role","status");
+  let draft;
+  function pending(on){
+    submit.disabled=remove.disabled=on;
+    for(const group of panel.querySelectorAll(".fields,.sitepick,[role=radiogroup],#cPrivacy"))group.inert=on;
+  }
+  const disarm=armDelete(remove,remove.textContent,()=>{
+    if(draft?.id)run(()=>D(kind,draft.id,draft.site).delete(),removed,true);
+  });
+  function open(id){
+    draft={id,site:S.site,me:S.me};
+    beginEdit(kind,id);
+    disarm();pending(false);msg.textContent="";
+  }
+  async function run(write,notice,deleting=false){
+    const owner=draft;
+    const current=()=>owner&&owner===draft&&owner.site===S.site&&owner.me===S.me&&!diarySessionEnded;
+    if(!current()||submit.disabled||ro())return;
+    const focused=panel.contains(document.activeElement);
+    const onError=e=>{
+      if(!current())return;
+      msg.textContent=e?.code==="unavailable"?e.message:deleting?"Couldn't remove this record. Try again.":"Couldn't save this record. Your draft is still here.";
+      if(S.tab===kind)fail(e);
+    };
+    disarm();pending(true);msg.textContent=deleting?"Removing…":"Saving…";
+    try{
+      const result=await write(onError);
+      if(!current()||result===false||result===null)return;
+      FORMS[kind].reset();
+      if(S.tab===kind){
+        toast(typeof notice==="function"?notice(result):notice);
+        if(focused&&document.activeElement===document.body&&!$("#addBtn").hidden)$("#addBtn").focus({preventScroll:true});
+      }
+    }catch(e){onError(e)}
+    finally{
+      if(current()){
+        pending(false);
+        if(focused&&S.tab===kind&&document.activeElement===document.body)submit.focus({preventScroll:true});
+      }
+    }
+  }
+  return {open,run};
 }
 
 /* ---------- names ---------- */
@@ -663,8 +712,10 @@ const logDrop=(...ats)=>({$op:"remove",key:"at",values:ats});
 async function completeTask(kind,t,site,note){
   const entry={at:Date.now(),by:S.me,note:note||""};
   const before={lastAt:t.lastAt||null,lastBy:t.lastBy||null,lastSet:!!t.lastSet};
-  if(await save(()=>D(kind,t.id,site).update({lastAt:{$op:"max",value:entry.at},lastBy:entry.by,lastSet:false,taskIfNotNewer:entry.at,log:logAdd(entry)})))
+  const ok=await save(()=>D(kind,t.id,site).update({lastAt:{$op:"max",value:entry.at},lastBy:entry.by,lastSet:false,taskIfNotNewer:entry.at,log:logAdd(entry)}));
+  if(ok)
     toast(`${t.name}: done${site!==S.site?" at "+siteOf(site).name:""}`,["Undo",()=>save(()=>D(kind,t.id,site).update({...before,taskIfLatest:entry.at,log:logDrop(entry.at)}))]);
+  return ok;
 }
 
 
