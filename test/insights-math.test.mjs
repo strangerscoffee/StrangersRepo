@@ -172,3 +172,19 @@ test("QuickBooks product names: coffee and bag size guessed; anything else is No
   assert.equal(suggestMapping("House Blend 250", coffees).pack, "quarter");
   assert.deepEqual(suggestMapping("Delivery charge", coffees), { coffee: null, title: "Delivery charge", pack: "ignore", grams: 0 });
 });
+
+test("day-by-day rows from the 1st of the month before last, for Month to date and Last month", () => {
+  const line = (day, grams, order) => ({ day, customer: "Cafe", coffee: "brazil", title: "Brazil", pack: "kilo", bags: grams / 1000, grams, pence: grams * 2, source: "site", order });
+  const lines = [line("2026-09-30", 9000, "a"), line("2026-10-01", 1000, "b"), line("2026-11-17", 2000, "c"), line("2026-11-30", 3000, "d"), line("2026-12-01", 4000, "e"), line("2026-12-17", 5000, "f"), line("2026-12-18", 6000, "future")];
+  const r = buildInsights({ today: "2026-12-17", lines, open: [], settings: { batchKg: 10, yieldKg: 8, historyUntil: null } });
+  assert.equal(r.daily[0].week, "2026-10-01", "starts on the 1st of the month before last");
+  assert.equal(r.daily.at(-1).week, "2026-12-17", "ends today; later lines are left out");
+  assert.equal(r.daily.length, 31 + 30 + 17, "every day, empty days too");
+  const sumOf = (from, to) => r.daily.filter(d => d.week >= from && d.week <= to).reduce((t, d) => t + d.grams, 0);
+  assert.equal(sumOf("2026-12-01", "2026-12-17"), 9000, "month to date");
+  assert.equal(sumOf("2026-11-01", "2026-11-17"), 2000, "the same days last month");
+  assert.equal(sumOf("2026-11-01", "2026-11-30"), 5000, "last month");
+  assert.equal(sumOf("2026-10-01", "2026-10-31"), 1000, "the month before");
+  assert.deepEqual(r.daily.find(d => d.week === "2026-12-17").byCoffee.brazil, [5000, 10000, 0, 5, 0]);
+  assert.equal(r.daily.find(d => d.week === "2026-12-01").orders, 1);
+});

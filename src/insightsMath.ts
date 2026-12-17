@@ -274,6 +274,10 @@ export function buildInsights(input: { today: string; lines: SaleLine[]; open: O
   const titles = new Map<string, string>();
   const coffeeStarts = new Map<string, string>();
   const weeks = new Map<string, WeekRow & { orderSet: Set<string> }>();
+  // Day by day from the 1st of the month before last (the owner's request, 17 Dec 2026), for Month to date and Last
+  // month and the same spans before them. `week` holds the day so the page sums these rows like weeks.
+  const daysFrom = addMonths(today.slice(0, 7) + "-01", -2);
+  const dayRows = new Map<string, WeekRow & { orderSet: Set<string> }>();
   const customerTotals = customerAccumulator(today);
   let first: string | null = null, firstSale: string | null = null;
   for (const l of lines) {
@@ -292,6 +296,15 @@ export function buildInsights(input: { today: string; lines: SaleLine[]; open: O
     const c = row.byCoffee[l.coffee] || (row.byCoffee[l.coffee] = [0, 0, 0, 0, 0]);
     c[0] += l.grams; c[1] += l.pence; if (l.pack === "quarter") c[2] += l.bags; else if (l.pack === "kilo") c[3] += l.bags; else if (l.pack === "half") c[4] += l.bags;
     weeks.set(w, row);
+    if (l.day >= daysFrom) {
+      const d = dayRows.get(l.day) || { week: l.day, pence: 0, grams: 0, bags: 0, quarter: 0, half: 0, kilo: 0, other: 0, orders: 0, byCoffee: {}, orderSet: new Set<string>() };
+      d.pence += l.pence; d.grams += l.grams; d.bags += l.bags;
+      if (!l.adjustment) d.orderSet.add(l.order);
+      if (l.pack === "quarter") d.quarter += l.bags; else if (l.pack === "kilo") d.kilo += l.bags; else if (l.pack === "half") d.half += l.bags; else d.other += l.bags;
+      const dc = d.byCoffee[l.coffee] || (d.byCoffee[l.coffee] = [0, 0, 0, 0, 0]);
+      dc[0] += l.grams; dc[1] += l.pence; if (l.pack === "quarter") dc[2] += l.bags; else if (l.pack === "kilo") dc[3] += l.bags; else if (l.pack === "half") dc[4] += l.bags;
+      dayRows.set(l.day, d);
+    }
     if (!customers) customerTotals.add(l);
   }
   // Keep adjustments in the weekly totals even when they precede the first known purchase.
@@ -299,6 +312,12 @@ export function buildInsights(input: { today: string; lines: SaleLine[]; open: O
   if (first) for (let w = mondayOf(first); w <= thisWeek; w = addDays(w, 7)) {
     const row = weeks.get(w);
     weekly.push(row ? { week: w, pence: row.pence, grams: row.grams, bags: row.bags, quarter: row.quarter, half: row.half, kilo: row.kilo, other: row.other, orders: row.orderSet.size, byCoffee: row.byCoffee } : { week: w, pence: 0, grams: 0, bags: 0, quarter: 0, half: 0, kilo: 0, other: 0, orders: 0, byCoffee: {} });
+  }
+  // Every day from the first sale (or the 1st of the month before last, if later) to today, empty days included.
+  const daily: WeekRow[] = [];
+  if (first) for (let d = first > daysFrom ? first : daysFrom; d <= today; d = addDays(d, 1)) {
+    const row = dayRows.get(d);
+    daily.push(row ? { week: d, pence: row.pence, grams: row.grams, bags: row.bags, quarter: row.quarter, half: row.half, kilo: row.kilo, other: row.other, orders: row.orderSet.size, byCoffee: row.byCoffee } : { week: d, pence: 0, grams: 0, bags: 0, quarter: 0, half: 0, kilo: 0, other: 0, orders: 0, byCoffee: {} });
   }
   const complete = weekly.filter((w) => w.week < thisWeek);
   const coffeeKeys = [...titles.keys()];
@@ -331,7 +350,7 @@ export function buildInsights(input: { today: string; lines: SaleLine[]; open: O
   return {
     today, thisWeek, nextWeek, firstSale,
     coffees: coffeeKeys.map((key) => ({ key, title: titles.get(key)! })).sort((a, b) => a.title.localeCompare(b.title)),
-    weekly, customers: customers ?? customerTotals.summaries(titles),
+    weekly, daily, customers: customers ?? customerTotals.summaries(titles),
     forecast: { total, byCoffee },
     roast: { week: nextWeek, laterGrams, batchKg: settings.batchKg, yieldKg: settings.yieldKg, rows: roast, batches: roast.reduce((t, r) => t + r.batches, 0), greenKg: roast.reduce((t, r) => t + r.greenKg, 0) },
   };
