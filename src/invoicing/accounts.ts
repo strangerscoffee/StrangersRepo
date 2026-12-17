@@ -1,3 +1,4 @@
+import { CANCELLATION_REVIEW_SQL } from "../invoiceCancellation";
 import { audit } from "../audit";
 import { readToken, signToken, type User } from "../auth";
 import { crmFeatureSQL } from "../crmFeatures";
@@ -6,8 +7,7 @@ import { chosenBilling } from "./billingAddress";
 import { digest } from "../quickbooks/crypto";
 import { incomingAccountReceipt } from "../quickbooks/incomingInvoiceReceipt";
 import { LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, PAYMENT_DUE_SQL, UNCONFIRMED_BALANCE_SQL } from "../quickbooks/observations";
-import { paymentTermsFor, type Customer } from "../wholesaleAccounts";
-import { settings } from "../wholesaleInvoices";
+import { paymentTermsFor, type Customer, type WholesaleUser } from "../wholesaleAccounts";
 import { accountStatementPdf } from "../wholesaleInvoicePdf";
 import { get, object, text, version } from "../wholesaleStore";
 import { tidyPostalAddress } from "../wholesaleCustomers";
@@ -16,25 +16,29 @@ import { accountsEmail, day, DISPATCHED, month, UNBILLED_ORDERS } from "./billin
 type Schedule = { cadence: "dispatch" | "monthly"; version: number };
 export interface StatementLine {
   id: number; number: string; invoiceDate: string; dueDate: string | null; totalPence: number; balancePence: number | null;
-  appliedPence: number | null; source: "QuickBooks" | "Strangers"; checkedAt: number | null; voided: number; orderId: string;
+  appliedPence: number | null; source: "QuickBooks" | "Strangers"; checkedAt: number | null; voided: number; orderId: string; cancellationReview?: number;
 }
 export interface AccountStatement {
   business: string; address: string; postcode: string; recipient: string; seller: string; asAt: number;
   periodStart: string; balancePence: number; unconfirmed: number; lines: StatementLine[];
 }
-const selectLedger = `SELECT i.seq AS id,i.invoice_number AS number,i.order_id AS orderId,json_extract(i.data,'$.invoiceDate') AS invoiceDate,
-  ${PAYMENT_DUE_SQL} AS dueDate,
-  CASE WHEN o.status='voided' THEN 0
+// An unconfirmed QuickBooks observation may still contain amounts and dates.
+// A buyer can only see the original invoice values in that case.
+const selectLedger = (buyer: boolean) => `SELECT i.seq AS id,i.invoice_number AS number,i.order_id AS orderId,json_extract(i.data,'$.invoiceDate') AS invoiceDate,
+  ${buyer ? `CASE WHEN ${UNCONFIRMED_BALANCE_SQL} THEN json_extract(i.data,'$.dueDate') ELSE ${PAYMENT_DUE_SQL} END` : PAYMENT_DUE_SQL} AS dueDate,
+  CASE ${buyer ? `WHEN ${UNCONFIRMED_BALANCE_SQL} THEN json_extract(i.data,'$.totals.grossPence')` : ""}
+    WHEN o.status='voided' THEN 0
     WHEN e.id IS NOT NULL AND o.paid_pence IS NOT NULL AND o.outstanding_pence IS NOT NULL THEN o.paid_pence+o.outstanding_pence
     ELSE COALESCE(json_extract(i.data,'$.totals.grossPence'),0) END AS totalPence,
   CASE WHEN ${UNCONFIRMED_BALANCE_SQL} THEN NULL ELSE ${OUTSTANDING_BALANCE_SQL} END AS balancePence,
   CASE WHEN e.id IS NULL THEN 'Strangers' ELSE 'QuickBooks' END AS source,
-  o.observed_at AS checkedAt,CASE WHEN o.status='voided' THEN 1 ELSE 0 END AS voided
+  o.observed_at AS checkedAt,CASE WHEN o.status='voided' THEN 1 ELSE 0 END AS voided,
+  ${CANCELLATION_REVIEW_SQL} AS cancellationReview
   FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN}`;
-async function ledger(env: Env, customerId: string, statement: boolean) {
-  const scope = statement ? `AND (${UNCONFIRMED_BALANCE_SQL} OR ${OUTSTANDING_BALANCE_SQL}>0 OR json_extract(i.data,'$.invoiceDate')>=?)` : "";
-  const { results } = await env.DB.prepare(selectLedger + " WHERE i.customer_id=? " + scope + " ORDER BY i.seq DESC" + (statement ? "" : " LIMIT 30"))
-    .bind(customerId, ...(statement ? [month() + "-01"] : [])).all<Omit<StatementLine, "appliedPence">>();
+async function ledger(env: Env, customerId: string, statement?: { periodStart: string; buyer: boolean }) {
+  const scope = statement ? `AND (${UNCONFIRMED_BALANCE_SQL} OR ${OUTSTANDING_BALANCE_SQL}>0 OR json_extract(i.data,'$.invoiceDate')>=? OR ${CANCELLATION_REVIEW_SQL})` : "";
+  const { results } = await env.DB.prepare(selectLedger(!!statement?.buyer) + " WHERE i.customer_id=? " + scope + " ORDER BY i.seq DESC" + (statement ? "" : " LIMIT 30"))
+    .bind(customerId, ...(statement ? [statement.periodStart] : [])).all<Omit<StatementLine, "appliedPence">>();
   return results.map(line => ({ ...line, appliedPence: line.balancePence === null ? null : line.totalPence - line.balancePence }));
 }
 async function customerAccount(env: Env, id: string) {
@@ -115,7 +119,7 @@ async function accounts(req: Request, env: Env) {
 async function accountView(env: Env, id: string) {
   const account = await accountDetails(env, id);
   const [invoices, orders, orderCount, exception, balance] = await Promise.all([
-    ledger(env, id, false),
+    ledger(env, id),
     env.DB.prepare(`SELECT o.id AS id,${DISPATCHED} AS dispatchedAt,json_extract(o.data,'$.reference') AS reference,
       CASE WHEN json_extract(o.data,'$.tab') IS NOT NULL OR json_extract(o.data,'$.tabClearedId') IS NOT NULL THEN 1 ELSE 0 END AS tab
       ${UNBILLED_ORDERS} AND c.id=? ORDER BY dispatchedAt DESC,o.id LIMIT 15`).bind(id).all(),
@@ -132,14 +136,29 @@ async function accountView(env: Env, id: string) {
   return { ...account, invoices, orders: orders.results, unbilled: orderCount?.count || 0, exception, balance };
 }
 
-async function statement(env: Env, id: string): Promise<AccountStatement> {
-  const [account, lines, config] = await Promise.all([accountDetails(env, id), ledger(env, id, true), settings(env)]);
+async function statement(env: Env, id: string, buyer = false): Promise<AccountStatement> {
+  const asAt = Date.now(), periodStart = month() + "-01";
+  const [account, lines, config] = await Promise.all([
+    // The current billing override, QuickBooks address and delivery recipient are internal settings.
+    buyer ? customerAccount(env, id).then(({ business }) => ({ business, address: "", postcode: "", recipient: "" }))
+      : accountDetails(env, id),
+    ledger(env, id, { periodStart, buyer }),
+    env.DB.prepare(`SELECT json_extract(data,'$.seller.legalName') AS seller, json_extract(data,'$.confirmed') AS confirmed
+      FROM wholesale_invoice_settings WHERE id=1`).first<{ seller: string; confirmed: number }>(),
+  ]);
   return {
     business: account.business, address: account.address, postcode: account.postcode, recipient: account.recipient,
-    seller: config.settings.seller.legalName || "Strangers Coffee Company", asAt: Date.now(), periodStart: month() + "-01",
-    balancePence: lines.reduce((sum, line) => sum + (line.balancePence ?? 0), 0),
-    unconfirmed: lines.filter(line => line.balancePence === null).length, lines,
+    seller: (buyer && !config?.confirmed ? "" : config?.seller) || "Strangers Coffee Company", asAt, periodStart,
+    balancePence: lines.reduce((sum, line) => sum + (line.cancellationReview ? 0 : line.balancePence ?? 0), 0),
+    unconfirmed: lines.filter(line => line.cancellationReview || line.balancePence === null).length, lines,
   };
+}
+
+/** A fresh copy for the signed-in business only, without Admin review links or receipt identifiers. */
+export async function customerStatementPdf(env: Env, user: WholesaleUser) {
+  const saved = await statement(env, user.customerId, true);
+  const incoming = await incomingAccountReceipt(env, user.customerId, saved.lines.filter(line => !line.cancellationReview && (line.balancePence || 0) > 0));
+  return accountStatementPdf(saved, { incomingPayment: !!incoming });
 }
 
 export async function handleBillingAccounts(req: Request, env: Env, route: string, user: User): Promise<Response | null> {
@@ -157,19 +176,17 @@ export async function handleBillingAccounts(req: Request, env: Env, route: strin
   }
   if (screen === "statement" && req.method === "GET") {
     const saved = await statement(env, id);
-    const fingerprint = await digest(JSON.stringify({ ...saved, asAt: 0 }));
+    const incomingReceipt = await incomingAccountReceipt(env, id, saved.lines.filter(line => !line.cancellationReview && (line.balancePence || 0) > 0));
+    const fingerprint = await digest(JSON.stringify({ ...saved, asAt: 0, incomingReceipt }));
     const purpose = "wholesale-statement:";
     if (pdf) {
       const review = await readToken(env, purpose, new URL(req.url).searchParams.get("review"));
       if (!review || review.account !== id || review.by !== user.id || review.fingerprint !== fingerprint) {
         throw new ApiError(409, "statement_changed", "Open the current account statement before downloading its PDF.");
       }
-      return accountStatementPdf({ ...saved, asAt: review.at });
+      return accountStatementPdf({ ...saved, asAt: review.at }, { incomingPayment: !!incomingReceipt });
     }
-    const [downloadToken, incomingReceipt] = await Promise.all([
-      signToken(env, purpose, { account: id, by: user.id, at: saved.asAt, fingerprint }),
-      incomingAccountReceipt(env, id, saved.lines.filter(line => (line.balancePence || 0) > 0)),
-    ]);
+    const downloadToken = await signToken(env, purpose, { account: id, by: user.id, at: saved.asAt, fingerprint });
     return json({ ...saved, downloadToken, ...(incomingReceipt ? { incomingReceipt } : {}) });
   }
   if (screen === "schedule" && !pdf && req.method === "PUT") {

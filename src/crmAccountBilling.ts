@@ -3,6 +3,7 @@ import { requireCrmFeatures } from "./crmFeatures";
 import type { AccountScope } from "./crmAccountWorkspace";
 import { appLinks } from "./hosts";
 import { ApiError, invalid, json, type Env } from "./http";
+import { CANCELLATION_REVIEW_SQL } from "./invoiceCancellation";
 import { accountDetails, handleBillingAccounts, type AccountStatement } from "./invoicing/accounts";
 import { day, DISPATCHED, UNBILLED_ORDERS } from "./invoicing/billingData";
 import { branchCoverage, branchVisibility, orderLocation } from "./invoicing/branchScope";
@@ -22,7 +23,7 @@ type Visibility = "account" | "branch" | "shared";
 type Invoice = {
   id: number; number: string; invoiceDate: string | null; dueDate: string | null;
   totalPence: number | null; balancePence: number | null; checkedAt: number | null;
-  source: "QuickBooks" | "Strangers"; voided: number; visibility: Visibility;
+  source: "QuickBooks" | "Strangers"; voided: number; cancellationReview: number; visibility: Visibility;
 };
 type Balance = { balancePence: number; overduePence: number; invoiceCount: number; unconfirmed: number; sharedCount: number };
 type Unbilled = { id: string; reference: string | null; dispatchedAt: number | null; branch: string; tab: number };
@@ -51,6 +52,7 @@ const columns = `i.seq AS id,i.invoice_number AS number,json_extract(i.data,'$.i
     ELSE json_extract(i.data,'$.totals.grossPence') END AS totalPence,
   CASE WHEN ${UNCONFIRMED_BALANCE_SQL} THEN NULL ELSE ${OUTSTANDING_BALANCE_SQL} END AS balancePence,
   CASE WHEN e.id IS NULL THEN 'Strangers' ELSE 'QuickBooks' END AS source,
+  ${CANCELLATION_REVIEW_SQL} AS cancellationReview,
   o.observed_at AS checkedAt,CASE WHEN o.status='voided' THEN 1 ELSE 0 END AS voided`;
 
 /** Invoice money belongs to its issued document. A document covering several or partly unknown
@@ -81,7 +83,7 @@ const statusFilters = {
   all: "visibility IN ('account','branch')",
   outstanding: "visibility IN ('account','branch') AND balancePence>0",
   overdue: "visibility IN ('account','branch') AND balancePence>0 AND dueDate<?",
-  review: "visibility IN ('account','branch') AND balancePence IS NULL",
+  review: "visibility IN ('account','branch') AND (balancePence IS NULL OR cancellationReview)",
   "follow-ups": "visibility IN ('account','branch') AND id IN (SELECT invoice_id FROM wholesale_invoice_reminder_holds WHERE collection_case IS NOT NULL)",
 } as const;
 type LedgerStatus = keyof typeof statusFilters;
@@ -136,7 +138,7 @@ async function ledger(env: Env, scope: BillingScope, url: URL) {
     invoices: rows.map(item => ({
       ...item,
       overdue: !!item.dueDate && item.dueDate < due && (item.balancePence || 0) > 0,
-      canReviewReminder: policy === "invoice" && item.source === "QuickBooks" && !item.voided &&
+      canReviewReminder: policy === "invoice" && item.source === "QuickBooks" && !item.voided && !item.cancellationReview &&
         (item.balancePence === null || (!!item.dueDate && item.dueDate < due && item.balancePence > 0)),
     })),
     next: page.results.length > PAGE ? String(rows.at(-1)!.id) : null,
@@ -158,7 +160,7 @@ async function branchStatement(req: Request, env: Env, scope: BillingScope, pdf:
   const [canonical, allowed] = await Promise.all([
     billingAccount(req, env, scope, "statement", user),
     env.DB.prepare(`${query} SELECT id FROM scoped WHERE visibility='branch'
-      AND (balancePence IS NULL OR balancePence>0 OR invoiceDate>=substr(?,1,7)||'-01')`).bind(...args, day()).all<{ id: number }>(),
+      AND (cancellationReview OR balancePence IS NULL OR balancePence>0 OR invoiceDate>=substr(?,1,7)||'-01')`).bind(...args, day()).all<{ id: number }>(),
   ]);
   const reviewed = await canonical.json<AccountStatement & { downloadToken: string }>();
   const selected = new Set(allowed.results.map(row => row.id));
@@ -167,20 +169,19 @@ async function branchStatement(req: Request, env: Env, scope: BillingScope, pdf:
     business: reviewed.business + " · " + branch.name,
     address: reviewed.address, postcode: reviewed.postcode, recipient: reviewed.recipient, seller: reviewed.seller,
     periodStart: reviewed.periodStart, asAt: reviewed.asAt,
-    balancePence: lines.reduce((sum, line) => sum + (line.balancePence ?? 0), 0),
-    unconfirmed: lines.filter(line => line.balancePence === null).length, lines,
+    balancePence: lines.reduce((sum, line) => sum + (line.cancellationReview ? 0 : line.balancePence ?? 0), 0),
+    unconfirmed: lines.filter(line => line.balancePence === null || line.cancellationReview).length, lines,
   };
-  const fingerprint = await digest(JSON.stringify({ ...value, asAt: 0 }));
+  const incomingReceipt = await incomingAccountReceipt(env, scope.customer.id, lines.filter(line => !line.cancellationReview && (line.balancePence || 0) > 0));
+  const fingerprint = await digest(JSON.stringify({ ...value, asAt: 0, incomingReceipt }));
   if (pdf) {
     const token = new URL(req.url).searchParams.get("review");
     const proof = token && token.length <= 1200 ? await readToken(env, STATEMENT_SCOPE, token) : null;
     if (!proof || proof.by !== user.id || proof.account !== scope.customer.id || proof.branch !== branch.id || proof.fingerprint !== fingerprint) throw stale();
-    return accountStatementPdf({ ...value, asAt: proof.at });
+    return accountStatementPdf({ ...value, asAt: proof.at }, { branch: true, incomingPayment: !!incomingReceipt });
   }
-  const [downloadToken, incomingReceipt] = await Promise.all([
-    signToken(env, STATEMENT_SCOPE, { account: scope.customer.id, branch: branch.id, by: user.id, at: value.asAt, fingerprint }),
-    incomingAccountReceipt(env, scope.customer.id, lines.filter(line => (line.balancePence || 0) > 0)),
-  ]);
+  const downloadToken = await signToken(env, STATEMENT_SCOPE,
+    { account: scope.customer.id, branch: branch.id, by: user.id, at: value.asAt, fingerprint });
   return json({ ...value, downloadToken, ...(incomingReceipt ? { incomingReceipt } : {}) });
 }
 

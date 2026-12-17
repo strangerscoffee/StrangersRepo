@@ -445,6 +445,7 @@ describe("first-party retail authentication through the actual local Worker", ()
     const strangerToken = Buffer.alloc(32, 42).toString("base64url");
     const order = {
       reference, createdAt: "2026-11-28T13:00:00Z", method: "delivery", paymentMode: "test",
+      status: "cancelled", timeline: [{ status: "cancelled", at: "2026-11-29T08:00:00Z" }],
       deliveryService: "royal-mail-tracked-48", contact: { name: "Private Shopper", address: "Private address" },
       lines: [{ product: { name: "House & guest <blend>" }, size: "1kg", grind: "Whole bean", qty: 1, unitPrice: 5000 }],
       pricing: { subtotal: 5000, shipping: 0, total: 5000 },
@@ -484,7 +485,8 @@ describe("first-party retail authentication through the actual local Worker", ()
     assert.match(markup, /Strangers Coffee Company/);
     assert.ok(markup.includes(`href="${path}pdf"`));
     assert.match(markup, /House &amp; guest &lt;blend&gt;/);
-    assert.match(markup, /No payment was taken for this test order/);
+    assert.match(markup, /Order cancelled on 29 Nov 2026\. No payment was taken for this test order/);
+    assert.doesNotMatch(markup, /refund|paid in full|net paid/i);
     assert.match(markup, /Royal Mail Tracked 48/);
     assert.doesNotMatch(markup, /Private Shopper|Private address|royal-mail-tracked-48/);
     const pdf = await runtime.dispatchFetch(brandedOrigin + path + "pdf", { headers: { cookie } });
@@ -532,6 +534,7 @@ describe("first-party retail authentication through the actual local Worker", ()
       assert.equal(record.headers.get("authorization"), null);
       assert.equal(record.headers.get("cookie"), null);
       if (JSON.parse(record.body).token !== token) return RuntimeResponse.json({}, { status: 404 });
+      assert.deepEqual(JSON.parse(record.body), { token }, "the guest can only supply the claim token");
       return RuntimeResponse.json({ order: {
         reference, createdAt: "2026-11-28T13:00:00Z", method: "collection", paymentMode: "test", contact: null,
         lines: [{ product: { name: "House Blend" }, size: "250g", grind: "Whole bean", qty: 1, unitPrice: 1050 }],
@@ -541,7 +544,7 @@ describe("first-party retail authentication through the actual local Worker", ()
     const expired = await request({ token: badToken });
     assert.equal(expired.status, 404);
     assert.equal(expired.headers.get("content-disposition"), null);
-    const pdf = await request({ token });
+    const pdf = await request({ token, paymentMode: "live", paymentStatus: "refunded", netPaidPence: 0 });
     assert.equal(pdf.status, 200);
     assert.equal(pdf.headers.get("content-type"), "application/pdf");
     assert.match(pdf.headers.get("cache-control"), /private.*no-store/);

@@ -5,13 +5,14 @@ import { orderSender } from './email/sender';
 import { cleanEmail, emailReady, sendOutcome, type Outgoing } from './email/send';
 import { esc } from './email/templates';
 import { ApiError, type Env, invalid, json, readJson } from './http';
+import { CANCELLATION_REASON, cancelledOrderExists } from './invoiceCancellation';
 import { ukDay } from './insightsMath';
 import { connection } from './quickbooks/connection';
 import { digest } from './quickbooks/crypto';
 import { incomingInvoiceReceipt } from './quickbooks/incomingInvoiceReceipt';
 import { paymentApplicationHold } from './quickbooks/paymentApplications';
 import { paymentEvidenceHold } from './quickbooks/paymentReceipts';
-import { refreshObservation } from './quickbooks/observations';
+import { cancellationReview, refreshObservation } from './quickbooks/observations';
 import type { ExportOperation } from './quickbooks/operationTypes';
 import { followUpList, followUpOptions, saveFollowUp, type FollowUp } from './wholesaleInvoiceCollections';
 import type { Customer } from './wholesaleAccounts';
@@ -24,6 +25,7 @@ const SENDING_MS = 2 * 60000;
 const money = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' });
 const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 const block = (code: string, message: string) => new ApiError(409, code, message);
+const cancelled = () => block('reminder_cancelled_order', CANCELLATION_REASON);
 const changed = () => block('reminder_changed', 'The balance, recipient or reminder history changed. Check QuickBooks again to review the latest email.');
 type Status = 'sending' | 'accepted' | 'failed' | 'unknown';
 interface Hold { collection_case: string | null; reason: string; version: number; actor: string; updated_at: number }
@@ -55,13 +57,15 @@ async function collection(env: Env, invoiceId: number) {
 }
 
 async function reminderState(env: Env, invoice: InvoiceDocument) {
-  const [state, incomingReceipt] = await Promise.all([collection(env, invoice.id!),
-    incomingInvoiceReceipt(env, { id: invoice.id!, number: invoice.number!, customerId: invoice.customerId })]);
-  return json({ ...state, ...(incomingReceipt ? { incomingReceipt } : {}) });
+  const [state, incomingReceipt, review] = await Promise.all([collection(env, invoice.id!),
+    incomingInvoiceReceipt(env, { id: invoice.id!, number: invoice.number!, customerId: invoice.customerId }),
+    cancellationReview(env, invoice.id!)]);
+  return json({ ...state, ...(review ? { cancellationReview: review } : {}), ...(incomingReceipt ? { incomingReceipt } : {}) });
 }
 
 async function verifiedDraft(req: Request, env: Env, invoice: InvoiceDocument) {
   const invoiceId = invoice.id!;
+  if (await cancellationReview(env, invoiceId)) throw cancelled();
   const [state, exported, contact, company] = await Promise.all([
     collection(env, invoiceId),
     env.DB.prepare("SELECT * FROM quickbooks_exports WHERE invoice_id=? AND environment='production' AND state='linked'").bind(invoiceId).first<ExportOperation>(),
@@ -160,6 +164,7 @@ async function sendReminder(req: Request, env: Env, invoice: InvoiceDocument, us
       SELECT ?,?,?,?,?,?,'sending',?,?
       WHERE EXISTS(SELECT 1 FROM quickbooks_exports e JOIN quickbooks_observations o ON o.export_id=e.id
         WHERE e.id=? AND e.invoice_id=? AND e.environment='production' AND e.state='linked' AND e.remote_id=? AND o.version=?
+          AND NOT ${cancelledOrderExists('e.invoice_id')}
           AND NOT ${paymentApplicationHold('e.invoice_id', 'e.realm_id')} AND NOT (${paymentEvidenceHold('e')}))
         AND EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment='production' AND realm_id=? AND version=? AND generation=? AND status='connected')
         AND EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='customer' AND id=? AND version=?)
@@ -220,6 +225,7 @@ export async function handleInvoiceReminders(req: Request, env: Env, route: stri
     const state = await collection(env, id);
     if (state.hold.version !== expected) throw changed();
     if (state.followUp) throw block('reminder_held', 'Resolve the payment follow-up before changing the reminder hold.');
+    if (!body.held && await cancellationReview(env, id)) throw cancelled();
     const row = await env.DB.prepare(`INSERT INTO wholesale_invoice_reminder_holds(invoice_id,reason,version,actor,updated_at)
       SELECT ?,?,1,?,? WHERE NOT EXISTS(SELECT 1 FROM wholesale_invoice_reminders WHERE invoice_id=? AND status='sending')
         AND COALESCE((SELECT version FROM wholesale_invoice_reminder_holds WHERE invoice_id=?),0)=?

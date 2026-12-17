@@ -1,4 +1,5 @@
 import {ApiError,type Env,json} from '../http';
+import {CANCELLATION_REVIEW_SQL,CANCELLED_ORDER_IDS_SQL,cancellationDetails} from '../invoiceCancellation';
 import type {InvoiceDocument} from '../wholesaleInvoices';
 import {activeCompany,companyScope,connection,current,resourceReader,ProviderError,type Connection} from './connection';
 import {ADAPTER_VERSION,matchesInvoice,vatKey} from './payload';
@@ -14,7 +15,7 @@ const today=()=>dayFormat.format(new Date());
 export const LIVE_ACCOUNTING_JOIN = `LEFT JOIN quickbooks_exports e ON e.invoice_id=i.seq AND e.environment='production' AND e.state='linked'
   LEFT JOIN quickbooks_observations o ON o.export_id=e.id`;
 export const UNCONFIRMED_BALANCE_SQL = "(e.id IS NOT NULL AND (o.status IS NULL OR o.status='review' OR o.outstanding_pence IS NULL))";
-export const INVOICE_REVIEW_SQL = `(${UNCONFIRMED_BALANCE_SQL} OR (e.id IS NOT NULL AND (o.invoice_issue<>'' OR o.reason<>''))
+export const INVOICE_REVIEW_SQL = `(${CANCELLATION_REVIEW_SQL} OR ${UNCONFIRMED_BALANCE_SQL} OR (e.id IS NOT NULL AND (o.invoice_issue<>'' OR o.reason<>''))
   OR EXISTS(SELECT 1 FROM quickbooks_exports pending WHERE pending.invoice_id=i.seq AND pending.state='review' AND
     pending.last_error IN (${BILLING_ISSUES.map(issue=>"'"+issue+"'").join(',')})))`;
 export const POSTING_REVIEW_SQL = `EXISTS(SELECT 1 FROM quickbooks_exports recovery WHERE recovery.invoice_id=i.seq AND ${recoveryPending('recovery')})`;
@@ -102,21 +103,38 @@ export async function refreshObservation(req:Request,env:Env,operation:ExportOpe
   try{remote=(await resources.read('/invoice/'+operation.remote_id+'?minorversion=75')).Invoice;}catch(error){if(!(error instanceof ProviderError&&error.providerStatus===404))throw error;}
   await resources.check();return observe(env,operation,remote,startedAt,row);
 }
+export async function cancellationReview(env:Env,id:number){
+  const ids=await env.DB.prepare(`SELECT ${CANCELLED_ORDER_IDS_SQL} AS ids
+    FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN} WHERE i.seq=?`).bind(id).first<string>('ids');
+  return ids ? cancellationDetails(ids,true) : null;
+}
+type AccountingRow = Pick<Observation,'outstanding_pence'|'paid_pence'|'due_date'> & {
+  invoice_id:number; export_id:number|null; cancelled:string|null; status:string|null;
+  reason:string|null; observed_at:number|null; payment_voided:number|null; invoice_issue:string|null;
+};
 export async function withAccounting(env:Env,invoices:InvoiceDocument[],admin=false):Promise<InvoiceDocument[]>{
   if(!admin)invoices=invoices.map(invoice=>({...invoice,issuedBy:null,payment:{...invoice.payment,reference:''}}));
-  const ids=invoices.filter(i=>i.id).map(i=>i.id!),rows:any[]=[];
-  for(let start=0;start<ids.length;start+=80){const batch=ids.slice(start,start+80);rows.push(...(await env.DB.prepare(`SELECT e.invoice_id,e.id AS export_id,o.status,o.outstanding_pence,o.paid_pence,o.reason,o.observed_at,o.payment_voided,o.due_date,o.invoice_issue FROM quickbooks_exports e LEFT JOIN quickbooks_observations o ON o.export_id=e.id WHERE e.environment='production' AND e.state='linked' AND e.invoice_id IN (${batch.map(()=>'?').join(',')})`).bind(...batch).all()).results);}
-  const lookup=new Map(rows.map(row=>[row.invoice_id,row]));
+  const ids=invoices.filter(i=>i.id).map(i=>i.id!);
+  if(!ids.length)return invoices;
+  const {results}=await env.DB.prepare(`SELECT i.seq AS invoice_id,e.id AS export_id,o.status,o.outstanding_pence,
+      o.paid_pence,o.reason,o.observed_at,o.payment_voided,o.due_date,o.invoice_issue,
+      ${CANCELLED_ORDER_IDS_SQL} AS cancelled
+    FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN} WHERE i.seq IN (SELECT value FROM json_each(?))`)
+    .bind(JSON.stringify(ids)).all<AccountingRow>();
+  const lookup=new Map(results.map(row=>[row.invoice_id,row]));
   return invoices.map(invoice=>{
-    const row=lookup.get(invoice.id);if(!row)return invoice;
-    const review=!row.status||row.status==='review'||row.outstanding_pence===null;
+    const row=invoice.id===null?undefined:lookup.get(invoice.id);
+    if(row?.cancelled)invoice={...invoice,cancellationReview:cancellationDetails(row.cancelled,admin)};
+    if(!row?.export_id)return invoice;
+    const balance=row.outstanding_pence;
+    const review=!row.status||row.status==='review'||balance===null;
     const dueDate=row.due_date||invoice.dueDate;
-    const overdue=!review&&row.status!=='voided'&&row.outstanding_pence>0&&!!dueDate&&dueDate<today();
+    const overdue=!review&&row.status!=='voided'&&balance>0&&!!dueDate&&dueDate<today();
     const status=review?'review':row.status==='unpaid'&&overdue?'overdue':row.status;
     return{...invoice,payment:{...invoice.payment,status,paid:status==='paid',paidDate:null,
-      outstandingPence:review?null:row.outstanding_pence,overdue,
+      outstandingPence:review?null:balance,overdue,
       paidPence:review?undefined:row.paid_pence??undefined,
-      ...(!review&&status!=='voided'&&row.paid_pence!==null?{totalPence:row.outstanding_pence+row.paid_pence}:{}),
+      ...(!review&&status!=='voided'&&row.paid_pence!==null?{totalPence:balance+row.paid_pence}:{}),
       ...(!review&&row.due_date?{dueDate:row.due_date}:{}),
       source:'quickbooks',checkedAt:row.observed_at||null,...(row.payment_voided?{hasVoidedPayment:true}:{})},
       accounting:{status:review?'review':row.status,checkedAt:row.observed_at||null,...(row.invoice_issue?{invoiceChanged:true}:{}),
@@ -124,12 +142,17 @@ export async function withAccounting(env:Env,invoices:InvoiceDocument[],admin=fa
   });
 }
 export async function accountingSummary(env:Env,customerId?:string,includePostingRecovery=false,details=false){
-  const result=await env.DB.prepare(`WITH balances AS (
-    SELECT ${PAYMENT_DUE_SQL} AS due_date, ${OUTSTANDING_BALANCE_SQL} AS outstanding,
+  const buyer=!!customerId&&!includePostingRecovery;
+  const review=includePostingRecovery?INVOICE_WORK_REVIEW_SQL:buyer?`(${UNCONFIRMED_BALANCE_SQL} OR ${CANCELLATION_REVIEW_SQL})`:INVOICE_REVIEW_SQL;
+  // Buyers see the amount safe to pay. Staff retain the whole ledger alongside the review queue.
+  const result=await env.DB.prepare(`WITH ledger AS ${buyer?'MATERIALIZED':''} (
+    SELECT ${PAYMENT_DUE_SQL} AS due_date, ${OUTSTANDING_BALANCE_SQL} AS balance,
       ${details ? `${ISSUED_GROSS_SQL} AS issued, ${APPLIED_INVOICE_SQL} AS applied,` : ""}
-      ${customerId?UNCONFIRMED_BALANCE_SQL:includePostingRecovery?INVOICE_WORK_REVIEW_SQL:INVOICE_REVIEW_SQL} AS review
+      ${review} AS review
     FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN}
     WHERE ${customerId?'i.customer_id=?2':'1=1'}
+  ), balances AS (
+    SELECT *,${buyer?'CASE WHEN review THEN 0 ELSE balance END':'balance'} AS outstanding FROM ledger
   )
   SELECT COUNT(*) AS count,COALESCE(SUM(outstanding),0) AS outstandingPence,
     COALESCE(SUM(outstanding) FILTER (WHERE due_date<?1),0) AS overduePence,

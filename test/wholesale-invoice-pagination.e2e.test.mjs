@@ -40,7 +40,7 @@ for (const [device,width] of [['phone',320],['desktop',1440]]) {
         const cursor = new URL(route.request().url()).searchParams.get('cursor');
         if (!cursor) {
           if (++firstPages > 1) { beginRefresh(); await refreshHold; }
-          return route.fulfill({json:response([invoice('1002','2026-11-10')],'fixture-next')});
+          return route.fulfill({json:{...response([invoice('1002','2026-11-10')],'fixture-next'),statementAvailable:true}});
         }
         if (cursor === 'fixture-end') {
           finalReads++;
@@ -55,11 +55,37 @@ for (const [device,width] of [['phone',320],['desktop',1440]]) {
       await page.locator('#history-invoices').click();
       const details = page.locator('[data-customer-invoice="1002"] details');
       await details.waitFor();
+      assert.ok(await page.locator('[data-statement-pdf]').evaluate(link=>{
+        const box = link.getBoundingClientRect(), body = link.closest('#orders-body').getBoundingClientRect();
+        return box.left >= body.left && box.right <= body.right + 1 && box.height >= 44 && link.scrollWidth <= link.clientWidth + 1;
+      }), 'the statement link fits the history window and has a full touch target');
       assert.ok(await page.locator('.invoice-card-total strong').evaluate(amount=>{
         const range=document.createRange(); range.selectNodeContents(amount);
         const head=amount.closest('.invoice-card-head').getBoundingClientRect();
         return range.getClientRects().length === 1 && range.getBoundingClientRect().right <= head.right + 1;
       }),'the complete monetary amount fits on one line');
+      const adjustments = page.locator('#invoice-adjustments');
+      let adjustmentReads = 0;
+      await page.route('**/api/wholesale/invoices/adjustments*', async route => {
+        adjustmentReads++;
+        const cursor = new URL(route.request().url()).searchParams.get('cursor');
+        assert.equal(cursor, adjustmentReads === 1 ? null : 'older');
+        const item = { id: cursor ? '2-b' : '1-a', day: '2026-11-11', number: 'ABC-12345678901234567890',
+          grossPence: cursor ? -600 : -123456789, kind: cursor ? 'refund' : 'credit' };
+        return route.fulfill({ json: { items: [item], nextCursor: cursor ? null : 'older' } });
+      });
+      await adjustments.locator('summary').press('Enter');
+      const credits = adjustments.locator('[data-adjustment-pdf]');
+      await credits.first().waitFor();
+      assert.equal(await credits.first().getAttribute('href'), '/api/wholesale/invoices/adjustments/1-a/pdf');
+      assert.match(await credits.first().textContent(), /Credit note.*-£1,234,567\.89/s);
+      await adjustments.getByRole('button', { name: 'Load earlier documents' }).press('Enter');
+      await credits.nth(1).waitFor();
+      assert.equal(adjustmentReads, 2);
+      assert.match(await credits.nth(1).textContent(), /Refund.*-£6\.00/s);
+      assert.ok(await credits.nth(1).evaluate(link => document.activeElement === link));
+      assert.ok(await credits.evaluateAll(links => links.every(link =>
+        link.getBoundingClientRect().height >= 44 && link.scrollWidth <= link.clientWidth + 1)));
       const more = page.locator('#invoice-more');
       await more.press('Enter');
       await started;
@@ -71,6 +97,9 @@ for (const [device,width] of [['phone',320],['desktop',1440]]) {
       assert.equal(await details.getAttribute('open'),'');
       release();
       await page.locator('[data-customer-invoice="1001"]').waitFor();
+      assert.equal(await page.locator('[data-statement-pdf]').count(),0,'a response without statement access withdraws the link');
+      assert.equal(await credits.count(), 0, 'losing account document access also removes loaded credit notes and refunds');
+      assert.ok(await adjustments.isHidden());
       const dir = process.env.WHOLESALE_INVOICE_SCREENSHOTS;
       if (dir) { await mkdir(dir,{recursive:true}); await page.screenshot({path:`${dir}/${device}.png`}); }
       assert.equal(await details.getAttribute('open'),'', 'the invoice opened during pagination remains expanded');
@@ -112,7 +141,7 @@ test('reopening history waits for invoice visibility before displaying a previou
       if (++invoiceReads > 1) {
         invoiceStarted.resolve(); await invoiceGate.promise;
         try {
-          await route.fulfill({ json: response([invoice('late', '2026-11-11')], null) });
+          await route.fulfill({ json: { ...response([invoice('late', '2026-11-11')], null), statementAvailable: true } });
         } catch (error) {
           if (!route.request().failure()) throw error;
         } finally {
@@ -120,7 +149,7 @@ test('reopening history waits for invoice visibility before displaying a previou
         }
         return;
       }
-      return route.fulfill({ json: response([invoice('old', '2026-11-10')], null) });
+      return route.fulfill({ json: { ...response([invoice('old', '2026-11-10')], null), statementAvailable: true } });
     });
     await page.route('**/api/wholesale/session', async route => {
       const result = await route.fetch();
@@ -134,6 +163,7 @@ test('reopening history waits for invoice visibility before displaying a previou
     await page.locator('#history-invoices').click();
     const old = page.locator('[data-customer-invoice="old"]');
     await old.waitFor();
+    assert.equal(await page.locator('[data-statement-pdf]').count(), 1);
     await page.locator('#refresh-invoices').click();
     await invoiceStarted.promise;
     await page.locator('#orders-dialog [data-close]').click();
@@ -143,6 +173,7 @@ test('reopening history waits for invoice visibility before displaying a previou
     const tab = page.locator('#history-invoices');
     if (await tab.isVisible()) await tab.click();
     assert.ok(await old.isHidden(), 'a previous permission cannot expose cached invoices while the current check is pending');
+    assert.equal(await page.locator('[data-statement-pdf]').count(), 0, 'the statement link is removed while access is being checked');
     assert.ok(await tab.isHidden());
     gate.resolve();
     await page.locator('#order-history[aria-busy="false"]').waitFor();
@@ -151,6 +182,7 @@ test('reopening history waits for invoice visibility before displaying a previou
     invoiceGate.resolve(); await invoiceSettled.promise;
     await page.evaluate(() => new Promise(requestAnimationFrame));
     assert.equal(await page.locator('[data-customer-invoice]').count(), 0, 'a held refresh cannot restore the withdrawn invoices');
+    assert.equal(await page.locator('[data-statement-pdf]').count(), 0, 'a held refresh cannot restore statement access');
   } finally { gate.resolve(); invoiceGate.resolve(); await page.unrouteAll({behavior:'wait'}); await ctx.close(); }
 });
 

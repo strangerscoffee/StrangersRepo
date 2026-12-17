@@ -1,7 +1,7 @@
 // Billing views use the same account and branch scope in Customers and Payment Hub.
 (() => {
   'use strict';
-  const filters = [['all', 'All invoices'], ['outstanding', 'Outstanding'], ['overdue', 'Overdue'], ['review', 'Balance unconfirmed']];
+  const filters = [['all', 'All invoices'], ['outstanding', 'Outstanding'], ['overdue', 'Overdue'], ['review', 'Needs review']];
   const kindLabel = { promise: 'Promise to pay', dispute: 'Invoice dispute', reported: 'Payment reported' };
   const scheduleName = value => value === 'monthly' ? 'Monthly' : 'On dispatch';
   const reminderStatus = { accepted: 'Accepted for delivery', failed: 'Unsent', unknown: 'Delivery unconfirmed', sending: 'Sending' };
@@ -25,7 +25,8 @@
     const countLabel = (count, one, many = one + 's') => count + ' ' + (count === 1 ? one : many);
     const pdfLink = (label, path, query) => el('a', { class: 'ac-button', href: apiURL(path, query), target: '_blank', rel: 'noopener noreferrer' }, label);
     const hubLink = (label, href) => el('a', {class:'ac-button', href}, label);
-    const invoiceHref = id => '#payment-hub/invoices?' + new URLSearchParams({ customer:customer.id.replace(/^wholesale:/, ''), branch, invoice:id });
+    const customerId = customer.id.replace(/^wholesale:/, '');
+    const invoiceHref = id => '#payment-hub/invoices?' + new URLSearchParams({ customer:customerId, branch, invoice:id });
     const group = (...items) => el('div', { class: 'ac-row-actions ac-ledger-actions' }, ...items);
 
     async function load(add = false, filterControl = null) {
@@ -78,6 +79,8 @@
         data.billing ? rows(row('Billing schedule', scheduleName(data.billing.schedule.cadence),
           financeOnly && branch === 'all' ? action('Change schedule', editSchedule) : null),
         row(data.billing.recipientKind || 'Billing email', data.billing.recipient || 'No billing email saved')) : null,
+        financeOnly && branch === 'all' && data.policy === 'invoice' ? group(el('button', { type:'button', class:'ac-button', 'data-act':'wh-invoice-adjustments',
+          'data-id':customerId, 'data-business':customer.name }, 'Credit notes & refunds')) : null,
         !financeOnly ? group(hubLink('Open billing in Payment Hub', billingHref()),
           hubLink('View invoice register', '#payment-hub/invoices?' + new URLSearchParams({customer:customer.id.replace(/^wholesale:/,''), branch}))) : null), data.billing ? financeOnly
         ? action('Preview statement', openStatement, true) : hubLink('Preview statement', billingHref({statement:'1'})) : null);
@@ -116,8 +119,12 @@
       const details = [labelledDate('Issued', item.invoiceDate), labelledDate('Due', item.dueDate), item.source,
         item.balancePence === null ? 'Balance unconfirmed' : currency(item.balancePence) + ' due'].filter(Boolean).join(' · ');
       return row(item.number, details,
-        group(payment, pdfLink('Invoice PDF', '/invoices/' + item.id + '/pdf'), hubLink('View invoice', invoiceHref(item.id)),
-          financeOnly && item.canReviewReminder ? action('Payment reminders', () => openReminders(item))
+        group(payment, item.cancellationReview ? badge('Review cancellation', 'amber') : null,
+          data.policy === 'prices-hidden' ? pdfLink('Original PDF', '/invoices/' + item.id + '/pdf')
+            : el('button', { type:'button', class:'ac-button', 'data-act':'wh-invoice-documents', 'data-id':item.id, 'data-number':item.number,
+              'data-customer':customerId, 'data-branch':branch, 'data-business':customer.name, 'data-policy':data.policy }, 'PDFs & history'),
+          hubLink('View invoice', invoiceHref(item.id)),
+          financeOnly && item.canReviewReminder && !item.cancellationReview ? action('Payment reminders', () => openReminders(item))
             : financeOnly && data.policy === 'invoice' && (item.balancePence !== 0 || filter === 'follow-ups')
               ? action('Payment follow-up', () => openReminders(item)) : null),
         item.checkedAt ? 'QuickBooks checked ' + dayLabel(item.checkedAt) : '');
@@ -239,16 +246,19 @@
         const statement = await wait('', () => request('/statement'));
         if (!statement) return;
         notice.textContent = '';
+        const reviewing = statement.unconfirmed && !statement.balancePence;
         const summary = rows(row(statement.business, [statement.address, statement.postcode].filter(Boolean).join(', ')),
-          row('Statement date', dayLabel(statement.asAt)), row('Confirmed outstanding', currency(statement.balancePence)),
+          row('Statement date', dayLabel(statement.asAt)), row('Confirmed outstanding', reviewing ? 'Under review' : currency(statement.balancePence)),
           statement.unconfirmed ? row('Balance unconfirmed', countLabel(statement.unconfirmed, 'invoice')) : null);
         const lines = statement.lines.length ? rows(...statement.lines.map(entry => row(entry.number,
           [labelledDate('Issued', entry.invoiceDate), labelledDate('Due', entry.dueDate), entry.source,
             !entry.voided && Number.isFinite(entry.totalPence) ? 'Total ' + currency(entry.totalPence) : '',
-            !entry.voided && entry.appliedPence > 0 ? 'Applied ' + currency(entry.appliedPence) : ''].filter(Boolean).join(' · '),
-          badge(entry.voided ? 'Voided' : entry.balancePence === null ? 'Unconfirmed' : currency(entry.balancePence), entry.balancePence === null ? 'amber' : 'neutral'))))
+            !entry.voided && !entry.cancellationReview && entry.appliedPence > 0 ? 'Applied ' + currency(entry.appliedPence) : ''].filter(Boolean).join(' · '),
+          badge(entry.voided ? 'Voided' : entry.cancellationReview ? 'Review cancellation' : entry.balancePence === null ? 'Unconfirmed' : currency(entry.balancePence),
+            entry.balancePence === null || entry.cancellationReview ? 'amber' : 'neutral'))))
           : note('No invoice activity for this statement.');
         const document = el('div', { class: 'ac-statement-document ac-form-stack' }, summary,
+          statement.lines.some(line => line.cancellationReview) ? note('Invoices under cancellation review are excluded from the statement balance.') : null,
           branch !== 'all' ? note('This statement includes invoices allocated to this location. Use Whole account for shared invoices.') : null, lines);
         const incoming = statement.incomingReceipt;
         const receiptHref = incoming ? '#payment-hub/payments?' + new URLSearchParams({ payment: incoming.paymentId, realmId: incoming.realmId, env: 'production' }) : '';
@@ -269,19 +279,20 @@
           item.status === 'unknown' ? action('Confirm outcome', () => confirmOutcome(item)) : null)))
           : note('No payment reminders recorded.');
         function show() {
-          const held = state.hold.reason, task = state.followUp;
+          const held = state.hold.reason, task = state.followUp, cancellation = state.cancellationReview;
           const incoming = state.incomingReceipt;
           const receiptHref = incoming ? '#payment-hub/payments?' + new URLSearchParams({ payment: incoming.paymentId, realmId: incoming.realmId, env: 'production' }) : '';
           paint([row(invoice.number, customer.name),
+            cancellation ? row('Cancelled order needs review', cancellation.reason, hubLink('View invoice', invoiceHref(invoice.id))) : null,
             task ? row(kindLabel[task.kind], [task.amountPence ? currency(task.amountPence) : '', task.owner, 'Review ' + dayLabel(task.reviewOn),
               'Reminders held'].filter(Boolean).join(' · '), group(action('Edit follow-up', editTask), action('Resolve follow-up', resolveTask)), task.note)
-              : held ? row('Reminders on hold', held, action('Resume reminders', () => editHold(false))) : null,
+              : held ? row('Reminders on hold', held, cancellation ? null : action('Resume reminders', () => editHold(false))) : null,
             !task && !state.history.some(item => item.status === 'sending') ? action('Add payment follow-up', editTask) : null,
             incoming ? row('Review the incoming payment', 'Confirm the receipt allocation before sending a reminder.', hubLink('Review receipt', receiptHref)) : null,
-            !held && relevant() ? note('Check the previous attempt before preparing another reminder.') : null,
+            !held && !cancellation && relevant() ? note('Check the previous attempt before preparing another reminder.') : null,
             history()].filter(Boolean), [
-            !held && !relevant() && !incoming ? action('Check QuickBooks', review, true) : null,
-            !held && !state.history.some(item => item.status === 'sending') ? action('Hold reminders', () => editHold(true)) : null,
+            !held && !cancellation && !relevant() && !incoming ? action('Check QuickBooks', review, true) : null,
+            !held && !cancellation && !state.history.some(item => item.status === 'sending') ? action('Hold reminders', () => editHold(true)) : null,
             action('Refresh status', () => refresh()),
           ].filter(Boolean));
         }
@@ -354,7 +365,8 @@
         }
         function resolveTask() {
           notice.textContent = '';
-          paint([row(invoice.number, state.followUp.previousHold ? 'The original reminder hold will stay in place.' : 'You’ll be able to review reminders again.'),
+          paint([row(invoice.number, state.cancellationReview ? 'Reminders will stay on hold for the cancelled order.'
+            : state.followUp.previousHold ? 'The original reminder hold will stay in place.' : 'You’ll be able to review reminders again.'),
             note('Resolving this follow-up won’t email the customer or change the balance.')],
           [action('Back', show), action('Resolve follow-up', () => saveTask({ resolve: true }), true)]);
         }

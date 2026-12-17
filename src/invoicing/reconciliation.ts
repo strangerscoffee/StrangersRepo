@@ -1,3 +1,4 @@
+import { CANCELLATION_REASON, CANCELLATION_REVIEW_SQL } from "../invoiceCancellation";
 import { audit } from "../audit";
 import type { User } from "../auth";
 import { ApiError, type Env, invalid, json, readJson } from "../http";
@@ -25,7 +26,8 @@ async function reviewQueue(env: Env, before?: string, separatePostingRecovery = 
       ${issuedOn} AS invoiceDate,e.id AS exportId,o.observed_at AS checkedAt,
       CASE WHEN i.paid=1 THEN 0 WHEN i.payment_version>0 THEN json_extract(i.data,'$.totals.grossPence') END AS savedBalancePence,
       CASE WHEN o.status<>'review' THEN o.outstanding_pence END AS latestBalancePence,
-      COALESCE(NULLIF(o.invoice_issue,''),NULLIF(o.reason,''),
+      COALESCE(CASE WHEN ${CANCELLATION_REVIEW_SQL} THEN '${CANCELLATION_REASON}' END,
+        NULLIF(o.invoice_issue,''),NULLIF(o.reason,''),
         (SELECT NULLIF(p.last_error,'') FROM quickbooks_exports p WHERE p.invoice_id=i.seq AND p.state='review' ORDER BY p.id DESC LIMIT 1),
         'QuickBooks balance needs a check') AS reason
     FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN} WHERE ${INVOICE_REVIEW_SQL}

@@ -4,6 +4,9 @@ import { startServer, SETUP_CODE } from "./harness.mjs";
 
 let srv, ADMIN, STAFF, MANAGER, A, B, config, sourceOrder, secondOrder, issued, issuedPayload, originalPdf, immutableData;
 const cookieOf = (response) => (response.headers.getSetCookie().find((value) => /^sf(?:bb|_wholesale)_session=[\w-]/.test(value)) || "").split(";")[0];
+const statementPath = "/api/wholesale/invoices/statement/pdf";
+const pdfText = bytes => [...bytes.toString("latin1").matchAll(/<([0-9a-f]+)>\s*Tj/g)]
+  .map(([, hex]) => Buffer.from(hex, "hex").toString("latin1")).join("\n");
 async function call(method, path, body, cookie = ADMIN, headers = {}) {
   const response = await fetch(srv.base + path, { method, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
   const bytes = Buffer.from(await response.arrayBuffer()); let data; try { data = JSON.parse(bytes.toString()); } catch {}
@@ -201,6 +204,53 @@ test("wholesale order history uses only current, visible invoice links for the s
   }
 });
 
+test("customer statements are private, read-only and always scoped to the signed-in wholesale business", async () => {
+  assert.equal((await call("GET", "/api/wholesale/invoices", undefined, A.cookie)).body.statementAvailable, true);
+  const own = await call("GET", statementPath, undefined, A.cookie);
+  assert.equal(own.status, 200);
+  assert.equal(own.headers.get("content-type"), "application/pdf");
+  assert.equal(own.headers.get("cache-control"), "private, no-store");
+  assert.match(own.headers.get("content-disposition"), /^attachment; filename="[^"]+\.pdf"$/);
+  const text = pdfText(own.bytes);
+  for (const field of [A.customer.business, "TEST-001000", "TEST-001001"]) assert.ok(text.includes(field), field);
+  assert.doesNotMatch(text, /invoice\.b|invoice\.a@example|Invoice Owner|10 Buyer Street|TEST instructions/);
+  const empty = await call("GET", statementPath, undefined, B.cookie);
+  assert.equal(empty.status, 200);
+  assert.ok(pdfText(empty.bytes).includes(B.customer.business));
+  assert.doesNotMatch(pdfText(empty.bytes), /invoice\.a|TEST-00100/);
+  for (const key of ["customerId", "branch", "review"]) {
+    assert.equal((await call("GET", statementPath + "?" + key + "=" + A.customer.id, undefined, B.cookie)).status, 400);
+  }
+  assert.equal((await call("GET", statementPath, undefined, B.cookie, { "x-expected-ordering-id": A.me.id })).status, 409);
+  assert.equal((await call("GET", statementPath, undefined, null)).status, 401);
+  for (const staff of [STAFF, MANAGER, ADMIN]) assert.equal((await call("GET", statementPath, undefined, staff)).status, 403);
+  assert.equal((await call("POST", statementPath, {}, A.cookie)).status, 403);
+});
+
+test("buyer statements exclude unverified QuickBooks amounts and internal fields, and inactive sessions lose access", async () => {
+  const now = Date.now();
+  srv.sql(`UPDATE wholesale_accounts SET active=0 WHERE customer_id='${B.customer.id}';
+    INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,
+      payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,remote_id,created_at,updated_at)
+      VALUES('production','internal-company','Private company','',${issued.id},'statement-proof','test','{}',
+      'test','test','test','{}','[]','test',1,'linked','internal-invoice',${now},${now});
+    INSERT INTO quickbooks_observations(export_id,status,outstanding_pence,paid_pence,reason,read_started_at,observed_at,due_date)
+      SELECT id,'review',91234,100,'Internal reason',${now},${now},'2028-10-25' FROM quickbooks_exports WHERE request_id='statement-proof'`);
+  try {
+    assert.equal((await call("GET", statementPath, undefined, B.cookie)).status, 401);
+    const result = await call("GET", statementPath, undefined, A.cookie);
+    assert.equal(result.status, 200);
+    const text = pdfText(result.bytes);
+    assert.ok(text.includes(issued.number));
+    assert.match(text, /unconfirmed/i);
+    assert.doesNotMatch(text, /91[23]\.34|2028|Internal reason|Private company|internal-(company|invoice)/);
+  } finally {
+    srv.sql(`DELETE FROM quickbooks_observations WHERE export_id IN (SELECT id FROM quickbooks_exports WHERE request_id='statement-proof');
+      DELETE FROM quickbooks_exports WHERE request_id='statement-proof';
+      UPDATE wholesale_accounts SET active=1 WHERE customer_id='${B.customer.id}'`);
+  }
+});
+
 test("wholesale invoices: admins can switch invoices off for customers; the customer side follows and admin invoicing keeps working", async () => {
   const path = "/api/admin/wholesale/invoice-settings/customers";
   const current = (await call("GET", "/api/admin/wholesale/invoice-settings")).body;
@@ -215,7 +265,7 @@ test("wholesale invoices: admins can switch invoices off for customers; the cust
   config = off.body;
   assert.equal((await call("GET", "/api/wholesale/session", undefined, A.cookie)).body.invoices, false);
   assert.equal((await call("GET", "/api/wholesale/catalogue", undefined, A.cookie)).body.invoices, false);
-  for (const route of ["/api/wholesale/invoices", `/api/wholesale/invoices/${issued.id}`, `/api/wholesale/invoices/${issued.id}/pdf`, `/api/wholesale/orders/${sourceOrder.id}/invoice`]) {
+  for (const route of ["/api/wholesale/invoices", statementPath, `/api/wholesale/invoices/${issued.id}`, `/api/wholesale/invoices/${issued.id}/pdf`, `/api/wholesale/orders/${sourceOrder.id}/invoice`]) {
     const refused = await call("GET", route, undefined, A.cookie);
     assert.equal(refused.status, 403, route); assert.equal(refused.body.code, "invoices_unavailable", route);
   }
@@ -237,6 +287,7 @@ test("wholesale invoices: admins can switch invoices off for customers; the cust
     const history = (await call("GET", "/api/wholesale/orders", undefined, A.cookie)).body.orders;
     assert.equal(history.find(order => order.id === sourceOrder.id).invoice, undefined);
     assert.equal((await call("GET", `/api/wholesale/invoices/${issued.id}/pdf`, undefined, A.cookie)).status, 403);
+    assert.equal((await call("GET", statementPath, undefined, A.cookie)).status, 403);
     assert.equal((await call("GET", `/api/admin/wholesale/invoices/${issued.id}/pdf`)).status, 200);
   } finally {
     srv.sql(`UPDATE wholesale_preview SET data=json_remove(data,'$.hidePrices') WHERE kind='customer' AND id='${issued.customerId}'`);
@@ -252,9 +303,57 @@ test("wholesale invoices: manual paid/unpaid records use CAS, update outstanding
   assert.equal((await call("PATCH", `/api/admin/wholesale/invoices/${issued.id}/payment`, { ifVersion: paid.body.invoice.payment.version, paid: true, paidDate: "9999-01-01" })).status, 400);
   assert.equal(srv.sql(`SELECT data FROM wholesale_invoices WHERE seq=${issued.id}`)[0].data, immutableData);
   assert.deepEqual((await call("GET", `/api/admin/wholesale/invoices/${issued.id}/pdf`)).bytes, originalPdf);
+  const base = `/api/wholesale/invoices/${issued.id}`;
+  const documents = await call("GET", base + "/documents", undefined, A.cookie);
+  assert.equal(documents.status, 200);
+  assert.equal(documents.body.receiptAvailable, true);
+  assert.deepEqual(documents.body.payments, [{date:"2020-02-01",amountPence:issued.totals.grossPence}]);
+  assert.doesNotMatch(documents.bytes.toString(), /TEST manual bank record/);
+  for (const path of ["status/pdf", "receipt/pdf", "documents"]) {
+    assert.equal((await call("GET", base + "/" + path, undefined, B.cookie)).status, 404);
+    assert.equal((await call("GET", base + "/" + path, undefined, STAFF)).status, 403);
+    const admin = "/api/admin/wholesale/invoices/" + issued.id + "/" + path;
+    assert.equal((await call("GET", admin + "?customer=" + B.customer.id)).status, 404);
+    if (path === "documents") continue;
+    const copy = await call("GET", base + "/" + path, undefined, A.cookie);
+    assert.equal(copy.status, 200);
+    assert.equal(copy.headers.get("cache-control"), "private, no-store");
+    assert.match(pdfText(copy.bytes), path === "receipt/pdf" ? /Payment receipt/ : /PAID.*1 Feb 2020/);
+    assert.doesNotMatch(pdfText(copy.bytes), /TEST manual bank record|Payment details/);
+    assert.deepEqual((await call("GET", admin)).bytes, copy.bytes);
+  }
+  assert.equal((await call("GET", "/api/wholesale/invoices/adjustments?customer=" + B.customer.id, undefined, A.cookie)).status, 400);
+  assert.equal((await call("GET", "/api/admin/wholesale/invoices/adjustments")).status, 404);
+  assert.deepEqual((await call("GET", "/api/wholesale/invoices/adjustments", undefined, A.cookie)).body, {items:[],nextCursor:null});
   const unrecord = await call("PATCH", `/api/admin/wholesale/invoices/${issued.id}/payment`, { ifVersion: paid.body.invoice.payment.version, paid: false });
+  assert.equal((await call("GET", base + "/receipt/pdf", undefined, A.cookie)).status, 404);
   assert.equal(unrecord.status, 200); assert.equal(unrecord.body.invoice.payment.status, "overdue"); assert.equal(unrecord.body.invoice.payment.paidDate, null); assert.equal(unrecord.body.invoice.payment.outstandingPence, issued.totals.grossPence);
   assert.equal(srv.sql(`SELECT COUNT(*) AS n FROM audit_log WHERE kind='wholesale_invoice_payment' AND text LIKE '%${issued.number}%'`)[0].n, 2);
+});
+
+test("cancelling after issue blocks collection instructions and excludes the affected invoice from customer totals", async () => {
+  const path = "/api/wholesale/invoices/" + issued.id;
+  const saved = srv.sql(`SELECT data FROM wholesale_preview WHERE kind='order' AND id='${sourceOrder.id}'`)[0].data;
+  try {
+    const before = (await call("GET", "/api/wholesale/invoices", undefined, A.cookie)).body.summary;
+    srv.sql(`UPDATE wholesale_preview SET data=json_set(data,'$.status','Cancelled') WHERE kind='order' AND id='${sourceOrder.id}'`);
+    const owner = (await call("GET", path, undefined, A.cookie)).body.invoice;
+    assert.ok(owner.cancellationReview.reason);
+    assert.equal(owner.cancellationReview.orderIds, undefined);
+    const admin = (await call("GET", "/api/admin/wholesale/invoices/" + issued.id)).body.invoice;
+    assert.deepEqual(admin.cancellationReview.orderIds, [sourceOrder.id]);
+    const statement = await call("GET", statementPath, undefined, A.cookie);
+    assert.match(pdfText(statement.bytes), /Cancellation\s+review/);
+    const after = (await call("GET", "/api/wholesale/invoices", undefined, A.cookie)).body.summary;
+    assert.equal(after.outstandingPence, before.outstandingPence - issued.totals.grossPence);
+    assert.equal(after.reviewCount, 1);
+    const copy = await call("GET", path + "/status/pdf", undefined, A.cookie);
+    assert.match(pdfText(copy.bytes), /ORDER CANCELLED/);
+    assert.doesNotMatch(pdfText(copy.bytes), /Payment details|Payment terms|Amount due/);
+    assert.deepEqual((await call("GET", path + "/pdf", undefined, A.cookie)).bytes, originalPdf);
+  } finally {
+    srv.sql(`UPDATE wholesale_preview SET data='${saved.replaceAll("'", "''")}' WHERE kind='order' AND id='${sourceOrder.id}'`);
+  }
 });
 
 test("wholesale invoices: deleting the source order keeps issued invoices readable and exact issue retries immutable", async () => {
@@ -373,6 +472,8 @@ test("Payment Hub policy edits preserve booked order terms and apply the current
   assert.deepEqual(saved.paymentTerms, original.paymentTerms);
   const change = await call("PUT", path, {...update, ifVersion:current.version, noInvoice:true});
   assert.equal(change.status, 200);
+  assert.equal((await call("GET", "/api/wholesale/invoices", undefined, B.cookie)).body.statementAvailable, false);
+  assert.equal((await call("GET", statementPath, undefined, B.cookie)).status, 403);
   const preview = await call("POST", "/api/admin/wholesale/orders/" + next.id + "/invoice/preview", invoiceRequest(next));
   assert.equal(preview.status, 409);
   assert.equal(preview.body.code, "no_invoice");

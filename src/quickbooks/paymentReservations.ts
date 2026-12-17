@@ -39,7 +39,8 @@ const actorScope = `EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin' AND a
 const openApplication = `NOT EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.reservation_id=r.id AND a.status IN ('sending','uncertain'))`;
 // A receipt belongs to a reviewed accounting identity. Pairings and frozen exports may contradict
 // an identity, while names, email, old aliases and learned history can only suggest an owner.
-export const verifiedOwnerQuery = (localFilter = '') => `scope AS (SELECT ? AS mode,? AS realm,? AS generation),
+// A caller with a fenced company CTE can supply that scope instead of binding it a second time.
+export const verifiedOwnerQuery = (localFilter = '', scope = 'SELECT ? AS mode,? AS realm,? AS generation') => `scope AS (${scope}),
   mapped AS MATERIALIZED (
     SELECT j.key AS local_id,j.value AS remote_id FROM scope s JOIN quickbooks_environment_mappings m
       ON m.environment=s.mode AND m.realm_id=s.realm JOIN json_each(m.data,'$.customerLinks') j WHERE j.type='text'

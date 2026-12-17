@@ -7,6 +7,10 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
     || /^The QuickBooks billing (?:address|postcode) differs from the issued invoice\.$/.test(message || "");
   const address = (value, postcodeDiffers = false) => html`<span class="wi-address">${value.address}</span><strong class="${postcodeDiffers ? "wi-address-postcode" : ""}">${value.postcode}</strong>`;
   const stamp = (name, at) => name ? name + " · " + checked(at) : checked(at);
+  const cancellationNotice = review => review ? html`<div class="ph-billing-proof warn"><div>
+    <strong>Cancelled order needs review</strong>
+    <span>${review.reason || "Check whether a credit note or refund is due. Payment reminders are on hold."}</span>
+  </div></div>` : "";
 
   async function openBilling(exportId, environment, back) {
     const path = billingPath(exportId, environment);
@@ -110,7 +114,7 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
       ${title(resolve ? "Resolve follow-up" : "Payment follow-up", invoice.number + " · " + invoice.billTo.name)}
       <div class="wi-body wi-section">
         ${resolve ? html`<p>${kindLabel[item.kind]} · ${item.owner} · ${date(item.reviewOn)}</p>
-          <p>${item.previousHold ? "The original reminder hold will stay in place." : "You’ll be able to review payment reminders again."} This won’t email the customer or change the balance.</p>`
+          <p>${state.cancellationReview ? "Reminders will stay on hold for the cancelled order." : item.previousHold ? "The original reminder hold will stay in place." : "You’ll be able to review payment reminders again."} This won’t email the customer or change the balance.</p>`
           : closed ? html`<p>No balance is due. Check the invoice before resolving any open follow-up.</p>`
           : html`<p class="hint">Reminders stay on hold until you resolve this follow-up. No balance changes or emails.</p>
           ${field("Follow-up", html`<select name="kind" required>
@@ -168,9 +172,9 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
     const path = reminderPath(invoice.id);
     const state = await api("GET", path);
     let preview;
-    const incoming = state.incomingReceipt, task = state.followUp;
+    const incoming = state.incomingReceipt, task = state.followUp, cancellation = state.cancellationReview;
     const receiptHref = incoming ? "#payment-hub/payments?" + new URLSearchParams({ payment: incoming.paymentId, realmId: incoming.realmId, env: "production" }) : "";
-    if (check && !incoming && !state.hold.reason && !state.history.some(entry => ["sending", "unknown"].includes(entry.status))) {
+    if (check && !cancellation && !incoming && !state.hold.reason && !state.history.some(entry => ["sending", "unknown"].includes(entry.status))) {
       try { preview = await api("POST", path + "/preview", {}); }
       catch (error) { notice = error.message; }
     }
@@ -180,6 +184,7 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
       ${title(preview ? "Preview payment reminder" : "Payment reminders", subtitle)}
       <div class="wi-body">
         ${notice ? html`<p class="wi-workflow-note" role="status">${notice}</p>` : ""}
+        ${cancellationNotice(cancellation)}
         ${incoming ? html`<div class="ph-billing-proof warn"><div><strong>Review the incoming payment</strong><span>Receipt #${incoming.paymentId} includes this invoice reference. Confirm its allocation before sending a reminder.</span>
           <a class="btn" href="${receiptHref}">Review receipt</a></div></div>` : ""}
         ${task ? html`<section class="wi-linked-balance wi-section">
@@ -193,7 +198,7 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
         </section>` : state.hold.reason ? html`<section class="wi-linked-balance wi-section">
           <div class="wi-section-heading"><h3>Reminders on hold</h3><span class="pill warn">On hold</span></div>
           <p>${state.hold.reason}</p><p class="hint">${stamp(state.hold.by, state.hold.at)}</p>
-          <button class="btn soft" type="button" data-sheet="resume-reminders">Resume reminders</button>
+          ${!cancellation ? html`<button class="btn soft" type="button" data-sheet="resume-reminders">Resume reminders</button>` : ""}
         </section>` : ""}
         ${preview ? html`<section class="wi-linked-balance wi-section">
           <div class="wi-section-heading"><h3>Balance in QuickBooks</h3><span class="pill ok">Verified</span></div>
@@ -208,11 +213,11 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
             <div><dt>Subject</dt><dd>${preview.subject}</dd></div>
           </dl>
           <p class="wi-reminder-message wi-address">${preview.text}</p>
-        </section>` : !state.hold.reason && !incoming ? html`<section class="wi-section"><h3>QuickBooks balance</h3>
+        </section>` : !cancellation && !state.hold.reason && !incoming ? html`<section class="wi-section"><h3>QuickBooks balance</h3>
           <p>${blocked ? "Check the outcome of the previous attempt before preparing another reminder." : "Check the current overdue balance and billing email to prepare a reminder."}</p>
           <button class="btn soft" type="button" data-sheet="check-reminder">${blocked ? "Refresh reminder status" : "Check QuickBooks"}</button>
         </section>` : ""}
-        ${!preview && !state.hold.reason && !state.history.some(entry => entry.status === "sending") ? html`<div><button class="btn soft sm" type="button" data-sheet="hold-reminders">Hold reminders</button></div>` : ""}
+        ${!preview && !cancellation && !state.hold.reason && !state.history.some(entry => entry.status === "sending") ? html`<div><button class="btn soft sm" type="button" data-sheet="hold-reminders">Hold reminders</button></div>` : ""}
         ${!task && !state.history.some(entry => entry.status === "sending") ? html`<div><button class="btn soft sm" type="button" data-sheet="edit-task">Add payment follow-up</button></div>` : ""}
         ${reminderActivity(state.history)}
       </div>
@@ -222,7 +227,7 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
         if (action === "check-reminder") await openReminders(invoice, back);
         if (action === "edit-task" || action === "resolve-task") await editFollowUp(invoice, state, back, action === "resolve-task");
         if (action === "hold-reminders") holdReason(invoice, state, back);
-        if (action === "resume-reminders") {
+        if (action === "resume-reminders" && !cancellation) {
           await api("PUT", path + "/hold", { held: false, ifVersion: state.hold.version });
           await openReminders(invoice, back, true, "Reminders resumed.");
         }
@@ -275,5 +280,5 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
       });
     }, parent);
   }
-  return { openBilling, billingActivity, billingIssue, openReminders, openFollowUps };
+  return { openBilling, billingActivity, billingIssue, openReminders, openFollowUps, cancellationNotice };
 };

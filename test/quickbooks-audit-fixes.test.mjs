@@ -224,7 +224,7 @@ test('a verified part-paid balance is independently overdue only after its Quick
   const observations=await build({entryPoints:['src/quickbooks/observations.ts'],bundle:true,format:'esm',platform:'node',write:false});
   const {withAccounting}=await import('data:text/javascript;base64,'+Buffer.from(observations.outputFiles[0].contents).toString('base64'));
   const fixture={id:1,dueDate:'2025-01-01',payment:{status:'unpaid'}};
-  const result={invoice_id:1,status:'part-paid',outstanding_pence:500,paid_pence:1500};
+  const result={invoice_id:1,export_id:22,cancelled:null,status:'part-paid',outstanding_pence:500,paid_pence:1500};
   const env={DB:{prepare:()=>({bind:()=>({all:async()=>({results:[result]})})})}};
   result.due_date='2025-01-02';
   const [past]=await withAccounting(env,[fixture],true);
@@ -234,6 +234,10 @@ test('a verified part-paid balance is independently overdue only after its Quick
   const [future]=await withAccounting(env,[fixture],true);
   assert.equal(future.payment.status,'part-paid');
   assert.equal(future.payment.overdue,false);
+  assert.equal(future.payment.outstandingPence,500);
+  result.export_id=null;
+  const [unlinked]=await withAccounting(env,[fixture],true);
+  assert.deepEqual(unlinked.payment,fixture.payment,'without a linked export the local invoice remains authoritative');
 });
 
 test('each scheduled run reads a batch of changed invoices and stops early when QuickBooks says slow down',async t=>{

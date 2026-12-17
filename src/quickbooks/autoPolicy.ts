@@ -1,3 +1,5 @@
+import { cancelledOrderExists } from "../invoiceCancellation";
+
 /** SQL shared by automatic preparation, export and email. The arguments are internal column expressions or binds. */
 export function automaticAllowed(invoice: string, actor: string, email = false) {
   return `EXISTS(SELECT 1 FROM wholesale_auto_invoices a
@@ -5,6 +7,7 @@ export function automaticAllowed(invoice: string, actor: string, email = false) 
     LEFT JOIN wholesale_invoice_batch_items j ON a.source='batch:'||j.id AND j.invoice_id=a.invoice_id AND j.state='issued'
     LEFT JOIN wholesale_invoice_batches b ON b.id=j.batch_id AND b.state='approved'
     WHERE a.invoice_id=${invoice} AND a.state IN ('issued','exporting','held')
+      AND NOT ${cancelledOrderExists("a.invoice_id")}
       AND COALESCE(b.by_id,json_extract(s.data,'$.enabledBy'))=${actor}
       AND ((substr(a.source,1,6)<>'batch:' AND json_extract(s.data,'$.issue')=1 AND json_extract(s.data,'$.quickbooks')=1
         ${email ? "AND json_extract(s.data,'$.email')=1" : ""})

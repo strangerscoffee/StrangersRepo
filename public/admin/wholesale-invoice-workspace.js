@@ -1,6 +1,6 @@
 // Payment Hub shares Admin controls and the existing invoice workflow sheets.
 window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, footer, field, show, busy, reload, closeSheet, toast, revealFigures,
-  money, date, today, checked, openInvoice, openReminder, openBillingReview, orderDetail, renderInvoice, renderAutoItem }) {
+  money, date, today, checked, openInvoice, openReminder, openBillingReview, openAdjustments, orderDetail, renderInvoice, renderAutoItem }) {
   const root = "/api/admin/wholesale/invoicing";
   const tabs = [
     ["today", "Today", '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/>'],
@@ -806,7 +806,8 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
 
   function ledgerRows(lines, sheet) {
     return lines.length ? html`<div class="iw-list">${lines.map(line => {
-      const detail = [date(line.invoiceDate), line.dueDate && line.balancePence > 0 ? "Due " + date(line.dueDate) : "", line.source].filter(Boolean).join(" · ");
+      const detail = [date(line.invoiceDate), line.dueDate && line.balancePence > 0 ? "Due " + date(line.dueDate) : "", line.source,
+        line.cancellationReview ? "Review cancellation" : ""].filter(Boolean).join(" · ");
       const tone = line.voided ? "" : line.balancePence === null ? "warn" : line.balancePence === 0 ? "ok" : "acc";
       const amount = line.voided ? "Voided" : line.balancePence === null ? "Unconfirmed" : money(line.balancePence) + " due";
       const button = sheet ? inSheet("Open invoice", "account-invoice", line.id) : action("Open invoice", "open", line.id);
@@ -833,6 +834,8 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
           ["Payment terms", account.terms.label], ["Invoice schedule", scheduleLabel(account.schedule.cadence)]])}
         ${account.terms.note ? note(privateValue(account.terms.note)) : ""}
         <div class="ph-record-actions ph-account-actions">${statement}${schedule}${activity}</div>
+        ${sheet ? inSheet("Credit notes & refunds", "account-adjustments", account.id)
+          : html`<button type="button" class="btn soft sm" data-act="wh-invoice-adjustments" data-id="${account.id}" data-business="${account.business}">Credit notes &amp; refunds</button>`}
         ${account.exception ? panel("Billing exception", item(privateValue(account.exception.number), account.exception.reason, "warn", "warn", open(account.exception.id))) : ""}
         ${panel("Recent invoices", ledgerRows(account.invoices, sheet))}
         ${account.orders.length ? panel("Dispatched orders to invoice", html`<div class="iw-list">${account.orders.map(order =>
@@ -989,6 +992,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
         if (name === "account-reveal") { revealFigures(); return; }
         await busy(form, async () => {
           if (name === "account-invoice") await openInvoice(element.dataset.id, reopen);
+          if (name === "account-adjustments") await openAdjustments(id, account.business, reopen);
           if (name === "account-activity") accountActivity(account, reopen, position);
           if (name === "account-statement") await openStatement(id, reopen, () => form.isConnected);
           if (name === "account-schedule") await editSchedule(id, reopen);
@@ -1017,6 +1021,8 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     catch (error) { if (current()) throw error; return; }
     if (!current()) return;
     const incoming = data.incomingReceipt;
+    const reviewing = data.unconfirmed && !data.balancePence;
+    const overdue = data.lines.reduce((sum, line) => sum + (!line.cancellationReview && line.dueDate && line.dueDate < today() ? line.balancePence || 0 : 0), 0);
     show(html`<div id="iwStatement" class="wi-sheet wi-wide ph-billing-sheet ph-statement-sheet">
       ${title("Account statement")}
       <div class="wi-body">
@@ -1026,6 +1032,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
           ${keyValues([["Recipient", data.recipient ? privateValue(data.recipient) : "No accounts email saved"], ["Statement date", checked(data.asAt)], ["Billing address", data.address || data.postcode ? privateValue([data.address, data.postcode].filter(Boolean).join(" · ")) : "Address required"]])}
           <p class="hint">Open invoices and invoices issued since ${date(data.periodStart)}. Balances reflect the checks shown below.</p>
           ${data.unconfirmed ? html`<p class="wi-reasons">Unconfirmed balances are excluded from the total.</p>` : ""}
+          ${data.lines.some(line => line.cancellationReview) ? html`<p class="wi-reasons">Invoices under cancellation review are excluded from the statement balance.</p>` : ""}
         </section>
         ${data.lines.length ? html`<div class="wi-table-wrap iw-table-wrap"><table class="iw-table"><caption class="sc-sr-only">Statement invoice balances</caption>
           <thead><tr><th>Invoice</th><th>Amount</th><th>Applied</th><th>Balance</th></tr></thead>
@@ -1033,10 +1040,10 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
             <th scope="row"><b>${privateValue(line.number)}</b><span>${privateValue(line.source + (line.checkedAt ? " · " + checked(line.checkedAt) : ""))}</span>
               ${line.dueDate ? html`<span>${privateValue("Due " + date(line.dueDate))}</span>` : ""}</th>
             <td data-label="Amount" class="num">${privateValue(money(line.totalPence))}</td>
-            <td data-label="Applied" class="num">${line.appliedPence === null ? "—" : privateValue(money(line.appliedPence))}</td>
-            <td data-label="Balance" class="num">${line.voided ? "Voided" : line.balancePence === null ? "Unconfirmed" : privateValue(money(line.balancePence))}</td>
+            <td data-label="Applied" class="num">${line.cancellationReview || line.appliedPence === null ? "—" : privateValue(money(line.appliedPence))}</td>
+            <td data-label="Balance" class="num">${line.voided ? "Voided" : line.cancellationReview ? "Review cancellation" : line.balancePence === null ? "Unconfirmed" : privateValue(money(line.balancePence))}</td>
           </tr>`)}</tbody></table></div>` : note("No activity for this statement.")}
-        ${balances([["Outstanding", money(data.balancePence)], ["Overdue", money(data.lines.reduce((sum, line) => sum + (line.dueDate && line.dueDate < today() ? line.balancePence || 0 : 0), 0))]])}</div>
+        ${balances([["Outstanding", reviewing ? "Under review" : money(data.balancePence)], ["Overdue", reviewing ? "—" : money(overdue)]])}</div>
         ${incoming ? html`<div class="ph-billing-proof warn"><div><strong>Payment awaiting allocation</strong><span>Review ${privateValue("receipt #" + incoming.paymentId)} before sharing this statement.</span></div></div>` : ""}
         <p class="hint">Applied includes payments, credits and adjustments reflected in each balance.</p>
       </div><footer class="wi-foot"><div class="row"><button type="button" class="btn soft" data-sheet="wi-back">Back</button>

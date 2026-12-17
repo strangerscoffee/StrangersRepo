@@ -155,7 +155,10 @@ for(const [device,viewport]of [['phone',{width:393,height:852}],['ipad',{width:8
    assert.equal(await page.locator('#wiIssuedInvoice').getByRole('heading',{name:'How to pay'}).count(),0);
    await buyer.locator('#refresh-invoices').click();
    await card.getByText('Voided',{exact:true}).waitFor();
-   await card.getByText('Original invoice details',{exact:true}).click();
+   await card.getByText('Payment history, receipts and details',{exact:true}).click();
+   await card.getByRole('heading',{name:'Payment history',exact:true}).waitFor();
+   assert.equal(await card.locator('[data-payment-instructions]').count(),0);
+   assert.equal(await card.locator('[data-invoice-pdf]').getAttribute('href'),'/api/wholesale/invoices/'+invoice.id+'/pdf');
    assert.match(await card.textContent(),/£0\.00 due/);
    assert.equal(await card.getByText('How to pay',{exact:true}).count(),0);
    assert.deepEqual(errors,[]);const storage=await page.evaluate(()=>JSON.stringify({local:{...localStorage},session:{...sessionStorage}}));assert.ok(!storage.includes('fake-access'));assert.ok(!storage.includes('fake-refresh'));

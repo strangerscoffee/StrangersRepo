@@ -1,7 +1,7 @@
 // A small PDF writer for the Kitchen Diary: A4 pages in Helvetica with text, boxes, lines, tables and the
 // Strangers logo. It runs in the browser, so PDFs are made on the device with no outside service or library.
 // Text uses the standard Helvetica fonts (no embedding) in WinAnsi encoding, which covers £, °, ×, – and accents.
-// Exposes window.DiaryPDF: { create(opts) → Doc, Flow, save(bytes, fileName) }.
+// Exposes window.DiaryPDF: { create(opts) → Doc, Flow, save(bytes, fileName), writer(profile) }.
 (function(){
 "use strict";
 // Advance widths (1/1000 em) for WinAnsi codes 32–255, from the standard Adobe font metrics.
@@ -24,7 +24,10 @@ function codes(s){
   return out;
 }
 const hex=cs=>"<"+cs.map(c=>c.toString(16).padStart(2,"0")).join("")+">";
-function width(s,size,bold){const w=bold?WIDTHS.b:WIDTHS.r;let t=0;for(const c of codes(s))t+=w[c-32]||556;return t*size/1000}
+// Each writer closes over its own metrics so simultaneous exports never share custom fonts.
+// The browser version still uses the two built-in faces and has no external asset dependencies.
+function writer({regular=WIDTHS.r,bold:heavy=WIDTHS.b,display,resources=standardResources,producer}={}){
+function width(s,size,bold,headline=false){const w=headline&&display?display:bold?heavy:regular;let t=0;for(const c of codes(s))t+=w[c-32]||556;return t*size/1000}
 const num=n=>(Math.round(n*100)/100).toString();
 function rgb(c){
   if(!c)return null;
@@ -69,14 +72,14 @@ class Doc{
   get pageCount(){return this.pages.length}
   onPage(i){this.ops=this.pages[i];return this}
   // Coordinates are from the top-left in points; y for text is the baseline.
-  text(s,x,y,{size=10,bold=false,color="#111111",align="left",rotate=0}={}){
+  text(s,x,y,{size=10,bold=false,color="#111111",align="left",rotate=0,headline=false}={}){
     const cs=codes(s);if(!cs.length)return this;
-    const w=width(s,size,bold),dx=align==="right"?-w:align==="center"?-w/2:0;
+    const w=width(s,size,bold,headline),dx=align==="right"?-w:align==="center"?-w/2:0;
     const c=rgb(color);
     let tm;
     if(rotate===90)tm=`0 1 -1 0 ${num(x)} ${num(this.H-y-dx)} Tm`;
     else tm=`1 0 0 1 ${num(x+dx)} ${num(this.H-y)} Tm`;
-    this.ops.push(`BT /${bold?"F2":"F1"} ${num(size)} Tf ${c.map(num).join(" ")} rg ${tm} ${hex(cs)} Tj ET`);
+    this.ops.push(`BT /${headline&&display?"F3":bold?"F2":"F1"} ${num(size)} Tf ${c.map(num).join(" ")} rg ${tm} ${hex(cs)} Tj ET`);
     return this;
   }
   rect(x,y,w,h,{fill=null,stroke=null,lw=0.5}={}){
@@ -113,19 +116,18 @@ class Doc{
   output(){
     const objs=[];const add=s=>{objs.push(s);return objs.length};
     const catalog=add(null),pagesId=add(null);
-    const f1=add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
-    const f2=add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
+    const dictionary=resources(add);
     const kids=[];
     for(const ops of this.pages){
       const body=ops.join("\n");
       const cid=add(`<< /Length ${body.length} >>\nstream\n${body}\nendstream`);
-      kids.push(add(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${num(this.W)} ${num(this.H)}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >> >> /Contents ${cid} 0 R >>`));
+      kids.push(add(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${num(this.W)} ${num(this.H)}] /Resources << ${dictionary} >> /Contents ${cid} 0 R >>`));
     }
     objs[pagesId-1]=`<< /Type /Pages /Kids [${kids.map(k=>k+" 0 R").join(" ")}] /Count ${kids.length} >>`;
     objs[catalog-1]=`<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
     const d=this.createdAt==null?new Date():new Date(this.createdAt),p=n=>String(n).padStart(2,"0");
     const created=this.createdAt==null?`${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`:d.toISOString().replace(/\D/g,"").slice(0,14)+"Z";
-    const info=add(`<< /Title ${hex(codes(this.title))} /Author ${hex(codes(this.author))} /Producer (Strangers Coffee Kitchen Diary) /CreationDate (D:${created}) >>`);
+    const info=add(`<< /Title ${hex(codes(this.title))} /Author ${hex(codes(this.author))} /Producer ${producer?hex(codes(producer)):"(Strangers Coffee Kitchen Diary)"} /CreationDate (D:${created}) >>`);
     let out="%PDF-1.4\n%\xe2\xe3\xcf\xd3\n";const offs=[];
     objs.forEach((o,i)=>{offs.push(out.length);out+=`${i+1} 0 obj\n${o}\nendobj\n`});
     const xref=out.length;
@@ -219,6 +221,11 @@ class Flow{
         const longest=Math.max(0,...String(c.t||"").split(/\s+/).map(w=>width(w,1,bold[i])));
         while(z>6&&longest*z>ws[i]-2*pad)z-=0.25;return z});
       const lines=cells.map((c,i)=>c.tick?[""]:wrap(c.t||"",ws[i]-2*pad,zs[i],bold[i]));
+      // Wrap the secondary text separately so even a name split across pages keeps its weight.
+      const primaryLines=lines.map(l=>l.length);
+      cells.forEach((c,i)=>{
+        if(c.detail)lines[i]=lines[i].concat(wrap(c.detail,ws[i]-2*pad,size*.91,false));
+      });
       const tall=Math.max(...lines.map(l=>l.length));
       const rh=tall*lh+2*pad;
       // A row that doesn't fit on a fresh page is drawn in parts, carrying on under the heading on the next page.
@@ -236,7 +243,8 @@ class Flow{
           if(c.tick){if(!from){const s=Math.min(ws[i]-4,10);this.doc.tick(x+(ws[i]-s)/2,this.y+(ph-s)/2,s,{color:c.color||"#111111"})}}
           else lines[i].slice(from,to).forEach((ln,j)=>{
             const al=cols[i].align,tx=al==="center"?x+ws[i]/2:al==="right"?x+ws[i]-pad:x+pad;
-            this.doc.text(ln,tx,this.y+pad+zs[i]*0.95+j*lh,{size:zs[i],bold:bold[i],color:c.color||"#1a1a1a",align:al||"left"});
+            const detail=from+j>=primaryLines[i],z=detail?size*.91:zs[i];
+            this.doc.text(ln,tx,this.y+pad+z*0.95+j*lh,{size:z,bold:!detail&&bold[i],color:(detail&&c.detailColor)||c.color||"#1a1a1a",align:al||"left"});
           });
           x+=ws[i];
         });
@@ -263,6 +271,15 @@ class Flow{
   }
 }
 
+return {create:o=>new Doc(o),Doc,Flow,wrap,width,fit};
+}
+
+function standardResources(add){
+    const f1=add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    const f2=add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
+    return `/Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >>`;
+}
+
 // Hand the PDF to the person: the share sheet on iPhone and iPad (Save to Files, Print, AirDrop), a download elsewhere.
 function save(bytes,name){
   const file=typeof File==="function"?new File([bytes],name,{type:"application/pdf"}):null;
@@ -280,5 +297,5 @@ function download(bytes,name){
   return "downloaded";
 }
 
-globalThis.DiaryPDF={create:o=>new Doc(o),Doc,Flow,wrap,width,fit,save};
+globalThis.DiaryPDF={...writer(),writer,save};
 })();
