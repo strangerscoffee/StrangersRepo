@@ -18,19 +18,21 @@ export interface DraftLine {
   /** what the email said, word for word as the AI read it */
   said: string;
   /** "email": the email says it; "previous": filled in from previous orders; "guess": the usual default */
-  packFrom: "email" | "previous" | "guess"; grindFrom: "email" | "previous" | "guess";
+  packFrom: "email" | "previous" | "guess" | "staff"; grindFrom: "email" | "previous" | "guess" | "staff";
   /** how sure the coffee is: "sure" or "check" */
-  coffee: "sure" | "check" | "previous";
+  coffee: "sure" | "check" | "previous" | "staff";
 }
 export interface Draft {
   lines: DraftLine[];
   unmatched: { said: string; quantity: number }[];
-  delivery: string; deliveryFrom: "email" | "previous" | "guess";
-  locationId: string; locationFrom: "email" | "previous" | "guess";
+  delivery: string; deliveryFrom: "email" | "previous" | "guess" | "staff";
+  locationId: string; locationFrom: "email" | "previous" | "guess" | "staff";
   reference: string; customerNote: string; summary: string;
   /** "From previous orders": every part of the draft filled in from what they ordered before, in words */
   fromPrevious: string[];
   problems: string[];
+  /** set when staff changed the draft on the Email orders tab */
+  edited?: { by: string; at: number };
 }
 
 export const DELIVERY = "Delivery", COLLECTION = "Roastery collection", BIKE = "Local bike delivery";
@@ -53,11 +55,37 @@ export function fit(said: string, title: string): number {
   return Math.min(1, 0.7 * recall + 0.3 * cover + (t.includes(n) || n.includes(t) ? 0.15 : 0));
 }
 
-/** The product meant by a name, preferring coffees the customer has had before. */
+// White-label coffees (the owner's rule, 21 Dec 2026): one is only used for an email when it's plainly that
+// customer's, because its own name (the words not shared with the general coffees, such as "Unthank Kitchen" in
+// "Unthank Kitchen Bom Jesus") matches the business's name or their email address. Otherwise "Bom Jesus" is the
+// general coffee, whatever white labels the business is allowed to order.
+const LABEL_GENERIC = new Set(["own", "brand", "house", "roast", "espresso", "filter", "grind", "decaf", "label", "white", "special", "edition", "co", "company", "ltd", "limited"]);
+const stem = (w: string) => w.length > 4 && w.endsWith("s") ? w.slice(0, -1) : w;
+/** The words that name a white label's customer: its title less the general coffees' words. */
+export function labelWords(title: string, generalTitles: string[]) {
+  const general = new Set(generalTitles.flatMap(t => words(t)).map(stem));
+  return [...new Set(words(title))].filter(w => w.length >= 3 && !LABEL_GENERIC.has(w) && !general.has(stem(w)));
+}
+/** Whether a white label's own name matches the business's name or one of its email addresses. */
+export function whiteLabelFits(title: string, generalTitles: string[], customer: { business: string; emails: string[] }) {
+  const label = labelWords(title, generalTitles);
+  if (!label.length) return false;
+  const business = new Set(words(customer.business).map(stem));
+  const mail = customer.emails.filter(Boolean).map(e => e.toLowerCase().replace(/[^a-z0-9]/g, "")).join(" ");
+  const hits = label.filter(w => business.has(stem(w)) || (w.length >= 4 && mail.includes(stem(w)))).length;
+  return hits >= Math.max(1, Math.ceil(label.length / 2));
+}
+/** The coffees an email can be matched to: every general coffee, and only the white labels that fit the customer. */
+export function coffeesForEmail(products: Product[], customer: { business: string; emails: string[] } | null) {
+  const general = products.filter(p => !p.yours).map(p => p.title);
+  return products.filter(p => !p.yours || (customer && whiteLabelFits(p.title, general, customer)));
+}
+
+/** The product meant by a name, preferring the customer's own coffee and coffees they've had before. */
 export function matchProduct(said: string, products: Product[], usual: Set<string>) {
   let best: { product: Product; score: number } | null = null, second = 0;
   for (const product of products) {
-    const score = fit(said, product.title) + (usual.has(product.id) ? 0.08 : 0) + (product.yours ? 0.05 : 0);
+    const score = fit(said, product.title) + (usual.has(product.id) ? 0.08 : 0) + (product.yours ? 0.2 : 0);
     if (!best || score > best.score) { second = best?.score ?? 0; best = { product, score }; }
     else if (score > second) second = score;
   }

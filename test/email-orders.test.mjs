@@ -193,3 +193,27 @@ test("an address shared by two businesses, an approved extra address, and the da
   assert.match(over.problems, /free AI allowance is used up/);
   assert.equal((await call("PUT", "/api/staff-orders/email-orders/settings", { ifVersion: 0, enabled: true, trial: false, address: "", dailyNeurons: 20000 })).status, 409);
 });
+
+test("staff correct a draft before it's placed: checked against what the business can order", async () => {
+  await settings({ dailyNeurons: 8000 });
+  await mail({ subject: "Needs a fix" });
+  const row = await settled("Needs a fix");
+  const detail = (await ok("GET", `/api/staff-orders/email-orders/${row.id}`, undefined, STAFF)).body;
+  assert.ok(detail.edit.coffees.some((c) => c.id === "brazil"));
+  assert.deepEqual(detail.edit.fulfilment, ["Delivery", "Roastery collection"]);
+  const url = `/api/staff-orders/email-orders/${row.id}/draft`;
+  const body = { ifVersion: detail.email.version, lines: [{ productId: "brazil", pack: "kilo", grind: "beans", quantity: 5 }], delivery: "Roastery collection", locationId: detail.email.draft.locationId, reference: "PO-8", customerNote: "Friday please" };
+  assert.equal((await call("POST", url, body, OTHER)).status, 403, "staff without wholesale orders access");
+  assert.equal((await call("POST", url, { ...body, lines: [{ productId: "nope", pack: "kilo", grind: "beans", quantity: 1 }] }, STAFF)).status, 400);
+  assert.equal((await call("POST", url, { ...body, lines: [] }, STAFF)).status, 400);
+  assert.equal((await call("POST", url, { ...body, delivery: "Local bike delivery" }, STAFF)).status, 400, "not a bike customer");
+  const saved = (await ok("POST", url, body, STAFF)).body.email;
+  const draft = JSON.parse(srv.sql(`SELECT draft FROM email_orders WHERE id='${row.id}'`)[0].draft);
+  assert.deepEqual(draft.lines.map((l) => [l.productId, l.pack, l.grind, l.quantity, l.grindFrom]), [["brazil", "kilo", "beans", 5, "staff"]]);
+  assert.deepEqual([draft.delivery, draft.deliveryFrom, draft.reference, draft.customerNote, draft.edited.by], ["Roastery collection", "staff", "PO-8", "Friday please", "Pat Packer"]);
+  assert.ok(draft.lines[0].said, "what the email said is kept");
+  assert.equal((await call("POST", url, body, STAFF)).status, 409, "an old version");
+  assert.ok(srv.sql("SELECT text FROM audit_log WHERE kind='email_order_edited'")[0].text.includes("Pat Packer"));
+  await ok("POST", `/api/staff-orders/email-orders/${row.id}/dismiss`, { ifVersion: saved.version, reason: "Entered by hand" }, STAFF);
+  assert.equal((await call("POST", url, { ...body, ifVersion: saved.version + 1 }, STAFF)).status, 409, "closed");
+});

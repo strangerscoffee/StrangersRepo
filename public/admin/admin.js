@@ -112,7 +112,7 @@
   const DAYS = [["mon", "Mo", "Monday"], ["tue", "Tu", "Tuesday"], ["wed", "We", "Wednesday"], ["thu", "Th", "Thursday"], ["fri", "Fr", "Friday"], ["sat", "Sa", "Saturday"], ["sun", "Su", "Sunday"]];
   const TOPIC_NAMES = { hygiene: "Hygiene", cross: "Cross-contamination", cleaning: "Cleaning", chilling: "Chilling", cooking: "Cooking", allergens: "Allergens", diary: "Opening & closing", l2: "Level 2" };
   const ROLE = { admin: "Admin", manager: "Manager", staff: "Staff" };
-  const S = { me: null, links: { diary: "/", rota: "/rota/", admin: "/" }, staffOrdersUrl: "/orders", page: "overview", open: null, filter: "all", q: "", feed: "all", fq: "", activityFrom: "", activityTo: "", locked: 0, sickNew: 0, extraPending: 0 };
+  const S = { me: null, links: { diary: "/", rota: "/rota/", admin: "/" }, staffOrdersUrl: "/orders", page: "overview", open: null, filter: "all", q: "", feed: "all", fq: "", activityFrom: "", activityTo: "", locked: 0, sickNew: 0, extraPending: 0, attention: 0, invoiceAttention: 0 };
 
   const ini = (n) => String(n || "").split(/\s+/).filter(Boolean).map((p) => p[0]).join("").slice(0, 2).toUpperCase();
   const LON = { timeZone: "Europe/London" };
@@ -1577,7 +1577,7 @@
   let bellRequest, inboxPrivacy, seenAlerts = new Set();
   function resetDashboard() {
     bellRequest?.abort(); seenAlerts.clear();
-    S.sickNew = 0; S.extraPending = 0;
+    S.sickNew = 0; S.extraPending = 0; S.attention = 0; S.invoiceAttention = 0;
     for (const bell of document.querySelectorAll(".admin-bell")) bell.setAttribute("aria-label","Notifications");
     $("#adminMenu").title = "";
     $("#adminMenu").removeAttribute("aria-description");
@@ -1806,9 +1806,11 @@
 
 
   function navBadge(id) {
-    const count = id === "settings" ? S.locked : id === "sickness" && S.page !== "sickness" ? S.sickNew : id === "schedule" ? S.extraPending : 0;
+    const count = id === "settings" ? S.locked : id === "sickness" && S.page !== "sickness" ? S.sickNew : id === "schedule" ? S.extraPending :
+      id === "overview" ? S.attention : id === "payment-hub" ? S.invoiceAttention : 0;
     if (!count) return html``;
-    const description = id === "settings" ? plural(count, "account") + " locked" : id === "schedule" ? plural(count, "extra hours claim") + " to approve" : plural(count, "new sickness form");
+    const description = id === "settings" ? plural(count, "account") + " locked" : id === "schedule" ? plural(count, "extra hours claim") + " to approve" :
+      id === "overview" ? plural(count, "item") + " to see" : id === "payment-hub" ? plural(count, "invoice item") + " to see" : plural(count, "new sickness form");
     return html`<span class="badge" aria-label="${description}">${count > 99 ? "99+" : count}</span>`;
   }
   function renderNav() {
@@ -1860,11 +1862,12 @@
     }
     updateNav($("#tabBar"), html`${TABS.map(([id, title, icon]) => html`
       <button type="button" data-go="${id}" aria-current="${currentFor(id)}">
-        ${svg(icon)}<span class="tab-label">${title}</span>${id === "schedule" ? navBadge(id) : ""}
+        ${svg(icon)}<span class="tab-label">${title}</span>${id === "schedule" || id === "overview" ? navBadge(id) : ""}
       </button>`)}`);
     const sick = S.page === "sickness" ? 0 : S.sickNew;
-    const menuTotal = S.locked + sick + S.extraPending;
-    const summary = [S.locked && plural(S.locked,"locked account"), sick && plural(sick,"new sickness form"), S.extraPending && plural(S.extraPending,"extra hours claim") + " to approve"].filter(Boolean).join(", ");
+    const menuTotal = S.locked + sick + S.extraPending + S.invoiceAttention;
+    const summary = [S.locked && plural(S.locked,"locked account"), sick && plural(sick,"new sickness form"), S.extraPending && plural(S.extraPending,"extra hours claim") + " to approve",
+      S.invoiceAttention && plural(S.invoiceAttention,"invoice item") + " to see"].filter(Boolean).join(", ");
     put($("#menuCount"), html`${menuTotal ? html`<span class="badge" aria-label="${summary}">${menuTotal > 99 ? "99+" : menuTotal}</span>` : ""}`);
     if (summary) $("#adminMenu").setAttribute("aria-description",summary);
     else $("#adminMenu").removeAttribute("aria-description");
@@ -1901,9 +1904,25 @@
       updateBadge("schedule");
     } catch (e) { /* keep the last count */ }
   }
+  // Today: everything in Needs attention; Payment Hub: its invoice items (CLAUDE.md, attention bubbles).
+  const invoiceItem = ({ title = "", action: { href = "", act, id } = {} }) => /invoice/i.test(title) || /^#payment-hub(\/invoices|\?tool=automatic)/.test(href) ||
+    href === "#wholesale/invoices" || act === "overview-wholesale" && /^invoice/.test(id);
+  async function refreshAttention(data) {
+    const owner = S.me;
+    try {
+      if (!data && (!overviewUI || !cache.overview)) return;
+      data ||= await readOverview(new AbortController().signal);
+      if (S.me !== owner) return;
+      const rows = overviewUI.priorities(data), invoices = rows.filter(invoiceItem).length;
+      if (rows.length === S.attention && invoices === S.invoiceAttention) return;
+      S.attention = rows.length; S.invoiceAttention = invoices;
+      updateBadge("overview"); updateBadge("payment-hub");
+    } catch (e) {}
+  }
   async function refreshBadge() {
     refreshSick();
     refreshExtra();
+    refreshAttention();
     const owner = S.me;
     try {
       const count = (await api("GET", "/api/admin/security")).locked.length;
@@ -2861,7 +2880,7 @@
     const owner = S.me;
     const d = await read(pageReadPaths.overview);
     if (S.me !== owner) return;
-    cache.overview = d; S.locked = d.stats.people.locked; renderNav(); refreshSick(); refreshExtra();
+    cache.overview = d; S.locked = d.stats.people.locked; renderNav(); refreshSick(); refreshExtra(); refreshAttention(d);
     return overviewUI.view(d);
   };
 
@@ -4109,7 +4128,7 @@
         !$('#paymentHubPayroll [aria-busy="true"], #paymentHubPayroll .payroll-signoff:focus-within') &&
         !typing() && $("#main").getAttribute("aria-busy") !== "true", () => {
         if (S.scheduleRoute) return plannerState?.refresh();
-        if (S.page !== "overview") { refreshSick(); refreshExtra(); } // Overview already refreshes these badges.
+        if (S.page !== "overview") { refreshSick(); refreshExtra(); refreshAttention(); } // Overview already refreshes these badges.
         return reload();
       });
   }

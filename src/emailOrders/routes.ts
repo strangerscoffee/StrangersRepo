@@ -6,7 +6,7 @@ import type { StaffSession, User } from "../auth";
 import { audit } from "../audit";
 import { ApiError, type Env, invalid, json, readJson } from "../http";
 import { object } from "../wholesaleStore";
-import { compareBags, type Draft } from "./match";
+import { BIKE, COLLECTION, compareBags, DELIVERY, type Draft, type DraftLine, type Pack } from "./match";
 import { readAgain, readWaiting } from "./read";
 import { addSender, customerContext, customersFor, draftOf, listSenders, parsed, productsFor, readRow, recentIgnored, removeSender, saveSettings, settings, usageToday, type Row } from "./store";
 
@@ -84,7 +84,7 @@ export async function handleEmailOrders(req: Request, env: Env, route: string, u
     else throw new ApiError(405, "method_not_allowed", "Use POST to approve an address or DELETE to remove one.");
     return json({ senders: await listSenders(env), ignored: await recentIgnored(env) });
   }
-  const one = /^email-orders\/([a-f0-9-]{36})(?:\/(dismiss|read-again|reopen))?$/.exec(route);
+  const one = /^email-orders\/([a-f0-9-]{36})(?:\/(dismiss|read-again|reopen|draft))?$/.exec(route);
   if (!one) throw new ApiError(404, "not_found", "Not available on the Email orders tab.");
   const row = await readRow(env, one[1]);
   if (!row || (row.state === "gmail" && user.role !== "admin")) throw new ApiError(404, "not_found", "That email isn't on the list any more.");
@@ -95,10 +95,14 @@ export async function handleEmailOrders(req: Request, env: Env, route: string, u
     const context = draft && row.customer_id ? await customerContext(env, row.customer_id) : null;
     const located = draft ? { ...draft, locationName: context?.locations.find(l => l.id === draft.locationId)?.name || "" } : null;
     const titles = Object.fromEntries(products.filter(p => draft?.lines.some(l => l.productId === p.id)).map(p => [p.id, { title: p.title, grinds: p.grinds, packs: p.packs, inStock: p.inStock }]));
-    return json({ email: { ...view(row, trial, true), draft: located }, products: titles });
+    // For editing the draft: every coffee this business can order, its locations and ways to get it.
+    const editable = !!draft && !!row.customer_id && !!context && (row.state === "waiting" || row.state === "attention");
+    return json({ email: { ...view(row, trial, true), draft: located }, products: titles,
+      ...(editable ? { edit: { coffees: products.map(p => ({ id: p.id, title: p.title, packs: p.packs, grinds: p.grinds, inStock: p.inStock, whiteLabel: !!p.yours })).sort((a, b) => a.title.localeCompare(b.title)),
+        locations: context!.locations.map(l => ({ id: l.id, name: l.name })), fulfilment: [DELIVERY, COLLECTION, ...(context!.customer.localBikeDelivery ? [BIKE] : [])] } } : {}) });
   }
   if (req.method !== "POST") throw new ApiError(405, "method_not_allowed", "Use POST.");
-  const body = object(await readJson(req, 4096));
+  const body = object(await readJson(req, one[2] === "draft" ? 32768 : 4096));
   if (body.ifVersion !== row.version) throw new ApiError(409, "conflict", "This email order changed on another device. It's been reloaded.");
   const permission = await staffWritePermission(req, env, user, "staff-orders", session);
   await permission.check(env);
@@ -110,6 +114,8 @@ export async function handleEmailOrders(req: Request, env: Env, route: string, u
       .bind(user.name, at, reason, at, row.id, row.version).run();
     if (!done.meta.changes) throw new ApiError(409, "conflict", "This email order changed on another device. It's been reloaded.");
     await audit(env, "email_order_dismissed", user.name, `${user.name} closed the email order from ${row.from_addr} (${day(row.received_at)}) without placing it: ${reason}`);
+  } else if (one[2] === "draft") {
+    await saveDraft(env, row, body, user);
   } else if (one[2] === "reopen") {
     const done = await env.DB.prepare("UPDATE email_orders SET state=CASE WHEN draft IS NULL OR problems<>'[]' THEN 'attention' ELSE 'waiting' END, dismissed_by=NULL, dismissed_at=NULL, dismissed_reason=NULL, version=version+1, updated_at=? WHERE id=? AND version=? AND state='dismissed'")
       .bind(at, row.id, row.version).run();
@@ -129,6 +135,60 @@ export async function handleEmailOrders(req: Request, env: Env, route: string, u
   }
   const updated = await readRow(env, row.id);
   return json({ email: view(updated!, await trialChecks(env, [updated!]), true) });
+}
+
+/** Staff correct a draft (a coffee, size, grind, quantity, fulfilment, location, reference or note) before it's
+ *  placed. Checked against what the business can order now. The trial comparison and "Review and place order" use
+ *  the corrected draft; what the email said is kept beside each line it came from. */
+async function saveDraft(env: Env, row: Row, body: Record<string, any>, user: User) {
+  if (row.state !== "waiting" && row.state !== "attention") throw new ApiError(409, "conflict", "This email order is closed: reopen it to change the draft.");
+  const before = draftOf(row);
+  if (!row.customer_id || !before) throw invalid("Choose the business first, then edit the draft.");
+  const context = await customerContext(env, row.customer_id);
+  if (!context) throw invalid("That business isn't listed any more.");
+  const products = new Map((await productsFor(env, row.customer_id)).map(p => [p.id, p]));
+  if (!Array.isArray(body.lines) || body.lines.length > 60) throw invalid("Send the draft's coffees.");
+  const lines: DraftLine[] = [];
+  for (const raw of body.lines) {
+    const product = products.get(String(raw?.productId || ""));
+    if (!product) throw invalid("A coffee in the draft isn't one this business can order. Choose another.");
+    const pack = raw.pack as Pack, grind = String(raw.grind || ""), quantity = Number(raw.quantity);
+    if (!product.packs.includes(pack)) throw invalid(`${product.title} isn't sold in that bag size.`);
+    if (!product.grinds.some(g => g.id === grind)) throw invalid(`Choose a grind for ${product.title}.`);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 999) throw invalid(`Enter how many bags of ${product.title} (1 to 999).`);
+    const same = lines.find(l => l.productId === product.id && l.pack === pack && l.grind === grind);
+    if (same) { same.quantity = Math.min(999, same.quantity + quantity); continue; }
+    const was = before.lines.find(l => l.productId === product.id);
+    lines.push({ productId: product.id, pack, grind, quantity, said: was?.said || "",
+      packFrom: was && was.pack === pack ? was.packFrom : "staff", grindFrom: was && was.grind === grind ? was.grindFrom : "staff",
+      coffee: was && was.coffee !== "check" ? was.coffee : "staff" });
+  }
+  if (!lines.length) throw invalid("Add at least one coffee, or close the email without placing an order.");
+  const fulfilment = [DELIVERY, COLLECTION, ...(context.customer.localBikeDelivery ? [BIKE] : [])];
+  const delivery = typeof body.delivery === "string" && fulfilment.includes(body.delivery) ? body.delivery : null;
+  if (!delivery) throw invalid("Choose delivery or collection.");
+  const locationId = typeof body.locationId === "string" && context.locations.some(l => l.id === body.locationId) ? body.locationId : null;
+  if (!locationId) throw invalid("Choose one of the business's locations.");
+  const reference = typeof body.reference === "string" ? body.reference.trim().slice(0, 80) : before.reference;
+  const customerNote = typeof body.customerNote === "string" ? body.customerNote.trim().slice(0, 1000) : before.customerNote;
+  const problems: string[] = [];
+  if (context.customer.status === "On hold") problems.push(`${context.customer.business} is on hold.`);
+  for (const l of lines) { const p = products.get(l.productId)!; if (!p.inStock) problems.push(`${p.title} is out of stock.`); }
+  if (parsed<unknown[]>(row.duplicates, []).length) problems.push("This may be a duplicate: check the earlier order or email.");
+  const deliveryFrom = delivery === before.delivery ? before.deliveryFrom : "staff", locationFrom = locationId === before.locationId ? before.locationFrom : "staff";
+  const titleOf = (id: string) => products.get(id)?.title || id;
+  const fromPrevious = [
+    ...lines.filter(l => l.coffee === "previous").length ? before.fromPrevious.filter(f => f.startsWith("Bags:")) : [],
+    ...lines.flatMap(l => [l.packFrom === "previous" ? `${titleOf(l.productId)}: bag size` : "", l.grindFrom === "previous" ? `${titleOf(l.productId)}: grind` : ""]).filter(Boolean),
+    ...deliveryFrom === "previous" ? ["Delivery or collection"] : [], ...locationFrom === "previous" ? ["Location"] : [],
+  ];
+  const at = Date.now();
+  const draft: Draft = { ...before, lines, unmatched: [], delivery, deliveryFrom, locationId, locationFrom, reference, customerNote,
+    fromPrevious: [...new Set(fromPrevious)], problems: [...new Set(problems)], edited: { by: user.name, at } };
+  const done = await env.DB.prepare("UPDATE email_orders SET draft=?, problems=?, state=?, version=version+1, updated_at=? WHERE id=? AND version=? AND state IN ('waiting','attention')")
+    .bind(JSON.stringify(draft), JSON.stringify(draft.problems), draft.problems.length ? "attention" : "waiting", at, row.id, row.version).run();
+  if (!done.meta.changes) throw new ApiError(409, "conflict", "This email order changed on another device. It's been reloaded.");
+  await audit(env, "email_order_edited", user.name, `${user.name} changed the draft of the email order from ${row.from_addr} (${day(row.received_at)}).`);
 }
 
 /** After "New order for a customer" places an order from a draft: records who approved it, once. Refused (before the

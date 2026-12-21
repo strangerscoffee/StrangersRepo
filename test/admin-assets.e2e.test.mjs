@@ -82,7 +82,7 @@ test('Overview loads its own assets and switching sections loads the requested w
   }
 
   const loaded=paths.filter(path=>path.endsWith('/admin/wholesale.js')).length;
-  await nav.getByRole('button',{name:'Today',exact:true}).click();
+  await nav.locator('button[data-go="overview"]').click();
   await page.locator('#main[aria-busy="false"] .admin-overview').waitFor();
   await nav.getByRole('button',{name:'Orders',exact:true}).click();
   await page.getByRole('heading',{name:'Orders & dispatch',exact:true}).waitFor();

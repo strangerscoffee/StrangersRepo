@@ -2,7 +2,7 @@
 // orders (always marked), duplicates, the trial comparison and reading the email itself.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addressOf, buildDraft, compareBags, fit, grindOf, htmlText, newPart, packOf, parseReading, possibleDuplicates, senderVerified } from "../src/emailOrders/match.ts";
+import { addressOf, buildDraft, coffeesForEmail, compareBags, fit, grindOf, htmlText, newPart, packOf, parseReading, possibleDuplicates, senderVerified, whiteLabelFits } from "../src/emailOrders/match.ts";
 
 const grinds = [{ id: "beans", label: "Beans" }, { id: "fine", label: "Fine", hint: "Commercial espresso machine" }, { id: "medium", label: "Medium", hint: "Filter" }, { id: "coarse", label: "Coarse", hint: "Cafetiere and batch brewers" }];
 const products = [
@@ -68,4 +68,23 @@ test("the AI's reply, the sender and the email text", () => {
   assert.equal(senderVerified([{ key: "authentication-results", value: "mx.google.com; spf=softfail; dmarc=fail header.from=door.example" }], "dee@door.example"), false);
   assert.equal(newPart("Two bags of Brazil please\n\nOn Mon, 14 Dec 2026, Sales wrote:\n> Thanks for your order"), "Two bags of Brazil please");
   assert.match(htmlText("<p>Two bags</p><div>Brazil &amp; Fine City</div>"), /Two bags\nBrazil & Fine City/);
+});
+
+test("white labels are only used when their name matches the customer's business or email address", () => {
+  const general = ["Brazil Fazenda Bom Jesus", "Fine City Espresso", "Ethiopia Rocko Mountain Natural"];
+  assert.equal(whiteLabelFits("Unthank Kitchen Bom Jesus", general, { business: "Unthank Kitchen", emails: ["hello@gmail.com"] }), true);
+  assert.equal(whiteLabelFits("Unthank Kitchen Bom Jesus", general, { business: "The Kitchen Shop", emails: ["orders@unthankkitchen.co.uk"] }), true, "the email address names it");
+  assert.equal(whiteLabelFits("Unthank Kitchen Bom Jesus", general, { business: "Test", emails: ["williamaddocks@gmail.com"] }), false);
+  assert.equal(whiteLabelFits("Jarrolds Own Brand Brazil", general, { business: "Jarrold & Sons", emails: [] }), true, "Jarrold matches Jarrolds");
+  assert.equal(whiteLabelFits("Cross Street Union Bom Jesus", general, { business: "Pottergate Street Cafe", emails: ["a@b.example"] }), false, "one shared word of three isn't enough");
+  const bom = { packs: ["kilo"], grinds, inStock: true };
+  const products = [{ id: "bom", title: "Brazil Fazenda Bom Jesus", ...bom }, { id: "uk", title: "Unthank Kitchen Bom Jesus", yours: true, ...bom }, { id: "csu", title: "Cross Street Union Bom Jesus", yours: true, ...bom }];
+  const forTest = coffeesForEmail(products, { business: "Test", emails: ["williamaddocks@gmail.com"] });
+  assert.deepEqual(forTest.map((p) => p.id), ["bom"], "a business allowed every white label still gets the general coffee");
+  const forUnthank = coffeesForEmail(products, { business: "Unthank Kitchen", emails: ["orders@unthank.example"] });
+  assert.deepEqual(forUnthank.map((p) => p.id), ["bom", "uk"]);
+  const said = (list, who) => buildDraft(reading({ items: [{ coffee: "Bom Jesus", size: "1kg", grind: "", quantity: 1 }] }), list, [], [], { locationId: "primary", localBike: false }).lines[0].productId;
+  assert.equal(said(forTest), "bom");
+  assert.equal(said(forUnthank), "uk", "their own coffee is preferred when it's theirs");
+  assert.deepEqual(coffeesForEmail(products, null).map((p) => p.id), ["bom"]);
 });
