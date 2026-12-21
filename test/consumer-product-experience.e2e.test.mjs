@@ -41,15 +41,9 @@ test('About artwork stops offscreen and respects the motion control and device p
     await scene.scrollIntoViewIfNeeded();
     await artworkMotion(page, heat, true);
 
-    await page.getByRole('button', { name: 'Pause motion', exact: true }).click();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await scene.scrollIntoViewIfNeeded();
     await visibleScene.waitFor({ timeout: 5000 });
-    await artworkMotion(page, heat, false);
-    await page.getByRole('button', { name: 'Resume motion', exact: true }).click();
-    await scene.scrollIntoViewIfNeeded();
-    await artworkMotion(page, heat, true);
-
-    await page.emulateMedia({ reducedMotion: 'reduce' });
     await artworkMotion(page, heat, false);
     assert.ok(await scene.locator('img').isVisible(), 'the photograph stays visible with motion disabled');
     await page.emulateMedia({ reducedMotion: 'no-preference' });

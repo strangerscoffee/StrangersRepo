@@ -668,11 +668,11 @@ html[data-scheme="dark"] .norwich .starlight{opacity:1;transition-delay:.26s}
 html[data-scheme="dark"] .norwich .pane{transition-delay:var(--light)}
 .norwich .meteor{opacity:0;stroke-dasharray:.22 1}
 html[data-scheme="dark"] .norwich .meteor{animation:norwich-shoot .84s .78s ease-in-out both}
-.norwich .latte{transform-origin:510px 547px}
+.norwich .latte{transform-origin:497px 530px}
 html:not([data-storefront-arrival]) .norwich .latte{animation:norwich-land .84s .09s var(--ease) backwards}
 .norwich .latte image:first-of-type{transition:filter .5s}
 html[data-scheme="dark"] .norwich .latte image:first-of-type{filter:brightness(.89) saturate(.9)}
-.norwich .saucer-shadow{transform-origin:515px 539px}
+.norwich .saucer-shadow{transform-origin:497px 528px}
 html:not([data-storefront-arrival]) .norwich .saucer-shadow{animation:norwich-ground .77s .12s var(--ease) backwards}
 .norwich .vapour path{stroke-dasharray:.55 1;opacity:.88}
 .norwich .left-sprig{transform-origin:218px 593px}
