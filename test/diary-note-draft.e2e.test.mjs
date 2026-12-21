@@ -52,6 +52,8 @@ for (const [label, width] of [["phone", 390], ["desktop", 1440]]) {
         if (await note.isHidden()) await toggle.click();
         assert.equal(await note.inputValue(), draft);
         await saveButton.click();
+        // Discard goes once this save is confirmed. The message alone could still be the last note's.
+        await page.locator(discard).waitFor({ state: "hidden" });
         await page.getByText("Note saved", { exact: true }).waitFor();
         await toggle.click();
         await toggle.click();
