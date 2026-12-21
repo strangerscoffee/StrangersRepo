@@ -620,6 +620,7 @@ body[data-page="mine"] .pagehead{max-width:1120px}
 .tl-bar.why-sick{border:1.5px dashed var(--muted);opacity:.85}
 .sw.sick{border:1.5px dashed var(--muted);background:color-mix(in srgb,var(--muted) 10%,transparent)}
 .amwhy{display:inline-flex;align-items:center;gap:8px;font-size:14px}
+.amwhy>span{white-space:nowrap}
 .amwhy select{min-height:40px;border-radius:10px;padding:0 10px;border:1px solid var(--line);background:var(--surface);color:var(--fg);font:inherit}
 
 /* The Office (used as needed): teal, like the other sites' tones. */

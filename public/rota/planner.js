@@ -1366,16 +1366,20 @@ export default function createPlanner({
     return [sitePick, strip, gap?.show(selectedAlert), tl, amend, ...alerts];
   }
 
-  // One person's shift with start and finish sliders, in 5-minute steps: the start can move later (came in
-  // late) and the finish earlier (went home) or later (stayed on), up to 4 hours past the plan.
+  // One person's shift with start and finish sliders, in 5-minute steps, and a time box beside each for any exact
+  // minute: the start can go back to midnight or later (came in late), the finish earlier (went home) or later
+  // (stayed on) up to 23:59. The slider is the quick way; a typed time outside its reach stretches it.
   function amendRow(d, x, { sheetOpen } = {}) {
     const nm = nameOf(d, x.userId) || "Someone";
     const ps = mins(x.start), pe = mins(x.end);
     let st = mins(effS(x)), en = mins(effE(x)), brk = x.adjusted ? x.actualBreakMins : x.breakMins;
     const id = "am_" + x.id;
-    const startR = el("input", { type: "range", id: id + "_s", min: Math.max(0, ps - 180), max: pe, step: 5, value: st, "aria-label": `${first(nm)} started at` });
-    const endR = el("input", { type: "range", id: id + "_e", min: ps, max: Math.min(23 * 60 + 55, pe + 240), step: 5, value: en, "aria-label": `${first(nm)} finished at` });
-    const sOut = el("output", { for: startR.id }), eOut = el("output", { for: endR.id });
+    const LAST = 23 * 60 + 59;
+    const startR = el("input", { type: "range", id: id + "_s", min: Math.min(st, Math.max(0, ps - 180)), max: Math.max(st, pe), step: 5, value: st, "aria-label": `${first(nm)} started at` });
+    const endR = el("input", { type: "range", id: id + "_e", min: Math.min(en, ps), max: LAST, step: 5, value: en, "aria-label": `${first(nm)} finished at` });
+    // Plain 24-hour boxes (a browser's own time box can show AM/PM): "22:00", "2200", "22.00" or "22" all work.
+    const timeBox = (label) => el("input", { type: "text", class: "amtime", inputmode: "numeric", autocomplete: "off", maxlength: 5, placeholder: "HH:MM", "aria-label": label });
+    const sOut = timeBox(`${first(nm)} started at, time`), eOut = timeBox(`${first(nm)} finished at, time`);
     const brkIn = el("input", { type: "number", min: 0, max: 180, step: 5, value: String(brk), inputmode: "numeric", "aria-label": `${first(nm)}'s unpaid break in minutes` });
     // Why: Late by default; the usual reasons, or Other to type one.
     // A note that starts with a listed reason picks it ("Off sick (self-certified)", "Went home sick at 14:30") and
@@ -1420,14 +1424,36 @@ export default function createPlanner({
         if (mutation.current()) toast(e.message);
       } finally { resume(); }
     }
-    function draw() {
-      st = Number(startR.value); en = Number(endR.value);
-      if (en < st) { en = st; endR.value = String(en); }
+    // A typed time: any minute of the day. It stretches its slider when it's outside the slider's reach.
+    // The times themselves are kept in st and en, so a typed minute that isn't on the slider's 5-minute steps stays exact.
+    const typed = (box, finished) => {
+      const v = box.value.trim();
+      const m = /^(\d{1,2})[:.](\d{2})$/.exec(v) || (/^\d{3,4}$/.test(v) ? [v, v.slice(0, -2), v.slice(-2)] : finished && /^\d{1,2}$/.test(v) ? [v, v, "00"] : null);
+      if (!m) return null;
+      const h = Number(m[1]), mi = Number(m[2]);
+      return h < 24 && mi < 60 ? h * 60 + mi : null;
+    };
+    const place = (slider, v) => {
+      if (v < Number(slider.min)) slider.min = String(v);
+      if (v > Number(slider.max)) slider.max = String(v);
+      slider.value = String(v);
+    };
+    function draw(from) {
+      if (from === startR) st = Number(startR.value);
+      // The finish slider moves in 5-minute steps; its far end is 23:59.
+      if (from === endR) en = Number(endR.value) > Number(endR.max) - 5 ? Number(endR.max) : Number(endR.value);
+      if (en < st) {
+        if (from === eOut || from === endR) st = en;
+        else en = st;
+      }
+      if (from !== startR) place(startR, st);
+      if (from !== endR) place(endR, en);
       const minutes = actualBreak();
       const breakOnly = st === ps && en === pe && minutes !== null && !breakTooLong(minutes) && minutes !== x.breakMins;
       if (!picked) reasonSel.value = en === st ? "Off sick" : st > ps ? "Late" : en < pe ? "Left early" : en > pe ? "Stayed late" : breakOnly ? "Break corrected" : "Late";
       why.hidden = reasonSel.value !== "other";
-      sOut.textContent = hhmm(st); eOut.textContent = hhmm(en);
+      if (from !== sOut) sOut.value = hhmm(st);
+      if (from !== eOut) eOut.value = hhmm(en);
       if (minutes === null || breakTooLong(minutes)) {
         brkIn.setAttribute("aria-invalid", "true");
         sum.textContent = minutes === null ? "Enter a whole number from 0 to 180 minutes." : "Break can’t be longer than time worked";
@@ -1443,7 +1469,12 @@ export default function createPlanner({
       sum.className = "amsum" + (diff > 0 ? " up" : diff < 0 ? " down" : "");
       save.disabled = !changed(minutes) || (matchesPlan(minutes) && !x.adjusted);
     }
-    startR.oninput = draw; endR.oninput = draw; brkIn.oninput = draw; why.oninput = draw;
+    startR.oninput = () => draw(startR); endR.oninput = () => draw(endR); brkIn.oninput = () => draw(); why.oninput = () => draw();
+    // While typing, a time counts once it's whole; leaving the box tidies it, or puts back the last good time.
+    sOut.oninput = () => { const v = typed(sOut, false); sOut.toggleAttribute("aria-invalid", v == null && sOut.value.trim().length >= 3); if (v != null) { st = v; draw(sOut); } };
+    eOut.oninput = () => { const v = typed(eOut, false); eOut.toggleAttribute("aria-invalid", v == null && eOut.value.trim().length >= 3); if (v != null) { en = v; draw(eOut); } };
+    sOut.onchange = () => { const v = typed(sOut, true); if (v != null) st = v; sOut.removeAttribute("aria-invalid"); draw(); };
+    eOut.onchange = () => { const v = typed(eOut, true); if (v != null) en = v; eOut.removeAttribute("aria-invalid"); draw(); };
     reasonSel.onchange = () => { picked = true; draw(); if (reasonSel.value === "other") why.focus(); };
     save.onclick = async () => {
       const minutes = actualBreak();
@@ -1456,8 +1487,8 @@ export default function createPlanner({
     const row = el("div", { class: "lrow amrow", "data-amend-shift": x.id, "data-amend-person": x.userId },
       el("div", { class: "amhead" }, avatar(nm), el("span", { class: "t" }, el("b", { text: nm }),
         el("span", { class: "s", text: `Planned ${x.start}–${x.end}${x.adjusted ? ` · amended${x.adjustNote ? ": " + x.adjustNote : ""}` : ""}` })), sum),
-      el("label", { class: "amslide", for: startR.id }, el("span", { text: "Started" }), startR, sOut),
-      el("label", { class: "amslide", for: endR.id }, el("span", { text: "Finished" }), endR, eOut),
+      el("div", { class: "amslide" }, el("label", { for: startR.id, text: "Started" }), startR, sOut),
+      el("div", { class: "amslide" }, el("label", { for: endR.id, text: "Finished" }), endR, eOut),
       el("div", { class: "amfoot" }, el("label", { class: "chours" }, el("span", { text: "Break" }), brkIn, el("span", { text: "min" })), quick, why, el("span", { class: "row" }, reset, save)));
     return row;
   }
