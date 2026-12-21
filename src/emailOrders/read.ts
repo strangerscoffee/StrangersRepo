@@ -6,7 +6,7 @@ import { type Env } from "../http";
 import { runOrderNotifications } from "../workers/notificationClient";
 import { slackOrderDeliveryAvailable } from "../slackOrders";
 import { slackPostTime } from "../slackOrderText";
-import { buildDraft, neuronsFor, newPart, parseReading, possibleDuplicates, type Reading } from "./match";
+import { buildDraft, coffeesForEmail, neuronsFor, newPart, parseReading, possibleDuplicates, type Reading } from "./match";
 import { customerContext, draftOf, parsed, pastOrders, productsFor, readRow, reserve, settings, settle, type Row } from "./store";
 
 export const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
@@ -75,7 +75,9 @@ export async function readEmail(env: Env, id: string, diaryBase: string) {
   const candidates = parsed<{ id: string; business: string }[]>(row.candidates, []);
   const customerId = row.customer_id;
   const context = customerId ? await customerContext(env, customerId) : null;
-  const products = await productsFor(env, customerId);
+  const products = coffeesForEmail(await productsFor(env, customerId), context
+    ? { business: context.customer.business, emails: [row.from_addr, context.customer.email, context.customer.accountsEmail || ""] } : null);
+  const own = products.filter(p => p.yours).map(p => p.title);
   const past = customerId ? await pastOrders(env, customerId) : [];
   const text = newPart(row.body).slice(0, 6000);
   const lastBags = past[0] ? past[0].lines.map(l => `${l.quantity} × ${l.title || l.productId} (${l.pack === "kilo" ? "1kg" : "250g"}, ${l.grind})`).join("; ") : "none";
@@ -83,6 +85,7 @@ export async function readEmail(env: Env, id: string, diaryBase: string) {
     { role: "system", content: SYSTEM },
     { role: "user", content: [
       `Coffees on sale: ${products.map(p => p.title).join("; ")}.`,
+      own.length ? `This customer's own coffees (use one when they ask for that coffee): ${own.join("; ")}.` : "",
       context ? `Customer: ${context.customer.business}. Their locations: ${context.locations.map(l => l.name).join("; ")}.` : candidates.length ? `Customer: one of ${candidates.map(c => c.business).join("; ")}.` : "",
       `Their last order: ${lastBags}.`,
       `Email subject: ${row.subject}`,

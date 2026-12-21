@@ -79,6 +79,23 @@ for (const [i, [name, viewport, isMobile, scheme]] of runs.entries()) {
       assert.equal(await dialog.getByRole("button", { name: "Review and place order" }).count(), 0, "not during the trial");
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       assert.ok(overflow <= 1, "nothing wider than the screen");
+      // Staff correct the draft here: 4 bags instead of 3, and a second coffee.
+      await dialog.getByRole("button", { name: "Edit draft" }).click();
+      const editor = dialog.locator(".eo-edit-lines");
+      await editor.waitFor();
+      assert.doesNotMatch(await dialog.locator(".eo-draft").innerText(), /\bnull\b/);
+      await editor.getByRole("spinbutton", { name: "Bags" }).fill("4");
+      await dialog.locator("[data-eo-add]").click();
+      await editor.locator('[data-line="1"] [data-field="coffee"]').selectOption("colombia" === coffeeId ? "brazil" : "colombia");
+      for (const box of await dialog.locator(".eo-edit-line").all()) {
+        const r = await box.boundingBox(), d = await dialog.boundingBox();
+        assert.ok(r.x >= d.x && r.x + r.width <= d.x + d.width + 1, "each coffee fits inside the window");
+      }
+      await dialog.locator("[data-eo-save]").click();
+      await page.locator("#toast", { hasText: "Draft saved" }).waitFor();
+      await dialog.locator(".eo-edited").waitFor();
+      assert.ok((await dialog.locator(".eo-lines").innerText()).includes(`4 × ${title}`));
+      assert.match(await dialog.locator(".eo-lines").innerText(), /Added by staff/);
       await dialog.getByRole("button", { name: "Close", exact: true }).first().click();
 
       await setTrial(false);
@@ -90,7 +107,8 @@ for (const [i, [name, viewport, isMobile, scheme]] of runs.entries()) {
       await order.locator(".no-from-email").waitFor();
       await order.locator("#noCoffee-1").waitFor();
       assert.equal(await order.locator("#noCoffee-1").inputValue(), coffeeId);
-      assert.equal(await order.getByRole("spinbutton", { name: "Bags of coffee 1" }).inputValue(), "3");
+      assert.equal(await order.getByRole("spinbutton", { name: "Bags of coffee 1" }).inputValue(), "4", "the corrected draft");
+      await order.locator("#noCoffee-2").waitFor();
       assert.equal(await order.locator("#noDelivery").inputValue(), "Delivery");
       await order.locator("#placeOrder").click();
       await page.locator("#toast", { hasText: "Order placed for Lune Café" }).waitFor();

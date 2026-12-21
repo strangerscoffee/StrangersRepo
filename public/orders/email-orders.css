@@ -42,3 +42,17 @@
 .eo-found:empty{display:none}
 .no-from-email{margin:0}
 .eo-senders li button,.eo-ignored li button{flex:none}
+/* Editing a draft */
+.eo-edit-lines{display:grid;gap:10px}
+.eo-edit-line{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px;padding:12px;border:1px solid var(--line,rgba(127,127,127,.25));border-radius:14px}
+.eo-edit-line .eo-edit-coffee{grid-column:1/-1}
+.eo-edit-line .field{min-width:0}
+.eo-edit-line .field select,.eo-edit-line .field input{width:100%;min-width:0}
+.eo-edit-line .eo-edit-qty input{max-width:110px}
+.eo-edit-line .eo-edit-remove{align-self:end;justify-self:end}
+.eo-edit-line .eo-said{grid-column:1/-1}
+.eo-edit-more{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-top:12px}
+.eo-edit-more .eo-edit-note{grid-column:1/-1}
+.eo-edit-more textarea{width:100%;resize:vertical}
+[data-eo-add]{margin-top:10px}
+@media (min-width:640px){.eo-edit-line{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 96px auto}.eo-edit-line .eo-edit-qty input{max-width:none}}

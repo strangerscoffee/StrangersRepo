@@ -99,11 +99,12 @@
     parts.push(el('ul',{class:'eo-lines'},...d.lines.map(l=>el('li',{},
      el('b',{},`${l.quantity} × ${title(l.productId)}`),' ',el('span',{},`${PACK[l.pack]}${l.packFrom==='guess'?' (not said)':''} · ${grindLabel(l.productId,l.grind)}${l.grindFrom==='guess'?' (not said)':''}`),
      l.coffee==='check'?el('span',{class:'eo-chip warn'},'Check'):null,(l.packFrom==='previous'||l.grindFrom==='previous'||l.coffee==='previous')?fromPrevious():null,
-     el('span',{class:'row-meta eo-said'},'Email: “'+l.said+'”'))),
+     l.said?el('span',{class:'row-meta eo-said'},'Email: “'+l.said+'”'):el('span',{class:'row-meta eo-said'},'Added by staff'))),
      ...d.unmatched.map(u=>el('li',{class:'eo-unmatched'},el('b',{},`${u.quantity} × not matched`),el('span',{class:'row-meta eo-said'},'Email: “'+u.said+'”')))));
     const facts=[['Fulfilment',d.delivery,d.deliveryFrom],['Location',d.locationName||(d.locationId==='primary'?'Main location':d.locationId),d.locationFrom]];
     parts.push(el('dl',{class:'eo-meta'},...facts.flatMap(([k,v,from])=>[el('dt',{},k),el('dd',{},v,from==='previous'?fromPrevious():from==='guess'?el('span',{class:'row-meta'},' (not said)'):null)]),
      d.reference?[el('dt',{},'Reference'),el('dd',{},d.reference)]:[],d.customerNote?[el('dt',{},'Notes'),el('dd',{},d.customerNote)]:[]));
+    if(d.edited)parts.push(el('p',{class:'row-meta eo-edited'},`Changed by ${d.edited.by}, ${when(d.edited.at)}.`));
     if(d.fromPrevious.length)parts.push(el('p',{class:'hint'},el('span',{class:'eo-prev'},'From previous orders'),' '+d.fromPrevious.join('; ')+'. The email didn’t say, so these follow what they ordered before.'));
    }else if(e.state==='reading')parts.push(el('p',{class:'hint'},'Still reading this email. Refresh in a minute.'));
    if(e.duplicates.length)parts.push(el('p',{class:'account-banner review'},'Possible duplicate of '+e.duplicates.map(x=>x.orderId||'an email from '+when(x.createdAt)).join(', ')+'.'));
@@ -121,11 +122,62 @@
    if(open_){
     actions.push(el('button',{type:'button',class:'btn soft',onclick:()=>dismissForm()},'Close without placing'));
     actions.push(el('button',{type:'button',class:'btn soft',onclick:()=>act('read-again',{},'Read again')},'Read again'));
+    if(detail.edit)actions.push(el('button',{type:'button',class:'btn soft','data-eo-edit':'',onclick:()=>editDraft()},'Edit draft'));
     if(!data?.trial)actions.push(el('button',{type:'button',class:'btn',onclick:()=>review()},'Review and place order'));
    }
    if(e.state==='dismissed')actions.push(el('button',{type:'button',class:'btn soft',onclick:()=>act('reopen',{},'Reopened')},'Reopen'));
    if(e.state==='approved'&&e.orderId)actions.push(el('button',{type:'button',class:'btn soft',onclick:()=>{dialog.close();openOrder(e.orderId);}},'Open the order'));
    dialog.foot.replaceChildren(el('button',{type:'button',class:'btn soft',onclick:()=>dialog.close()},'Close'),el('div',{class:'edit-actions'},...actions));
+  }
+  // Staff correct the draft here (coffee, size, grind, bags, fulfilment, location, reference, notes). The server
+  // checks it against what the business can order; the trial check and Review and place order use the result.
+  function editDraft(){
+   const {email:e,edit}=detail,d=e.draft;
+   const coffee=id=>edit.coffees.find(c=>c.id===id);
+   const lines=d.lines.map(l=>({productId:l.productId,pack:l.pack,grind:l.grind,quantity:l.quantity,said:l.said}));
+   const list=el('div',{class:'eo-edit-lines'});
+   const fulfilment=el('select',{'aria-label':'Fulfilment'},...edit.fulfilment.map(f=>el('option',{value:f,selected:f===d.delivery},f)));
+   const location=el('select',{'aria-label':'Location'},...edit.locations.map(l=>el('option',{value:l.id,selected:l.id===d.locationId},l.name)));
+   const reference=el('input',{maxlength:'80',value:d.reference||'','aria-label':'Reference'});
+   const note=el('textarea',{maxlength:'1000',rows:'2','aria-label':'Notes'},d.customerNote||'');
+   const err=el('p',{class:'edit-error',role:'alert',hidden:true});
+   const fix=l=>{const c=coffee(l.productId);if(!c)return;if(!c.packs.includes(l.pack))l.pack=c.packs.includes('kilo')?'kilo':c.packs[0];if(!c.grinds.some(g=>g.id===l.grind))l.grind=c.grinds[0]?.id||'beans';};
+   const drawLines=()=>{
+    list.replaceChildren(...lines.map((l,i)=>{
+     if(!coffee(l.productId))l.productId=edit.coffees[0].id;
+     fix(l);const c=coffee(l.productId),n=i+1;
+     return el('div',{class:'eo-edit-line','data-line':String(i)},
+      el('label',{class:'field eo-edit-coffee'},el('span',{},'Coffee '+n),el('select',{'data-field':'coffee',onchange:ev=>{l.productId=ev.target.value;fix(l);drawLines();}},
+       ...edit.coffees.map(x=>el('option',{value:x.id,selected:x.id===l.productId},x.title+(x.whiteLabel?' (white label)':'')+(x.inStock?'':' (out of stock)'))))),
+      el('label',{class:'field'},el('span',{},'Bag size'),el('select',{'data-field':'pack',onchange:ev=>{l.pack=ev.target.value;}},...c.packs.map(p=>el('option',{value:p,selected:p===l.pack},PACK[p])))),
+      el('label',{class:'field'},el('span',{},'Grind'),el('select',{'data-field':'grind',onchange:ev=>{l.grind=ev.target.value;}},...c.grinds.map(g=>el('option',{value:g.id,selected:g.id===l.grind},g.label)))),
+      el('label',{class:'field eo-edit-qty'},el('span',{},'Bags'),el('input',{type:'number',min:'1',max:'999',step:'1',inputmode:'numeric',value:String(l.quantity),'data-field':'quantity',oninput:ev=>{l.quantity=Number(ev.target.value);}})),
+      el('button',{type:'button',class:'btn soft sm eo-edit-remove','aria-label':'Remove coffee '+n,onclick:()=>{lines.splice(i,1);drawLines();}},'Remove'),
+      l.said?el('span',{class:'row-meta eo-said'},'Email: “'+l.said+'”'):null);
+    }));
+   };
+   drawLines();
+   const add=el('button',{type:'button',class:'btn soft','data-eo-add':'',onclick:()=>{lines.push({productId:edit.coffees[0].id,pack:'kilo',grind:'',quantity:1,said:''});drawLines();list.lastElementChild?.querySelector('select')?.focus();}},'Add a coffee');
+   const unmatched=d.unmatched.length?el('div',{class:'account-banner review'},el('b',{},'Not matched in the email'),el('ul',{},...d.unmatched.map(u=>el('li',{},`${u.quantity} × “${u.said}”`))),el('small',{},'Add these with Add a coffee if they’re part of the order.')):null;
+   dialog.body.querySelector('.eo-draft').replaceChildren(...[el('h3',{},'Edit draft'),unmatched,list,add,
+    el('div',{class:'eo-edit-more'},el('label',{class:'field'},el('span',{},'Fulfilment'),fulfilment),edit.locations.length>1?el('label',{class:'field'},el('span',{},'Location'),location):null,
+     el('label',{class:'field'},el('span',{},'Reference'),reference),el('label',{class:'field eo-edit-note'},el('span',{},'Notes'),note)),err].filter(Boolean));
+   const save=el('button',{type:'button',class:'btn','data-eo-save':'',onclick:async()=>{
+    err.hidden=true;
+    for(const b of dialog.foot.querySelectorAll('button'))b.disabled=true;
+    try{
+     await request('POST',`email-orders/${e.id}/draft`,{ifVersion:e.version,lines:lines.map(({productId,pack,grind,quantity})=>({productId,pack,grind,quantity})),
+      delivery:fulfilment.value,locationId:edit.locations.length>1?location.value:(edit.locations[0]?.id||d.locationId),reference:reference.value,customerNote:note.value});
+     detail={id:e.id,...await request('GET','email-orders/'+e.id)};drawDetail();toast('Draft saved');load();
+    }catch(error){
+     if(error.quiet)return;
+     for(const b of dialog.foot.querySelectorAll('button'))b.disabled=false;
+     err.textContent=error.message;err.hidden=false;
+     if(error.status===409){const again=await request('GET','email-orders/'+e.id).catch(()=>null);if(again){detail={id:e.id,...again};drawDetail();toast(error.message);}load();}
+    }
+   }},'Save draft');
+   dialog.foot.replaceChildren(el('button',{type:'button',class:'btn soft',onclick:()=>drawDetail()},'Cancel'),el('div',{class:'edit-actions'},save));
+   list.querySelector('select')?.focus();
   }
   function review(){
    const {email:e}=detail,d=e.draft;
