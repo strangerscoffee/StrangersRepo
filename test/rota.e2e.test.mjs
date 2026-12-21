@@ -858,6 +858,20 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     await m.page.locator("#toast", { hasText: "Alex: 00:30–23:59 saved" }).waitFor();
     w = await call("GET", "/api/rota/week?start=" + week);
     assert.equal(w.shifts[0].actualEnd, "23:59");
+    // Typing a finish key by key ("1", "10", "100", "1000") never moves the start, even on the way through
+    // times before it; a finish before the start is refused until one of them is changed.
+    const start = row2.locator("input.amtime").nth(0);
+    assert.equal(await start.inputValue(), "00:30");
+    await finish.click();
+    await finish.press("Control+a");
+    await finish.pressSequentially("0015");
+    assert.equal(await start.inputValue(), "00:30", "a finish before the start leaves the start alone");
+    await row2.locator(".amsum", { hasText: "can’t finish before they start" }).waitFor();
+    assert.equal(await row2.locator(".btn", { hasText: "Save" }).isDisabled(), true);
+    await finish.press("Control+a");
+    await finish.pressSequentially("1000");
+    assert.equal(await start.inputValue(), "00:30");
+    assert.equal(await row2.locator(".btn", { hasText: "Save" }).isDisabled(), false);
     await finish.fill("12:00");
     await row2.locator(".amwhy select").selectOption("Went home sick");
     await row2.locator(".btn", { hasText: "Save" }).click();
