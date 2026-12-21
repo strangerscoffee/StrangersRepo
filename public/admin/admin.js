@@ -1810,7 +1810,7 @@
       id === "overview" ? S.attention : id === "payment-hub" ? S.invoiceAttention : 0;
     if (!count) return html``;
     const description = id === "settings" ? plural(count, "account") + " locked" : id === "schedule" ? plural(count, "extra hours claim") + " to approve" :
-      id === "overview" ? plural(count, "item") + " needing attention" : id === "payment-hub" ? plural(count, "invoice item") + " needing attention" : plural(count, "new sickness form");
+      id === "overview" ? plural(count, "item") + " to see" : id === "payment-hub" ? plural(count, "invoice item") + " to see" : plural(count, "new sickness form");
     return html`<span class="badge" aria-label="${description}">${count > 99 ? "99+" : count}</span>`;
   }
   function renderNav() {
@@ -1867,7 +1867,7 @@
     const sick = S.page === "sickness" ? 0 : S.sickNew;
     const menuTotal = S.locked + sick + S.extraPending + S.invoiceAttention;
     const summary = [S.locked && plural(S.locked,"locked account"), sick && plural(sick,"new sickness form"), S.extraPending && plural(S.extraPending,"extra hours claim") + " to approve",
-      S.invoiceAttention && plural(S.invoiceAttention,"invoice item") + " needing attention"].filter(Boolean).join(", ");
+      S.invoiceAttention && plural(S.invoiceAttention,"invoice item") + " to see"].filter(Boolean).join(", ");
     put($("#menuCount"), html`${menuTotal ? html`<span class="badge" aria-label="${summary}">${menuTotal > 99 ? "99+" : menuTotal}</span>` : ""}`);
     if (summary) $("#adminMenu").setAttribute("aria-description",summary);
     else $("#adminMenu").removeAttribute("aria-description");
@@ -1904,27 +1904,20 @@
       updateBadge("schedule");
     } catch (e) { /* keep the last count */ }
   }
-  // Bubbles beside Today (everything in Needs attention) and Payment Hub (the invoice items among them), counted
-  // from the same list the Today page shows (overviewUI.priorities), so the numbers always agree with it.
-  const invoiceItem = item => {
-    const { href = "", act, id } = item.action || {};
-    return /invoice/i.test(item.title || "") || href.startsWith("#payment-hub/invoices") || href.startsWith("#payment-hub?tool=automatic") ||
-      href === "#wholesale/invoices" || act === "overview-wholesale" && ["invoices", "invoice-review"].includes(id);
-  };
+  // Today: everything in Needs attention; Payment Hub: its invoice items (CLAUDE.md, attention bubbles).
+  const invoiceItem = ({ title = "", action: { href = "", act, id } = {} }) => /invoice/i.test(title) || /^#payment-hub(\/invoices|\?tool=automatic)/.test(href) ||
+    href === "#wholesale/invoices" || act === "overview-wholesale" && /^invoice/.test(id);
   async function refreshAttention(data) {
     const owner = S.me;
     try {
-      if (!data) {
-        if (!await loadSection("overview", () => S.me === owner) || !overviewUI) return;
-        data = await readOverview(new AbortController().signal);
-      }
-      if (!owner || S.me !== owner || !overviewUI) return;
-      const rows = overviewUI.priorities(data);
-      const total = rows.length, invoices = rows.filter(invoiceItem).length;
-      if (total === S.attention && invoices === S.invoiceAttention) return;
-      S.attention = total; S.invoiceAttention = invoices;
+      if (!data && (!overviewUI || !cache.overview)) return;
+      data ||= await readOverview(new AbortController().signal);
+      if (S.me !== owner) return;
+      const rows = overviewUI.priorities(data), invoices = rows.filter(invoiceItem).length;
+      if (rows.length === S.attention && invoices === S.invoiceAttention) return;
+      S.attention = rows.length; S.invoiceAttention = invoices;
       updateBadge("overview"); updateBadge("payment-hub");
-    } catch (e) { /* keep the last count */ }
+    } catch (e) {}
   }
   async function refreshBadge() {
     refreshSick();

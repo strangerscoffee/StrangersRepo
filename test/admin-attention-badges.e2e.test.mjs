@@ -57,7 +57,7 @@ for (const [device, viewport] of [["phone", { width: 390, height: 844 }], ["ipad
       const today = desktop ? p.locator('#sideNav [data-go="overview"] .badge') : p.locator('#tabBar [data-go="overview"] .badge');
       await today.waitFor();
       assert.equal((await today.innerText()).trim(), String(shown), "Today counts everything in Needs attention");
-      assert.match(await today.getAttribute("aria-label"), new RegExp(`${shown} items needing attention`));
+      assert.match(await today.getAttribute("aria-label"), new RegExp(`${shown} items to see`));
       if (desktop) {
         const hub = p.locator('#sideNav [data-go="payment-hub"] .badge');
         await hub.waitFor();
