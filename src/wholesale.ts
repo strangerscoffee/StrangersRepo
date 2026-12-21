@@ -233,8 +233,10 @@ async function createOrder(req: Request, env: Env, user: OrderingUser, links: Li
 }
 
 /** Staff with wholesale orders access (and admins) take an order for a customer. */
-export async function takeOrderFor(req: Request, env: Env, staff: User, links: Links, ctx?: ExecutionContext) {
+export async function takeOrderFor(req: Request, env: Env, staff: User, links: Links, ctx?: ExecutionContext, before?: (submitted: Record<string, any>) => Promise<unknown>) {
   const submitted = object(await readJson(req, 32 * 1024));
+  // An email order being approved (src/emailOrders/routes.ts) is checked before anything is placed.
+  await before?.(submitted);
   const customerId = text(submitted.customerId, "customer", 36, true);
   const source = TAKEN_SOURCES.find((s) => s === submitted.source);
   if (!source) throw invalid("Choose how the order came in: email, in person, phone or other.");

@@ -559,7 +559,7 @@ button.cleared-row:hover{background:var(--sunk)}
   .staff-orders-initials { grid-column: 2; }
   .heading { margin-bottom: 12px; }
   .workspace-heading-main .btn { padding-inline: 12px; }
-  .view-tabs { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 4px; }
+  .view-tabs { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 4px; }
   .view-tabs button { padding-inline: 2px; }
   .staff-wholesale .toast { bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
 }
@@ -569,6 +569,8 @@ button.cleared-row:hover{background:var(--sunk)}
   .heading h1 { font-size: 21px; }
   .orders-queue .order-toolbar { padding-inline: 12px; }
   #orderList .order-row { column-gap: 8px; }
+  /* Four sections (with Email) don't fit one row on the narrowest phones: two rows of two. */
+  .view-tabs { grid-template-columns: repeat(2, minmax(0,1fr)); }
 }
 @media (prefers-reduced-motion: no-preference) {
   :is(.view-tabs,.staff-dispatch-modes) button { transition: background-color var(--motion-content), color var(--motion-content), scale var(--motion-press) var(--motion-spring); }

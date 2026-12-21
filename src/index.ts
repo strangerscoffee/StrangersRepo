@@ -143,6 +143,14 @@ export default {
     await deliverScheduledWork(batch, env, scheduledTasks, logScheduledFailure);
   },
 
+  // Email orders (src/emailOrders/): mail Gmail forwards from sales@ through Cloudflare Email Routing.
+  async email(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext): Promise<void> {
+    await ensureSchema(env);
+    const { receiveEmail } = await import("./emailOrders/receive");
+    try { await receiveEmail(message, env, ctx, `https://${env.COOKIE_DOMAIN || "staffstrangerscoffee.com"}/`); }
+    catch (error) { console.error("Email orders: couldn't take an email", redactErrorText(String(error))); }
+  },
+
   // Cron triggers are configured in wrangler.jsonc.
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(ensureSchema(env).then(async () => {
@@ -210,6 +218,12 @@ function scheduledTasks(env: Env, event: Tick): JobTask[] {
       ["invoice-batches", () => runInvoiceBatches(env)],
       ["staff-emails", () => deliverStaffEmails(env)],
       ["diary-reminders", () => deliverDiaryReminders(env)],
+      ["email-orders", async () => {
+        if (!await env.DB.prepare("SELECT 1 FROM email_orders WHERE state='reading' LIMIT 1").first()
+          && !await env.DB.prepare("SELECT 1 FROM email_order_ignored LIMIT 1").first()) return false;
+        const { readWaiting } = await import("./emailOrders/read");
+        return readWaiting(env, links.diary);
+      }],
       ["holiday-reminders", () => runHolidayReminders(env, links, at)],
       ["quickbooks-payments", async () => {
         if (!env.QUICKBOOKS_CLIENT_ID && !env.QUICKBOOKS_PRODUCTION_CLIENT_ID &&

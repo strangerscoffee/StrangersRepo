@@ -1,0 +1,44 @@
+/* The staff orders page's Email orders tab (public/orders/email-orders.js). */
+.eo-panel{display:grid;gap:12px}
+.eo-banner{display:grid;gap:8px}
+.eo-banner:empty{display:none}
+.account-banner.eo-trial{display:block;margin:0;background:var(--tint);color:var(--fg);font-weight:500}
+.eo-banner .account-banner{margin:0}
+.eo-filters{display:flex;gap:6px;flex-wrap:wrap}
+.eo-list{display:grid;gap:8px}
+.eo-row{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;text-align:left;width:100%}
+.eo-main{display:grid;gap:3px;min-width:0}
+.eo-main b{overflow-wrap:anywhere}
+.eo-summary{color:var(--fg)}
+.eo-problem{color:var(--warn)}
+.eo-row .row-end{display:grid;justify-items:end;gap:4px;flex:none}
+.eo-gmail{display:grid;gap:6px;padding:12px;border:1px solid var(--line);border-radius:14px}
+.eo-chip{display:inline-block;justify-self:start;margin:2px 0;padding:2px 8px;border-radius:999px;font-size:13px;background:var(--tint);color:var(--fg)}
+.eo-chip.ok{background:var(--ok-bg);color:var(--ok)}
+.eo-chip.warn{background:var(--warn-bg);color:var(--warn)}
+.eo-prev{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font-size:12px;font-weight:600;background:var(--tint);color:var(--accent)}
+.eo-dialog{width:min(1100px,96vw)}
+.eo-detail{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start}
+@media (max-width:760px){.eo-detail{grid-template-columns:1fr}}
+.eo-original,.eo-draft{display:grid;gap:10px;min-width:0}
+.eo-body{margin:0;padding:12px;max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:14px;line-height:1.45;border-radius:12px;background:var(--sunk);border:1px solid var(--line)}
+.eo-meta{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:0}
+.eo-meta dt{color:var(--muted)}
+.eo-meta dd{margin:0;overflow-wrap:anywhere}
+.eo-lines,.eo-diff,.eo-senders,.eo-ignored{margin:0;padding:0;list-style:none;display:grid;gap:8px}
+.eo-lines li{display:grid;gap:2px;padding:10px 12px;border:1px solid var(--line);border-radius:12px}
+.eo-lines li.eo-unmatched{border-style:dashed;border-color:var(--warn)}
+.eo-said{font-style:italic}
+.eo-diff li::before{content:"• "}
+.eo-problems ul{margin:6px 0 0;padding-left:18px}
+.eo-choose{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}
+.eo-dismiss{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;flex:1}
+.eo-dismiss input{min-width:0;flex:1}
+.eo-settings{display:grid;gap:20px}
+.eo-settings section{display:grid;gap:10px}
+.eo-senders li,.eo-ignored li{display:flex;justify-content:space-between;align-items:center;gap:10px;overflow-wrap:anywhere}
+.eo-add{display:grid;gap:8px}
+.eo-found{display:flex;gap:6px;flex-wrap:wrap}
+.eo-found:empty{display:none}
+.no-from-email{margin:0}
+.eo-senders li button,.eo-ignored li button{flex:none}

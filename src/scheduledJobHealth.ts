@@ -26,6 +26,7 @@ export const jobs = {
   "invoice-batches": ["Invoice batches", 20 * minute],
   "staff-emails": ["Staff email delivery", 20 * minute],
   "diary-reminders": ["Diary reminders", 20 * minute],
+  "email-orders": ["Email orders", 20 * minute],
   "holiday-reminders": ["Holiday reminders", 20 * minute],
   "quickbooks-payments": ["QuickBooks jobs", 20 * minute],
   "weekly-summaries": ["Weekly manager summaries", 7 * day + 6 * hour],

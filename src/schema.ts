@@ -1200,6 +1200,10 @@ const MIGRATIONS: Migration[] = [
     ]);
   } },
   { id: 126, name: "Extra hours claims", run: migrateExtraHours },
+  { id: 127, name: "Email orders", run: async env => {
+    const { migrateEmailOrders } = await import("./emailOrders/store");
+    await migrateEmailOrders(env);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

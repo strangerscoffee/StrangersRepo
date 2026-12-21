@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { pairUp, ukDay } from "../src/invoicing/quickbooksMatchMath.ts";
 import { createTestHarness } from "wrangler";
-import { ROOT, SETUP_CODE } from "./harness.mjs";
+import { ROOT, SETUP_CODE, localConfig } from "./harness.mjs";
 import { startQuickBooksProvider, quickBooksVars } from "./quickbooks-provider.mjs";
 
 const at = (date, time = "10:00") => Date.parse(`${date}T${time}:00Z`);
@@ -105,7 +105,7 @@ before(async () => {
   provider = await startQuickBooksProvider();
   // Keep the requests, scheduled work and fixture SQL on one ephemeral D1 binding.
   // A separate `wrangler d1 execute` process opens the same SQLite file and can take a conflicting snapshot.
-  srv = createTestHarness({ root: ROOT, workers: [{ configPath: "wrangler.jsonc", vars: {
+  srv = createTestHarness({ root: ROOT, workers: [{ configPath: localConfig(), vars: {
     ADMIN_HOST: "", PREVIEW_HOST: "", WHOLESALE_MINIMUM_ORDER_GRAMS: "0", WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: "no",
     WRITE_LIMIT_PER_15_MIN: "4000", SETUP_CODE, ...quickBooksVars(provider.origin),
     QUICKBOOKS_REDIRECT_URI: "http://127.0.0.1" + root + "/quickbooks/callback",
