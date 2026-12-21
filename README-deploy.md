@@ -215,6 +215,32 @@ Every new customer order can be posted to a Slack channel (Strangers uses #C0CH4
 
 Delete the secret to stop the posts. If Slack refuses a post, it's tried again every 5 minutes, up to six times, and then Admin's Overview says so.
 
+## Email orders (Gmail → Cloudflare Email Routing → Workers AI)
+
+Customers' order emails to sales@strangerscoffee.com become drafts on the staff orders page's **Email** tab
+(`src/emailOrders/`). Nothing is ordered until someone places the draft through "New order for a customer". Setup, once:
+
+1. **Receiving address (Cloudflare, free).** Dashboard → the `staffstrangerscoffee.com` zone → Email → Email Routing.
+   Turn it on for a **subdomain**, such as `in.staffstrangerscoffee.com` (Cloudflare adds that subdomain's MX and SPF
+   records; the main domain's mail is untouched). Then Routing rules → Create address: a custom address on that
+   subdomain, such as `orders-7k2m@in.staffstrangerscoffee.com` (a hard-to-guess name keeps spam away), action
+   **Send to a Worker**, this Worker.
+2. **Switch it on (staff orders page → Email → Settings, admins).** Enter the same address under Receiving address,
+   tick Email orders on, leave Trial on, and save. Until it's on, only Gmail's confirmation (below) is kept.
+3. **Gmail forwarding.** In the sales@ Gmail: Settings → Forwarding and POP/IMAP → Add a forwarding address → the
+   receiving address. Gmail emails a confirmation code to it: it shows on the Email tab (admins only) within a minute.
+   Enter the code in Gmail, then choose "Forward a copy of incoming mail to …" and **keep Gmail's copy in the Inbox**
+   (forwarding doesn't mark anything as read).
+4. **Workers AI** needs nothing more: the `ai` binding in `wrangler.jsonc` connects it on deploy. The free allowance is
+   10,000 neurons a day (reset 00:00 UTC); the Daily AI limit in Settings (default 8,000) stops before it, and an email
+   past the limit waits as "needs attention" to be entered by hand. Each email costs about 100.
+5. **Slack** uses the orders channel's existing `SLACK_ORDERS_WEBHOOK_URL`, in shop hours like new orders.
+
+Only mail from an existing customer's order or accounts email, or an address an admin approved in Settings, is read;
+everything else is ignored before the AI sees it (sender and subject kept 14 days, under Recently ignored). The trial
+keeps drafts from being placed: staff enter email orders by hand as usual and each draft shows whether it matches.
+Untick Trial in Settings when the drafts have been right for a week.
+
 ## Daily diary reminders in Slack
 
 The Cafe, ASG and the Roastery each get two messages a day in their own channel, saying what's still to do in the Kitchen Diary at that site: today's opening and closing checks, fridge and freezer temperatures and the day's sign-off; the last open day if it wasn't signed off; the end-of-week checks and sign-off (last week if it wasn't signed off, and this week on its last open day); and any overdue cleaning, extra checks, fire safety checks or 4-weekly review. Nothing is sent on a day the site is closed. Times (UK):

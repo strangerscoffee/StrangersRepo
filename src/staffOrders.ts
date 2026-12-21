@@ -31,6 +31,8 @@ import {wholesaleDeliveryProgress} from "./wholesale/customerParcels";
 import {handleWholesaleRoyalMail,ROYAL_MAIL_ORDER_ROUTE} from "./wholesaleRoyalMail";
 import {LIVE_ACCOUNTING_JOIN,UNCONFIRMED_BALANCE_SQL,PAYMENT_DUE_SQL,OUTSTANDING_BALANCE_SQL} from "./quickbooks/observations";
 import {londonToday} from "./rota/util";
+import {checkApproval,handleEmailOrders,markApproved} from "./emailOrders/routes";
+import type {Row as EmailRow} from "./emailOrders/store";
 
 type PaymentFlags = { overdue: boolean; review: boolean };
 async function paymentFlags(env: Env, customerIds: string[]) {
@@ -152,8 +154,17 @@ export async function handleOrderEntry(req: Request, env: Env, route: string, us
   // Taking an order for a customer (by email, phone or at the door): the same checks as the ordering site, at
   // today's catalogue prices, which this page never shows.
   if(route==="orders"&&req.method==="POST"){
-    const placed=await takeOrderFor(req,env,user,{admin:"",diary:new URL(links.diary||"/",req.url).href,preview:links.preview},ctx);
+    // From an email order (the Email orders tab): checked first, linked once placed.
+    let fromEmail:EmailRow|null=null;
+    const placed=await takeOrderFor(req,env,user,{admin:"",diary:new URL(links.diary||"/",req.url).href,preview:links.preview},ctx,async submitted=>{
+      fromEmail=await checkApproval(env,submitted.emailOrderId);
+      if(!fromEmail)return;
+      const id=typeof submitted.requestId==="string"?"WS-"+submitted.requestId.replaceAll("-","").toUpperCase():"";
+      if(fromEmail.state==="approved"&&fromEmail.order_id!==id)throw new ApiError(409,"email_order_placed",`This email order was already placed as ${fromEmail.order_id} by ${fromEmail.approved_by}.`);
+      if(fromEmail.state==="dismissed")throw new ApiError(409,"email_order_closed",`${fromEmail.dismissed_by} closed this email order (${fromEmail.dismissed_reason}). Reopen it first.`);
+    });
     await requireStaffOrders(env,user);
+    if(fromEmail)await markApproved(env,fromEmail,{id:placed.order.id,customerId:placed.order.customerId,business:placed.order.business},user);
     return json({order:staffView(placed.order),created:placed.created},placed.created?201:200);
   }
   if (req.method !== "GET") return null;
@@ -177,6 +188,11 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   if (!validation) await requireStaffOrders(env,user);
   const entry = await handleOrderEntry(req, env, route, user, links, ctx, session);
   if (entry) return entry;
+  if(route==="email-orders"||route.startsWith("email-orders/")){
+    const response=await handleEmailOrders(req,env,route,user,session,new URL(links.diary||"/",req.url).href);
+    await requireStaffOrders(env,user);
+    return response;
+  }
   if(route==="handover"){
     if(req.method==="HEAD")return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
     const response=await handleCollectionHandovers(req,env,user);

@@ -99,6 +99,9 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
     { key: "royalMailCustody", sql: `SELECT shipment_id,booking_operation,provider_id,number,event_at,event_code,event_kind,observed_at
       FROM wholesale_royal_mail_custody ORDER BY shipment_id,observed_at` },
     { key: "announcement", sql: "SELECT * FROM wholesale_announcement" },
+    { key: "emailOrders", sql: "SELECT * FROM email_orders WHERE state<>'gmail' ORDER BY received_at" },
+    { key: "emailOrderSenders", sql: "SELECT * FROM email_order_senders ORDER BY email" },
+    { key: "emailOrderSettings", sql: "SELECT * FROM email_order_settings" },
     { key: "tabs", sql: "SELECT * FROM wholesale_tabs ORDER BY cleared_at" },
     { key: "history.insightsStockCounts", sql: "SELECT * FROM insights_stock_counts ORDER BY coffee" },
     { key: "roasting.lots", sql: "SELECT * FROM roasting_lots ORDER BY id" },
@@ -197,6 +200,7 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
     royalMailBoxPlans: rows("royalMailBoxPlans"),
     royalMailCustody: rows("royalMailCustody"),
     wholesaleAnnouncement: rows("announcement"),
+    emailOrders: { emails: rows("emailOrders"), senders: rows("emailOrderSenders"), settings: rows("emailOrderSettings")[0] ?? null },
     wholesaleTabs: rows("tabs"),
     roasting: { lots: rows("roasting.lots"), batches: rows("roasting.batches"),
       events: rows("roasting.events"), stockState: rows("roasting.stock") },

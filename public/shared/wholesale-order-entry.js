@@ -41,7 +41,9 @@
   // Taking an order for a customer who emailed, phoned or came to the door. Bags and grinds only: the catalogue's
   // prices apply, as on the ordering site. One request ID per order, kept if the answer is lost, so a retry can't
   // place it twice.
-  function newOrder(customer){
+  // prefill: an email order's draft (the Email orders tab), {emailOrderId, lines, delivery, locationId, reference,
+  // note}: applied once the customer's catalogue has loaded, and sent as emailOrderId so the email is marked placed.
+  function newOrder(customer,prefill=null){
    reset();
    const owner=identity();
    if(!owner||!root.isConnected)return;
@@ -52,7 +54,7 @@
     const error=e instanceof SyntaxError?'Saved order recovery data is unreadable.':e instanceof DOMException?'Enable browser storage before placing orders, so an interrupted order can be recovered.':e.message;
     draft={owner,blockedRecovery:true,error,sending:false};drawNewOrder();return;
    }
-   draft={owner,customer:customer||null,catalogue:null,lines:[],source:'Email',onTab:false,delivery:'Roastery collection',locationId:null,reference:'',note:'',emailCustomer:true,requestId:crypto.randomUUID(),sending:false,error:'',search:'',searchRequest:0};
+   draft={owner,customer:customer||null,catalogue:null,lines:[],source:'Email',onTab:false,delivery:'Roastery collection',locationId:null,reference:'',note:'',emailCustomer:true,requestId:crypto.randomUUID(),sending:false,error:'',search:'',searchRequest:0,prefill};
    drawNewOrder();
    if(customer)chooseCustomer(customer);else $('newOrderForm').querySelector('input')?.focus();
   }
@@ -100,7 +102,20 @@
     if(customer.status==='On hold')throw new Error(`${customer.business} is on hold. Choose another customer or retry when the hold is lifted.`);
     current.locationId=customer.locations.find(l=>l.id===customer.defaultLocationId)?.id||customer.locations[0]?.id||'primary';
     current.emailCustomer=!!customer.email&&current.source==='Email';
-    current.catalogue=data;current.lines=[blankLine()];drawNewOrder();
+    current.catalogue=data;current.lines=[blankLine()];
+    const pre=current.prefill;
+    if(pre){
+     const lines=(pre.lines||[]).filter(l=>data.products.some(p=>p.id===l.productId&&p.inStock)).map(l=>{
+      const p=data.products.find(x=>x.id===l.productId);
+      return {productId:p.id,pack:p.packs.includes(l.pack)?l.pack:p.packs[0],grind:p.grinds.some(g=>g.id===l.grind)?l.grind:p.grinds[0]?.id||'beans',quantity:l.quantity};
+     });
+     if(lines.length)current.lines=lines;
+     const delivery=pre.delivery==='Roastery collection'?pre.delivery:pre.delivery===BIKE_DELIVERY&&customer.localBikeDelivery?BIKE_DELIVERY:pre.delivery?(customer.localBikeDelivery?BIKE_DELIVERY:'Delivery'):'';
+     if(delivery)current.delivery=delivery;
+     if(customer.locations.some(l=>l.id===pre.locationId))current.locationId=pre.locationId;
+     current.reference=pre.reference||'';current.note=pre.note||'';current.source='Email';current.emailCustomer=!!customer.email;
+    }
+    drawNewOrder();
     $('noCoffee-1')?.focus({preventScroll:true});
    }catch(e){if(!e.quiet&&active(current)&&current.requestId===catalogueId){current.error=e.message;drawNewOrder();}}
   }
@@ -196,7 +211,8 @@
    }else{
     const locs=c.locations||[],loc=locs.find(l=>l.id===draft.locationId)||locs[0];
     parts.push(el('div',{class:'no-customer'},el('div',{class:'no-customer-name'},el('span',{class:'no-customer-icon','aria-hidden':'true'},svgi('<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>')),el('div',{},el('span',{class:'row-meta'},'Customer'),el('b',{},c.business))),
-     el('button',{type:'button',class:'btn soft sm',onclick:()=>newOrder(null)},'Change customer')));
+     el('button',{type:'button',class:'btn soft sm',onclick:()=>newOrder(null,draft.prefill)},'Change customer')));
+    if(draft.prefill)parts.push(el('p',{class:'account-banner review no-from-email'},'From an email order: check the bags and details against the email before placing it.'));
     if(!draft.catalogue){
      if(!draft.error)parts.push(SC.skeleton({label:'Loading coffees…',rows:2}));
      else parts.push(el('button',{type:'button',class:'btn soft',onclick:()=>chooseCustomer(c)},'Retry catalogue'));
@@ -259,7 +275,8 @@
      current.pending={identity:current.owner,business:current.customer.business,at:Date.now(),uncertain:false,payload:{
       requestId:current.requestId,customerId:current.customer.id,customerVersion:current.customer.version,
       source:current.source,emailCustomer:current.emailCustomer,onTab:current.onTab,lines,delivery:current.delivery,
-      locationId:current.locationId||'primary',reference:current.reference.trim(),customerNote:current.note.trim()
+      locationId:current.locationId||'primary',reference:current.reference.trim(),customerNote:current.note.trim(),
+      ...(current.prefill?.emailOrderId?{emailOrderId:current.prefill.emailOrderId}:{})
      }};
      retainAttempt(current.pending); // Persist before POST. Failure here must never create an order.
     }catch{current.pending=null;current.error='This browser could not save order recovery details. Enable browser storage, then try again.';drawNewOrder();return;}
