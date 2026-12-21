@@ -93,10 +93,10 @@ html body .storefront-header {
   background: transparent;
   padding-inline: max(10px, var(--side-inset));
 }
-/* The announcement keeps a solid band: it fills the iPhone's top safe area, and
-   storefront-head.js gives the browser bar the same colour (--u-top-bar: #dcecf5 /
-   #05070b). In dark mode that is the page's own black, so the status bar, the
-   band and the page are one colour instead of a navy strip over a black page. */
+/* The announcement keeps a solid band at the top of the page: it fills the iPhone's
+   top safe area, and storefront-head.js gives the browser bar the same colour
+   (--u-top-bar: #dcecf5 / #05070b; in dark mode the page's own black, so there's
+   no navy strip over a black page). */
 html body .storefront-header > .notice {
   margin-inline: calc(-1 * max(10px, var(--side-inset)));
   color: var(--ink);
@@ -109,9 +109,13 @@ html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) body
 html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) body .storefront-header > .notice {
   box-shadow: inset 0 -1px light-dark(transparent, rgba(255, 255, 255, .07));
 }
-/* Once the page scrolls, fill the strip above the floating header (and behind its
-   rounded top corners) with the status bar's colour, so nothing peeks through the
-   gap. data-storefront-scrolled is set by storefront-head.js. */
+/* Once the page scrolls, the announcement fades away and the strip above the
+   floating header (and behind its rounded top corners) shows the site's own
+   background, the page colour and its soft glow lined up with the fixed glow
+   behind the page, so nothing peeks through the gap. storefront-head.js sets
+   data-storefront-scrolled and the browser bar colour to match. */
+html body .storefront-header > .notice { transition: opacity .25s var(--ease, ease); }
+html[data-storefront-scrolled] body .storefront-header > .notice { opacity: 0; }
 html body .storefront-header::before {
   content: "";
   position: absolute;
@@ -119,9 +123,19 @@ html body .storefront-header::before {
   height: calc(100% - 30px); /* down to about halfway into the header */
   z-index: -1;
   pointer-events: none;
-  background: linear-gradient(var(--u-top-bar, var(--paper)) calc(100% - 16px), transparent);
+  background: var(--paper);
+  -webkit-mask-image: linear-gradient(#000 calc(100% - 16px), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 16px), transparent);
   opacity: 0;
-  transition: opacity .2s var(--ease, ease);
+  transition: opacity .25s var(--ease, ease);
+}
+html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) body .storefront-header::before {
+  /* The header sticks with its top at -announcement-height, so the glow is moved
+     down by that much to sit exactly where the page's fixed glow is. */
+  background: var(--u-ambient), var(--cover);
+  background-size: 100% 100vh;
+  background-position: 0 var(--announcement-height, 0px);
+  background-repeat: no-repeat;
 }
 html[data-storefront-scrolled] body .storefront-header::before { opacity: 1; }
 html body .storefront-header .site-header {
