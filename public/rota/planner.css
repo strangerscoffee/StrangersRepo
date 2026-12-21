@@ -71,9 +71,11 @@
 .amhead .t{display:grid;flex:1;min-width:0}.amhead .t .s{font-size:13px;color:var(--muted)}
 .amsum{font-size:14px;font-weight:650;font-variant-numeric:tabular-nums;color:var(--muted);text-align:right}
 .amsum.up{color:var(--ot)}.amsum.down{color:var(--warn)}
-.amslide{display:grid;grid-template-columns:72px 1fr 52px;gap:10px;align-items:center;font-size:14px;color:var(--muted);font-weight:600}
+.amslide{display:grid;grid-template-columns:72px minmax(0,1fr) 80px;gap:10px;align-items:center;font-size:14px;color:var(--muted);font-weight:600}
 .amslide input[type=range]{width:100%;min-width:0;height:32px;accent-color:var(--accent);margin:0}
-.amslide output{font-variant-numeric:tabular-nums;font-weight:700;color:var(--fg);font-size:16px;text-align:right}
+.amslide>label{color:inherit;font:inherit}
+.amslide .amtime{-webkit-appearance:none;appearance:none;box-sizing:border-box;inline-size:80px;min-inline-size:0;min-height:40px;padding:0 8px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--fg);font:inherit;font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;text-align:center}
+.amslide .amtime[aria-invalid]{border-color:var(--bad,#d33)}
 .amfoot{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .amfoot>input[type=text]{flex:1 1 200px;min-height:40px;font-size:16px;min-width:0;box-sizing:border-box}
 .amquick{display:flex;flex-wrap:wrap;gap:var(--workspace-gap,8px);flex-basis:100%}

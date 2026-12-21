@@ -836,7 +836,7 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     const row = m.page.locator(".amrow", { hasText: "Alex Brown" });
     await row.waitFor();
     await row.locator('input[type=range]').nth(1).evaluate((r) => { r.value = "720"; r.dispatchEvent(new Event("input", { bubbles: true })); });
-    assert.equal(await row.locator("output").nth(1).innerText(), "12:00");
+    assert.equal(await row.locator("input.amtime").nth(1).inputValue(), "12:00");
     await row.locator(".amwhy select").selectOption("Went home sick");
     await row.locator(".btn", { hasText: "Save" }).click();
     await m.page.locator("#toast", { hasText: "Alex: 00:30–12:00 saved" }).waitFor();
@@ -847,6 +847,21 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     await a.page.locator("#onShift .onshift-toggle", { hasText: "You · 00:30–12:00" }).waitFor();
     await a.page.locator("#onShift .onshift-toggle").click();
     await a.page.locator("#onShiftList", { hasText: "00:30–12:00 (was 00:30–23:30)" }).waitFor();
+
+    // Any exact time can be typed beside the slider, up to 23:59, past where the slider reached before.
+    const row2 = m.page.locator(".amrow", { hasText: "Alex Brown" });
+    const finish = row2.locator("input.amtime").nth(1);
+    await finish.fill("23:59");
+    assert.equal(await row2.getByRole("slider", { name: "Alex finished at" }).getAttribute("max"), "1439");
+    await row2.locator(".amwhy select").selectOption("Stayed late");
+    await row2.locator(".btn", { hasText: "Save" }).click();
+    await m.page.locator("#toast", { hasText: "Alex: 00:30–23:59 saved" }).waitFor();
+    w = await call("GET", "/api/rota/week?start=" + week);
+    assert.equal(w.shifts[0].actualEnd, "23:59");
+    await finish.fill("12:00");
+    await row2.locator(".amwhy select").selectOption("Went home sick");
+    await row2.locator(".btn", { hasText: "Save" }).click();
+    await m.page.locator("#toast", { hasText: "Alex: 00:30–12:00 saved" }).waitFor();
 
     // A pickup: an open shift at the Cafe tomorrow, claimed by Alex, approved by the manager.
     const open = (await call("POST", "/api/rota/shifts", { site: "cafe", day: addDays(today, 1), start: "08:00", end: "12:00", breakMins: 0 })).shift;
