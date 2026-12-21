@@ -1426,9 +1426,11 @@ export default function createPlanner({
     }
     // A typed time: any minute of the day. It stretches its slider when it's outside the slider's reach.
     // The times themselves are kept in st and en, so a typed minute that isn't on the slider's 5-minute steps stays exact.
-    const typed = (box, finished) => {
+    // While typing (whole false) only a finished time counts, "18:00" or "1800", so the "1" or "180" on the way
+    // to it changes nothing; leaving the box also takes "930" and "18".
+    const typed = (box, whole) => {
       const v = box.value.trim();
-      const m = /^(\d{1,2})[:.](\d{2})$/.exec(v) || (/^\d{3,4}$/.test(v) ? [v, v.slice(0, -2), v.slice(-2)] : finished && /^\d{1,2}$/.test(v) ? [v, v, "00"] : null);
+      const m = /^(\d{1,2})[:.](\d{2})$/.exec(v) || (/^\d{4}$/.test(v) || (whole && /^\d{3}$/.test(v)) ? [v, v.slice(0, -2), v.slice(-2)] : whole && /^\d{1,2}$/.test(v) ? [v, v, "00"] : null);
       if (!m) return null;
       const h = Number(m[1]), mi = Number(m[2]);
       return h < 24 && mi < 60 ? h * 60 + mi : null;
@@ -1442,18 +1444,26 @@ export default function createPlanner({
       if (from === startR) st = Number(startR.value);
       // The finish slider moves in 5-minute steps; its far end is 23:59.
       if (from === endR) en = Number(endR.value) > Number(endR.max) - 5 ? Number(endR.max) : Number(endR.value);
-      if (en < st) {
-        if (from === eOut || from === endR) st = en;
-        else en = st;
-      }
+      // A slider stops at the other time; it never moves the other one. A typed time never moves the other either:
+      // a finish before the start is shown as a problem until one of them is changed.
+      if (en < st && from === endR) { en = st; endR.value = String(en); }
+      if (en < st && from === startR) { st = en; startR.value = String(st); }
       if (from !== startR) place(startR, st);
-      if (from !== endR) place(endR, en);
+      if (from !== endR) place(endR, Math.max(en, st));
+      if (from !== sOut) sOut.value = hhmm(st);
+      if (from !== eOut) eOut.value = hhmm(en);
+      if (en < st) {
+        (from === sOut ? sOut : eOut).setAttribute("aria-invalid", "true");
+        sum.textContent = "They can’t finish before they start";
+        sum.className = "amsum";
+        save.disabled = true;
+        return;
+      }
+      for (const box of [sOut, eOut]) if (box !== from) box.removeAttribute("aria-invalid");
       const minutes = actualBreak();
       const breakOnly = st === ps && en === pe && minutes !== null && !breakTooLong(minutes) && minutes !== x.breakMins;
       if (!picked) reasonSel.value = en === st ? "Off sick" : st > ps ? "Late" : en < pe ? "Left early" : en > pe ? "Stayed late" : breakOnly ? "Break corrected" : "Late";
       why.hidden = reasonSel.value !== "other";
-      if (from !== sOut) sOut.value = hhmm(st);
-      if (from !== eOut) eOut.value = hhmm(en);
       if (minutes === null || breakTooLong(minutes)) {
         brkIn.setAttribute("aria-invalid", "true");
         sum.textContent = minutes === null ? "Enter a whole number from 0 to 180 minutes." : "Break can’t be longer than time worked";
@@ -1471,14 +1481,14 @@ export default function createPlanner({
     }
     startR.oninput = () => draw(startR); endR.oninput = () => draw(endR); brkIn.oninput = () => draw(); why.oninput = () => draw();
     // While typing, a time counts once it's whole; leaving the box tidies it, or puts back the last good time.
-    sOut.oninput = () => { const v = typed(sOut, false); sOut.toggleAttribute("aria-invalid", v == null && sOut.value.trim().length >= 3); if (v != null) { st = v; draw(sOut); } };
-    eOut.oninput = () => { const v = typed(eOut, false); eOut.toggleAttribute("aria-invalid", v == null && eOut.value.trim().length >= 3); if (v != null) { en = v; draw(eOut); } };
+    sOut.oninput = () => { const v = typed(sOut, false); sOut.toggleAttribute("aria-invalid", v == null && sOut.value.trim().length >= 5); if (v != null) { st = v; draw(sOut); } };
+    eOut.oninput = () => { const v = typed(eOut, false); eOut.toggleAttribute("aria-invalid", v == null && eOut.value.trim().length >= 5); if (v != null) { en = v; draw(eOut); } };
     sOut.onchange = () => { const v = typed(sOut, true); if (v != null) st = v; sOut.removeAttribute("aria-invalid"); draw(); };
     eOut.onchange = () => { const v = typed(eOut, true); if (v != null) en = v; eOut.removeAttribute("aria-invalid"); draw(); };
     reasonSel.onchange = () => { picked = true; draw(); if (reasonSel.value === "other") why.focus(); };
     save.onclick = async () => {
       const minutes = actualBreak();
-      if (minutes === null || breakTooLong(minutes)) return;
+      if (minutes === null || breakTooLong(minutes) || en < st) return;
       if (matchesPlan(minutes)) return writeActual({ clear: true }, "Back to the plan");
       if (reasonSel.value === "other" && !why.value.trim()) { why.focus(); toast("Type the reason, or choose one from the list."); return; }
       await writeActual({ start: hhmm(st), end: hhmm(en), breakMins: minutes, note: reason() }, `${first(nm)}: ${hhmm(st)}–${hhmm(en)} saved`);
