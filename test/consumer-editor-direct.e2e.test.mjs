@@ -62,12 +62,9 @@ test('clicking the storefront text, nested controls and photo opens the matching
     const directText = panel.locator('[data-direct-kind=text]');
     const shop = canvas.locator('.home-hero-shop');
     const emphasis = title.locator('em');
-    const canvasFont = await title.evaluate(async node => {
-      const fonts = await node.ownerDocument.fonts.load('700 40px Sansita', node.textContent);
-      return {family:node.ownerDocument.defaultView.getComputedStyle(node).fontFamily, loaded:fonts.length};
-    });
-    assert.match(canvasFont.family, /\bSansita\b/, 'the editable canvas uses the storefront heading font');
-    assert.ok(canvasFont.loaded > 0, 'the editable canvas loads the storefront heading font');
+    // The storefront's headings use the system font (unified.css), like the other apps.
+    const canvasFont = await title.evaluate(node => node.ownerDocument.defaultView.getComputedStyle(node).fontFamily);
+    assert.match(canvasFont, /-apple-system.*system-ui/, 'the editable canvas uses the storefront heading font');
     await emphasis.scrollIntoViewIfNeeded();
     const click = await emphasis.evaluate(element => {
       const doc = element.ownerDocument;
@@ -82,10 +79,8 @@ test('clicking the storefront text, nested controls and photo opens the matching
     });
     await page.mouse.click(click.x,click.y);
     await directText.waitFor();
-    assert.ok(await directText.evaluate(async node => {
-      const fonts = await document.fonts.load('700 40px CeDirectSansita', node.textContent);
-      return getComputedStyle(node).fontFamily.includes('CeDirectSansita') && fonts.length > 0;
-    }), 'the inline overlay loads the matching storefront font');
+    assert.equal(await directText.evaluate(node => getComputedStyle(node).fontFamily), canvasFont,
+      'the inline overlay uses the matching storefront font');
     assert.equal(await fieldValue(directText), original);
     const caret = await directText.evaluate(input => {
       if ('selectionStart' in input) return [input.selectionStart,input.selectionEnd];
