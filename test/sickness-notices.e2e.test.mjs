@@ -43,7 +43,9 @@ for (const [device, viewport] of [["phone", { width: 390, height: 844 }], ["ipad
       const desktop = viewport.width >= 1024;
       const menuBadge = desktop ? p.locator('#sideNav [data-go="sickness"] .badge') : p.locator('#adminMenu[data-go="more"] .badge');
       await menuBadge.waitFor();
-      assert.equal((await menuBadge.innerText()).trim(), "1");
+      // On phones and iPads the More button's count also includes invoice items needing attention.
+      if (desktop) assert.equal((await menuBadge.innerText()).trim(), "1");
+      else await p.waitForFunction(() => /1 new sickness form/.test(document.querySelector('#adminMenu[data-go="more"] .badge')?.getAttribute("aria-label") || ""));
       assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
       if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/sick-notice-${device}-${colorScheme}.png` });
       if (!desktop) {
@@ -51,14 +53,16 @@ for (const [device, viewport] of [["phone", { width: 390, height: 844 }], ["ipad
         assert.equal((await p.locator('.more-link[data-go="sickness"] .badge').innerText()).trim(), "1");
         await p.locator('.more-link[data-go="sickness"]').click();
       } else await p.locator('#sideNav [data-go="sickness"]').click();
-      await p.waitForFunction(() => !document.querySelector('#sideNav [data-go="sickness"] .badge, #adminMenu[data-go="more"] .badge'));
+      const noSickness = () => !document.querySelector('#sideNav [data-go="sickness"] .badge') &&
+        !/sickness/.test(document.querySelector('#adminMenu[data-go="more"] .badge')?.getAttribute("aria-label") || "");
+      await p.waitForFunction(noSickness);
       await p.waitForTimeout(300);
       assert.equal((await call("GET", "/api/admin/sickness/new")).body.count, 0);
       // The notice stays on the Overview until dismissed.
       await p.goto(srv.base + "/admin#overview");
       await p.reload();
       await notice.waitFor();
-      assert.equal(await p.locator('#adminMenu[data-go="more"] .badge, #sideNav [data-go="sickness"] .badge').count(), 0);
+      assert.equal(await p.evaluate(noSickness), true);
       await notice.getByRole("button", { name: /Dismiss/i }).click();
       await notice.waitFor({ state: "detached" });
       assert.deepEqual(errors, []);
