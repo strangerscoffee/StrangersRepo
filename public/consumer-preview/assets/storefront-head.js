@@ -11,7 +11,6 @@
   }
 
   const schemeKey = 'strangers-storefront-scheme';
-  const motionKey = 'strangers-storefront-motion';
   const root = document.documentElement;
   const deviceScheme = matchMedia('(prefers-color-scheme: dark)');
   const deviceMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -20,7 +19,6 @@
   const editorialRoutes = new Set(['/brewguides/', '/location/', '/about/']);
   const productPage = path => path.startsWith('/coffee/p/');
   let manualScheme = null;
-  let manualPause = false;
   let scheme;
   let footerReady = false;
   let coverReady = false;
@@ -45,9 +43,7 @@
   function readPreferences() {
     try {
       const savedScheme = localStorage.getItem(schemeKey);
-      const savedMotion = localStorage.getItem(motionKey);
       manualScheme = savedScheme === 'light' || savedScheme === 'dark' ? savedScheme : null;
-      manualPause = savedMotion === 'paused';
     } catch {
       // Keep any choices made in this document if browser storage is unavailable.
     }
@@ -55,7 +51,7 @@
 
   function updatePreferences() {
     const dark = manualScheme ? manualScheme === 'dark' : deviceScheme.matches;
-    const paused = manualPause || deviceMotion.matches || connection?.saveData || root.hasAttribute('data-consumer-canvas');
+    const paused = deviceMotion.matches || connection?.saveData || root.hasAttribute('data-consumer-canvas');
     root.dataset.scheme = dark ? 'dark' : 'light';
     root.dataset.motion = paused ? 'paused' : 'running';
     const animateNavigation = !paused && !privatePage(location.pathname);
@@ -68,12 +64,6 @@
     if (scheme) {
       scheme.setAttribute('aria-checked', String(dark));
       scheme.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
-    }
-    if (footerReady) {
-      document.querySelector('[data-scheme-reset]').setAttribute('aria-disabled', String(!manualScheme));
-      const motion = document.querySelector('[data-motion-toggle]');
-      motion.hidden = deviceMotion.matches || Boolean(connection?.saveData);
-      motion.textContent = manualPause ? 'Resume motion' : 'Pause motion';
     }
     for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
       meta.content = meta.media ? (dark ? '#243954' : '#dcecf5') : (dark ? '#111622' : '#fcfdff');
@@ -187,30 +177,6 @@
       <nav aria-labelledby="footer-norwich"><h2 class="footer-nav-title" id="footer-norwich">Find us in Norwich</h2>
         <a href="/location/#pottergate">Pottergate</a><a href="/location/#dove-street">Dove Street</a><a href="/location/#all-saints-green">All Saints Green</a>
       </nav>`);
-    footer.insertAdjacentHTML('afterend', `
-      <div class="container norwich-footer-word" aria-hidden="true">STRANGERS</div>
-      <div class="container norwich-footer-bottom">
-        <div class="norwich-footer-settings" role="group" aria-label="Display preferences">
-          <button type="button" data-motion-toggle></button>
-          <button type="button" data-scheme-reset>Use device appearance</button>
-        </div>
-        <div class="norwich-footer-small">
-          <span>© ${new Date().getFullYear()} Strangers Coffee Company</span>
-          <span>Consumer preview · Demo orders only</span>
-        </div>
-      </div>`);
-    document.querySelector('[data-scheme-reset]').addEventListener('click', () => {
-      if (!manualScheme) return;
-      manualScheme = null;
-      savePreference(schemeKey, null);
-      updatePreferences();
-    });
-    document.querySelector('[data-motion-toggle]').addEventListener('click', () => {
-      manualPause = !manualPause;
-      savePreference(motionKey, manualPause ? 'paused' : null);
-      updatePreferences();
-    });
-
     return true;
   }
 
@@ -403,7 +369,7 @@
   deviceMotion.addEventListener('change', updatePreferences);
   connection?.addEventListener('change', updatePreferences);
   window.addEventListener('storage', event => {
-    if (event.key === null || event.key === schemeKey || event.key === motionKey) refreshPreferences();
+    if (event.key === null || event.key === schemeKey) refreshPreferences();
   });
   window.addEventListener('pageshow', event => {
     if (event.persisted) refreshPreferences();

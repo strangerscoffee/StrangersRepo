@@ -161,9 +161,8 @@ test('pausing motion before transition readiness keeps the storefront usable wit
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(server.base + '/about/');
-    const motion = page.getByRole('button', { name: 'Pause motion', exact: true });
-    await motion.waitFor();
-    await motion.evaluate(async button => {
+    await page.getByRole('switch', { name: 'Dark mode' }).waitFor();
+    await page.evaluate(() => {
       // Exercise the real Chromium promise while holding snapshot readiness
       // until the storefront receives the same transition as an arriving page.
       const commit = Promise.withResolvers();
@@ -171,11 +170,15 @@ test('pausing motion before transition readiness keeps the storefront usable wit
       const reveal = new Event('pagereveal');
       Object.defineProperty(reveal, 'viewTransition', { value: viewTransition });
       window.dispatchEvent(reveal);
-      button.click();
-      commit.resolve();
-      await viewTransition.finished;
+      window.heldTransition = { commit, viewTransition };
     });
-    await page.getByRole('button', { name: 'Resume motion', exact: true }).waitFor();
+    // The device asks for less motion while the transition is still waiting.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.waitForFunction(() => document.documentElement.dataset.motion === 'paused');
+    await page.evaluate(async () => {
+      window.heldTransition.commit.resolve();
+      await window.heldTransition.viewTransition.finished.catch(() => {});
+    });
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -253,30 +256,22 @@ for (const [layout, options] of [
       await page.emulateMedia({ colorScheme: 'dark' });
       await page.waitForFunction(() => document.documentElement.dataset.scheme === 'dark');
       assert.equal(await theme.getAttribute('aria-checked'), 'true');
+      // The footer has no wordmark, display buttons or small print (the owner's request, 21 Dec 2026).
+      assert.equal(await page.locator('.norwich-footer-word, .norwich-footer-bottom, [data-motion-toggle], [data-scheme-reset]').count(), 0);
 
       await theme.click();
-      await page.getByRole('button', { name: 'Pause motion', exact: true }).click();
       await page.getByRole('link', { name: /Free UK delivery on orders/ }).press('Enter');
       await page.waitForURL(server.base + '/shipping/');
       await theme.waitFor();
-      const paused = await storefrontNavigation(page);
-      if (paused) {
-        assert.equal(paused.motion, 'paused');
-        assert.equal(paused.scheme, 'light');
-        assert.equal(paused.snapshots, undefined, 'a saved pause suppresses the navigation animation');
-      }
-      assert.equal(await root.getAttribute('data-scheme'), 'light');
-      assert.equal(await root.getAttribute('data-motion'), 'paused');
-      assert.equal(await root.evaluate(html => getComputedStyle(html).scrollBehavior), 'auto');
-      assert.equal(await page.getByRole('button', { name: 'Resume motion', exact: true }).isVisible(), true);
-
-      await page.getByRole('button', { name: 'Use device appearance', exact: true }).click();
-      assert.equal(await root.getAttribute('data-scheme'), 'dark');
-      await page.getByRole('button', { name: 'Resume motion', exact: true }).click();
+      assert.equal(await root.getAttribute('data-scheme'), 'light', 'the chosen appearance carries to the next page');
+      assert.equal(await theme.getAttribute('aria-checked'), 'false');
       assert.equal(await root.getAttribute('data-motion'), 'running');
+
+      await theme.click();
+      assert.equal(await root.getAttribute('data-scheme'), 'dark');
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await page.waitForFunction(() => document.documentElement.dataset.motion === 'paused');
-      assert.equal(await page.getByRole('button', { name: 'Pause motion', exact: true }).isVisible(), false);
+      assert.equal(await root.evaluate(html => getComputedStyle(html).scrollBehavior), 'auto');
       await page.getByRole('contentinfo').getByRole('link', { name: 'About', exact: true }).press('Enter');
       await page.waitForURL(server.base + '/about/');
       const reduced = await storefrontNavigation(page);
@@ -287,6 +282,7 @@ for (const [layout, options] of [
       }
     } finally { await context.close(); }
   });
+
 }
 
 test('the mobile menu puts shopping first and keeps the finder and page links accessible', async () => {

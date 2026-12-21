@@ -330,56 +330,6 @@ html body .site-footer .footer-inner :is(a:not(.footer-brand), .text-button):is(
 }
 html body .site-footer :focus-visible { outline-color: var(--butter); }
 
-.norwich-footer-word {
-  margin-block: clamp(24px, 3vw, 46px) 16px;
-  color: var(--butter);
-  font-size: min(11.6vw, 164px);
-  font-weight: 900;
-  line-height: .96;
-  letter-spacing: -.025em;
-  white-space: nowrap;
-}
-.norwich-footer-bottom {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 20px;
-  padding-block-start: 16px;
-  border-block-start: 1px solid #b5c6dc40;
-}
-.norwich-footer-settings,
-.norwich-footer-small {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-}
-.norwich-footer-small {
-  font-size: .82rem;
-  color: #becce0;
-}
-.norwich-footer-settings { gap: 8px; }
-.norwich-footer-settings button {
-  min-height: 44px;
-  padding: 5px 13px;
-  border: 1px solid #b5c6dc66;
-  border-radius: 999px;
-  background: #b5c6dc0e;
-  color: #eef5ff;
-  font-size: .84rem;
-  line-height: 1.2;
-}
-.norwich-footer-settings button[aria-disabled="true"] {
-  border-color: #b5c6dc40;
-  background: transparent;
-  color: #becce0;
-  cursor: default;
-}
-.norwich-footer-settings button:hover:not([aria-disabled="true"]) {
-  border-color: var(--butter);
-  color: var(--butter);
-}
 
 @media (max-width: 1150px) {
   html:root { --header: 72px; }

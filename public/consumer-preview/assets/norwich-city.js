@@ -141,12 +141,12 @@ function scene(cupPath){
  <path d="M0 610Q197 485 481 500Q694 479 876 440V610Z" fill="@fore"/>
  <path d="M171 609Q460 482 860 508V609Z" fill="@deep"/>
  ${leaf(763,492,-2,1.65,'fore')}${leaf(780,476,14,2.3)}${leaf(807,505,44,1.8,'teal','sky')}
- <ellipse class="saucer-shadow" cx="515" cy="539" rx="243" ry="40" fill="#0d2636" opacity=".5"/>
+ <ellipse class="saucer-shadow" cx="497" cy="528" rx="168" ry="19" fill="#0d2636" opacity=".42"/>
+ <ellipse cx="497" cy="530" rx="104" ry="8" fill="#06141d" opacity=".55"/>
  <g class="latte">
- <image href="${cupPath}" x="261" y="246" width="492" height="328"/>
- <image href="/consumer-preview/assets/mark.svg" x="453" y="419" width="82" height="79" opacity=".955"/>
+ <image href="${cupPath}" x="321" y="239" width="395" height="295"/>
  </g>
- <g class="vapour" transform="translate(36 6) scale(.89 .806)" stroke="@steam" fill="none" stroke-linecap="round">
+ <g class="vapour" transform="translate(42 -6) scale(.89 .806)" stroke="@steam" fill="none" stroke-linecap="round">
  <path pathLength="1" d="M461 314c5-20-28-24-7-57s-13-40 2-67" stroke-width="6"/>
  <path pathLength="1" d="M503 303c23-41-46-49-7-102s-14-55 6-86" stroke-width="9"/>
  <path pathLength="1" d="M543 306c24-22-22-32 6-62s-7-44 1-64" stroke-width="5"/>
