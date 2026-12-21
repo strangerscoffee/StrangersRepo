@@ -25,6 +25,7 @@
   let transitionSheet;
   let transitionsEnabled;
   let activeTransition;
+  let headerScrolled = false;
 
   // Keep the scriptless editor and documents without this bootstrap out of native transitions.
   if ('onpagereveal' in window && 'adoptedStyleSheets' in document && CSS.supports('selector(:active-view-transition)')) {
@@ -65,8 +66,17 @@
       scheme.setAttribute('aria-checked', String(dark));
       scheme.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
     }
+    paintBrowserBar();
+  }
+
+  // The phone's status bar matches the announcement band (--u-top-bar in unified.css)
+  // at the top of the page, and the page's own background (--cover) once it scrolls.
+  function paintBrowserBar() {
+    const dark = root.dataset.scheme === 'dark';
     for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
-      meta.content = meta.media ? (dark ? '#243954' : '#dcecf5') : (dark ? '#111622' : '#fcfdff');
+      meta.content = meta.media
+        ? (dark ? '#05070b' : headerScrolled ? '#edf1f6' : '#dcecf5')
+        : (dark ? '#111622' : '#fcfdff');
     }
   }
 
@@ -150,6 +160,18 @@
       savePreference(schemeKey, manualScheme);
       updatePreferences();
     });
+
+    // Once the page has scrolled, the announcement fades and unified.css shows the
+    // site's background above the floating header.
+    const markScrolled = () => {
+      const now = scrollY > 2;
+      if (now === headerScrolled && root.hasAttribute('data-storefront-scrolled') === now) return;
+      headerScrolled = now;
+      root.toggleAttribute('data-storefront-scrolled', now);
+      paintBrowserBar();
+    };
+    addEventListener('scroll', markScrolled, { passive: true });
+    markScrolled();
 
     addSignature(nav.querySelector('.brand'));
     return scheme;

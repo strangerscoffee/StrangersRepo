@@ -428,12 +428,12 @@ html body .site-footer :focus-visible { outline-color: var(--butter); }
 }
 @media (max-width: 550px) {
   html body .site-header .nav-inner { width: calc(100% - 2 * max(10px, var(--side-inset))); }
-  .site-header .norwich-signature { font-size: 1.02rem; }
-  html body .site-header .brand img { width: 32px; height: 32px; }
+  .site-header .norwich-signature { font-size: .92rem; }
+  html body .site-header .brand img { width: 29px; height: 29px; }
 }
 @media (max-width: 375px) {
-  .site-header .norwich-signature { font-size: .89rem; }
-  html body .site-header .brand img { width: 29px; height: 29px; }
+  .site-header .norwich-signature { font-size: .8rem; }
+  html body .site-header .brand img { width: 26px; height: 26px; }
   html body .site-header .brand { gap: 5px; }
 }
 @media (max-width: 345px) {
