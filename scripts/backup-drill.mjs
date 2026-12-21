@@ -217,8 +217,10 @@ function validate(backup) {
   // Earlier version-one exports predate migration 123. If present, the
   // roasting section must be complete and pass the same integrity checks.
   const hasRoasting = Object.hasOwn(backup, 'roasting');
+  // Exports made before migration 127 have no email orders section.
+  const hasEmailOrders = Object.hasOwn(backup, 'emailOrders');
   group('', backup, 'docs users wholesalePreview wholesaleAccounts staffOrderAccess wholesaleOrderEmails royalMailShipments royalMailBoxPlans royalMailCustody wholesaleAnnouncement wholesaleTabs wholesaleEmailOutbox slackOrderDelivery',
-    ['kind','version','at','by','documentSequence','staffAuthenticationRestorePolicy','rota','quickbooks','wholesaleInvoices','royalMailSettings','emailDelivery','notificationRestorePolicy','salesHistory', ...(hasRoasting ? ['roasting'] : [])]);
+    ['kind','version','at','by','documentSequence','staffAuthenticationRestorePolicy','rota','quickbooks','wholesaleInvoices','royalMailSettings','emailDelivery','notificationRestorePolicy','salesHistory', ...(hasRoasting ? ['roasting'] : []), ...(hasEmailOrders ? ['emailOrders'] : [])]);
   requireValid(backup.kind === 'strangers-kitchen-diary-backup' && backup.version === 1 &&
     count(backup.at) && backup.at > 0 && backup.at <= Date.now() + 300_000 && text(backup.by) && count(backup.documentSequence) &&
     text(backup.staffAuthenticationRestorePolicy) && text(backup.notificationRestorePolicy));
@@ -227,6 +229,10 @@ function validate(backup) {
   if (hasRoasting) {
     group('roasting.', backup.roasting, 'lots batches events stockState');
     verifyRoasting(backup.roasting, backup.salesHistory.stockCounts);
+  }
+  if (hasEmailOrders) {
+    group('emailOrders.', backup.emailOrders, 'emails senders', ['settings']);
+    requireValid(backup.emailOrders.settings === null || object(backup.emailOrders.settings));
   }
   group('email.', backup.emailDelivery, 'messages events suppressions staffJobs', ['weeklyRun']);
   const qb = backup.quickbooks, ledger = backup.wholesaleInvoices;

@@ -26,7 +26,7 @@ const bindings = {
 } as const;
 const laneByTask = {
   "standing-recovery": "operations", "royal-mail-dispatch": "operations", "royal-mail-bookings": "operations",
-  "royal-mail-tracking": "operations", "bike-courier": "operations",
+  "royal-mail-tracking": "operations", "bike-courier": "operations", "email-orders": "operations",
   "wholesale-slack": "delivery", "dispatch-emails": "delivery", "staff-emails": "delivery",
   "diary-reminders": "delivery", "holiday-reminders": "delivery", "weekly-summaries": "delivery", "crm-delivery": "delivery",
   "receipt-wake": "accounts", "automatic-invoices": "accounts", "invoice-batches": "accounts", "quickbooks-payments": "accounts",

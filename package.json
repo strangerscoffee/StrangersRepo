@@ -34,7 +34,8 @@
     "wrangler": "^4.153.0"
   },
   "dependencies": {
-    "@simplewebauthn/server": "14.1.0"
+    "@simplewebauthn/server": "14.1.0",
+    "postal-mime": "2.4.4"
   },
   "overrides": {
     "miniflare": {

@@ -3,7 +3,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createTestHarness } from "wrangler";
-import { ROOT, SETUP_CODE } from "./harness.mjs";
+import { ROOT, SETUP_CODE, localConfig } from "./harness.mjs";
 import { startQuickBooksProvider, quickBooksVars } from "./quickbooks-provider.mjs";
 
 let srv, db, provider, ADMIN, STAFF;
@@ -19,7 +19,7 @@ const sql = async (statement, ...params) => (await (params.length ? db.prepare(s
 
 before(async () => {
   provider = await startQuickBooksProvider();
-  srv = createTestHarness({ root: ROOT, workers: [{ configPath: "wrangler.jsonc", vars: {
+  srv = createTestHarness({ root: ROOT, workers: [{ configPath: localConfig(), vars: {
     ADMIN_HOST: "", PREVIEW_HOST: "", WRITE_LIMIT_PER_15_MIN: "4000", SETUP_CODE, ...quickBooksVars(provider.origin),
     QUICKBOOKS_REDIRECT_URI: "http://127.0.0.1" + root + "/quickbooks/callback",
   } }] });

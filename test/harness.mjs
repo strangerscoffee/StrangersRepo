@@ -1,6 +1,6 @@
 // Starts `wrangler dev` on a fresh local D1/R2 (in a temp dir) for the tests.
 import { spawn, execFile, execFileSync } from "node:child_process";
-import { globSync, mkdtempSync, rmSync } from "node:fs";
+import { globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,14 @@ import { createServer } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+/** wrangler.jsonc without bindings that only exist on Cloudflare (Workers AI has no local simulator, so Wrangler's
+ *  test harness would try to sign in to Cloudflare for it). Email orders tests stand in for the AI themselves. */
+export function localConfig() {
+  const file = ".wrangler.test-local.jsonc";
+  const text = readFileSync(join(ROOT, "wrangler.jsonc"), "utf8").replace(/^\s*"ai":\s*\{[^}]*\},?\s*$/m, "");
+  writeFileSync(join(ROOT, file), text);
+  return file;
+}
 export const SETUP_CODE = "test-setup-code-0123456789abcdef0123456789abcdef";
 const WRANGLER = join(ROOT, "node_modules", ".bin", "wrangler");
 const execFileAsync = promisify(execFile);

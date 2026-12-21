@@ -39,7 +39,7 @@
  const filters=[['open','Open orders'],['prepare','To pack'],['New','New'],['Preparing','Preparing'],['Ready','Ready'],['Dispatched','Dispatched'],['Cancelled','Cancelled'],['history','History'],['attention','Attention'],['all','All orders']];
  const STATUSES=['New','Preparing','Ready','Dispatched','Cancelled'];
  const BIKE_DELIVERY='Local bike delivery';
- const VIEWS=new Set(['orders','dispatch','tabs','customers']);
+ const VIEWS=new Set(['orders','dispatch','tabs','customers','email']);
  const NEXT={New:['Preparing','Mark preparing'],Preparing:['Ready','Mark ready'],Ready:['Dispatched','Mark dispatched']};
  let rows=[],cursor=null,total=0,status='open',selected=null,sequence=0,timer=null,searchTimer=null,customerTimer=null,started=false;
  let view='orders',baseView='orders',pendingViewRoute=false,staffAccount=null,workspaceAccess=false,customers=[],customersMore=false,customerRequest=0,picking=false,busy=new Set(),editing=false;
@@ -82,7 +82,7 @@
   const label=row.status==='Dispatched'&&SCWholesalePreparation.royalMailDeliveredLabel(row.deliveryProgress);
   return label?el('span',{class:'pill '+(label==='Delivered'?'delivered':'partial-delivery')},label):pill(row.status);
  }
- const dialogs=['shippingDialog','dispatchDialog','orderDialog','customerDialog','totalsDialog','tabDialog','newOrderDialog'].map($);
+ const dialogs=['shippingDialog','dispatchDialog','orderDialog','customerDialog','totalsDialog','tabDialog','newOrderDialog','emailDialog'].map($);
  function openDialog(dialog){
   detailAction++;
   dialog.returnValue='';
@@ -1494,9 +1494,28 @@
   },
  });
  const {PACK,blankLine,lineRow}=orderEntry;
- function newOrder(customer){
+ function newOrder(customer,prefill=null){
   openDialog($('newOrderDialog'));
-  orderEntry.open(customer);
+  orderEntry.open(customer,prefill);
+ }
+ // The Email orders tab (public/orders/email-orders.js), loaded the first time it's opened.
+ let emailOrders=null;
+ async function loadEmailOrders(){
+  const current=sequence;
+  if(!emailOrders){
+   try{await ensureAssets('email');}
+   catch{if(current===sequence)$('emailView').replaceChildren(el('p',{},'Email orders could not be loaded.'),el('button',{type:'button',class:'btn soft',onclick:()=>loadEmailOrders()},'Retry'));return false;}
+   if(current!==sequence)return false;
+   emailOrders=SCEmailOrders.mount($('emailView'),{
+    request:staffJson,toast,openNewOrder:newOrder,openOrder:id=>{showView('orders',{url:true});openOrder(id);},
+    isCurrent:()=>started&&view==='email',
+    dialog:{title:$('emailTitle'),body:$('emailBody'),foot:$('emailFoot'),open:()=>{if(!$('emailDialog').open)openDialog($('emailDialog'));},close:()=>$('emailDialog').close()},
+   });
+  }
+  const loaded=await emailOrders.load();
+  const link=/^#email\/([a-f0-9-]{36})$/.exec(location.hash);
+  if(loaded&&link&&current===sequence){history.replaceState(null,'',location.pathname+location.search+'#email');emailOrders.openEmail(link[1]);}
+  return loaded;
  }
  async function loadCustomers(){
   const current=sequence,request=++customerRequest,q=$('customerSearch').value.trim();
@@ -1680,10 +1699,10 @@
  function showView(next,{url=false,fetchData=true,animate=true}={}){
   const changed=view!==next;
   if(changed){detailAction++;sequence++;if(view==='dispatch')unmountDispatch();closeDialogs();}
-  view=next;syncWorkStages();$('ordersView').hidden=view!=='orders';$('customersView').hidden=view!=='customers';$('tabsView').hidden=view!=='tabs';$('dispatchView').hidden=view!=='dispatch';
+  view=next;syncWorkStages();$('ordersView').hidden=view!=='orders';$('customersView').hidden=view!=='customers';$('tabsView').hidden=view!=='tabs';$('emailView').hidden=view!=='email';$('dispatchView').hidden=view!=='dispatch';
   for(const button of $('viewTabs').querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.view===view||button.dataset.view==='orders'&&view==='dispatch'));
   $('sectionNewOrder').hidden=view==='orders'||view==='dispatch';$('newOrder').hidden=view!=='orders';
-  $('workspaceTitle').textContent={orders:'Orders & dispatch',dispatch:'Orders & dispatch',tabs:'Customer tabs',customers:'Customers'}[view];
+  $('workspaceTitle').textContent={orders:'Orders & dispatch',dispatch:'Orders & dispatch',tabs:'Customer tabs',customers:'Customers',email:'Email orders'}[view];
   if(url&&changed){history.pushState(null,'','#'+view);saveNavigation();}
   if(changed&&animate)SC.reveal($(view+'View'));
   if(!fetchData)return;
@@ -1697,6 +1716,7 @@
   }
   const stage=SCWholesalePreparation.workStages.find(([key])=>'orders/'+stagePath(key)===hash);
   if(stage){status=stage[0]==='ready'?'Ready':stage[0];return 'orders';}
+  if(/^email\/[a-f0-9-]{36}$/.test(hash))return 'email';
   if(hash==='orders'&&history.state?.workStage==='open')status='open';
   return VIEWS.has(hash)?hash:hash?'orders':baseView;
  }
@@ -1744,7 +1764,7 @@
   }
   if(view!=='orders'){
    if(!await SC.ensureSession({force:reverify})||current!==sequence)return false;
-   const loaded=view==='dispatch'?await (dispatchMode==='collection'?showCollection():showQueue()):view==='tabs'?await loadTabs():await loadCustomers();
+   const loaded=view==='dispatch'?await (dispatchMode==='collection'?showCollection():showQueue()):view==='tabs'?await loadTabs():view==='email'?await loadEmailOrders():await loadCustomers();
    if(current!==sequence)return false;
    if(loaded){revealWorkspace();if(pendingViewRoute)followViewRoute();}
    else if(view!=='dispatch'&&document.documentElement.hasAttribute('data-orders-locked')){lock(true);message('Access could not be verified. Reconnect, then try again.',{retry:true});}
@@ -1947,7 +1967,7 @@
   else{review.saving=false;button.disabled=false;button.textContent=label;review.updateCarrierControls?.();}
  };
  $('closeCustomer').onclick=$('doneCustomer').onclick=()=>$('customerDialog').close();
- $('refreshTabs').onclick=()=>load({reverify:true});$('closeTab').onclick=()=>$('tabDialog').close();$('tabDialog').addEventListener('close',()=>{tabSelected=null;tabConfirm=false;});
+ $('refreshTabs').onclick=()=>load({reverify:true});$('closeEmail').onclick=()=>$('emailDialog').close();$('closeTab').onclick=()=>$('tabDialog').close();$('tabDialog').addEventListener('close',()=>{tabSelected=null;tabConfirm=false;});
  $('closeTotals').onclick=()=>$('totalsDialog').close();
  for(const button of document.querySelectorAll('[data-new-order]'))button.onclick=()=>newOrder(null);
  $('closeNewOrder').onclick=()=>$('newOrderDialog').close();

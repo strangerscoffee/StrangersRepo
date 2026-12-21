@@ -133,6 +133,7 @@ test("migrations run once each, in order, and are recorded; the list indexes are
     { id: 124, name: "Assigned invoice payment follow-ups" },
     { id: 125, name: "Search current QuickBooks receipt names and references" },
     { id: 126, name: "Extra hours claims" },
+    { id: 127, name: "Email orders" },
   ];
   assert.deepEqual(done.map(({ id }) => id), [...Array.from({ length: 93 }, (_, index) => index + 1), ...recent.map(({ id }) => id)]);
   assert.deepEqual(done.slice(-recent.length), recent);

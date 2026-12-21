@@ -35,6 +35,9 @@
   // Allergen PDFs and the daily backups (KV values can be up to 25 MB; uploads are capped at 20 MB).
   "kv_namespaces": [{ "binding": "FILES" }],
   "browser": { "binding": "ROYAL_MAIL_BROWSER" },
+  // Workers AI reads customers' order emails (src/emailOrders/read.ts), kept under the free daily allowance by a
+  // limit in the Email orders settings. Tests use a local stand-in (EMAIL_ORDERS_AI_URL).
+  "ai": { "binding": "AI" },
 
   // Live updates (src/live.ts): one Durable Object that open pages keep a WebSocket to. SQLite-backed, as the Workers
   // Free plan requires; it stores nothing.
