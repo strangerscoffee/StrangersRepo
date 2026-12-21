@@ -161,8 +161,8 @@
       updatePreferences();
     });
 
-    // Once the page has scrolled, the announcement fades and unified.css shows the
-    // site's background above the floating header.
+    // Once the page has scrolled, the announcement leaves with it and the header floats
+    // on its own, so Safari shows the page behind the notch (unified.css).
     const markScrolled = () => {
       const now = scrollY > 2;
       if (now === headerScrolled && root.hasAttribute('data-storefront-scrolled') === now) return;
