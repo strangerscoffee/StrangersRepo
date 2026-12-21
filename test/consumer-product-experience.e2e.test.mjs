@@ -5,6 +5,8 @@ import { admin, editorPath, openLocalBrowser, retail, startEditorFixture } from 
 import { emptyDocument } from '../public/consumer-preview/assets/editor-model.js';
 import { productPageView } from '../public/consumer-preview/assets/product-page.js';
 import { products } from '../public/consumer-preview/assets/products.js';
+import { hasBagScene } from '../public/consumer-preview/assets/bag-scenes.js';
+import { noteDrawing } from '../public/consumer-preview/assets/note-drawings.js';
 
 const cherry = '/coffee/p/ethiopia-cherry-bomb/';
 let fixture, browser;
@@ -62,7 +64,7 @@ test('new skyline, shop and brew artwork animate when brought into view on a pho
         ['.norwich-finder-print', '.norwich-print-coffee-sheen'],
       ]],
       ['/coffee/', [['.norwich-shop-art', '.norwich-shop-art .norwich-shop-leaf']]],
-      [cherry, [['.retail-product-figure', '.retail-product-figure .norwich-label-detail']]],
+      [cherry, [['.retail-product-figure', '.retail-product-figure .scene-spark']]],
       ['/brewguides/#aeropress', [['#aeropress .recipe-image', '#aeropress .brew-bloom']]],
     ]) {
       await page.goto(retail + path);
@@ -165,6 +167,62 @@ test('reference packaging uses each coffee’s print and the selected net weight
     const cartPack = drawer.locator('.cart-line .norwich-pack');
     await cartPack.locator('.norwich-pouch').waitFor();
     assert.deepEqual(await printedWeights(cartPack), ['"500g NET"']);
+  } finally { await context.close(); }
+});
+
+test('every coffee has a scene and a drawing for each tasting note', () => {
+  for (const { id, notes, country } of products.filter(product => product.country && product.category !== 'flight')) {
+    assert.ok(hasBagScene(id), `${id} (${country}) has a scene`);
+    for (const note of notes) assert.ok(noteDrawing(note), `${id}: ${note} has a drawing`);
+  }
+  assert.equal(noteDrawing('A note a merchant typed'), '');
+});
+
+test('bag scenes land once, rest offscreen and stay still when motion is off', async () => {
+  const context = await openLocalBrowser(fixture, browser, { width: 393, height: 852 }, false, { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.goto(retail + '/coffee/');
+    const scene = '#products [data-scene=christmas-blend]';
+    const snow = `${scene} .scene-snow`;
+    const pack = page.locator(scene);
+    await page.locator('#products [data-catalogue-id=christmas-blend] .product-image').scrollIntoViewIfNeeded();
+    await artworkMotion(page, snow, true);
+    assert.equal(await pack.locator('.scene-note').count(), 3);
+    const landings = () => pack.evaluate(node => node.getAnimations({ subtree: true })
+      .filter(animation => animation.animationName === 'scene-land' && animation.playState === 'running').length);
+    await page.waitForFunction(selector => document.querySelector(selector).getAnimations({ subtree: true })
+      .every(animation => animation.animationName !== 'scene-land' || animation.playState === 'finished'), scene);
+    await page.locator('.site-footer').scrollIntoViewIfNeeded();
+    await artworkMotion(page, snow, false);
+    await pack.scrollIntoViewIfNeeded();
+    await artworkMotion(page, snow, true);
+    assert.equal(await landings(), 0, 'coming back does not drop the bag again');
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await artworkMotion(page, scene, false);
+    assert.equal(await pack.locator('.scene-note').first().evaluate(note => getComputedStyle(note).opacity), '1');
+  } finally { await context.close(); }
+});
+
+test('bags in related coffees print the whole wordmark, and choosing a note shows its drawing', async () => {
+  const context = await openLocalBrowser(fixture, browser, { width: 1200, height: 880 });
+  try {
+    const page = await context.newPage();
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto(retail + '/coffee/p/roasters-tasting-flight/');
+    const wordmark = page.locator('.retail-related-card .norwich-pouch-brand strong').first();
+    await page.locator('.retail-related-card').first().scrollIntoViewIfNeeded();
+    await wordmark.waitFor();
+    assert.ok(await wordmark.evaluate(node => node.getBoundingClientRect().width < node.closest('.norwich-pouch').getBoundingClientRect().width * .75));
+
+    await page.goto(retail + cherry);
+    const drawing = page.locator('.retail-taste-illustration.is-note');
+    const before = await drawing.innerHTML();
+    await page.getByRole('button', { name: 'Guava', exact: true }).click();
+    assert.notEqual(await drawing.innerHTML(), before);
+    assert.equal(await page.locator('.retail-taste-illustration').count(), 1);
   } finally { await context.close(); }
 });
 

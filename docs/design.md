@@ -226,3 +226,13 @@ A paused standing delivery appears in the Orders tools with a business-specific 
 Email health is opened from Order alerts and covers both wholesale and staff mail for admins. It distinguishes provider acceptance from recipient-server delivery, shows permanent failures and suppressions, and provides copyable DMARC/webhook setup plus read-only DNS checks. Long addresses/records wrap inside the phone/iPad sheet in both themes. Returning to alerts preserves unsaved settings; identity invalidation clears the draft and pending modal response token. No inbox-placement claim is inferred from a delivery acknowledgement.
 
 Rota sheets use inset headers/content, zero-minimum form tracks and bounded native date/time controls. Narrow leave forms stack dates and actions; half days show one date and explicit hours. Editing invalidates pending previews. Admin Requests shows the absence type, dates and private note with a full-width mobile Review request action; decline remains inside the existing reviewed/versioned absence flow. Shift pickup/cover actions wrap into touch-sized rows. Empty queues explain what appears there.
+
+## Consumer shop: bag scenes
+
+Each coffee's bag stands in its own illustrated scene (`public/consumer-preview/assets/bag-scenes.js`, colours and movement in `norwich-shop.css`), with its three tasting notes in front (`note-drawings.js`, also used by the Tasting profile panel). The blends and Cherry Bomb carry their own printed label artwork (`printedLabels` in `norwich-shop.js`); other coffees use the standard label.
+
+- Scenes are drawn on a 400 by 320 stage. The bag covers x 110 to 290 and stands on y 296; the background continues above y 0 for taller frames.
+- Colours are custom properties with a light and a dark value. The shop's content policy refuses inline styles, so scene markup uses classes and SVG attributes only.
+- The bag lands once in each place it's shown. After that only `scene-loop` parts move, only on screen, and nothing moves when motion is paused or reduced.
+- Thumbnails and basket lines show the scene without the tasting notes.
+- To add a coffee: a scene and its colours, a drawing for any new note, and an entry in `labelArt`. A test fails if a coffee in the catalogue has no scene or a note has no drawing. A note a merchant types keeps the plain line drawing.

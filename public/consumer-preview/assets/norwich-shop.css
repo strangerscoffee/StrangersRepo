@@ -221,9 +221,8 @@ img[data-norwich-painted]:has(+ .norwich-pack) { opacity: 0; }
 
 @media (hover: hover) {
   :is(.product, .home-coffee, .retail-related-card):is(:hover, :focus-within) .norwich-pack:not([data-norwich-art=roasters-tasting-flight]) .norwich-pouch {
-    transform: translateY(-1.4%) rotate(-4deg) scale(1.035);
+    transform: translateY(-1.4%) rotate(-2.5deg) scale(1.02);
   }
-  .retail-product-figure:hover .norwich-pack:not([data-norwich-art=roasters-tasting-flight]) .norwich-pouch { transform: scale(1.09); }
 }
 
 .norwich-label-detail,
@@ -260,6 +259,146 @@ img[data-norwich-painted]:has(+ .norwich-pack) { opacity: 0; }
   14%, 38% { opacity: .52; }
   54%, 100% { background-position-x: -40%; }
 }
+
+/* A place for every bag: scenes drawn in bag-scenes.js on a 400 by 320 stage. */
+.norwich-pack.has-scene {
+  container-type: size;
+  background: var(--sky);
+  --note-line: #26333a;
+  --cloud: light-dark(#ffffff, #5f6f95);
+}
+.scene-stage {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: max(100cqw, 110cqh);
+  aspect-ratio: 1.25;
+  translate: -50% 0;
+}
+.scene-stage > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.scene-bag { position: absolute; bottom: 7.5%; left: 27.75%; width: 44.5%; transform-origin: 50% 100%; transition: transform .6s var(--ease); }
+.scene-bag::before {
+  position: absolute;
+  inset: auto -13% -3% -5%;
+  height: 9%;
+  background: radial-gradient(closest-side, #0b122099, #0b122000);
+  content: "";
+}
+.scene-land { display: block; transform-origin: 50% 100%; }
+.norwich-pack .scene-land .norwich-pouch { display: block; width: 100%; filter: none; }
+.scene-land .norwich-pouch::before {
+  position: absolute;
+  z-index: 1;
+  inset: 1% 2.4%;
+  background: linear-gradient(90deg, var(--sky), transparent 16% 78%, #0b1220 130%);
+  mix-blend-mode: multiply;
+  opacity: .4;
+  border-radius: 4%;
+  pointer-events: none;
+  content: "";
+}
+.norwich-label-print {
+  position: absolute;
+  inset: 25.5% 14% auto;
+  aspect-ratio: 1;
+  background: #fbfaf7 50.6% 50% / 178.4% 126.3% no-repeat;
+  border-radius: .5cqw;
+  box-shadow: 0 .3cqw 1cqw #0b122040;
+}
+.norwich-label-print[data-label=house-blend] { background-image: url("/consumer-preview/assets/norwich-label-house-blend.webp"); }
+.norwich-label-print[data-label=fine-city-blend] { background-image: url("/consumer-preview/assets/norwich-label-fine-city-blend.webp"); }
+.norwich-label-print[data-label=cherry-bomb] { background-image: url("/consumer-preview/assets/norwich-label-ethiopia-cherry-bomb.webp"); }
+.norwich-label-print[data-label=roasters-blend] { background-image: url("/consumer-preview/assets/norwich-label-roasters-blend.webp"); }
+.norwich-label-print[data-label=twin-peaks-blend] { background-image: url("/consumer-preview/assets/norwich-label-twin-peaks-blend.webp"); }
+.norwich-label-print[data-label=half-caff-blend] { background-image: url("/consumer-preview/assets/norwich-label-half-caff-blend.webp"); }
+.norwich-label-print[data-label=christmas-blend] { background-image: url("/consumer-preview/assets/norwich-label-christmas-blend.webp"); }
+.norwich-label-print[data-label=boozy-santa-blend] { background-image: url("/consumer-preview/assets/norwich-label-boozy-santa-blend.webp"); }
+.has-scene[data-scene=fine-city-blend] { --sky: light-dark(#ffd9b8, #23305a); --haze: light-dark(#ffb79a, #48406f); --far: light-dark(#8fb0c9, #4b6592); --mid: light-dark(#4f7d9d, #2f4a75); --ground: light-dark(#dcc7a4, #51506a); --sun: light-dark(#fff3d6, #f7ecc8); --cloud: light-dark(#fff1e2, #5a5a8a); --note-line: light-dark(#1f3a52, #0f1a30); }
+.has-scene[data-scene=cherry-bomb] { --sky: light-dark(#ff8a6b, #7a2436); --haze: light-dark(#ffb27c, #a03a44); --sun: light-dark(#ffe2a8, #f0a35e); --ground: light-dark(#f9604a, #54182c); --note-line: light-dark(#5b1420, #2a0a16); }
+.has-scene[data-scene=twin-peaks-blend] { --sky: light-dark(#dcd3f2, #262449); --sun: light-dark(#ffc27a, #f2a86f); --far: light-dark(#b9a6dc, #554b8a); --mid: light-dark(#8f78bf, #5a4a94); --ground: light-dark(#a9bf92, #46604f); --cloud: light-dark(#ffffff, #6a63a0); --note-line: light-dark(#5c1c4c, #1a1230); }
+.has-scene[data-scene=bom-jesus] { --sky: light-dark(#bfe3f2, #1f3f58); --far: light-dark(#8fb7a4, #33605f); --mid: light-dark(#5e9464, #2c5a48); --row: light-dark(#3f7550, #1f4639); --soil: light-dark(#d79a63, #7a4c3c); --ground: light-dark(#e6b47c, #8a5a45); --cloud: light-dark(#ffffff, #6d8ba0); --note-line: light-dark(#20453a, #0e2422); }
+.has-scene[data-scene=house-blend] { --sky: light-dark(#b9c7a8, #33443b); --glass: light-dark(#d7ecf5, #22304e); --frame: light-dark(#fffaf0, #c9bfae); --far: light-dark(#8fb08a, #38564f); --ground: light-dark(#e7c794, #77553d); --curtain: light-dark(#b3594a, #7d3d3a); --cloud: light-dark(#ffffff, #596b8b); --note-line: light-dark(#32402f, #141c1a); }
+.has-scene[data-scene=christmas-blend] { --sky: light-dark(#cfe6e2, #12353a); --haze: light-dark(#e6f3ef, #1f4e52); --far: light-dark(#f4fbf9, #a9c9cc); --ground: light-dark(#ffffff, #d7e6ea); --note-line: light-dark(#173f3a, #0a1f22); }
+.has-scene[data-scene=boozy-santa-blend] { --sky: light-dark(#e9c3a8, #3a1c2a); --haze: light-dark(#e3b498, #46243a); --mid: light-dark(#c4654f, #7c3438); --shelf: light-dark(#8a5136, #5d3428); --ground: light-dark(#d8a06c, #6d4334); --note-line: light-dark(#4a1a1c, #1d0b12); }
+.has-scene[data-scene=roasters-blend] { --sky: light-dark(#dfe8ea, #243643); --haze: light-dark(#c9d6da, #1a2a35); --glass: light-dark(#bfe0ee, #3a5f86); --mid: light-dark(#4d7d9c, #38617f); --metal: light-dark(#b9c4c9, #7d8d97); --shelf: light-dark(#b3805a, #7d5640); --ground: light-dark(#d6b48c, #5a4238); --note-line: light-dark(#223846, #0d1820); }
+.has-scene[data-scene=half-caff-blend] { --sky: light-dark(#a9dcf0, #7dbcd8); --far: light-dark(#a8d08d, #8bb877); --mid: light-dark(#7fb374, #669c62); --ground: light-dark(#ebd08f, #d3b571); --night: light-dark(#2b3563, #131a3a); --night-far: light-dark(#45518a, #29336a); --night-mid: light-dark(#35407a, #1f2857); --night-ground: light-dark(#5a5f9a, #363d78); --cloud: light-dark(#ffffff, #e8f3f8); --note-line: light-dark(#24304f, #0c1128); }
+.has-scene[data-scene=ethiopia-idido-anaerobic-natural] { --sky: light-dark(#ffe1a6, #3a2f55); --sun: light-dark(#fff6da, #f3d9a0); --far: light-dark(#b7cf98, #46607a); --mid: light-dark(#7fae6e, #38634f); --soil: light-dark(#d58f5e, #6b4148); --ground: light-dark(#c97b50, #573540); --cloth: light-dark(#ff9f43, #c9713a); --note-line: light-dark(#4d2a26, #1b1022); }
+.has-scene[data-scene=rocko] { --sky: light-dark(#c8e4f4, #1f2d55); --sun: light-dark(#ffd98a, #d9a765); --far: light-dark(#7f95c9, #3b4a86); --mid: light-dark(#7bae86, #33605a); --ground: light-dark(#ecd0a0, #7a5a4c); --weave: light-dark(#d9b57c, #66493f); --cloud: light-dark(#ffffff, #5b6ba0); --note-line: light-dark(#2a2f55, #0e1230); }
+.has-scene[data-scene=anserma] { --sky: light-dark(#d9ecdf, #1c3340); --far: light-dark(#8fbf9a, #2f5a58); --mid: light-dark(#5d9c72, #27504a); --ground: light-dark(#e2b98c, #6a4a40); --crate: light-dark(#0f8a70, #0b6a5a); --cloud: light-dark(#ffffff, #5a7f8a); --note-line: light-dark(#143a34, #08191c); --crate-lip: light-dark(#17a386, #0f7e6a); }
+.has-scene[data-scene=colombia-campo-santo-washed] { --sky: light-dark(#d3ecf4, #20395a); --sun: light-dark(#ffd884, #f0d9a0); --haze: light-dark(#a9cdb9, #34597a); --far: light-dark(#7fb283, #2f6464); --mid: light-dark(#5f9a57, #2b5545); --row: light-dark(#4f8a5c, #234c4c); --track: light-dark(#e8c38c, #a58566); --ground: light-dark(#8cbb62, #3c6a45); --cloud: light-dark(#ffffff, #7a93b0); --note-line: light-dark(#1f4433, #0b1f22); }
+.has-scene[data-scene=decaf] { --sky: light-dark(#5a78b8, #1a2650); --far: light-dark(#44609f, #26376b); --mid: light-dark(#345083, #1d2c58); --cane: light-dark(#c9d27a, #8fa35c); --blade: light-dark(#8fbf72, #55875a); --ground: light-dark(#6d8a5a, #33513f); --note-line: light-dark(#1a2748, #0a1028); }
+.has-scene[data-scene=honduras-rosalina-ramos-natural] { --sky: light-dark(#e6f0cf, #1b3540); --far: light-dark(#a5c4b0, #36606a); --mid: light-dark(#7fae7c, #2b5550); --sun: light-dark(#fff2b8, #f3e2a0); --ground: light-dark(#c99a6a, #5b4440); --leaf: light-dark(#5f9e58, #3f7a50); --note-line: light-dark(#1d3f2c, #0a1d1c); --leaf-dark: light-dark(#3f8050, #2a5c44); }
+
+/* The bag lands and its notes drop in once. After that only the scene-loop parts move, and only on screen. */
+.scene-loop, .scene-note, .scene-window { transform-box: fill-box; }
+.scene-note { transform-origin: 50% 100%; }
+.scene-loop { transform-origin: 50% 50%; }
+.scene-burst { transform-origin: 200px 170px; }
+.scene-flame { transform-origin: 50% 100%; }
+.scene-cloth { transform-origin: 50% 0; }
+.scene-dapple { opacity: .4; }
+.scene-loop.scene-bough { transform-box: view-box; transform-origin: 50% 0; }
+.scene-loop.scene-sway { transform-origin: 50% 100%; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion=paused], [data-consumer-canvas]) .norwich-pack-scene.has-scene {
+    &:not(.has-arrived, .is-settled) {
+      & .scene-land { transform: translateY(-5%); }
+      & .scene-note { opacity: 0; }
+    }
+    &.has-arrived:not(.is-settled) {
+      & .scene-land { animation: scene-land .7s var(--ease) backwards; }
+      & .scene-note { animation: scene-drop .6s .4s var(--ease) backwards; }
+      & .scene-note[data-step="1"] { animation-delay: .52s; }
+      & .scene-note[data-step="2"] { animation-delay: .64s; }
+      & .scene-rise { animation: scene-rise 1.6s var(--ease) backwards; }
+      & .scene-burst { animation: scene-burst .9s .15s var(--ease) backwards; }
+      & .scene-window { animation: scene-lit .35s .8s backwards; }
+      & .scene-window:nth-of-type(3n + 1) { animation-delay: 1.15s; }
+      & .scene-window:nth-of-type(3n + 2) { animation-delay: 1.5s; }
+    }
+    & .scene-loop { animation: 1s linear infinite paused; }
+    &.is-in-view .scene-loop { animation-play-state: running; }
+    & .scene-cloud { animation-name: scene-drift; animation-duration: 12s; animation-timing-function: ease-in-out; animation-direction: alternate; }
+    & .scene-swift { animation-name: scene-fly; animation-duration: 11s; animation-delay: 1.4s; animation-fill-mode: backwards; }
+    & .scene-swift ~ .scene-swift { animation-delay: 1.8s; }
+    & .scene-wing { animation-name: scene-flap; animation-duration: .55s; animation-timing-function: ease-in-out; }
+    & .scene-shade { animation-name: scene-shade; animation-duration: 16s; }
+    & .scene-steam path { animation-name: scene-steam; animation-duration: 3.6s; animation-timing-function: ease-out; }
+    & .scene-steam path + path { animation-delay: -1.7s; }
+    & .scene-snow { animation-name: scene-snow; animation-duration: 13s; }
+    & .scene-snow[data-layer="1"] { animation-duration: 21s; }
+    & .scene-spark { animation-name: scene-spark; animation-duration: .36s; }
+    & .scene-twinkle { animation-name: scene-twinkle; animation-duration: 3s; animation-timing-function: ease-in-out; }
+    & .scene-twinkle:nth-of-type(2n) { animation-delay: -1.4s; }
+    & .scene-flame { animation-name: scene-flame; animation-duration: .9s; animation-timing-function: ease-in-out; animation-direction: alternate; }
+    & .scene-turn { animation-duration: 7s; animation-name: scene-turn; }
+    & .scene-cloth { animation-name: scene-cloth; animation-duration: 4.5s; animation-timing-function: ease-in-out; animation-direction: alternate; }
+    & .scene-sway { animation-name: scene-sway; animation-duration: 4.8s; animation-timing-function: ease-in-out; animation-direction: alternate; }
+    & .scene-sway[data-step="1"] { animation-delay: -1.9s; }
+    & .scene-sway[data-step="2"] { animation-delay: -3.3s; }
+    & .scene-bough { animation-name: scene-bough; animation-duration: 6s; animation-timing-function: ease-in-out; animation-direction: alternate; }
+    & .scene-dapple { animation-name: scene-dapple; animation-duration: 5s; animation-timing-function: ease-in-out; animation-direction: alternate; }
+  }
+}
+@keyframes scene-land { from { transform: translateY(-5%); } 55% { transform: rotate(.6deg) scaleY(.985); } }
+@keyframes scene-drop { from { opacity: 0; transform: translateY(-26px) scale(.7); } 60% { opacity: 1; transform: scale(1.06, .92); } }
+@keyframes scene-rise { from { transform: translateY(40px); } }
+@keyframes scene-burst { from { opacity: 0; transform: rotate(-14deg) scale(.2); } 60% { opacity: 1; } }
+@keyframes scene-lit { from { opacity: 0; } }
+@keyframes scene-drift { to { transform: translateX(20px); } }
+@keyframes scene-fly { from { transform: translate(-240px, 34px); } to { transform: translate(400px, -30px); } }
+@keyframes scene-flap { 50% { transform: scaleY(.35); } }
+@keyframes scene-shade { from { transform: translateX(-190px); } to { transform: translateX(480px); } }
+@keyframes scene-steam { from { opacity: 0; transform: translateY(8px); } 35% { opacity: .85; } to { opacity: 0; transform: translateY(-20px); } }
+@keyframes scene-snow { to { transform: translateY(400px); } }
+@keyframes scene-spark { 50% { transform: rotate(40deg) scale(.6); opacity: .65; } }
+@keyframes scene-twinkle { 50% { opacity: .35; } }
+@keyframes scene-flame { from { transform: scale(1.03, .94); } 45% { transform: scale(.97, 1.05) skewX(2deg); } to { transform: scale(1, .98) skewX(-3deg); } }
+@keyframes scene-turn { to { transform: rotate(1turn); } }
+@keyframes scene-cloth { to { transform: scaleY(1.25) skewX(1.5deg); } }
+@keyframes scene-sway { from { transform: rotate(-1.6deg); } to { transform: rotate(2deg); } }
+@keyframes scene-bough { to { transform: rotate(.7deg) translateY(2px); } }
+@keyframes scene-dapple { from { opacity: .18; transform: translateX(-6px); } to { opacity: .55; transform: translateX(8px); } }
 
 /* Trace the ink already on the two voucher designs without moving the artwork. */
 .retail-product-figure:has(> .norwich-voucher-foil) { display: grid; }

@@ -323,10 +323,6 @@
   border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
 }
 
-.coffee-shelf #products .product-image > .norwich-pack .norwich-pouch {
-  width: 45%;
-}
-
 .coffee-shelf #products .product-image > .norwich-pack[data-norwich-art=roasters-tasting-flight] .norwich-pouch {
   width: 29%;
 }
@@ -571,7 +567,6 @@
   .coffee-shelf #products .product-image { aspect-ratio: 1.16; }
   .coffee-shelf #products .product-open > [aria-hidden="true"] { display: none; }
   .coffee-shelf #products :is(.product-open, .product-quick-view) { padding-inline: 3px; }
-  .coffee-shelf #products .product-image > .norwich-pack .norwich-pouch { width: 49%; }
   .coffee-shelf #products .product:only-child {
     display: grid;
     grid-column: 1 / -1;
@@ -583,7 +578,6 @@
     border-radius: calc(var(--radius) - 1px) 0 0 calc(var(--radius) - 1px);
   }
   .coffee-shelf #products .product:only-child .product-image img { position: absolute; inset: 0; }
-  .coffee-shelf #products .product:only-child .norwich-pack .norwich-pouch { width: 64%; }
 
   .shop-reading { grid-template-columns: minmax(0, 1fr); }
 }

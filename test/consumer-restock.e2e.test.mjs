@@ -129,7 +129,7 @@ test('restock estimates, skip, pause and editable cadence survive reload, then u
     const item = cart.getByRole('list', { name: 'Cart items' }).getByRole('listitem');
     await item.getByRole('heading', { name: 'House Blend', level: 3, exact: true }).waitFor();
     const artwork = item.locator('.norwich-pack');
-    await artwork.locator('.norwich-label-name').waitFor();
+    await artwork.locator('.norwich-label-print[data-label=house-blend]').waitFor();
     assert.equal(await artwork.getAttribute('aria-hidden'), 'true');
     const accessibleTitle = /^\s*- (?:heading "House Blend" \[level=3\]|text: "?House Blend"?)$/gm;
     assert.equal((await item.ariaSnapshot()).match(accessibleTitle)?.length, 1);
