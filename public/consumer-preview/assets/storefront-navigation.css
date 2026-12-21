@@ -50,7 +50,7 @@
   }
 
   /* Keep the sticky chrome and the phone menu separate from the moving viewport. */
-  html[data-motion="running"]:active-view-transition .storefront-header {
+  html[data-motion="running"]:active-view-transition .site-header {
     view-transition-name: storefront-header;
   }
 

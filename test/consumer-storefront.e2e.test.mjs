@@ -183,6 +183,31 @@ test('pausing motion before transition readiness keeps the storefront usable wit
   } finally { await context.close(); }
 });
 
+test('pausing motion after the browser abandons a slow transition is not a page error', async () => {
+  const context = await browser.newContext({ reducedMotion: 'no-preference' });
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(server.base + '/about/');
+    await page.getByRole('switch', { name: 'Dark mode' }).waitFor();
+    // Chromium gives up by itself after four seconds, as it can on a slow device. Nothing
+    // here handles the transition's promises: that would hide an error the page should prevent.
+    await page.evaluate(() => {
+      const viewTransition = document.startViewTransition(() => new Promise(() => {}));
+      const reveal = new Event('pagereveal');
+      Object.defineProperty(reveal, 'viewTransition', { value: viewTransition });
+      window.dispatchEvent(reveal);
+      return new Promise(resolve => setTimeout(resolve, 4500));
+    });
+    assert.deepEqual(errors, []);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.waitForFunction(() => document.documentElement.dataset.motion === 'paused');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve)));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test('the mobile announcement fills the top safe area while the menu stays clear of the bottom inset', async () => {
   const context = await browser.newContext({
     viewport: { width: 393, height: 400 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce', colorScheme: 'light',
@@ -224,6 +249,16 @@ test('the mobile announcement fills the top safe area while the menu stays clear
     await page.keyboard.press('Escape');
     await page.evaluate(() => scrollTo(0, 400));
     assert.ok(await notice.evaluate(node => node.getBoundingClientRect().bottom <= 0));
+    // Safari fills the notch with the colour of a sticky or fixed box covering this point.
+    await page.waitForFunction(() => document.documentElement.hasAttribute('data-storefront-scrolled'));
+    const floating = await page.evaluate(() => ({
+      top: document.querySelector('.site-header').getBoundingClientRect().top,
+      covering: [...document.querySelectorAll('body *')].filter(node => {
+        const box = node.getBoundingClientRect();
+        return /sticky|fixed/.test(getComputedStyle(node).position) && box.height > 0 && box.top <= 4 && box.bottom >= 4;
+      }).map(node => node.className),
+    }));
+    assert.deepEqual(floating, { top: 59 + 8, covering: [] });
 
     await page.setViewportSize({ width: 844, height: 390 });
     await cdp.send('Emulation.setSafeAreaInsetsOverride', {
