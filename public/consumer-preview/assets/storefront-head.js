@@ -60,7 +60,7 @@
       transitionsEnabled = animateNavigation;
       transitionSheet.replaceSync(animateNavigation ? '@view-transition { navigation: auto; }' : '@view-transition { navigation: none; }');
     }
-    if (paused && activeTransition) skipTransition(activeTransition);
+    if (paused && activeTransition) activeTransition.skipTransition();
 
     if (scheme) {
       scheme.setAttribute('aria-checked', String(dark));
@@ -324,19 +324,19 @@
     return { previous, next, from, to, history: activation.navigationType === 'traverse' };
   }
 
-  function skipTransition(transition) {
-    // Before the snapshot is ready, skipping rejects the native ready promise.
+  // Skipping a transition, or the browser reaching its own time limit on a slow device,
+  // rejects the native ready promise. The page still shows as usual, so neither is an error.
+  function expectEarlyEnd(transition) {
     transition.ready.catch(error => {
-      if (!(error instanceof DOMException) || error.name !== 'AbortError') throw error;
+      if (!(error instanceof DOMException) || !['AbortError', 'TimeoutError'].includes(error.name)) throw error;
     });
-    transition.skipTransition();
   }
 
   function prepareTransition(transition, activation) {
     const context = transitionContext(activation);
     if (root.dataset.motion === 'paused' || privatePage(location.pathname) || (context &&
         (privatePage(context.previous.pathname) || privatePage(context.next.pathname)))) {
-      skipTransition(transition);
+      transition.skipTransition();
       return false;
     }
     if (!context) return true;
@@ -398,16 +398,18 @@
   });
   window.addEventListener('pageswap', event => {
     if (!event.viewTransition) return;
+    expectEarlyEnd(event.viewTransition);
     prepareTransition(event.viewTransition, event.activation);
   });
   window.addEventListener('pagereveal', event => {
     refreshPreferences();
     const transition = event.viewTransition;
     if (!transition) return;
+    expectEarlyEnd(transition);
     // A streamed document can reach its first reveal before the sticky chrome is present.
     // An ordinary reveal avoids fading a lone outgoing header and leaves the parser free to continue.
     if (!document.querySelector('.storefront-header:not([hidden]) .brand')) {
-      skipTransition(transition);
+      transition.skipTransition();
       return;
     }
     if (!prepareTransition(transition, window.navigation?.activation)) return;
