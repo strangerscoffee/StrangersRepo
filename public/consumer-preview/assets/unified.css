@@ -1,0 +1,372 @@
+/*
+ * Strangers unified look for the consumer storefront: the same tokens, glass panels,
+ * pill controls and system type as the wholesale ordering site (public/theme.css).
+ * Loaded last on every storefront page. Colours apply to the default ("heritage")
+ * theme; shapes, type and the floating header apply to every theme.
+ */
+
+/* ---------- tokens ---------- */
+html:root {
+  --body: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
+  --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, "Segoe UI", Roboto, sans-serif;
+  --retail-font: var(--body);
+  --radius: 22px;
+  --u-r-field: 14px;
+  --u-r-panel: 22px;
+  --u-blur: blur(24px) saturate(180%);
+}
+html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) {
+  --cover: light-dark(#edf1f6, #05070b);
+  --paper: var(--cover);
+  --base: light-dark(#ffffff, #1a1f27);
+  --contrast: light-dark(#ffffff, #05070b);
+  --ink: light-dark(#0b1220, #f2f5f9);
+  --muted: light-dark(#545f70, #a2acba);
+  --soft: var(--muted);
+  --rule: light-dark(rgba(60, 72, 92, .15), rgba(255, 255, 255, .12));
+  --border: var(--rule);
+  --fill: light-dark(rgba(118, 128, 148, .12), rgba(255, 255, 255, .07));
+  --hover: light-dark(rgba(118, 128, 148, .12), rgba(255, 255, 255, .08));
+  --accent: light-dark(#0062cc, #4ea4ff);
+  --accent-ink: light-dark(#ffffff, #03101f);
+  --accent-bg: light-dark(rgba(0, 98, 204, .10), rgba(78, 164, 255, .16));
+  --sky: var(--accent-bg);
+  --forest: var(--accent);
+  --spruce: light-dark(#0052ad, #7dbbff);
+  --deep: #0b1220;
+  --leaf: #0b1220;
+  --foot: light-dark(#0b1220, #000000);
+  --berry: light-dark(#c0261b, #ff7a70);
+  --butter: light-dark(#0062cc, #4ea4ff);
+  --acid: var(--butter);
+  --u-glass: light-dark(rgba(255, 255, 255, .62), rgba(36, 42, 52, .55));
+  --u-glass-thick: light-dark(rgba(255, 255, 255, .82), rgba(30, 35, 44, .84));
+  --u-glass-edge: light-dark(rgba(255, 255, 255, .85), rgba(255, 255, 255, .13));
+  --u-glass-hi: inset 0 1px 0 light-dark(rgba(255, 255, 255, .95), rgba(255, 255, 255, .12));
+  --u-lift: 0 1px 2px light-dark(rgba(16, 24, 40, .05), rgba(0, 0, 0, .3)), 0 10px 30px -8px light-dark(rgba(16, 24, 40, .12), rgba(0, 0, 0, .6));
+  --u-ambient:
+    radial-gradient(42% 38% at 8% 4%, light-dark(rgba(0, 122, 255, .18), rgba(10, 132, 255, .26)), transparent 70%),
+    radial-gradient(36% 32% at 96% 14%, light-dark(rgba(48, 209, 178, .14), rgba(48, 209, 178, .13)), transparent 70%),
+    radial-gradient(48% 40% at 78% 96%, light-dark(rgba(255, 159, 10, .12), rgba(255, 159, 10, .08)), transparent 70%),
+    radial-gradient(40% 36% at 4% 80%, light-dark(rgba(175, 82, 222, .08), rgba(191, 90, 242, .14)), transparent 70%);
+}
+
+/* ---------- canvas and type ---------- */
+html:root:has(.storefront-header) body {
+  font-family: var(--body);
+  font-weight: 400;
+  letter-spacing: -.006em;
+  -webkit-font-smoothing: antialiased;
+}
+html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]):has(.storefront-header) body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--u-ambient);
+}
+html:root:has(.storefront-header) :where(h1, h2, h3) {
+  font-family: var(--display);
+  font-weight: 800;
+  letter-spacing: -.035em;
+  text-wrap: balance;
+}
+html:root:has(.storefront-header) :where(h3) { font-weight: 700; letter-spacing: -.02em; }
+html:root:has(.storefront-header) :where(h1, h2) em { color: var(--accent); }
+html:root:has(.storefront-header) ::selection { background: var(--accent-bg); color: var(--ink); }
+html:root:has(.storefront-header) .eyebrow {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+html:root:has(.storefront-header) :where(strong, b) { font-weight: 650; }
+/* The hand-drawn underline under the hero headline belonged to the old display face. */
+html body .norwich-swash { display: none; }
+
+/* ---------- announcement and floating header ---------- */
+html body .storefront-header {
+  background: transparent;
+  padding-inline: max(10px, var(--side-inset));
+}
+/* The announcement keeps a solid band: it fills the iPhone's top safe area, and
+   storefront-head.js gives the browser bar the same colour (#dcecf5 / #243954). */
+html body .storefront-header > .notice {
+  margin-inline: calc(-1 * max(10px, var(--side-inset)));
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) body .storefront-header > .notice {
+  background: light-dark(#dcecf5, #243954);
+}
+html body .storefront-header .site-header {
+  margin-block: 2px 10px;
+  border: 1px solid var(--u-glass-edge, var(--rule));
+  border-radius: 24px;
+  background: var(--u-glass-thick, var(--paper));
+  box-shadow: var(--u-glass-hi, none), var(--u-lift, none);
+  -webkit-backdrop-filter: var(--u-blur);
+  backdrop-filter: var(--u-blur);
+}
+html body .site-header .nav-inner {
+  width: auto;
+  min-height: 64px;
+  padding-inline: 14px 10px;
+}
+html body .site-header .desktop-nav { gap: 4px; }
+html body .site-header .desktop-nav > :is(a, button),
+html body .site-header .desktop-nav > [data-find] {
+  padding: 9px 16px;
+  border-color: transparent;
+  font-size: 14px;
+  font-weight: 600;
+}
+html body .site-header .desktop-nav > a[aria-current="page"] {
+  background: var(--accent-bg);
+  border-color: transparent;
+  color: var(--accent);
+}
+html body .site-header .desktop-nav > a[aria-current="page"]::after { display: none; }
+html body .site-header .desktop-nav > :is(a, button):hover { background: var(--fill); border-color: transparent; }
+html body .site-header :is(.account-link, .bag-button, .menu-button, .norwich-search, .norwich-scheme):is(:hover, :focus-visible),
+html body .site-header :is(.account-link[aria-current="page"], .menu-button[aria-expanded="true"]) {
+  background: var(--fill);
+  border-color: transparent;
+}
+html body .site-header .bag-button {
+  background: var(--accent-bg);
+  border-color: transparent;
+  color: var(--accent);
+}
+html body .site-header .bag-button:hover { background: var(--accent-bg); border-color: transparent; }
+html body .site-header .bag-count {
+  border-color: var(--u-glass-thick, var(--paper));
+  background: var(--accent);
+  color: var(--accent-ink, #fff);
+}
+html body .site-header .mobile-menu { border-radius: 0 0 24px 24px; }
+
+/* ---------- buttons and choices ---------- */
+html body .button {
+  min-height: 48px;
+  padding-inline: 22px;
+  border-color: transparent;
+  background: var(--accent, var(--forest));
+  color: var(--accent-ink, #fff);
+  font-size: 15px;
+  font-weight: 650;
+}
+html body .button:hover:not(:disabled) { background: var(--spruce); }
+html body :is(.button.outline, .button.light-outline),
+html[data-scheme="dark"] body .button.outline {
+  background: var(--accent-bg);
+  border-color: transparent;
+  color: var(--accent);
+}
+html body :is(.button.outline, .button.light-outline):hover:not(:disabled),
+html[data-scheme="dark"] body .button.outline:hover:not(:disabled) {
+  background: var(--accent-bg);
+  border-color: transparent;
+  color: var(--accent);
+  filter: brightness(.97);
+}
+html body :is(.pills button, .choice, .finder-option) {
+  border-radius: 999px;
+  border-color: transparent;
+  background: var(--fill);
+  color: var(--ink);
+  font-weight: 600;
+}
+html body :is(.pills button[aria-pressed=true], .choice:has(input:checked)) {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-ink, #fff);
+}
+html body .text-button { color: var(--accent); }
+/* Primary actions that used dark ink: Add to cart, reading pages, account, checkout and the cart drawer. */
+html body :is(
+  .retail-product-purchase .button, #main.storefront-reading .button:not(.outline, .light-outline),
+  #main .account-page .button:not(.outline, .light-outline, .primary),
+  main#main.retail-checkout-page .button:not(.outline, .light-outline, .primary),
+  #dialog .button:not(.outline, .light-outline)
+) {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink, #fff);
+}
+html body :is(
+  .retail-product-purchase .button, #main.storefront-reading .button:not(.outline, .light-outline),
+  #main .account-page .button:not(.outline, .light-outline, .primary),
+  main#main.retail-checkout-page .button:not(.outline, .light-outline, .primary),
+  #dialog .button:not(.outline, .light-outline)
+):hover:not(:disabled) { background: var(--spruce); border-color: transparent; color: var(--accent-ink, #fff); }
+html body .retail-product-sizes label > span { border-color: transparent; border-radius: var(--u-r-field); background: var(--base); }
+html body .retail-product-sizes input:checked + span { border-color: transparent; background: var(--accent); box-shadow: none; color: var(--accent-ink, #fff); }
+html body .retail-product-sizes input:checked + span small { color: inherit; opacity: .85; }
+html body .coffee-shelf .pills button { border-color: transparent; background: var(--fill); }
+html body .coffee-shelf .pills button:hover:not([aria-pressed=true]) { border-color: transparent; background: var(--accent-bg); }
+html body .coffee-shelf .pills button[aria-pressed=true] { border-color: transparent; background: var(--accent); color: var(--accent-ink, #fff); }
+
+/* ---------- fields ---------- */
+html body :is(input:not([type=checkbox], [type=radio], [type=range]), select, textarea) {
+  border-radius: var(--u-r-field);
+  border-color: transparent;
+  background-color: var(--fill);
+}
+html body :is(input:not([type=checkbox], [type=radio], [type=range]), select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+html body :is(input[type=checkbox], input[type=radio]) { accent-color: var(--accent); }
+
+/* ---------- glass panels ---------- */
+html body :is(
+  .home-coffee, .norwich-finder, .norwich-guide-grid > a, .coffee-picks, .coffee-pick, article.product,
+  .coffee-restock, .shop-gift, .shop-questions, .shop-hero-frame, .retail-product-tasting,
+  .retail-product-origin, .retail-product-brew, .retail-related-card, .editorial-masthead, .visit-card,
+  .recipe, .support-contact-form, .support-visit, .support-index, .support-quick-link, .account-access,
+  .retail-checkout-message, .retail-checkout-card, .retail-checkout-summary, .panel
+) {
+  border: 1px solid var(--u-glass-edge, var(--rule));
+  border-radius: var(--u-r-panel);
+  background-color: var(--u-glass, var(--base));
+  box-shadow: var(--u-glass-hi, none), var(--u-lift, none);
+  -webkit-backdrop-filter: var(--u-blur);
+  backdrop-filter: var(--u-blur);
+}
+/* Insets inside a panel are tinted, never a second layer of glass. */
+html body :is(
+  .retail-product-config, .shelf-tools, .coffee-preference, .account-access-intro, .support-preview-note,
+  .recipe-timer, .shop-reading, .retail-product-figure, .product-image, .norwich-guide-picture,
+  .about-roastery, .recipe-image
+) {
+  border-color: transparent;
+  border-radius: 16px;
+  background-color: var(--fill);
+  box-shadow: none;
+}
+html body :is(.norwich-pack, .home-coffee .norwich-pack) { border-radius: 16px; }
+html body .retail-related-card,
+html body article.product,
+html body .home-coffee { overflow: hidden; }
+
+/* ---------- home: hero ---------- */
+html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) body .norwich-home .home-hero {
+  background: transparent;
+  border-bottom: 0;
+}
+html body .norwich-home .home-hero-copy h1 {
+  font-weight: 800;
+  font-size: min(5.6vw, 6.6rem);
+  letter-spacing: -.045em;
+  line-height: 1;
+  max-inline-size: min(46vw, 820px);
+}
+html body .norwich-home .home-hero-copy > p:not(.eyebrow) { color: var(--muted); font-weight: 400; }
+html body .norwich-home :is(.home-hero-actions .button, .norwich-finder .button, .home-roastery-actions > a) {
+  min-height: 50px;
+  padding-inline: 22px;
+  font: 650 15px/1.2 var(--body);
+}
+html body .norwich-home :is(.home-hero-actions .home-hero-shop, .norwich-finder .button) {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-ink, #fff);
+}
+html body .norwich-home :is(.home-hero-actions .home-hero-shop, .norwich-finder .button):hover {
+  background: var(--spruce);
+  border-color: transparent;
+  color: var(--accent-ink, #fff);
+}
+html body .norwich-home .home-hero-actions .light-outline,
+html body .norwich-home .home-hero-actions .light-outline:hover {
+  background: var(--accent-bg);
+  border-color: transparent;
+  color: var(--accent);
+}
+html body .norwich-home :where(.home-hero-copy) .home-hero-actions { width: min(100%, 400px); }
+html body .norwich-home .home-hero-actions .button { white-space: nowrap; padding-inline: 16px; }
+@media (max-width: 760px) {
+  html body .norwich-home .home-hero-copy h1 { font-size: clamp(2.5rem, 13vw, 5rem); max-inline-size: 100%; }
+}
+
+/* ---------- home: locations ---------- */
+html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) body .home-roastery {
+  border-radius: var(--u-r-panel);
+  background:
+    radial-gradient(60% 80% at 100% 0%, rgba(10, 132, 255, .35), transparent 70%),
+    radial-gradient(50% 70% at 0% 100%, rgba(48, 209, 178, .18), transparent 70%),
+    #0b1220;
+  color: #f2f5f9;
+}
+html body .home-roastery .eyebrow { color: #a2c8ff; }
+html body .home-roastery h2 { color: #fff; }
+html body .norwich-home .home-roastery h2 em { color: #6cb4ff; }
+html body .norwich-home .home-roastery-actions .button.outline,
+html body .norwich-home .home-roastery-actions .button.outline:hover { background: #fff; border-color: #fff; color: #0b1220; }
+html body .norwich-home .home-roastery-actions > a:not(.button),
+html body .norwich-home .home-roastery-actions > a:not(.button):hover { background: rgba(255, 255, 255, .14); border-color: transparent; color: #fff; }
+
+/* ---------- footer ---------- */
+html body .site-footer .footer-nav-title {
+  font-family: var(--body);
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -.01em;
+}
+html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) body .site-footer {
+  background: var(--foot);
+  color: #f2f5f9;
+  --butter: #4ea4ff;
+  --accent: #4ea4ff;
+}
+
+/* The checkout summary holds the phone's fixed Review bar; a backdrop-filter
+   would make the panel its containing block and pin the bar inside it. */
+html body #main .retail-checkout-summary {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: var(--u-glass-thick, var(--base));
+}
+
+/* ---------- Secondary buttons inside pages with ID-scoped styles ---------- */
+html body :is(#main.storefront-reading, #dialog) .button.outline,
+html body .receipt-actions .button.outline,
+html body :is(#main.storefront-reading, #dialog) .button.outline:hover:not(:disabled, [aria-disabled="true"]) {
+  border-color: transparent;
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+html body #main.storefront-reading .button.outline[aria-disabled="true"] { color: var(--muted); }
+html body :is(.receipt-actions, .receipt-notice) .button:not(.outline) {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) body #dialog :is(#add-to-bag, [data-checkout], .finder-best-actions button) {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* ---------- Reduce Transparency and Increase Contrast ---------- */
+@media (prefers-reduced-transparency: reduce) {
+  html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) {
+    --u-glass: var(--base);
+    --u-glass-thick: var(--base);
+  }
+  html body :is(.site-header, .home-coffee, .norwich-finder, .coffee-picks, article.product, .panel) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (prefers-contrast: more) {
+  html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) {
+    --u-glass: var(--base);
+    --u-glass-thick: var(--base);
+    --u-glass-edge: var(--ink);
+    --rule: var(--muted);
+  }
+}
