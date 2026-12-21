@@ -3,6 +3,7 @@ import { originalProduct, products } from './products.js';
 import { productFromPath, productPath } from './product-paths.js';
 import { brewLinkLabel, brewRecipes, brewRecommendation, brewTitle, originPhotoAlts, productContent, productDescription, productPhotoLabel } from './product-content.js';
 import { escapeHtml as html } from './html.js';
+import { noteDrawing } from './note-drawings.js';
 import { money } from './store.js';
 import { grindLabel, lineOptions, sizeNames } from './checkout.js';
 import { coffeeFilterParams, readCoffeeFilters, readCoffeeSort } from './coffee-filters.js';
@@ -116,6 +117,13 @@ function tastingFamily(note) {
     ?? ['other', 'Tasting note', 'Taste again as the coffee cools. Notice whether this note is clearest in the aroma, the sip or the finish.'];
 }
 
+const tastingArt = (note, tone) => {
+  const drawing = noteDrawing(note);
+  return drawing
+    ? `<svg class="retail-taste-illustration is-note" viewBox="-32 -54 64 60" aria-hidden="true" focusable="false">${drawing}</svg>`
+    : `<svg class="retail-taste-illustration" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><path d="${tastingIllustrations[tone]}"/></svg>`;
+};
+
 const tastingIllustrations = {
   citrus: 'M22 70a28 28 0 0 1 56 0H22Zm8-5a20 20 0 0 1 40 0M50 50v15m-13-9 13 9 13-9',
   berry: 'M51 20q15 10 16 26m-16-26q-14 8-18 25m18-25q1-10 15-11-1 9-15 11ZM43 62a12 12 0 1 1-24 0 12 12 0 0 1 24 0Zm34 2a13 13 0 1 1-26 0 13 13 0 0 1 26 0Z',
@@ -142,7 +150,7 @@ function tastingMarkup(product) {
         `<li><button type="button" data-taste-note="${index}" data-taste-tone="${tastingFamily(note)[0]}" aria-pressed="${index === 0}" aria-controls="retail-taste-result">${html(note)}</button></li>`).join('')}</ul>
     </div>
     <div class="retail-taste-result" id="retail-taste-result" data-taste-tone="${tone}" aria-live="polite" aria-atomic="true">
-      <svg class="retail-taste-illustration" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><path d="${tastingIllustrations[tone]}"/></svg>
+      ${tastingArt(first, tone)}
       <p class="eyebrow" data-taste-family>${family}</p>
       <h3 data-taste-title>${html(first)}</h3>
       <p data-taste-tip>${tip}</p>
@@ -308,22 +316,22 @@ function setupTasting(page, selected, focused) {
   const title = result.querySelector('[data-taste-title]');
   const family = result.querySelector('[data-taste-family]');
   const tip = result.querySelector('[data-taste-tip]');
-  const illustration = result.querySelector('.retail-taste-illustration path');
   let active;
-  function select(button) {
+  function select(button, tapped = false) {
     active = button;
     const [tone, label, guidance] = tastingFamily(button.textContent);
     buttons.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
-    if (result.dataset.tasteTone !== tone) {
-      result.dataset.tasteTone = tone;
-      illustration.setAttribute('d', tastingIllustrations[tone]);
+    if (result.dataset.tasteTone !== tone) result.dataset.tasteTone = tone;
+    if (title.textContent !== button.textContent || tapped) {
+      result.querySelector('.retail-taste-illustration').outerHTML = tastingArt(button.textContent, tone);
+      if (tapped) result.querySelector('.retail-taste-illustration').classList.add('is-chosen');
     }
     if (title.textContent !== button.textContent) title.textContent = button.textContent;
     if (family.textContent !== label) family.textContent = label;
     if (tip.textContent !== guidance) tip.textContent = guidance;
   }
   const matching = note => buttons.find(button => button.textContent === note);
-  buttons.forEach(button => button.addEventListener('click', () => select(button)));
+  buttons.forEach(button => button.addEventListener('click', () => select(button, true)));
   select(matching(selected) ?? buttons[0]);
   if (focused) (matching(focused) ?? active).focus({ preventScroll: true });
   // Published Editor note overrides also drive the interactive result and its palette.

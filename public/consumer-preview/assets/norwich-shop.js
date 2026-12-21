@@ -3,6 +3,7 @@ import { productFromPath } from './product-paths.js';
 import { coffeeSortModes, readCoffeeSort } from './coffee-filters.js';
 import { coffeeProvenance } from './coffee-provenance.js';
 import { escapeHtml as html } from './html.js';
+import { bagScene, hasBagScene } from './bag-scenes.js';
 
 const labelArt = {
   'house-blend': ['sage', 'House Blend'],
@@ -22,6 +23,10 @@ const labelArt = {
   'honduras-rosalina-ramos-natural': ['sage', 'Honduras', 'Rosalina Ramos'],
 };
 
+// The blends and Cherry Bomb go out with their own printed label.
+const printedLabels = new Set(['house-blend', 'fine-city-blend', 'cherry-bomb', 'roasters-blend', 'twin-peaks-blend',
+  'half-caff-blend', 'christmas-blend', 'boozy-santa-blend']);
+
 const labelFields = ['Process', 'Altitude', 'Variety', 'Location'];
 const brazilLabel = {
   notes: ['Hazelnut', 'Milk Chocolate', 'Praline'],
@@ -37,6 +42,13 @@ let nextStampId = 0;
 
 function pouchMarkup(id, size, animated) {
   const [tone, firstLine, secondLine] = labelArt[id];
+  if (printedLabels.has(id)) return `<span class="norwich-pouch norwich-tone-${tone}">
+    <span class="norwich-pouch-face">
+      <span class="norwich-label-print" data-label="${id}"></span>
+      <span class="norwich-pouch-weight" data-net-weight="${html(size ? size + ' NET' : '')}"></span>
+      <span class="norwich-pouch-site">strangerscoffee.com</span>
+    </span>
+  </span>`;
   const product = originalProduct(id);
   const { notes, provenance } = id === 'bom-jesus'
     ? brazilLabel
@@ -75,16 +87,31 @@ function pouchMarkup(id, size, animated) {
 const assets = new URL('/consumer-preview/assets/', location.origin);
 const ambientPacks = '.product-image, .home-coffee figure, .retail-product-figure, .shop-gift, .finder-best-photo, .detail-media, .retail-related-card';
 const artVisibility = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
-  for (const { target, isIntersecting } of entries) target.classList.toggle('is-in-view', isIntersecting);
+  for (const { target, isIntersecting } of entries) {
+    target.classList.toggle('is-in-view', isIntersecting);
+    if (isIntersecting) arrive(target);
+  }
 }, { threshold: .15 }) : null;
 const observedArt = new Set();
+// A bag lands once in each place it's shown, not again whenever the shelf is redrawn.
+const landed = new Set();
+const landing = pack => `${pack.dataset.norwichArt} ${pack.parentElement?.className}`;
+
+function arrive(pack) {
+  if (!pack.classList.contains('has-scene') || pack.classList.contains('has-arrived')) return;
+  pack.classList.add('has-arrived');
+  landed.add(landing(pack));
+}
 
 function watchArt(element) {
   if (!element || observedArt.has(element)) return;
   if (artVisibility) {
     observedArt.add(element);
     artVisibility.observe(element);
-  } else element.classList.add('is-in-view');
+  } else {
+    element.classList.add('is-in-view');
+    arrive(element);
+  }
 }
 const pendingPacks = new Map();
 const packObserver = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
@@ -162,7 +189,15 @@ function paint(image) {
     } else {
       const flightSample = image.closest('.retail-product-gallery') && productFromPath(location.pathname, products)?.category === 'flight';
       const defaultSize = flightSample ? '100g' : Object.hasOwn(original.prices, '250g') ? '250g' : '';
-      pack.innerHTML = pouchMarkup(id, image.dataset.norwichSize ?? defaultSize, animated);
+      const pouch = pouchMarkup(id, image.dataset.norwichSize ?? defaultSize, animated);
+      if (hasBagScene(id)) {
+        const { back, front } = bagScene(id, original.notes);
+        pack.dataset.scene = id;
+        pack.classList.add('has-scene');
+        pack.classList.toggle('is-settled', landed.has(landing(pack)));
+        // Thumbnails and basket lines are too small for the tasting notes to read.
+        pack.innerHTML = `<span class="scene-stage">${back}<span class="scene-bag"><span class="scene-land">${pouch}</span></span>${animated ? front : ''}</span>`;
+      } else pack.innerHTML = pouch;
     }
     if (animated) {
       pack.classList.add('norwich-pack-scene');
