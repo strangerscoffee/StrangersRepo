@@ -66,7 +66,8 @@
       scheme.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
     }
     for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
-      meta.content = meta.media ? (dark ? '#243954' : '#dcecf5') : (dark ? '#111622' : '#fcfdff');
+      // The phone's status bar matches the announcement band (--u-top-bar in unified.css).
+      meta.content = meta.media ? (dark ? '#05070b' : '#dcecf5') : (dark ? '#111622' : '#fcfdff');
     }
   }
 
@@ -150,6 +151,15 @@
       savePreference(schemeKey, manualScheme);
       updatePreferences();
     });
+
+    // Once the page has scrolled, unified.css fills the strip above the floating header.
+    let scrolled;
+    const markScrolled = () => {
+      const now = scrollY > 2;
+      if (now !== scrolled) root.toggleAttribute('data-storefront-scrolled', scrolled = now);
+    };
+    addEventListener('scroll', markScrolled, { passive: true });
+    markScrolled();
 
     addSignature(nav.querySelector('.brand'));
     return scheme;

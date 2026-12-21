@@ -41,6 +41,8 @@ html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) {
   --acid: var(--butter);
   --u-glass: light-dark(rgba(255, 255, 255, .62), rgba(36, 42, 52, .55));
   --u-glass-thick: light-dark(rgba(255, 255, 255, .82), rgba(30, 35, 44, .84));
+  --u-top-bar: light-dark(#dcecf5, #05070b);
+  --u-chip-hover: light-dark(rgba(118, 128, 148, .2), rgba(255, 255, 255, .13));
   --u-glass-edge: light-dark(rgba(255, 255, 255, .85), rgba(255, 255, 255, .13));
   --u-glass-hi: inset 0 1px 0 light-dark(rgba(255, 255, 255, .95), rgba(255, 255, 255, .12));
   --u-lift: 0 1px 2px light-dark(rgba(16, 24, 40, .05), rgba(0, 0, 0, .3)), 0 10px 30px -8px light-dark(rgba(16, 24, 40, .12), rgba(0, 0, 0, .6));
@@ -92,7 +94,9 @@ html body .storefront-header {
   padding-inline: max(10px, var(--side-inset));
 }
 /* The announcement keeps a solid band: it fills the iPhone's top safe area, and
-   storefront-head.js gives the browser bar the same colour (#dcecf5 / #243954). */
+   storefront-head.js gives the browser bar the same colour (--u-top-bar: #dcecf5 /
+   #05070b). In dark mode that is the page's own black, so the status bar, the
+   band and the page are one colour instead of a navy strip over a black page. */
 html body .storefront-header > .notice {
   margin-inline: calc(-1 * max(10px, var(--side-inset)));
   color: var(--ink);
@@ -100,8 +104,26 @@ html body .storefront-header > .notice {
   font-weight: 600;
 }
 html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) body .storefront-header > .notice {
-  background: light-dark(#dcecf5, #243954);
+  background: var(--u-top-bar);
 }
+html:root:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) body .storefront-header > .notice {
+  box-shadow: inset 0 -1px light-dark(transparent, rgba(255, 255, 255, .07));
+}
+/* Once the page scrolls, fill the strip above the floating header (and behind its
+   rounded top corners) with the status bar's colour, so nothing peeks through the
+   gap. data-storefront-scrolled is set by storefront-head.js. */
+html body .storefront-header::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: calc(100% - 30px); /* down to about halfway into the header */
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(var(--u-top-bar, var(--paper)) calc(100% - 16px), transparent);
+  opacity: 0;
+  transition: opacity .2s var(--ease, ease);
+}
+html[data-storefront-scrolled] body .storefront-header::before { opacity: 1; }
 html body .storefront-header .site-header {
   margin-block: 2px 10px;
   border: 1px solid var(--u-glass-edge, var(--rule));
@@ -110,6 +132,13 @@ html body .storefront-header .site-header {
   box-shadow: var(--u-glass-hi, none), var(--u-lift, none);
   -webkit-backdrop-filter: var(--u-blur);
   backdrop-filter: var(--u-blur);
+}
+/* In dark mode the header glass is more solid and barely saturates what's behind
+   it, so the latte or a photo scrolling underneath doesn't tint it brown. */
+html[data-scheme="dark"]:is(:not([data-consumer-theme]), [data-consumer-theme="heritage"]) body .storefront-header .site-header {
+  background: rgba(22, 26, 34, .93);
+  -webkit-backdrop-filter: blur(24px) saturate(110%);
+  backdrop-filter: blur(24px) saturate(110%);
 }
 html body .site-header .nav-inner {
   width: auto;
@@ -131,9 +160,19 @@ html body .site-header .desktop-nav > a[aria-current="page"] {
 }
 html body .site-header .desktop-nav > a[aria-current="page"]::after { display: none; }
 html body .site-header .desktop-nav > :is(a, button):hover { background: var(--fill); border-color: transparent; }
-html body .site-header :is(.account-link, .bag-button, .menu-button, .norwich-search, .norwich-scheme):is(:hover, :focus-visible),
-html body .site-header :is(.account-link[aria-current="page"], .menu-button[aria-expanded="true"]) {
+/* Header buttons: every round button is the same chip; only the bag is blue.
+   Touch screens keep :hover on whatever was tapped last, so the hover look is
+   only for devices with a mouse (:is(*, :hover) out-ranks the older hover rules). */
+html body .site-header :is(.account-link, .menu-button, .norwich-search, .norwich-scheme):is(*, :hover) {
   background: var(--fill);
+  border-color: transparent;
+}
+@media (hover: hover) {
+  html body .site-header :is(.account-link, .menu-button, .norwich-search, .norwich-scheme):hover { background: var(--u-chip-hover, var(--fill)); }
+}
+html body .site-header :is(.account-link, .menu-button, .norwich-search, .norwich-scheme):focus-visible,
+html body .site-header :is(.account-link[aria-current="page"], .menu-button[aria-expanded="true"]) {
+  background: var(--u-chip-hover, var(--fill));
   border-color: transparent;
 }
 html body .site-header .bag-button {
@@ -141,7 +180,7 @@ html body .site-header .bag-button {
   border-color: transparent;
   color: var(--accent);
 }
-html body .site-header .bag-button:hover { background: var(--accent-bg); border-color: transparent; }
+html body .site-header .bag-button:is(*, :hover, :focus-visible) { background: var(--accent-bg); border-color: transparent; }
 html body .site-header .bag-count {
   border-color: var(--u-glass-thick, var(--paper));
   background: var(--accent);
@@ -207,7 +246,12 @@ html body .retail-product-sizes label > span { border-color: transparent; border
 html body .retail-product-sizes input:checked + span { border-color: transparent; background: var(--accent); box-shadow: none; color: var(--accent-ink, #fff); }
 html body .retail-product-sizes input:checked + span small { color: inherit; opacity: .85; }
 html body .coffee-shelf .pills button { border-color: transparent; background: var(--fill); }
-html body .coffee-shelf .pills button:hover:not([aria-pressed=true]) { border-color: transparent; background: var(--accent-bg); }
+@media (hover: hover) {
+  html body .coffee-shelf .pills button:hover:not([aria-pressed=true]) { border-color: transparent; background: var(--accent-bg); }
+}
+@media (hover: none) {
+  html body .coffee-shelf .pills button:hover:not([aria-pressed=true]) { border-color: transparent; background: var(--fill); }
+}
 html body .coffee-shelf .pills button[aria-pressed=true] { border-color: transparent; background: var(--accent); color: var(--accent-ink, #fff); }
 
 /* ---------- fields ---------- */
@@ -221,6 +265,22 @@ html body :is(input:not([type=checkbox], [type=radio], [type=range]), select, te
   outline-offset: 2px;
 }
 html body :is(input[type=checkbox], input[type=radio]) { accent-color: var(--accent); }
+/* The shelf search is one field: the box holds the icon, the text and the clear
+   button, and the input inside it has no box of its own. */
+html body :is(.coffee-shelf[data-full-catalogue], .coffee-shelf) .shelf-tools .search {
+  border-color: transparent;
+  border-radius: var(--u-r-field);
+  background: var(--fill);
+}
+html body .shelf-tools .search input {
+  border-radius: 0;
+  background: transparent;
+}
+html body .shelf-tools .search input:focus-visible { outline: none; }
+html body .shelf-tools .search:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 /* ---------- glass panels ---------- */
 html body :is(
