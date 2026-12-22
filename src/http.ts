@@ -79,6 +79,9 @@ export interface Env {
   SLACK_ORDERS_WEBHOOK_URL?: string; // a secret the host adds: Slack incoming webhook for the new-order channel (src/slackOrders.ts)
   AI?: Ai; // Workers AI (email orders, src/emailOrders/read.ts)
   EMAIL_ORDERS_AI_URL?: string; // tests only (with SLACK_TEST_HOOKS): a local stand-in for Workers AI
+  ZETTLE_CLIENT_ID?: string; // secret, added by the host: Zettle API key client ID (READ:PURCHASE)
+  ZETTLE_API_KEY?: string; // secret, added by the host: Zettle API key
+  ZETTLE_TEST_URL?: string; // tests only (with SLACK_TEST_HOOKS): a local stand-in for Zettle
   SLACK_TEST_HOOKS?: string; // tests only: "1" lets the webhook be a local stand-in
   SLACK_CAFE_WEBHOOK_URL?: string; // secrets the host adds: Slack incoming webhooks for each site's channel, for the
   SLACK_ASG_WEBHOOK_URL?: string; // diary's morning and end-of-day reminders (src/slackDiary.ts)
