@@ -88,8 +88,11 @@ export async function startServer({ writeLimit, preSql, scheduled, vars = {}, ho
       log: () => log,
       /** Runs SQL on this server's local database and returns the rows (for checking schema and query plans). */
       sql(command) {
-        const out = execFileSync(WRANGLER, sqlArgs(command), { ...sqlOptions(), stdio: "pipe" }).toString();
-        return JSON.parse(out)[0].results;
+        // The running server can hold the database for a moment. A locked database ran nothing, so asking again is safe.
+        for (let attempt = 0; ; attempt++) {
+          try { return JSON.parse(execFileSync(WRANGLER, sqlArgs(command), { ...sqlOptions(), stdio: "pipe" }).toString())[0].results; }
+          catch (error) { if (attempt === 3 || !/SQLITE_BUSY/.test(String(error.stdout) + error.stderr)) throw error; }
+        }
       },
       /** Inspects the running fixture's D1 database without starting another writable Wrangler instance. */
       readSql(command) {

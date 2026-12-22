@@ -538,7 +538,7 @@
     if (!box && document.body) {
       box = el("dialog", { id: "sc-session-shield", role: "status", "aria-live": "polite" }, loadingView(message), el("button", { type: "button", onclick: retrySession, hidden: true }, "Try again"));
       box.addEventListener("cancel", event => event.preventDefault());
-      document.body.append(box);
+      document.body.prepend(box); // Tab carries on from here once it closes: from the end of the page it would leave the page, which locks it again
     }
     if (box) {
       box.toggleAttribute("data-quiet", quiet);
