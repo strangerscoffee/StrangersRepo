@@ -15,6 +15,8 @@
 .ph-payroll-review .htable .over, .ph-payroll-review .payroll-warning { color: var(--bad) }
 .ph-payroll-review .sickdates, .ph-payroll-review .payroll-list { padding-inline-start: 1.2rem }
 .ph-payroll-review .payroll-list span { display: block }
+.ph-payroll-review .payroll-adjust { color: var(--accent) }
+.ph-payroll-review .payroll-adjustments h2 { margin: 0 0 4px; font-size: 17px }
 .ph-payroll-review .payroll-ack { display: flex; gap: 8px; align-items: flex-start }
 .ph-payroll-review .payroll-signoff { display: grid; gap: 8px }
 .ph-payroll-review .payroll-signoff :is(h2, p) { margin: 0 }
@@ -30,7 +32,7 @@
 
 .ph-payroll-private-notice { display: none }
 html[data-hide-figures] .ph-payroll-private-notice { display: block }
-html[data-hide-figures] .ph-payroll-review :is(.hstats,.tablepanel,.payroll-list,.payroll-private-value),
+html[data-hide-figures] .ph-payroll-review :is(.hstats,.tablepanel,.payroll-list,.payroll-private-value,.payroll-adjustments),
 html[data-hide-figures] .ph-payroll-review > .note,
 html[data-hide-figures] .ph-payroll-review [data-ph-payroll-review] > .note { display: none }
 
