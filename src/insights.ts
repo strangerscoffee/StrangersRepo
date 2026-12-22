@@ -188,6 +188,10 @@ async function rowId(r: ReturnType<typeof cleanRow>) {
 
 export async function handleInsights(req: Request, env: Env, route: string, actor: string): Promise<Response | null> {
   if (!route.startsWith("insights")) return null;
+  if (route.startsWith("insights/zettle")) {
+    const { handleZettle } = await import("./zettle");
+    return handleZettle(req, env, route);
+  }
   if (req.method === "GET" && route === "insights/accounting/status") {
     const { publishedHistory } = await import("./quickbooks/historyState");
     return json({ available: !!await publishedHistory(env, "insights") });
