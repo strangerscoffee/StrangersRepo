@@ -61,7 +61,7 @@
     el('span',{class:'eo-main'},el('b',{},business),el('span',{class:'row-meta'},[when(e.receivedAt),e.subject||'(no subject)'].join(' · ')),
      e.summary?el('span',{class:'eo-summary'},e.summary):null,
      e.problems[0]?el('span',{class:'eo-problem'},e.problems[0]+(e.problems.length>1?` (+${e.problems.length-1} more)`:'')):null,
-     e.state==='approved'?el('span',{class:'row-meta'},`Placed as ${e.orderId} by ${e.approvedBy}`):e.state==='dismissed'?el('span',{class:'row-meta'},`Closed by ${e.dismissedBy}: ${e.dismissedReason}`):null,
+     e.state==='approved'?el('span',{class:'row-meta'},`Placed as ${e.orderId} by ${e.approvedBy}`):e.state==='dismissed'?el('span',{class:'row-meta'},e.dismissedBy==='Automatic'?`Closed automatically: ${e.dismissedReason}`:`Closed by ${e.dismissedBy}: ${e.dismissedReason}`):null,
      enteredChip(e)),
     el('span',{class:'row-end'},pill(e.state),e.bags?el('span',{class:'row-meta'},`${e.bags} bag${e.bags===1?'':'s'}`):null));
   }
@@ -115,7 +115,7 @@
      e.entered.differences.length?el('ul',{class:'eo-diff'},...e.entered.differences.map(x=>el('li',{},x))):null);
    }
    if(e.state==='approved')parts.push(el('p',{class:'account-banner'},`Placed as ${e.orderId} by ${e.approvedBy}, ${when(e.approvedAt)}.`));
-   if(e.state==='dismissed')parts.push(el('p',{class:'account-banner'},`Closed by ${e.dismissedBy}, ${when(e.dismissedAt)}: ${e.dismissedReason}`));
+   if(e.state==='dismissed')parts.push(el('p',{class:'account-banner'},e.dismissedBy==='Automatic'?`Closed automatically, ${when(e.dismissedAt)}: ${e.dismissedReason}. Reopen it if it is an order.`:`Closed by ${e.dismissedBy}, ${when(e.dismissedAt)}: ${e.dismissedReason}`));
    dialog.body.replaceChildren(el('div',{class:'eo-detail'},original,el('section',{class:'eo-draft','aria-label':'Draft order'},...parts)));
    const actions=[];
    const open_=['waiting','attention'].includes(e.state);
