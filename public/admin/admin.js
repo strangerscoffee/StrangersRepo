@@ -3,7 +3,7 @@
 // refuses everyone else. Talks to /api/admin/* (src/adminView.ts, src/admin.ts) and /api/rota/* with fetch.
 (() => {
   "use strict";
-  // Shared with the diary and the rota (public/shared/core.js). The page itself is built with html`` below, not SC.el.
+  // Shared with the diary and the rota (public/shared/core.js). Pages use html`` below.
   const { $, goSignIn, signOut, monday, londonToday } = SC;
 
   /* ---------- safe HTML: every ${value} is escaped unless it's itself html`` or an icon ---------- */
@@ -428,6 +428,7 @@
   const reports = [
     ["crm/intelligence", "Customer intelligence", "chart", "customer insights"],
     ["wholesale/insights", "Wholesale insights", "coffee", "dispatch roast plan forecast sales drivers"],
+    ["wholesale/insights/shops", "Shop sales", "shop", "zettle"],
     ["payment-hub/reconciliation?tool=sales", "Sales reports", "chart"],
     ["payment-hub/reconciliation", "Reconciliation", "wallet", "reconcile"],
     ["payment-hub/reconciliation?tool=quickbooks", "QuickBooks activity", "db"],
@@ -2155,6 +2156,7 @@
     if (route.order && !route.workspace) wholesale.selectOrder(route.order);
     if (route.section === "royal-mail" && route.view) wholesale.selectShippingView(route.view, { requestedOnly: route.requestedOnly });
     if (route.roastPlan) wholesale.openRoastPlan?.();
+    if (route.view === "shops") wholesale.openInsightsView?.("shops");
   }
   let retryPage, plannerState;
   async function show(page, options = {}) {
