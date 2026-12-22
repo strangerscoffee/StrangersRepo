@@ -15,7 +15,7 @@ import { ROOT } from './harness.mjs';
 const work = mkdtempSync(join(tmpdir(), 'strangers-go-live-test-'));
 after(() => rmSync(work, { recursive: true, force: true }));
 const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' };
-for (const name of ['NODE_TEST_CONTEXT', 'NODE_OPTIONS', 'STRANGERS_TEST_SHARD', 'STAGING_PASSCODE']) delete env[name];
+for (const name of ['NODE_TEST_CONTEXT', 'NODE_OPTIONS', 'STRANGERS_TEST_SHARD']) delete env[name];
 
 const SCHEMA = `import { TABLE, migrateTabs } from "./tabs";
 const SCHEMA = ["CREATE TABLE docs (id TEXT)"];
@@ -122,26 +122,25 @@ test('staging must be serving exactly this commit', async () => {
   for (const wrong of ['abcdef1', 'abcdef13', 'latest', '', undefined, commit + '0', { error: 'No answer.' }]) assert.equal(checkStagingRelease(commit, wrong).ready, false, String(wrong));
 
   const asked = [];
-  const staging = (release, passcode = 'made-up-passcode') => async (url, init) => {
-    asked.push(String(url));
-    if (init.method === 'POST') return new URLSearchParams(init.body).get('passcode') === passcode ? new Response(null, { status: 303, headers: { 'set-cookie': 'dev_staging_door=made-up; Path=/; HttpOnly' } }) : new Response('', { status: 401 });
-    return init.headers.cookie === 'dev_staging_door=made-up' ? new Response(`<head>${release}</head>`) : new Response('', { status: 401 });
+  const staging = (release, status = 401) => async (url, init) => {
+    asked.push(String(url)); assert.equal(init.method, undefined); assert.deepEqual(init.headers, { accept: 'text/html' }, 'nothing to let it in');
+    return new Response(`<head>${release}</head>`, { status });
   };
   const marker = `<meta name="sc-release" content="${commit}">`, address = 'https://dev.staffstrangerscoffee.com';
-  assert.equal(await readStagingRelease(address, 'made-up-passcode', staging(marker)), commit);
-  assert.deepEqual(asked, [address + '/staging/door', address + '/signin']);
-  await assert.rejects(readStagingRelease(address, 'another-passcode', staging(marker)), /didn't accept the passcode/);
-  for (const page of ['', marker + marker, '<meta name="sc-release" content="abc">']) await assert.rejects(readStagingRelease(address, 'made-up-passcode', staging(page)), /doesn't say which version/);
-  await assert.rejects(readStagingRelease(address, '', staging(marker)), /STAGING_PASSCODE/);
+  assert.equal(await readStagingRelease(address, staging(marker)), commit);
+  assert.deepEqual(asked, [address + '/']);
+  await assert.rejects(readStagingRelease(address, staging('', 503)), /closed or unavailable/);
+  await assert.rejects(readStagingRelease(address, staging(marker, 200)), /didn't ask for its private link/);
+  for (const page of ['', marker + marker, '<meta name="sc-release" content="abc">']) await assert.rejects(readStagingRelease(address, staging(page)), /doesn't say which version/);
   asked.length = 0;
   for (const live of ['https://staffstrangerscoffee.com', 'https://strangerscoffee.trade', 'https://admin.staffstrangerscoffee.com', 'http://dev.staffstrangerscoffee.com', 'https://dev.staffstrangerscoffee.com.example.com']) {
-    await assert.rejects(readStagingRelease(live, 'made-up-passcode', staging(marker)), /only reads https:\/\/dev\.staffstrangerscoffee\.com/);
+    await assert.rejects(readStagingRelease(live, staging(marker)), /only reads https:\/\/dev\.staffstrangerscoffee\.com/);
   }
   assert.deepEqual(asked, [], 'a live address is never asked');
 });
 
 test('staging can\'t be put up by hand from uncommitted files', async () => {
-  const production = await readProduction(), config = stagingConfig(production);
+  const production = await readProduction(), config = stagingConfig(production, 'a'.repeat(64));
   assert.throws(() => checkStaging(config, production, {}, ' M src/index.ts\n'), /Commit your changes first/);
   assert.doesNotThrow(() => checkStaging(config, production, {}, ''));
   assert.doesNotThrow(() => checkStaging(config, production, { WORKERS_CI: '1', WORKERS_CI_BRANCH: 'staging' }, ' M package-lock.json\n'));
@@ -328,9 +327,9 @@ test('the real live build has staging switched off, and the check notices when i
 
   // Built as staging's is, with the switch decided.
   const { bundleWorker } = await import('./staging-fixture.mjs');
-  const { outputFiles: [{ text: code }] } = await bundleWorker(stagingConfig(await readProduction()).define);
+  const { outputFiles: [{ text: code }] } = await bundleWorker(stagingConfig(await readProduction(), 'a'.repeat(64)).define);
   assert.match(stagingInCode({ ...built, code }, true), /isn't as expected/);
-  assert.match(await stagingInUse({ ...built, code }), /asked for staging's passcode/);
+  assert.match(await stagingInUse({ ...built, code }), /asked for staging's private link/);
   assert.match(stagingInCode({ code: reading, config: { define: { X: '1' } } }, true), /sets build constants/);
   assert.match(stagingInCode({ code: reading + '; if (env.STRANGERS_STAGING) open();', config: {} }, true), /isn't as expected/);
   assert.match(stagingInCode({ code: reading, config: {} }, false), /isn't in this version/);

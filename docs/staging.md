@@ -17,49 +17,45 @@ Staging is a second, private copy of the whole site. Changes go there first, so 
 
 ## Set it up once
 
-Staging is put up by GitHub, the same way the live site has been, from the **strangers** repository (georgefarrowgreen1). There is nothing to create in Cloudflare: the first run makes staging's project, database, file store and web addresses. You only add three secrets. A computer or iPad is easier than a phone.
+You make an empty second project in Cloudflare, then connect it to the site's repository. **There are no passwords, keys or secrets to make or save.** It takes about 10 minutes, and is easier on an iPad or computer. "(check)" marks wording nobody has seen on Cloudflare's screen yet, so it may differ a little.
 
-First, make up two codes and save them in your password manager. **Never send either, or the Cloudflare key, in a chat.**
+Do it in this order. **Don't choose GitHub when you make the project:** that starts a run straight away, with a setting that would move the live site's addresses onto the new, empty project.
 
-- **The passcode** opens staging. At least 12 characters.
-- **The setup code** is used once, to make your staging account. At least 32 characters, and not the one the live site uses.
+1. Sign in at dash.cloudflare.com and open **Workers & Pages**. Choose **Create application**, then the plain starter, **Hello World** (check).
+2. Name it `strangers-staging`, exactly, and choose **Deploy**. This puts up a page that says hello, nothing more.
+3. Open the new project, then **Settings → Builds → Connect**. Choose **GitHub** and the repository **StrangersRepo**.
+4. Fill in the form, exactly as here:
 
-### 1. Make a Cloudflare key
+   | Box | What to put |
+   |---|---|
+   | Git branch | `claude/dazzling-gauss-7jzj6o` |
+   | Build command | leave empty |
+   | Deploy command | `npm run deploy:staging`. **Replace** the `npx wrangler deploy` Cloudflare fills in |
+   | Preview builds for other branches (check) | off |
+   | API token | the one that's already there for the live project, **strangersrepo**. Don't create a new one |
 
-1. Sign in at dash.cloudflare.com with the account that has staffstrangerscoffee.com. Open your profile, then **API Tokens → Create Token**.
-2. Next to **Edit Cloudflare Workers**, choose **Use template**.
-3. Under Permissions, tap **Add more** and add **Account**, **D1**, **Edit**. Staging has its own database, and the template leaves that out.
-4. Under Account Resources, choose the Strangers account. Under Zone Resources, choose **Specific zone** and **staffstrangerscoffee.com**.
-5. Set an end date if you like, then **Continue to summary → Create Token**. Copy the key: Cloudflare shows it once.
+5. Save. Nothing runs yet: a run starts only when something is pushed to that branch.
+6. **Send Claude a screenshot of those settings.** Claude checks them, then pushes, which starts the first run. It makes staging's own database, file store and web addresses.
+7. When Claude says it has worked, open your private link.
 
-This key can also change the live site's project, because Cloudflare has no smaller one that can make a new project. The staging run only ever names `strangers-staging`, and refuses anything that points at the live site. Once staging exists, you can replace the key with one limited to that project: ask Claude for the steps.
+**If something goes wrong**
 
-### 2. Save the three secrets in GitHub
-
-In the **strangers** repository: **Settings → Secrets and variables → Actions → New repository secret**. Add each of these, spelled exactly:
-
-| Name | Value |
-|---|---|
-| `STAGING_CLOUDFLARE_API_TOKEN` | the Cloudflare key |
-| `STAGING_PASSCODE` | your passcode |
-| `STAGING_SETUP_CODE` | your setup code |
-
-Add nothing else. Staging needs no keys for QuickBooks, Royal Mail, email or anything else, and shouldn't have them.
-
-### 3. Tell Claude they're saved
-
-Claude then starts the run. It takes about 10 minutes the first time, while the new addresses start working. The run checks that all five addresses ask for the passcode, that staging shows exactly the version sent, and that the live site hasn't changed.
-
-To change the passcode later, change the secret in GitHub and ask Claude to update staging. Everyone is then asked for the new one.
+- **The run says `Missing script: "deploy:staging"` or mentions "main".** It ran from the live site's branch. The live site wasn't changed. In the new project, open **Settings → Build → Branch control** (check), choose the branch above, turn off preview builds and save. Then ask Claude to push to that branch, which starts a new run by itself. Don't use **Retry build**: it repeats the same wrong version.
+- **It stops while making the database.** Cloudflare's standard key doesn't include databases. Open **My Profile → API Tokens** (check), edit that same key, add **Account**, **D1**, **Edit**, and save. Then open the failed run and choose **Retry build** (check). You don't need a new key.
+- **Cloudflare opens a pull request on GitHub** to change a name in the settings. **Close it straight away, without merging.** A ready pull request here merges itself, and that one would change the live site.
+- **Anything else.** Send Claude a screenshot of the last lines.
 
 ## Your first visit
 
-1. Open https://dev.staffstrangerscoffee.com on your phone.
-2. Type the staging passcode. It opens all five addresses on that device for 30 days.
-3. The first time, the page says "Set up the first admin". Make your account there with your SETUP_CODE. It's separate from your live one, so use a different password.
-4. The links in the yellow bar go to each part of staging.
+1. Open your private link on your phone. It starts `https://dev.staffstrangerscoffee.com/staging/open#`. It opens all five addresses on that device for 30 days.
+2. The first time, the page says "Set up the first admin". Make your account there. It's separate from your live one, so use a different password. Do this soon: until then, anyone with the link could.
+3. The links in the yellow bar go to each part of staging.
 
-"Staging is closed" means the passcode secret is missing or shorter than 12 characters. Check it in GitHub, then ask Claude to update staging.
+**Anyone with the link can open staging, so don't post it or send it to a group.** Keep it in your password manager or a note. The address bar doesn't show all of it once it has opened, so a bookmark won't work. If a page asks for the link, paste it in.
+
+To replace the link, ask Claude for a new one. The old one, and every device it opened, then stops working. If you forget your admin password, choose **Reset admin password** on the sign-in page and paste the link where it asks.
+
+"Staging is closed" means it has no link. Ask Claude to put that right.
 
 Wholesale customers sign in separately, as on the live site. Signing in to a shop account doesn't work on staging, because an outside service handles it, and nor does buying a gift card, because the current online shop sells them. Links to the live shop open staging's shop instead.
 
@@ -135,7 +131,7 @@ Going back changes the site's code only. The database stays as it is.
 
 ```
 npm run test:record                   # both test suites on this commit, and keeps the result
-npm run go-live:check -- --url        # reads staging's version; needs STAGING_PASSCODE in the environment
+npm run go-live:check -- --url        # reads staging's version from its closed page; needs no link
 npm run go-live:check -- --staging-release=abcdef12     # or give the Build from staging's Admin settings
 ```
 
@@ -143,5 +139,6 @@ npm run go-live:check -- --staging-release=abcdef12     # or give the Build from
 - `test:record` runs the usual `npm test` and `npm run test:e2e` and saves the result in the repository's `.git` folder for that exact commit. Any uncommitted change, failure, unfinished run or part of a suite doesn't count, and a new commit needs new records. Run one suite with `-- api` or `-- browser`. The seal on a record catches accidents and careless edits, not someone determined to forge one. GitHub runs all the tests again anyway.
 - A change to the live settings that was meant is named with `--expect=vars.NAME`, and a database change that removes something with `--expect=migration:129`. The report prints the exact words. Agree each with the owner first.
 - A shipped database change can never be edited. That includes one that has only run on staging: staging won't run it again, so its database would no longer match. Add another at the end instead.
-- **Updating staging.** Push the branch, then set `staging-release.json` (`{"commit", "branch"}`, the full commit) on the `claude/strangers-staging` branch of the publisher repository and push it. Its "Deploy staging" workflow deploys only that commit, only if it's on that `claude/` branch, and checks the result (`staging-live-check.mjs`). It never deploys the live site.
-- Turning staging off: delete the `strangers-staging` project, its database and its file store in Cloudflare, and the three secrets in GitHub. The live site isn't affected.
+- **Updating staging.** Push to `claude/dazzling-gauss-7jzj6o`. Cloudflare builds and deploys it, in a few minutes. It never deploys the live site.
+- **A new link.** `npm run staging:link -- /a/private/folder/staging-link.txt` saves the link in that file, which must be outside the repository and any copy of it, and shows nothing. Give the file to the owner, commit `staging-link.json` (it holds only the link's SHA-256) and push. Never paste the link into a commit, a pull request or a log.
+- Turning staging off: delete the `strangers-staging` project, its database and its file store in Cloudflare. Don't delete the API token: the live site uses it.

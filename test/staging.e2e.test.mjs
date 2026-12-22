@@ -1,10 +1,11 @@
-// The private staging site in a browser, on its real addresses (all of them answered by this machine): the passcode,
-// one staff sign-in across the diary, orders, rota and Admin, and the marker at every size. Run with `npm run test:e2e`.
+// The private staging site in a browser, on its real addresses (all of them answered by this machine): the
+// private link, one staff sign-in across the diary, orders, rota and Admin, and the marker at every size. Run with `npm run test:e2e`; set STAGING_SHOTS to a folder to
+// keep pictures.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { SETUP_CODE } from "./harness.mjs";
-import { origins, PASSCODE, startStaging } from "./staging-fixture.mjs";
+import { SETUP_CODE, startServer } from "./harness.mjs";
+import { KEY, LINK, makeKey, origins, startStaging } from "./staging-fixture.mjs";
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -17,7 +18,7 @@ let site, browser;
 before(async () => {
   site = await startStaging({ https: true });
   await site.open();
-  const made = await site.json("POST", origins.diary + "/api/auth/setup", { name: "Alex Example", username: "alex", password: "alex-password-1", code: SETUP_CODE });
+  const made = await site.json("POST", origins.diary + "/api/auth/setup", { name: "Alex Example", username: "alex", password: "alex-password-1" });
   assert.equal(made.status, 200, made.raw);
   const { port } = await site.runtime.ready;
   browser = await chromium.launch({
@@ -43,7 +44,7 @@ async function open(options = {}) {
   return { context, page, faults };
 }
 async function enter(page) {
-  await page.getByLabel("Staging passcode").fill(PASSCODE);
+  await page.getByLabel("Private link").fill(LINK);
   await page.getByRole("button", { name: "Open staging" }).click();
 }
 async function signIn(page) {
@@ -56,14 +57,14 @@ async function signIn(page) {
 }
 const marker = (page) => page.locator("#sc-staging");
 
-test("the passcode opens the page asked for, then one staff sign-in covers the staff addresses", async () => {
+test("the pasted link opens the page asked for, then one staff sign-in covers the staff addresses", async () => {
   const { context, page, faults } = await open();
   // A live sign-in on the same device: browsers send its cookie to staging too.
   await context.addCookies([{ name: "sfbb_session", value: "live-session", domain: ".staffstrangerscoffee.com", path: "/", secure: true, httpOnly: true }]);
   await page.goto(origins.shop + "/");
-  await page.getByLabel("Staging passcode").fill("not-the-passcode");
+  await page.getByLabel("Private link").fill(makeKey());
   await page.getByRole("button", { name: "Open staging" }).click();
-  await page.getByRole("alert").filter({ hasText: "That isn't the passcode." }).waitFor();
+  await page.getByRole("alert").filter({ hasText: "That link doesn't open staging." }).waitFor();
   await enter(page);
   await page.waitForURL(origins.shop + "/"); await marker(page).waitFor();
 
@@ -92,7 +93,7 @@ test("the passcode opens the page asked for, then one staff sign-in covers the s
   await context.close();
 });
 
-test("the passcode works first on any address, though the page then moves on to another", async () => {
+test("the link works first on any address, though the page then moves on to another", async () => {
   // A browser that checks a form's destination also checks everywhere it is sent on to.
   for (const [first, then] of [[origins.rota + "/", "/signin?next="], [origins.admin + "/", "/signin?next="], [origins.rota + "/staging/data", "/signin?next=%2Fstaging%2Fdata"]]) {
     const { context, page, faults } = await open();
@@ -127,6 +128,143 @@ test("nothing on the shop or ordering pages leads to a live address, once their 
   await page.locator(".retail-voucher-actions").getByRole("button", { name: "Gift cards aren’t sold on staging", disabled: true }).waitFor();
   assert.equal(await page.locator(".retail-voucher-actions a").count(), 1, "only the terms");
   await context.close();
+});
+
+/** Every request a page makes, with everything it carries, so the key can be looked for. */
+function requests(context) {
+  const sent = [];
+  context.on("request", (request) => sent.push(request));
+  return async () => Promise.all(sent.map(async (request) => ({ url: request.url(), method: request.method(), headers: JSON.stringify(await request.allHeaders()), body: request.postData() })));
+}
+for (const [size, options] of Object.entries({ phone: { viewport: SIZES.phone, isMobile: true, hasTouch: true }, desktop: { viewport: SIZES.desktop } })) {
+  test(`the private link opens staging and leaves the address bar at once: ${size}`, async () => {
+    const { context, page, faults } = await open(options), sent = requests(context), seen = [];
+    await page.exposeFunction("sawAddress", (href) => { seen.push(href); });
+    // The address as it is when the key is sent.
+    await page.addInitScript(() => { const { submit } = HTMLFormElement.prototype; HTMLFormElement.prototype.submit = function () { void window.sawAddress(location.href); return submit.call(this); }; });
+    await page.goto(LINK, { waitUntil: "commit" });
+    await page.waitForURL(origins.diary + "/signin**");
+    await marker(page).waitFor();
+    assert.deepEqual(seen, [origins.diary + "/staging/open"]);
+    const all = await sent();
+    const posts = all.filter((r) => r.url === origins.diary + "/staging/door");
+    assert.equal(posts.length, 1); assert.equal(new URLSearchParams(posts[0].body).get("link"), KEY);
+    // Playwright gives a request's address with its fragment, which no browser sends.
+    const others = all.filter((r) => r !== posts[0]).map((r) => r.url === LINK ? { ...r, url: "" } : r);
+    assert.ok(others.length > 5); assert.ok(!JSON.stringify([others, posts[0].headers, posts[0].url]).includes(KEY), "in no address, Referer or other request");
+    assert.ok(posts[0].headers.includes(`"referer":"${origins.diary}/staging/open"`));
+    assert.ok(!JSON.stringify(await context.cookies()).includes(KEY));
+    assert.ok(!(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, history.state, document.referrer]))).includes(KEY));
+    // Nor is it waiting behind the Back button.
+    await page.goBack().catch(() => null);
+    assert.ok(!page.url().includes(KEY)); assert.ok(!(await page.content()).includes(KEY));
+    // The other addresses are open too, and the link still works on a device already in.
+    await page.goto(origins.rota + "/"); await marker(page).waitFor();
+    await page.goto(LINK, { waitUntil: "commit" }); await page.waitForURL(origins.diary + "/signin**");
+    // With a slash before the "#" as well.
+    seen.length = 0;
+    await page.goto(LINK.replace("#", "/#"), { waitUntil: "commit" }); await page.waitForURL(origins.diary + "/signin**");
+    await marker(page).waitFor();
+    assert.deepEqual(seen, [origins.diary + "/staging/open/"]); assert.ok(!page.url().includes(KEY));
+    assert.deepEqual(faults, []);
+    await context.close();
+  });
+}
+
+test("a wrong or old link says so, and the right one can follow in the same tab", async () => {
+  const { context, page, faults } = await open({ viewport: SIZES.phone });
+  await page.goto(origins.diary + "/staging/open#" + makeKey(), { waitUntil: "commit" });
+  await page.getByRole("alert").filter({ hasText: "That link doesn't open staging." }).waitFor();
+  assert.equal(page.url(), origins.diary + "/staging/door"); assert.equal(await page.getByLabel("Private link").inputValue(), "");
+  // With no key the page waits, and a link put in the address bar then only changes the part after the "#".
+  await page.goto(origins.diary + "/staging/open");
+  await page.getByLabel("Private link").waitFor();
+  await page.evaluate((key) => { location.hash = key; }, KEY);
+  await page.waitForURL(origins.diary + "/signin**");
+  assert.deepEqual(faults, []);
+  await context.close();
+});
+
+test("without JavaScript the link can be pasted in", async () => {
+  const { context, page } = await open({ javaScriptEnabled: false });
+  await page.goto(LINK);
+  await enter(page);
+  await page.waitForURL(origins.diary + "/signin**");
+  await context.close();
+});
+
+test("an admin who forgot their password resets it with the link", async () => {
+  const { context, page, faults } = await open({ viewport: SIZES.phone });
+  await page.goto(LINK, { waitUntil: "commit" });
+  await page.getByRole("button", { name: "Reset admin password" }).click();
+  await page.locator("#ruser").fill("alex"); await page.locator("#rpw").fill("alex-password-1"); await page.locator("#rpw2").fill("alex-password-1");
+  await page.getByRole("button", { name: "Reset password and sign in" }).click();
+  await page.locator("#recover").getByText("Enter the private link.").waitFor();
+  if (process.env.STAGING_SHOTS) await page.screenshot({ path: process.env.STAGING_SHOTS + "/recover-phone.png", fullPage: true });
+  await page.getByLabel("Private link", { exact: true }).fill(LINK);
+  await page.getByRole("button", { name: "Reset password and sign in" }).click();
+  await page.waitForURL(origins.admin + "/**");
+  assert.deepEqual(faults, []);
+  await context.close();
+});
+
+test("the first admin is set up with no code, and the pages before it fit every screen", async () => {
+  const fresh = await startStaging({ https: true });
+  const { port } = await fresh.runtime.ready;
+  const own = await chromium.launch({
+    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
+    args: ["--no-proxy-server", `--host-resolver-rules=MAP * 127.0.0.1:${port}`],
+    env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !/proxy/i.test(name))),
+  });
+  try {
+    for (const [size, viewport] of Object.entries(SIZES)) for (const colorScheme of ["light", "dark"]) {
+      const context = await own.newContext({ ignoreHTTPSErrors: true, viewport, colorScheme }), page = await context.newPage();
+      const look = async (name) => {
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth) <= 0, `${name} ${size}`);
+        if (process.env.STAGING_SHOTS) await page.screenshot({ path: `${process.env.STAGING_SHOTS}/${name}-${size.replace(" ", "-")}-${colorScheme}.png`, fullPage: true });
+      };
+      await page.goto(origins.diary + "/"); await page.getByLabel("Private link").waitFor(); await look("closed");
+      await page.getByLabel("Private link").fill("not-the-link"); await page.getByRole("button", { name: "Open staging" }).click();
+      await page.getByRole("alert").waitFor(); await look("wrong");
+      await page.goto(origins.diary + "/staging/open"); await page.getByLabel("Private link").waitFor(); await look("open");
+      await page.goto(LINK, { waitUntil: "commit" });
+      await page.getByRole("heading", { name: "Set up the first admin" }).waitFor(); await look("setup");
+      assert.equal(await page.getByText(/setup code|SETUP_CODE/i).count(), 0);
+      await context.close();
+    }
+    const context = await own.newContext({ ignoreHTTPSErrors: true, viewport: SIZES.phone }), page = await context.newPage();
+    await page.goto(LINK, { waitUntil: "commit" });
+    await page.getByLabel("Your name").fill("Alex Example"); assert.equal(await page.locator("#suser").inputValue(), "alex.example");
+    await page.locator("#spw").fill("alex-password-1"); await page.locator("#spw2").fill("alex-password-1");
+    await page.getByRole("button", { name: "Create admin account" }).click();
+    await page.waitForURL(origins.admin + "/**");
+    await page.goto(origins.diary + "/signin"); await page.waitForURL(origins.diary + "/");
+    await context.close();
+  } finally { await own.close(); await fresh.stop(); }
+  assert.deepEqual(fresh.outside, []);
+});
+
+test("the live build's sign-in page still asks for the setup code, for both", async () => {
+  const live = await startServer(), own = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  try {
+    const context = await own.newContext({ viewport: SIZES.phone }), page = await context.newPage();
+    const fill = async (id, value) => { await page.locator(id).fill(value); };
+    await page.goto(live.base + "/signin");
+    await fill("#sname", "Alex Example"); await fill("#spw", "alex-password-1"); await fill("#spw2", "alex-password-1");
+    const create = page.getByRole("button", { name: "Create admin account" });
+    await create.click(); await page.locator("#setup").getByText("Enter the setup code.").waitFor();
+    await fill("#scode", LINK); await create.click();
+    await page.locator("#serr").getByText("That setup code isn't right. It's the secret saved in Cloudflare.").waitFor();
+    await fill("#scode", SETUP_CODE); await create.click(); await page.waitForURL(live.base + "/admin**");
+    await context.clearCookies();
+    await page.goto(live.base + "/signin");
+    await page.getByRole("button", { name: "Reset admin password" }).click();
+    await fill("#ruser", "alex.example"); await fill("#rpw", "alex-password-2"); await fill("#rpw2", "alex-password-2");
+    const reset = page.getByRole("button", { name: "Reset password and sign in" });
+    await reset.click(); await page.locator("#recover").getByText("Enter the setup code.").waitFor();
+    await page.locator("#recover").getByLabel("Setup code", { exact: true }).fill(SETUP_CODE); await reset.click();
+    await page.waitForURL(live.base + "/admin**");
+  } finally { await own.close(); await live.stop(); }
 });
 
 test("the browser's own sign-out cookies carry staging's prefix", async () => {
