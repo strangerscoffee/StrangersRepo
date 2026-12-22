@@ -407,7 +407,7 @@
     location.replace("/signin?next=" + encodeURIComponent(next));
   }
   // Identity is immutable account ID + current role, never the display name used for diary attribution.
-  const SESSION_EVENT = "sc.session.event", LOGOUT_KEY = "sc.logout.pending", LOGOUT_COOKIE = "sfbb_logout_pending";
+  const SESSION_EVENT = "sc.session.event", LOGOUT_KEY = "sc.logout.pending", PREFIX = document.documentElement?.dataset?.cookiePrefix || "" /* staging only */, LOGOUT_COOKIE = PREFIX + "sfbb_logout_pending";
   let sessionIdentity = null, sessionLocked = false, sessionInvalid = false, sessionGeneration = 0;
   let sessionCheck = null, sessionCheckedAt = 0, sessionEnabled = false, sessionSignedOut = goSignIn, logoutTask = null, cookieDomain = "";
   const sessionClearers = new Set(), sessionWaiters = new Set();
@@ -490,7 +490,7 @@
         !/^[a-z0-9.-]+$/.test(scope.domain) || !/^[a-f0-9]{64}$/.test(scope.tag) ||
         (location.hostname !== scope.domain && !location.hostname.endsWith("." + scope.domain))) return;
     cookieDomain = "";
-    logoutScope = { domain: scope.domain, tag: scope.tag, name: "sfbb_end_" + scope.tag };
+    logoutScope = { domain: scope.domain, tag: scope.tag, name: PREFIX + "sfbb_end_" + scope.tag };
   }
   function sharedLogoutPending() {
     return logoutScope && document.cookie.split(";").some(part => part.trim() === logoutScope.name + "=1");
@@ -499,7 +499,7 @@
     // A customer's host-only identity is separate from any pending staff-domain sign-out.
     if (sessionScope === "wholesale" && sessionIdentity?.role === "wholesale") return "";
     if (sharedLogoutPending()) return sessionIdentity?.id || "1";
-    const cookie = document.cookie.match(/(?:^|;\s*)sfbb_logout_pending=([^;]*)/);
+    const cookie = document.cookie.match("(?:^|;\\s*)" + LOGOUT_COOKIE + "=([^;]*)");
     if (cookie) { try { return decodeURIComponent(cookie[1]) || "1"; } catch (_) { return "1"; } }
     try { return localStorage.getItem(LOGOUT_KEY) || ""; } catch (_) { return ""; }
   }

@@ -1,10 +1,10 @@
-import { PAGES, cataloguePageForKey, customPageForKey, imageUrl } from './editor-model.js';
+import { PAGES, cataloguePageForKey, customPageForKey, imageUrl, shopOrigin } from './editor-model.js';
 import { productDescription } from './product-content.js';
 import { originalProduct } from './products.js';
 import { productPath } from './product-paths.js';
-export { canonicalPath } from './editor-model.js';
+export { canonicalPath, shopOrigin } from './editor-model.js';
 
-const previewOrigin = 'https://preview.staffstrangerscoffee.com';
+const previewOrigin = shopOrigin;
 const previewRobots = 'noindex, nofollow';
 const publicOrigins = new Set(['https://strangerscoffee.com','https://www.strangerscoffee.com']);
 const siteName = 'Strangers Coffee';

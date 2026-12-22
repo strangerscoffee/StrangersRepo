@@ -1802,7 +1802,7 @@
         await Promise.all([...template.content.querySelectorAll('img[src]')].map(async image => {
           let url;
           try { url = new URL(image.getAttribute('src'), location.origin); } catch { /* Invalid preview source. */ }
-          const crmPicture = url?.origin === 'https://admin.staffstrangerscoffee.com' && url.pathname.startsWith('/admin/crm-media/');
+          const crmPicture = url?.origin === (document.documentElement.dataset.adminOrigin || 'https://admin.staffstrangerscoffee.com') && url.pathname.startsWith('/admin/crm-media/');
           const data = (crmPicture || url?.origin === location.origin) && pictures.includes(url.pathname)
             ? await previewImage(url.pathname, signal) : '';
           if (data) image.src = data;

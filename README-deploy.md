@@ -313,6 +313,38 @@ npm run test:e2e                   # browser test; needs Playwright: npm i -D pl
 
 To deploy from a terminal instead of from GitHub: `npx wrangler login`, then `npm run deploy`.
 
+## Staging (dev.staffstrangerscoffee.com)
+
+A private copy of the whole site for trying changes before they go live. It's a separate Worker, `strangers-staging`, with its own database, files and live updates. It holds made-up data only and can't reach live data, customers or any provider.
+
+The owner's step-by-step guide is [docs/staging.md](docs/staging.md): setting it up, using it, going live and going back. `npm run go-live:check` reports whether the branch is ready to go live. It only looks: going live is still a pull request into `main`, after the owner says yes.
+
+| Address | What it is |
+|---|---|
+| `dev.staffstrangerscoffee.com` | Diary, staff orders (`/orders`) and Staff Login |
+| `rota.dev…`, `admin.dev…` | Rota and Admin |
+| `trade.dev…`, `shop.dev…` | Wholesale ordering and the online shop |
+
+- **The build decides.** `scripts/deploy-staging.mjs` makes the settings from `wrangler.jsonc` each time and sets the build constant `STRANGERS_STAGING`, which only `src/staging.ts` reads. No variable or secret can turn staging behaviour on in the live Worker.
+- **Nothing is sent.** Calls to outside hosts are refused (`ALLOWED_HOSTS` in `src/staging.ts` is empty). Emails are saved instead: read them at `/staging/outbox`. There are no scheduled runs: an admin runs the jobs from `/staging/jobs`.
+- **Sample data.** `/staging/data` fills an empty staging site with made-up people, businesses and records, all signing in with one password the admin chooses there. **Start again** clears everything except accounts made by hand, then fills it afresh. The records are in `src/stagingSeed*.ts`. When a migration adds a table that starts with a row of its own, add the table to `KEEP` in `src/stagingSeed.ts` (`staging-data.test.mjs` says when).
+- **Links to the live site.** On staging's pages, a link or form that leads to a live Strangers address (`strangerscoffee.com`, `strangerscoffee.trade`, `staffstrangerscoffee.com`) leads to the same place on staging instead (`stagingLink` in `src/staging.ts`). A page script that writes such a link itself must use the `data-shop-origin` or `data-admin-origin` attribute on `<html>`, which only staging has. Gift cards, sold only on the current online shop, can't be bought there.
+- **The private link.** `https://dev.staffstrangerscoffee.com/staging/open#<key>` opens every address on a device for 30 days. The key is 32 random characters. It stays in the browser's address (after the `#`) until the page takes it out and sends it, so it's in no server log. `staging-link.json` holds only its SHA-256. Anyone with the link can open staging. `npm run staging:link -- <file outside the repository>` makes a new one, which shuts out the old one once deployed. Each connection gets 30 wrong tries in 15 minutes, and everyone together 300. Without a good hash the deploy is refused, and a site without one stays closed.
+- **No setup code.** The first admin is made on the sign-in page with no code, once, by someone who has opened the link. "Reset admin password" there takes the link instead. The live site still needs `SETUP_CODE` for both.
+- **Sign-ins are staging's own.** Its cookies start with `dev_`, and live ones sent by the browser are dropped. Wholesale customers and shop accounts are separate from staff sign-ins, as on live. Shop accounts are kept by an outside service, so signing in there says it's unavailable.
+
+Cloudflare Workers Builds deploys it, from a second project connected to this repository. It has no secrets:
+
+1. Create an empty Hello World project called `strangers-staging`, then connect this repository under its Settings → Builds, which starts no run by itself (creating the project from GitHub would). Use production branch `claude/dazzling-gauss-7jzj6o`, an empty build command, the deploy command `npm run deploy:staging` and preview builds off. Under API token, choose the one the live project (`strangersrepo` in Cloudflare) already uses. Add no variables or provider keys. Never leave the deploy command as Cloudflare's default, `npx wrangler deploy`: it would deploy `wrangler.jsonc` under the new name, and Wrangler in a build moves custom domains that belong to another Worker without asking, so the live addresses would go to an empty site. Check a screenshot of the settings before the first push.
+2. Each push to that branch then deploys it. The first run makes the Worker, its database (`strangers-staging`), file store and five addresses. If it stops at the database, add Account D1 Edit to that same token (My Profile → API Tokens): Cloudflare's standard token leaves it out.
+3. Open the private link and create the first admin account.
+
+Workers Builds may open a pull request to rename the Worker in `wrangler.jsonc`, because that file names the live one. Close it: a ready pull request here merges itself. The script refuses to run from `main`, or if the build is connected to the live Worker.
+
+A new project follows `main` unless told otherwise. `main` has no `deploy:staging` script until this has gone live, so that run ends with `Missing script: "deploy:staging"`. Choose the branch in Settings → Build → Branch control, then push a commit to it (an empty one will do). **Retry build** only builds the same `main` commit again.
+
+`npm run deploy:staging -- --print` shows the settings and `-- --dry-run` builds without deploying. Tests: `staging-config.test.mjs`, `staging.test.mjs`, `staging.e2e.test.mjs`.
+
 ## Limits and costs
 
 Everything fits Cloudflare's free tier, with no card needed. One thing to watch: each open diary tab checks for changes every 5 seconds while visible (every 30 seconds in the background), and each check is a Worker request. The free tier allows 100,000 requests a day, roughly eight tablets showing the diary for 12 hours. Beyond that, either move to Workers Paid ($5/month) or slow the polling in `public/claude-shim.js` (`VISIBLE_MS`). KV's free tier allows 1,000 PDF uploads a day and 1 GB of PDFs.

@@ -9,6 +9,9 @@
     "preview:diagnose": "node scripts/worker-branch-preview.mjs --diagnose",
     "deploy": "wrangler deploy",
     "deploy:production": "node scripts/deploy-production.mjs",
+    "deploy:staging": "node scripts/deploy-staging.mjs",
+    "staging:link": "node scripts/staging-link.mjs",
+    "go-live:check": "node scripts/go-live.mjs",
     "migrations:apply": "node scripts/migrate-d1.mjs",
     "package:branded-retail": "node scripts/package-branded-retail.mjs",
     "build:retail-preview": "node scripts/retail-preview-assets.mjs",
@@ -30,7 +33,8 @@
     "pictures": "node scripts/picture-check.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run typecheck && node scripts/test-suite.mjs api",
-    "test:e2e": "node scripts/test-suite.mjs browser"
+    "test:e2e": "node scripts/test-suite.mjs browser",
+    "test:record": "node scripts/test-record.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261027.1",

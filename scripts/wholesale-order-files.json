@@ -70,6 +70,7 @@
     "src/schema.ts",
     "src/slackOrders.ts",
     "src/staffOrders.ts",
+    "src/stagingSeedTrade.ts",
     "src/wholesale.ts",
     "src/wholesale/bikeCourierOutbox.ts",
     "src/wholesale/carrierDispatch.ts",

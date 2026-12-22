@@ -5,6 +5,8 @@
   const $ = (s) => document.querySelector(s);
   const FORMS = ["signin", "newpw", "change", "setup", "recover"];
   const LOGOUT_KEY = "sc.logout.pending", SESSION_EVENT = "sc.session.event";
+  // Prefixed on the staging site only (public/shared/core.js does the same).
+  const LOGOUT_COOKIE = (document.documentElement?.dataset?.cookiePrefix || "") + "sfbb_logout_pending";
   let cookieDomain = "", finishingLogout = null, managingPasskeys = false;
   let pending = null; // Temporary credentials for the first-password form.
   const passkeys = window.SCStaffPasskeys;
@@ -19,7 +21,7 @@
     finally { clearTimeout(timeout); }
   }
   function pendingLogout() {
-    const match = document.cookie.match(/(?:^|;\s*)sfbb_logout_pending=([^;]*)/);
+    const match = document.cookie.match(new RegExp("(?:^|;\\s*)" + LOGOUT_COOKIE + "=([^;]*)"));
     if (match) { try { return decodeURIComponent(match[1]) || "1"; } catch (_) { return "1"; } }
     try { return localStorage.getItem(LOGOUT_KEY) || ""; } catch (_) { return ""; }
   }
@@ -31,7 +33,7 @@
   }
   function clearPendingLogout() {
     try { localStorage.removeItem(LOGOUT_KEY); } catch (_) {}
-    const cookie = "sfbb_logout_pending=; Path=/; SameSite=Lax; Max-Age=0" + (location.protocol === "https:" ? "; Secure" : "");
+    const cookie = LOGOUT_COOKIE + "=; Path=/; SameSite=Lax; Max-Age=0" + (location.protocol === "https:" ? "; Secure" : "");
     document.cookie = cookie;
     if (cookieDomain) document.cookie = cookie + "; Domain=" + cookieDomain;
     notifySession();
@@ -289,11 +291,11 @@
   });
 
   onSubmit("setup", async form => {
-    const name = val("#sname").trim(), username = user("#suser"), code = val("#scode").trim();
+    const name = val("#sname").trim(), username = user("#suser"), code = $("#scode")?.value.trim(); // staging asks for none
     if (!name) return fieldError("#sname", "Enter your name.");
     if (!username) return fieldError("#suser", "Choose a username.");
     if (!validNewPassword("#spw", "#spw2")) return;
-    if (!code) return fieldError("#scode", "Enter the setup code.");
+    if (code === "") return fieldError("#scode", "Enter the setup code.");
     await postCredentials(form, "/api/auth/setup", { name, username, password: val("#spw"), code });
     location.replace("/admin");
   });
@@ -304,7 +306,7 @@
     const username = user("#ruser"), code = val("#rcode").trim();
     if (!username) return fieldError("#ruser", "Enter the admin username.");
     if (!validNewPassword("#rpw", "#rpw2")) return;
-    if (!code) return fieldError("#rcode", "Enter the setup code.");
+    if (!code) return fieldError("#rcode", `Enter the ${$("label[for=rcode]").textContent.toLowerCase()}.`);
     await postCredentials(form, "/api/auth/recover", { username, password: val("#rpw"), code });
     location.replace("/admin");
   });

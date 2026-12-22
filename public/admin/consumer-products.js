@@ -407,7 +407,7 @@ export function mountConsumerProducts(host, { api, confirmSheet, editSeo }) {
     const details = panel('Product details', field('Product name', name),
       creating ? field('Product URL', slug) : node('div', { class: 'cp-storefront' },
         node('span', { class: 'cp-location' }, productPath(item)),
-        node('a', { class: 'link', href: 'https://preview.staffstrangerscoffee.com' + productPath(item), target: '_blank', rel: 'noopener noreferrer' }, 'View in shop'),
+        node('a', { class: 'link', href: (document.documentElement.dataset.shopOrigin || 'https://preview.staffstrangerscoffee.com') + productPath(item), target: '_blank', rel: 'noopener noreferrer' }, 'View in shop'),
         !archived && editSeo ? btn('Edit SEO', () => editSeo(product), 'soft sm') : null),
       field('Product type', type), field('Short description', shortCopy), field('Product story', story));
     if (product && !archived) {

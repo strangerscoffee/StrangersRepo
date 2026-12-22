@@ -3,6 +3,7 @@ import { audit } from "./audit";
 import { consumeTransfer, issueTransfer } from "./staffTransfers";
 import { appLinks, staffSessionOrigin } from "./hosts";
 import { ApiError, Env, SQL_NOW_MS, invalid, json, readJson, safeEqual } from "./http";
+import { STAGING, isStagingLink } from "./staging";
 
 export type Role = "admin" | "manager" | "staff";
 export const ROLES: Role[] = ["admin", "manager", "staff"];
@@ -437,24 +438,24 @@ async function transfer(req: Request, env: Env, route: string, session: StaffSes
  * Take one attempt from this connection's allowance before checking anything, in one statement, so attempts
  * sent at the same moment can't all see the old count. A right answer gives it back (`refundIpAttempt`).
  */
-async function takeIpAttempt(env: Env, ip: string, message: string, mayWait = false): Promise<number> {
+export async function takeIpAttempt(env: Env, ip: string, message: string, mayWait = false, limit = IP_FAILS): Promise<number> {
   const window = Math.floor(Date.now() / WINDOW_MS) * WINDOW_MS;
   // Refused attempts must not occupy more slots while valid sign-ins
   // from the same network are waiting to refund their reservations.
   const r = await env.DB.prepare(`INSERT INTO rate_limits (ip, window, n) VALUES (?, ?, 1)
       ON CONFLICT (ip, window) DO UPDATE SET n = n + 1 WHERE n < ? RETURNING n`)
-    .bind("login:" + ip, window, IP_FAILS).first<{ n: number }>();
+    .bind("login:" + ip, window, limit).first<{ n: number }>();
   // A crowded shift can have 30 *correct* logins still in progress.
   // Queue a password sign-in once before refusing. The same atomic limit
   // must admit it before any username lookup or credential comparison.
   if (!r && mayWait) {
     await new Promise(resolve => setTimeout(resolve, 300 + Math.floor(Math.random() * 300)));
-    return takeIpAttempt(env, ip, message);
+    return takeIpAttempt(env, ip, message, false, limit);
   }
   if (!r) throw new ApiError(429, "rate_limited", message);
   return window;
 }
-async function refundIpAttempt(env: Env, ip: string, window: number): Promise<void> {
+export async function refundIpAttempt(env: Env, ip: string, window: number): Promise<void> {
   await env.DB.prepare("UPDATE rate_limits SET n = MAX(0, n - 1) WHERE ip = ? AND window = ?").bind("login:" + ip, window).run();
 }
 /**
@@ -502,15 +503,15 @@ async function needsSetup(env: Env): Promise<boolean> {
   return (await env.DB.prepare("SELECT 1 FROM users LIMIT 1").first()) === null;
 }
 
-/** The setup code: the SETUP_CODE secret (SYNC_TOKEN, its older name, still works). */
+/** The setup code: the SETUP_CODE secret (SYNC_TOKEN, its older name, still works). Staging's is its private link. */
 const setupCode = (env: Env) => env.SETUP_CODE || env.SYNC_TOKEN || "";
 
 async function checkSetupCode(env: Env, ip: string, code: unknown): Promise<void> {
-  if (!setupCode(env)) throw new ApiError(503, "no_setup_code", missingTokenMessage(env));
+  if (!STAGING && !setupCode(env)) throw new ApiError(503, "no_setup_code", missingTokenMessage(env));
   const window = await takeIpAttempt(env, ip, "Too many attempts. Wait 15 minutes.");
-  if (typeof code !== "string" || !(await safeEqual(code.trim(), setupCode(env)))) {
-    await audit(env, "signin_failed", null, "Wrong setup code");
-    throw new ApiError(403, "wrong_setup_code", "That setup code isn't right. It's the secret saved in Cloudflare.");
+  if (STAGING ? !(await isStagingLink(env, code)) : typeof code !== "string" || !(await safeEqual(code.trim(), setupCode(env)))) {
+    await audit(env, "signin_failed", null, STAGING ? "Wrong private link" : "Wrong setup code");
+    throw new ApiError(403, "wrong_setup_code", STAGING ? "That isn't the link that opens staging now." : "That setup code isn't right. It's the secret saved in Cloudflare.");
   }
   await refundIpAttempt(env, ip, window);
 }
@@ -673,11 +674,11 @@ export async function handleAuth(req: Request, env: Env, route: string, session:
     return json({ ok: true }, 200, cookieHeaders(req, env, COOKIE, "", 0));
   }
 
-  // First admin. Guarded by the setup code, which only the host has.
+  // First admin. Guarded by the setup code, which only the host has. On staging, only someone with its private link gets here.
   if (route === "setup" && req.method === "POST") {
     const body = await readJson<any>(req, 4096);
     if (!(await needsSetup(env))) throw new ApiError(409, "already_set_up", "An admin already exists. Sign in instead.");
-    await checkSetupCode(env, ip, body.code);
+    if (!STAGING) await checkSetupCode(env, ip, body.code);
     const name = cleanName(body.name);
     if (!name) throw invalid("Enter your name (up to 60 characters).");
     const username = checkUsername(body.username);

@@ -1,7 +1,7 @@
 // The staff admin workspace for the separate consumer storefront.
 window.AdminConsumer = ({ api, html, raw, svg, put, head, orderTabs, toast, confirmSheet, openSection, onPanelChange }) => {
   const endpoint = "/api/admin/consumer";
-  const previewUrl = "https://preview.staffstrangerscoffee.com/";
+  const previewUrl = (document.documentElement.dataset.shopOrigin || "https://preview.staffstrangerscoffee.com") + "/"; // the attribute is only on staging
   const tabs = [
     ["overview", "Overview"], ["orders", "Orders"], ["diagnostics", "Checkout diagnostics"], ["customers", "Customers"], ["products", "Products"], ["collection", "Collection"], ["support", "Support"], ["editor", "Site editor"],
   ];

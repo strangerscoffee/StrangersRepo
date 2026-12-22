@@ -4,6 +4,7 @@ import { type Env, ApiError, json, readBytes } from "./http";
 import { cleanEmail } from "./email/address";
 import { sendRetailAccountMail } from "./retailAccountMail";
 import { retailInstagram } from "./retailInstagram";
+import { siteOrigins } from "./staging";
 import { retailServicePublicKey, retailServiceRequest } from "./retailService";
 import { retailCatalogueResponse, retailProductPhoto } from "./consumerCatalogue";
 import { anonymousRetailRequest, canUseCatalogueEdition, type DisplayCatalogue, readRetailDesignEdition, readRetailDisplayCatalogue } from "./consumerPublication";
@@ -17,7 +18,7 @@ import { isRetailProductPath, productFromPath, type ProductRoute } from "../publ
 import { consumerReceiptFromOrder, receiptPath, receiptRoute, renderConsumerReceipt, renderReceiptNotice } from "./consumerReceipt.js";
 import { consumerReceiptPdf } from "./consumerReceiptPdf";
 
-export const BRANDED_RETAIL_ORIGIN = "https://preview.staffstrangerscoffee.com";
+export const BRANDED_RETAIL_ORIGIN = siteOrigins.shop;
 const ACCOUNT_ORIGIN = "https://strangers-coffee-retail-demo.magicloom512.chatgpt.site";
 const SESSION_COOKIE = "__Host-strangers_consumer_session";
 const MAX_SESSION_SECONDS = 4 * 60 * 60;

@@ -38,6 +38,11 @@ async function currentRelease(env: AssetEnv, url: URL) {
   if (result || manifest.status === 404) releases.set(env.ASSETS, result);
   return result;
 }
+/** The commit these files were built from, or null in a local run. */
+export async function releaseSource(env: AssetEnv, url: URL): Promise<string | null> {
+  const source = (await currentRelease(env, url).catch(() => null))?.source ?? "";
+  return /^[a-f0-9]{40}$/.test(source) ? source : null;
+}
 async function fingerprint(env: AssetEnv, url: URL, path: string): Promise<string | null> {
   let cache = fingerprints.get(env.ASSETS);
   if (!cache) fingerprints.set(env.ASSETS, cache = new Map());
