@@ -123,3 +123,20 @@ test("a past coffee takes its name and bag from the Zettle product, with nothing
   assert.deepEqual(errors, []);
   await ctx.close();
 });
+
+for (const [name, viewport, scheme] of [["phone, light", { width: 390, height: 844 }, "light"], ["desktop, dark", { width: 1280, height: 900 }, "dark"]]) {
+  test(`Sales reports → Retail shows the shops' till sales apart from wholesale (${name})`, async () => {
+    const ctx = await b.newContext({ viewport, colorScheme: scheme });
+    const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
+    const p = await ctx.newPage(), errors = []; p.on("pageerror", e => errors.push(String(e)));
+    await p.goto(srv.base + "/admin#payment-hub/reconciliation?tool=sales");
+    await p.locator('[data-act="wh-ins-sales-view"][data-id="retail"]').waitFor();
+    await p.getByText("Includes the Roastery shop at wholesale prices.").waitFor();
+    await p.locator('[data-act="wh-ins-sales-view"][data-id="retail"]').click();
+    await p.getByRole("heading", { name: "Retail (shop tills)" }).waitFor();
+    await p.locator(".ins-sales-detail").getByRole("heading", { name: /^Dove Street/ }).waitFor();
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "nothing wider than the screen");
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  });
+}

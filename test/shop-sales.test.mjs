@@ -93,3 +93,20 @@ test("only demand shops join Insights, and changing a shop's role follows at onc
   assert.equal((await call("PUT", "/api/admin/wholesale/insights/shops/sites/site-ber", { role: "everything" })).status, 400);
   assert.equal((await call("PUT", "/api/admin/wholesale/insights/shops/sites/nowhere", { role: "view" })).status, 404);
 });
+
+test("the Roastery shop counts at wholesale prices; till sales stay apart in the retail figures", async () => {
+  await ok("PUT", "/api/admin/wholesale/insights/shops/sites/site-dove", { role: "demand" });
+  await ok("PUT", "/api/admin/wholesale/insights/shops/sites/site-ber", { role: "off" });
+  const brazil = (await ok("GET", "/api/wholesale/catalogue")).products.find(p => p.id === "brazil");
+  const insights = await ok("GET", "/api/admin/wholesale/insights");
+  const dove = insights.customers.find(c => c.name === "Dove Street shop");
+  assert.equal(dove.pence, 7 * (2 * brazil.prices.quarter + Math.round(brazil.prices.kilo / 2)), "250 g at the 250 g price, 500 g at half the 1 kg price");
+  assert.ok(!insights.customers.some(c => /Pottergate/.test(c.name)), "view-only shops stay out of wholesale");
+  const r = await ok("GET", `/api/admin/wholesale/insights/shops/retail?from=${back(6)}&to=${today}`);
+  assert.deepEqual(r.shops.map(s => s.name), ["Dove Street", "Pottergate"], "every shop that isn't left out");
+  assert.equal(r.shops[0].pence, 7 * (1800 + 1600), "till prices");
+  assert.equal(r.shops[1].grams, 7 * 3 * 250);
+  assert.equal(r.total.pence, 7 * (1800 + 1600) + 7 * 3 * 900);
+  assert.equal((await call("GET", "/api/admin/wholesale/insights/shops/retail?from=x&to=y")).status, 400);
+});
+

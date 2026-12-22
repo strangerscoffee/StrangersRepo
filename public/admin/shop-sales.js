@@ -37,7 +37,7 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
     const sizes = [...new Set(site.coffees.flatMap(c => Object.keys(c.bags)))].sort((a, b) => Number(a) - Number(b));
     const total = site.coffees.reduce((t, c) => t + c.grams, 0);
     return html`<div class="ins-table-wrap" tabindex="0" role="region" aria-label="${site.name}: coffee sold"><table class="ins-table">
-      <thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Weight</th>${sizes.map(s => html`<th scope="col" class="num">${size(s)} bags</th>`)}<th scope="col" class="num">Sales</th></tr></thead>
+      <thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Weight</th>${sizes.map(s => html`<th scope="col" class="num">${size(s)} bags</th>`)}<th scope="col" class="num">Till sales</th></tr></thead>
       <tbody>${site.coffees.map(c => html`<tr><th scope="row">${c.title}</th><td class="num">${kg(c.grams)}</td>${sizes.map(s => html`<td class="num">${c.bags[s] ? n(c.bags[s]) : "–"}</td>`)}<td class="num">${money(c.pence)}</td></tr>`)}</tbody>
       <tfoot><tr><th scope="row">Total</th><td class="num">${kg(total)}</td>${sizes.map(() => html`<td></td>`)}<td class="num">${money(site.coffees.reduce((t, c) => t + c.pence, 0))}</td></tr></tfoot></table></div>`;
   }
