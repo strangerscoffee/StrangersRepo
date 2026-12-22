@@ -69,7 +69,9 @@ export async function takeSet({ when, base, chosen, root = ROOT, ref, jobs = 3, 
   process.once("SIGTERM", stopEarly);
   try {
     say(`Starting the site (${version}) with made-up records…`);
-    [site, browser] = await Promise.all([startSite(copy.folder), openBrowser()]);
+    // Both are waited for, so if one fails the other is still closed below.
+    await Promise.allSettled([startSite(copy.folder).then((started) => { site = started; }), openBrowser().then((opened) => { browser = opened; })])
+      .then((both) => { for (const { reason } of both) if (reason) throw reason; });
     const set = { version, browser: "Chromium " + browser.version(), pictures: { ...kept } };
     const queue = [...chosen], total = queue.length;
     let done = 0;

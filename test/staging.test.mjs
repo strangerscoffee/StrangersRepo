@@ -212,7 +212,12 @@ test("the closed page says which commit staging is serving, and the go-live chec
   t.after(async () => { await released.stop(); await rm(folder, { recursive: true, force: true }); });
   const ask = (url, { method, headers }) => released.fetchAt(String(url), { method, headers, cookie: "" });
   for (const origin of Object.values(origins)) assert.equal(await readStagingRelease(origin, ask), commit, origin);
-  await assert.rejects(readStagingRelease(origins.diary, (url, { headers }) => site.fetchAt(String(url), { headers, cookie: "" })), /doesn't say which version/);
+  // Files that were never put through the build.
+  const plain = await mkdtemp(join(tmpdir(), "strangers-staging-plain-"));
+  await writeFile(join(plain, "robots.txt"), "");
+  const unmarked = await startStaging({ assets: plain });
+  t.after(async () => { await unmarked.stop(); await rm(plain, { recursive: true, force: true }); });
+  await assert.rejects(readStagingRelease(origins.diary, (url, { headers }) => unmarked.fetchAt(String(url), { headers, cookie: "" })), /doesn't say which version/);
   await released.setLogin({});
   await assert.rejects(readStagingRelease(origins.diary, ask), /closed or unavailable/);
 });
@@ -320,7 +325,7 @@ test("links written into the pages stay on staging", async () => {
   const file = (path) => readFile(`${ROOT}/public/${path}/index.html`, "utf8");
   for (const path of ["consumer-preview/contact", "consumer-preview/product", "wholesale"]) assert.ok(toLive(await file(path)).length, path);
   const contact = await get(origins.shop + "/contact/");
-  assert.match(contact, /<a href="https:\/\/shop\.dev\.staffstrangerscoffee\.com\/contact">the shop’s contact form<\/a>/);
+  assert.match(contact, /<a href="https:\/\/shop\.dev\.staffstrangerscoffee\.com\/contact"[^>]*>the shop’s contact form<\/a>/);
   for (const url of [origins.shop + "/", origins.shop + "/contact/", origins.shop + "/coffee/", origins.shop + "/coffee/p/online-gift-card/", origins.wholesale + "/signin", origins.wholesale + "/terms", origins.wholesale + "/privacy", origins.diary + "/", origins.diary + "/orders", origins.diary + "/wholesale/", origins.rota + "/", origins.admin + "/"]) {
     const html = await get(url);
     assert.match(html, /id="sc-staging"/, url); assert.deepEqual(toLive(html), [], url);

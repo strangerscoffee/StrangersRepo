@@ -38,7 +38,8 @@ export function copyProject(root, ref) {
 
 // Runs before any of the Worker's own code. The seed moves the clock with x-picture-now, so records have sensible
 // ages; the pages then all see PICTURE_TIME.
-const steady = `
+// In a block of its own, so its names can't clash with the site's.
+const steady = `{
 const RealDate = Date;
 globalThis.pictureNow = ${PICTURE_TIME};
 globalThis.Date = class Date extends RealDate {
@@ -59,7 +60,7 @@ Object.defineProperty(crypto, "randomUUID", { configurable: true, value: () => {
   const hex = [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 } });
-`;
+}`;
 const entry = `
 import site from "./src/index.ts";
 export * from "./src/index.ts";
