@@ -1,4 +1,5 @@
 import '../pdf.js';
+import { pdfColours as colours } from '../shared/pdf-colours.js';
 
 // Allergen matrix and PDF table formatting, also used in inspection reports.
 
@@ -14,16 +15,16 @@ function pdfHeader(title,lines){
     const x=m+(LOGO_D?78:0);
     const fitW=doc.W-m-x,P=window.DiaryPDF;
     doc.text(P.fit(title,fitW,17,true),x,m+17,{size:17,bold:true});
-    (lines||[]).slice(0,3).forEach((l,i)=>doc.text(P.fit(l,fitW,8.5,false),x,m+31+i*11,{size:8.5,color:"#555555"}));
+    (lines||[]).slice(0,3).forEach((l,i)=>doc.text(P.fit(l,fitW,8.5,false),x,m+31+i*11,{size:8.5,color:colours.quiet}));
     const y=m+Math.max(42,31+(lines||[]).length*11);
-    doc.line(m,y,doc.W-m,y,{color:"#2b2f36",lw:0.8});
+    doc.line(m,y,doc.W-m,y,{color:colours.text,lw:0.8});
     return y+12;
   };
 }
 // Cell styles in PDF tables, matching the pills on screen.
-const PDF_CLS={bad:{color:"#b3261e",fill:"#fde2df"},warn:{color:"#7a4b00",fill:"#fff1d6"},ok:{color:"#17733a"},muted:{color:"#777777"}};
-PDF_CLS.okfill={color:"#17733a",fill:"#dcf3e3"};PDF_CLS.warnfill={color:"#7a4b00",fill:"#ffe7b8"};PDF_CLS.badfill={color:"#b3261e",fill:"#fbd3cf"};
-const pdfCell=c=>{if(c==null||typeof c!=="object")return c;const st=PDF_CLS[c.cls]||{};return{t:c.t,bold:c.b,tick:c.tick,color:st.color,fill:c.tick?"#fde2df":st.fill,...(c.tick?{color:"#b3261e"}:{})}};
+const pdfPill=tone=>({color:colours[tone],fill:colours[tone+"Soft"]});
+const PDF_CLS={bad:pdfPill("bad"),warn:pdfPill("warn"),ok:{color:colours.ok},muted:{color:colours.quiet},okfill:pdfPill("ok"),warnfill:pdfPill("warn"),badfill:pdfPill("bad")};
+const pdfCell=c=>{if(c==null||typeof c!=="object")return c;const st=PDF_CLS[c.cls]||{};return{t:c.t,bold:c.b,tick:c.tick,...(c.tick?PDF_CLS.bad:st)}};
 function pdfTable(f,cols,rows,opts){f.table(cols.map(c=>({label:c.l,w:c.w,flex:c.flex,align:c.align,rotate:c.rotate,bold:c.bold})),rows.map(r=>r.map(pdfCell)),opts)}
 
 /* ---------- allergen matrix PDF ---------- */
@@ -77,12 +78,12 @@ function allergenPdf(){
   secs.forEach(([k,title,list],i)=>{
     if(i)f.startPage(false);
     if(title)f.heading(`${title} allergens`,{size:14});
-    if(k==="food")f.para(algFoodNote(),{size:8.5,color:"#444444"}).gap(4);
+    if(k==="food")f.para(algFoodNote(),{size:8.5,color:colours.quiet}).gap(4);
     if(title){const sm=algSummary(list);
       f.facts([[k==="food"?"In every item":"In every drink",sm.inAll.join(", ")||"None"],["Not used",sm.inNone.join(", ")||"None"]],{size:8.5,labelW:100}).gap(4)}
     pdfTable(f,ALG_COLS(),algRows(list),{rotateHead:true,headH:96,size:8.5});
   });
-  f.gap(10).para(ALG_KEY,{size:8.5,color:"#444444"});
+  f.gap(10).para(ALG_KEY,{size:8.5,color:colours.quiet});
   P.save(f.finish(),`Allergen matrix - Strangers ${site.name} - ${today()}.pdf`);
 }
 

@@ -23,9 +23,9 @@ function addressColumns(flow: PdfFlow, invoice: InvoiceDocument) {
   const column = (title: string, name: string, details: (string | undefined)[]) => {
     const text = details.filter(Boolean).join("\n");
     return [
-      { text: title, size: 8, color: colours.violet, bold: true },
-      ...pdf.wrap(name, width, 10, true).map(text => ({ text, size: 10, color: colours.ink, bold: true })),
-      ...pdf.wrap(text, width, 9).map(text => ({ text, size: 9, color: colours.muted, bold: false })),
+      { text: title, size: 8, color: colours.accentText, bold: true },
+      ...pdf.wrap(name, width, 10, true).map(text => ({ text, size: 10, color: colours.text, bold: true })),
+      ...pdf.wrap(text, width, 9).map(text => ({ text, size: 9, color: colours.quiet, bold: false })),
     ];
   };
   const supplier = column("FROM", seller.legalName, [
@@ -62,7 +62,7 @@ function statusCopy(invoice: InvoiceDocument, current: InvoicePayments, incoming
   if (review) return {
     notice: cancelled ? "ORDER CANCELLED  ·  Financial review in progress" :
       incoming ? "PAYMENT BEING CHECKED  ·  Please wait before paying again" : "UNDER REVIEW  ·  Balance unconfirmed",
-    label: "Balance", value: "Under review", color: colours.amber, allowPayment: false,
+    label: "Balance", value: "Under review", color: colours.warn, allowPayment: false,
     text: cancelled ? "A covered order was cancelled. Please wait for us to confirm any remaining balance before paying." :
       "Please wait for us to confirm the balance before making a payment.",
   };
@@ -70,7 +70,7 @@ function statusCopy(invoice: InvoiceDocument, current: InvoicePayments, incoming
     const paid = status === "paid" && payments.length > 0;
     return {
       notice: paid ? "PAID  ·  " + calendarDate(payments[payments.length - 1].date) : "SETTLED  ·  Nothing left to pay",
-      label: "Amount due", value: money(0), color: colours.green, allowPayment: false,
+      label: "Amount due", value: money(0), color: colours.ok, allowPayment: false,
       text: paid ? "Payment received in full. Thank you." : "This invoice has been settled. No payment is required.",
     };
   }
@@ -81,7 +81,7 @@ function statusCopy(invoice: InvoiceDocument, current: InvoicePayments, incoming
   return {
     notice: (partial ? appliedLabel : invoice.payment.hasVoidedPayment ? "PAYMENT REVERSED" : "OUTSTANDING") + due,
     label: partial ? "Remaining balance" : "Amount due", value: money(balancePence),
-    color: colours.violet, allowPayment: true,
+    color: colours.accentText, allowPayment: true,
     text: partial ? `${money(appliedPence!)} applied, including any credits. Only the remaining balance is due.` : "",
   };
 }
@@ -92,18 +92,18 @@ function paymentAndTotals(flow: PdfFlow, invoice: InvoiceDocument, voided: boole
   const { doc, m, width } = flow;
   const boxWidth = 207, x = m + width - boxWidth, top = flow.y, right = m + width - 14;
   const page = doc.pageCount, bottom = top + 104;
-  roundedPanel(doc, x, top, boxWidth, 104, colours.soft);
+  roundedPanel(doc, x, top, boxWidth, 104, colours.sunk);
   for (const [i, [label, value]] of [
     ["Net total", money(invoice.totals.netPence)], ["VAT", money(invoice.totals.vatPence)],
   ].entries()) {
-    doc.text(label, x + 14, top + 19 + i * 17, { size: 9, color: colours.muted });
-    doc.text(value, right, top + 19 + i * 17, { size: 10, align: "right", color: colours.ink });
+    doc.text(label, x + 14, top + 19 + i * 17, { size: 9, color: colours.quiet });
+    doc.text(value, right, top + 19 + i * 17, { size: 10, align: "right", color: colours.text });
   }
   doc.line(x + 14, top + 47, right, top + 47, { color: colours.line, lw: .8 });
-  doc.text(voided ? "ORIGINAL INVOICE TOTAL" : "INVOICE TOTAL", x + 14, top + 63, { size: 8, color: colours.muted, bold: true });
+  doc.text(voided ? "ORIGINAL INVOICE TOTAL" : "INVOICE TOTAL", x + 14, top + 63, { size: 8, color: colours.quiet, bold: true });
   const total = money(invoice.totals.grossPence);
   doc.text(total, right, top + 89, {
-    size: Math.min(21, (boxWidth - 28) / pdf.width(total, 1, true)), bold: true, color: colours.violet, align: "right",
+    size: Math.min(21, (boxWidth - 28) / pdf.width(total, 1, true)), bold: true, color: colours.accentText, align: "right",
   });
 
   // Keep the full captured text, including long unbroken bank references, on continuation pages.
@@ -111,7 +111,7 @@ function paymentAndTotals(flow: PdfFlow, invoice: InvoiceDocument, voided: boole
     const size = bold ? 10 : 9;
     for (const line of pdf.wrap(value, width - boxWidth - 22, size, bold)) {
       flow.need(13);
-      doc.text(line, m, flow.y + 10, { size, bold, color: bold ? colours.ink : colours.muted });
+      doc.text(line, m, flow.y + 10, { size, bold, color: bold ? colours.text : colours.quiet });
       flow.gap(13);
     }
   }
@@ -173,20 +173,20 @@ export function renderWholesaleInvoicePdf(invoice: InvoiceDocument, options: Pri
     { label: "Net", w: 62, align: "right" }, { label: "VAT", w: 56, align: "right" },
     { label: "Total", w: 70, align: "right", bold: true },
   ], invoice.lines.map(line => [
-    { t: line.description, bold: true, color: colours.ink, detail: [line.packLabel, line.grindLabel].filter(Boolean).join(" · "), detailColor: colours.muted },
+    { t: line.description, bold: true, color: colours.text, detail: [line.packLabel, line.grindLabel].filter(Boolean).join(" · "), detailColor: colours.quiet },
     String(line.quantity), unitNet(line, invoice.priceBasis), rate(line.vatBasisPoints),
     money(line.netPence), money(line.vatPence), money(line.grossPence),
   ]), tableStyle);
   flow.gap(6).para(invoice.priceBasis === "inclusive"
     ? "Unit prices exclude VAT and are converted from the saved VAT-inclusive prices. All amounts in GBP."
-    : "Unit prices exclude VAT. All amounts in GBP.", { size: 8, color: colours.muted });
+    : "Unit prices exclude VAT. All amounts in GBP.", { size: 8, color: colours.quiet });
   flow.gap(13).need(49);
   flow.table([
     { label: "VAT breakdown", w: "flex" }, { label: "Rate", w: 49, align: "right" },
     { label: "Net", w: 62, align: "right" }, { label: "VAT", w: 56, align: "right" }, { label: "Total", w: 70, align: "right" },
   ], invoice.vatBreakdown.map(item => [
     item.label, rate(item.basisPoints), money(item.netPence), money(item.vatPence), money(item.grossPence),
-  ]), { ...tableStyle, size: 8.5, pad: 5, headFill: colours.soft, headColor: colours.ink });
+  ]), { ...tableStyle, size: 8.5, pad: 5, headFill: colours.sunk, headColor: colours.text });
   flow.gap(16);
   paymentAndTotals(flow, invoice, voided, position);
   return flow.finish();
@@ -207,12 +207,12 @@ function statementRow(line: StatementLine, today: string) {
     : !line.dueDate ? "See terms" : line.dueDate < today ? "Overdue" : line.dueDate === today ? "Due today" : "Upcoming";
   const due = line.dueDate && !unknown && !line.voided ? calendarDate(line.dueDate) + "\n" : "";
   return [
-    { t: line.number, bold: true, color: colours.ink, detail: calendarDate(line.invoiceDate), detailColor: colours.muted },
-    { t: due + status, color: unknown || status === "Overdue" ? colours.amber : closed ? colours.green : colours.ink },
+    { t: line.number, bold: true, color: colours.text, detail: calendarDate(line.invoiceDate), detailColor: colours.quiet },
+    { t: due + status, color: unknown || status === "Overdue" ? colours.warn : closed ? colours.ok : colours.text },
     money(line.totalPence),
     unknown || line.appliedPence === null ? "—" : money(line.appliedPence),
-    { t: unknown ? "Unconfirmed" : money(line.balancePence!), color: unknown ? colours.amber : colours.ink },
-    { t: line.source, detail: line.checkedAt ? calendarDate(ukDay(line.checkedAt)) : "", color: colours.muted },
+    { t: unknown ? "Unconfirmed" : money(line.balancePence!), color: unknown ? colours.warn : colours.text },
+    { t: line.source, detail: line.checkedAt ? calendarDate(ukDay(line.checkedAt)) : "", color: colours.quiet },
   ];
 }
 
@@ -241,36 +241,36 @@ export function accountStatementPdf(statement: AccountStatement, options: { bran
   const closed = confirmed.filter(line => line.balancePence !== null && (line.voided || line.balancePence <= 0));
   const unknownOnly = pending.length > 0 && outstanding.length === 0;
 
-  flow.heading(statement.business, { rule: false, color: colours.ink, size: 14 });
+  flow.heading(statement.business, { rule: false, color: colours.text, size: 14 });
   const billingAddress = [statement.address, statement.postcode].filter(Boolean).join("\n");
-  if (billingAddress) flow.para(billingAddress, { color: colours.muted, size: 9 });
+  if (billingAddress) flow.para(billingAddress, { color: colours.quiet, size: 9 });
   flow.gap(12);
   summaryStrip(flow, [
     { label: "Confirmed outstanding", value: unknownOnly ? "Under review" : money(confirmedBalance) },
     { label: "Due by today", value: unknownOnly ? "—" : money(overdue + dueToday), size: 15 },
-    { label: "Of which overdue", value: unknownOnly ? "—" : money(overdue), size: 15, color: overdue ? colours.amber : colours.ink },
+    { label: "Of which overdue", value: unknownOnly ? "—" : money(overdue), size: 15, color: overdue ? colours.warn : colours.text },
     { label: "Next due date", value: next ? calendarDate(next) : "—" },
   ], "first");
   if (undated) {
     flow.gap(9).para(money(undated) + " of the outstanding balance has no due date. Check the agreed payment terms.",
-      { size: 9, color: colours.muted });
+      { size: 9, color: colours.quiet });
   }
   if (pending.length) {
     const count = pending.length === 1 ? "1 invoice is" : pending.length + " invoices are";
-    flow.gap(10).para(count + " under review and excluded from the figures above.", { size: 9, color: colours.amber, bold: true });
+    flow.gap(10).para(count + " under review and excluded from the figures above.", { size: 9, color: colours.warn, bold: true });
   }
   if (cancelled.length) {
     flow.gap(8).para("A cancelled order is under review. Please wait for confirmation before paying the affected invoice.",
-      { size: 9, color: colours.amber, bold: true });
+      { size: 9, color: colours.warn, bold: true });
   }
   if (options.incomingPayment) {
     flow.gap(8).para("We’re checking a recent payment. Please confirm the remaining balance with us before paying again.",
-      { size: 9, color: colours.amber, bold: true });
+      { size: 9, color: colours.warn, bold: true });
   }
   flow.gap(15).need(105);
-  flow.heading("Invoice activity", { size: 12, color: colours.ink, rule: false });
+  flow.heading("Invoice activity", { size: 12, color: colours.text, rule: false });
   flow.para("Open invoices, balances under review and invoices issued since " + calendarDate(statement.periodStart) + ". All amounts in GBP.",
-    { size: 9, color: colours.muted });
+    { size: 9, color: colours.quiet });
   if (statement.lines.length) {
     flow.gap(10).table([
       { label: "Invoice / issued", w: "flex" }, { label: "Due / status", w: 85 },
@@ -278,11 +278,11 @@ export function accountStatementPdf(statement: AccountStatement, options: { bran
       { label: "Balance", w: 82, align: "right", bold: true }, { label: "Source / check", w: 82 },
     ], [...outstanding, ...pending, ...closed].map(line => statementRow(line, today)), tableStyle);
     flow.gap(9).para("Applied includes payments, credits and adjustments. Recent transfers may take time to appear.",
-      { size: 8.5, color: colours.muted });
+      { size: 8.5, color: colours.quiet });
   } else {
-    flow.gap(9).para("There are no open or recent invoices for this statement.", { size: 10, color: colours.ink });
+    flow.gap(9).para("There are no open or recent invoices for this statement.", { size: 10, color: colours.text });
   }
-  flow.gap(16).para("Statement from " + statement.seller, { size: 9, color: colours.muted });
+  flow.gap(16).para("Statement from " + statement.seller, { size: 9, color: colours.quiet });
   const bytes = flow.finish();
   return new Response(bytes.buffer as ArrayBuffer, { headers: {
     "content-type": "application/pdf", "content-disposition": "attachment; filename=\"account-statement.pdf\"", "cache-control": "private, no-store",

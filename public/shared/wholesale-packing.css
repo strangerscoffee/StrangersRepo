@@ -56,36 +56,38 @@
   }
 }
 
-/* Printed pages: plain black on white whatever the screen's theme; each order on its own page. */
+/* Printed pages: dark on white in the shared colours (tokens.css, loaded for print only) whatever the screen's theme;
+   each order on its own page. Boxes to tick and lines to sign take the words' colour, so they always print. */
 #wPrintArea{display:none}
 @media print{
   @page{size:A4;margin:14mm}
-  body>*:not(#wPrintArea){display:none!important}
-  body{background:#fff!important}
-  #wPrintArea{display:block;color:#111;background:#fff;font:11pt/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;--fg:#111;--muted:#555;--line:#c9c9c9;--sunk:#f3f3f3;--tint:#eef3fb}
+  body>*:not(#wPrintArea,.rh-paper){display:none!important} /* .rh-paper: the Roastery's own printed plan */
+  html,body{background:var(--sc-surface)!important}
+  body::before{display:none} /* the soft colours behind the page on screen */
+  #wPrintArea{display:block;color:var(--sc-text);background:var(--sc-surface);font:11pt/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;--fg:var(--sc-text);--muted:var(--sc-quiet);--line:var(--sc-control-line);--sunk:var(--sc-sunk);--tint:var(--sc-accent-soft)}
   .wp-page{break-after:page;page-break-after:always}
   .wp-page:last-child{break-after:auto;page-break-after:auto}
   .wp-from{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:14px}
   .wp-logo{display:block;width:auto;height:52pt}
-  .wp-from-text{display:grid;gap:1px;text-align:right;font-size:9.5pt;color:#333}.wp-from-text b{font-size:11pt;color:#111}
-  .wp-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;padding-bottom:10px;margin-bottom:14px;border-bottom:2px solid #111}
+  .wp-from-text{display:grid;gap:1px;text-align:right;font-size:9.5pt;color:var(--sc-quiet)}.wp-from-text b{font-size:11pt;color:var(--sc-text)}
+  .wp-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;padding-bottom:10px;margin-bottom:14px;border-bottom:2px solid}
   .wp-head h2{margin:2px 0;font-size:20pt;line-height:1.15}
-  .wp-kicker{margin:0;font-size:9pt;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#555}
-  .wp-id{margin:0;font-size:9pt;color:#555;font-family:ui-monospace,Menlo,Consolas,monospace}
-  .wp-when{display:grid;text-align:right;font-size:10pt}.wp-when span{color:#555;font-size:8.5pt;text-transform:uppercase;letter-spacing:.05em}
+  .wp-kicker{margin:0;font-size:9pt;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--sc-quiet)}
+  .wp-id{margin:0;font-size:9pt;color:var(--sc-quiet);font-family:ui-monospace,Menlo,Consolas,monospace}
+  .wp-when{display:grid;text-align:right;font-size:10pt}.wp-when span{color:var(--sc-quiet);font-size:8.5pt;text-transform:uppercase;letter-spacing:.05em}
   .wp-tiles{gap:8px;margin-bottom:12px}.wp-tile{padding:10px 12px;border-radius:10px}.wp-tile strong{font-size:22pt}
   .wp-meta{margin:0 0 10px}
   .wp-table{margin:0 0 16px;font-size:10.5pt;break-inside:auto}.wp-table tr{break-inside:avoid}
   .wp-table th,.wp-table td{padding:6px 6px}
   .wp-details{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:12px}
-  .wp-details h3,.wp-note h3{margin:0 0 3px;font-size:8.5pt;text-transform:uppercase;letter-spacing:.05em;color:#555}
+  .wp-details h3,.wp-note h3{margin:0 0 3px;font-size:8.5pt;text-transform:uppercase;letter-spacing:.05em;color:var(--sc-quiet)}
   .wp-details p,.wp-note p{margin:0 0 8px;white-space:pre-line;overflow-wrap:anywhere}
-  .wp-note{padding:8px 10px;margin-bottom:12px;border:1.5px solid #111;border-radius:8px}
+  .wp-note{padding:8px 10px;margin-bottom:12px;border:1.5px solid;border-radius:8px}
   .wp-internal{border-style:dashed}
   .wp-lines td,.wp-lines th{font-size:11pt}
-  .wp-tick{width:26px}.wp-box{display:inline-block;width:14px;height:14px;border:1.5px solid #111;border-radius:3px}
+  .wp-tick{width:26px}.wp-box{display:inline-block;width:14px;height:14px;border:1.5px solid;border-radius:3px}
   .wp-order-total{margin:6px 0 22px;font-size:11pt}
-  .wp-sign{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.wp-sign span{padding-top:26px;border-bottom:1px solid #111;font-size:9pt;color:#555}
+  .wp-sign{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}.wp-sign span{padding-top:26px;border-bottom:1px solid var(--sc-text);font-size:9pt;color:var(--sc-quiet)}
   .w-coffee-swatch{print-color-adjust:exact;-webkit-print-color-adjust:exact}
   .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 }

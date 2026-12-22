@@ -103,12 +103,16 @@ The Diary loads these foundations and its feature styles:
 
 The look all the sites are moving to is written in one place, `scripts/design/source.mjs`: colours, type sizes, corners, spacing and speeds, each with what it's for. It starts from the blue wholesale look.
 
-- `npm run design` makes `public/shared/tokens.css` and `src/design/colours.ts` (solid light colours for emails and PDFs). Commit them with the source; don't edit them. `npm run design:check` and `test/design-source.test.mjs` fail when they're out of date.
+- `npm run design` makes `public/shared/tokens.css`, `src/design/colours.ts` (solid light colours for emails and PDFs) and `public/shared/pdf-colours.js` (the PDF ones again, for PDFs made in the browser). Commit them with the source; don't edit them. `npm run design:check` and `test/design-source.test.mjs` fail when they're out of date.
 - The build refuses words under 4.5 to 1 on anything they're listed on, and control borders and focus rings under 3 to 1, in light, dark and more contrast. Text on the page is checked over the soft corner colours too. Add a pair in the source for every new combination.
 - Every name starts `--sc-`, and everything is in `@layer reset, tokens, parts, layout, site`, so older rules win until they're deleted.
 - `data-site="shop"`, `trade`, `staff` or `admin` sets eleven values for how a site feels (`--sc-text-size`, `--sc-control-size` and so on). Put it on `<html>` to have the browser follow light and dark too. The Kitchen Diary already uses `data-site` for its four branches, so select on the exact value, never `[data-site]`.
 - Text sizes are written in rem, so larger text set in the browser makes them all larger. Three sizes are worked out from the site's own (`--sc-lead-size`, `--sc-figure-size`, `--sc-page-title-size`): a page heading is 42px on the shop and wholesale (32px on a phone), 30px on staff pages and 24px in Admin.
 - The same build makes `public/admin/parts-look.js`, the names, uses and lowest contrast scores that the Shared parts page shows.
+- **Emails**: every email is built from `src/email/blocks.ts` (page, heading, button, status, note, tables, footer) in `emailColours`: tables, inline styles, system fonts and no pictures (customer messages keep their logo and photo). They fit a 320px phone, read with pictures off, and give each filled box its own word colour, so apps that darken emails keep them readable. Use a part before writing markup.
+- **PDFs**: invoices, statements, credit notes and receipts (`src/financePdf.ts`) and the diary's allergen and inspection PDFs (`public/pdf.js`) use `pdfColours`. Opening an issued invoice again changes only its colours.
+- **Printed sheets** (packing sheets, bag totals, roast plans) use `tokens.css`, loaded with `media="print"` so it never touches the screen. Tick boxes and signing lines take the words' colour, and nothing depends on colour.
+- `test/paper-words.test.mjs` compares every word, link, figure and page of made-up emails and PDFs with a saved fingerprint; its heading says how to save a new one when words are meant to change.
 
 ### Shared parts
 

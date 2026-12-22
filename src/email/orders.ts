@@ -14,7 +14,7 @@ import { notificationStatus } from "../notificationStatus";
 import { retryDispatchEmails, dispatchEvent } from "./outbox";
 import { wakeOrderNotifications } from "../workers/notificationClient";
 import { cleanEmail, emailReady, send, type Outgoing } from "./send";
-import { esc } from "./templates";
+import { button, cell, colours, details, esc, footer, heading, label, link, note, page, para, pill, quiet, row, table, type Tone } from "./blocks";
 const everyText = (every?: number | string) => every === "month" ? "every month" : every === 1 ? "every week" : every ? `every ${every} weeks` : "standing";
 import { sendSlackTest, slackReady, retrySlackPosts } from "../slackOrders";
 import { DEFAULT_ORDER_EMAIL, orderEmailAddress, orderEmailAdminSettings, orderEmailDeliveryAvailable, orderEmailSettings } from "./orderSettings";
@@ -46,6 +46,27 @@ const when = (at: number) => new Intl.DateTimeFormat("en-GB", { dateStyle: "medi
 
 const longDay = (day: string) => new Date(day + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
 const shortDay = (day: string) => new Date(day + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+
+const LAST = { top: 18, bottom: 22 };
+/** An order's bags. Strangers see the grind's hint and a Decaf label; customers see prices unless they're hidden. */
+function bagTable(lines: Line[], show: "staff" | "customer" | "prices" | "plain") {
+  // With prices there are five columns, which still fit a 320px phone.
+  const priced = show === "prices", td = `${cell}font-size:${priced ? 13 : 14}px;line-height:1.4;`, gap = `padding-left:${priced ? 6 : 10}px;`, head = `padding:0 0 6px;font-size:12px;line-height:1.4;text-align:left;color:${colours.quiet};`;
+  const heads = show === "plain" ? "" : `<tr><th style="${head}">Bags</th><th style="${head}${gap}">Coffee</th><th style="${head}${gap}">Size</th><th style="${head}${gap}">Grind</th>${priced ? `<th style="${head}${gap}text-align:right;">Price</th>` : ""}</tr>`;
+  const decaf = show === "staff" ? ` <span style="font-size:11px;border:1px solid ${colours.quiet};border-radius:5px;padding:0 4px;">Decaf</span>` : " (decaf)";
+  return table(heads + lines.map((l) => `<tr><td style="${td}font-weight:700;">${l.quantity}</td><td style="${td}${gap}min-width:58px;overflow-wrap:anywhere;">${esc(l.title)}${l.decaf ? decaf : ""}</td>` +
+    `<td style="${td}${gap}${packName[l.pack] ? "white-space:nowrap;" : ""}">${esc(packName[l.pack] || l.packLabel || l.pack)}</td><td style="${td}${gap}">${esc(l.grindLabel || "")}${show === "staff" && l.grindHint ? `<div>${quiet(esc(l.grindHint), 12)}</div>` : ""}</td>` +
+    (priced ? `<td align="right" style="${td}${gap}white-space:nowrap;">${Number.isInteger(l.price) ? esc(money(l.price! * l.quantity)) : ""}</td>` : "") + "</tr>").join(""), "word-break:normal;");
+}
+
+interface Status { tone: Tone; label: string }
+/** News about one order for its customer: a status, what happened, the bags and a link to My orders. No prices. */
+const updateEmail = (o: { tone: Status; headline: string; hello: string; lead: string; more?: string; order: MailOrder; lines: Line[]; help: string; ordersUrl: string }) => page({ rows:
+  row(`${label("Strangers Coffee · Wholesale")}<div style="margin:12px 0 10px;">${pill(o.tone.label, o.tone.tone)}</div>${heading(o.headline)}${para(`${o.hello ? `Hi ${esc(o.hello)}, ` : ""}${esc(o.lead)}`)}`, { top: 22 }) +
+  (o.more || "") + row(quiet(`Order ${esc(o.order.id)}${o.order.reference ? ` · your reference ${esc(o.order.reference)}` : ""}`, 13), { top: 16 }) +
+  (o.lines.length ? row(bagTable(o.lines, "plain"), { top: 8 }) : "") + row(o.help, { size: 14 }) + row(link(o.ordersUrl, "See your orders"), LAST) +
+  footer("Strangers Coffee · 10 Dove Street, Norwich NR2 1DE.") });
+
 export function buildOrderEmail(order: MailOrder, orderUrl: string) {
   const place = order.locationSnapshot || order.customerSnapshot || {};
   const customer = order.customerSnapshot || {};
@@ -76,24 +97,15 @@ export function buildOrderEmail(order: MailOrder, orderUrl: string) {
     ...(contact ? [`Contact: ${contact}`] : []), ...(order.reference ? [`Reference: ${order.reference}`] : []), ...(taken ? [`Entered by: ${taken}`] : []),
     ...(order.customerNote ? ["", "Customer comments:", order.customerNote] : []), "", `Open the order: ${orderUrl}`, "", settings,
   ].join("\n");
-  const cell = "padding:8px 10px;border-bottom:1px solid #e3e6eb;text-align:left;vertical-align:top;font-size:14px;";
-  const kv = (label: string, value: string) => `<tr><td style="padding:3px 12px 3px 0;color:#5d6675;font-size:14px;white-space:nowrap;vertical-align:top;">${esc(label)}</td><td style="padding:3px 0;font-size:14px;white-space:pre-line;">${esc(value)}</td></tr>`;
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:20px 0;"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;">
-<tr><td style="padding:22px 24px 6px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">${esc(kind)}</div>
-<h1 style="margin:4px 0 2px;font-size:22px;line-height:1.25;">${esc(business)}</h1><div style="font-size:13px;color:#5d6675;">${esc(order.id)} · ${esc(when(order.createdAt))}</div>${schedule ? `<div style="font-size:14px;font-weight:600;color:#0062cc;margin-top:6px;">${esc(schedule)}</div>` : ""}${asks ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fdf1e3;color:#8a4b0b;font-size:14px;font-weight:600;">${esc(asks)}</div>` : ""}</td></tr>
-<tr><td style="padding:14px 24px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
-<tr><th style="${cell}color:#5d6675;font-size:12px;">Bags</th><th style="${cell}color:#5d6675;font-size:12px;">Coffee</th><th style="${cell}color:#5d6675;font-size:12px;">Size</th><th style="${cell}color:#5d6675;font-size:12px;">Grind</th></tr>
-${order.lines.map((l) => `<tr><td style="${cell}font-weight:700;">${l.quantity}</td><td style="${cell}">${esc(l.title)}${l.decaf ? " <span style=\"font-size:11px;border:1px solid #c9ccd2;border-radius:5px;padding:0 4px;\">Decaf</span>" : ""}</td><td style="${cell}white-space:nowrap;">${esc(packName[l.pack] || l.packLabel || l.pack)}</td><td style="${cell}">${esc(l.grindLabel || "")}${l.grindHint ? `<div style="font-size:12px;color:#5d6675;">${esc(l.grindHint)}</div>` : ""}</td></tr>`).join("")}
-</table></td></tr>
-<tr><td style="padding:12px 24px 0;font-size:14px;"><b>${bags.quarter}</b> × 250 g · <b>${bags.kilo}</b> × 1 kg · <b>${bags.all} bags</b> · ${esc(kg(order.grams))}<br>Coffee ${esc(money(order.pence))} · Delivery ${esc(order.deliveryPence ? money(order.deliveryPence) : "free")} · <b>Total ${esc(money(total))}</b></td></tr>
-<tr><td style="padding:14px 24px 0;"><table role="presentation" cellpadding="0" cellspacing="0">
-${kv(deliveryLabel, where)}${place.deliveryNotes ? kv("Delivery notes", place.deliveryNotes) : ""}${contact ? kv("Contact", contact) : ""}${order.reference ? kv("Reference", order.reference) : ""}${taken ? kv("Entered by", taken) : ""}
-</table></td></tr>
-${order.customerNote ? `<tr><td style="padding:14px 24px 0;"><div style="border:1px solid #14181f;border-radius:10px;padding:10px 12px;"><div style="font-size:12px;font-weight:700;color:#5d6675;text-transform:uppercase;letter-spacing:.05em;">Customer comments</div><div style="font-size:14px;white-space:pre-line;margin-top:3px;">${esc(order.customerNote)}</div></div></td></tr>` : ""}
-<tr><td style="padding:18px 24px 22px;"><a href="${esc(orderUrl)}" style="display:inline-block;background:#0062cc;color:#fff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:10px;">Open the order</a></td></tr>
-</table><div style="font-size:12px;color:#5d6675;padding:12px;">Sent by the Strangers staff site for each new wholesale order. ${settings}</div></td></tr></table></body></html>`;
+  const html = page({ rows:
+    row(`${label(kind)}${heading(business)}<div style="margin-top:4px;">${quiet(`${esc(order.id)} · ${esc(when(order.createdAt))}`, 13)}</div>` +
+      (schedule ? `<div style="font-size:14px;font-weight:600;color:${colours.accentText};margin-top:6px;">${esc(schedule)}</div>` : "") + (asks ? note(`<b>${esc(asks)}</b>`, "warn", 10) : ""), { top: 22 }) +
+    row(bagTable(order.lines, "staff")) +
+    row(`<b>${bags.quarter}</b> × 250 g · <b>${bags.kilo}</b> × 1 kg · <b>${bags.all} bags</b> · ${esc(kg(order.grams))}<br>Coffee ${esc(money(order.pence))} · Delivery ${esc(order.deliveryPence ? money(order.deliveryPence) : "free")} · <b>Total ${esc(money(total))}</b>`, { size: 14 }) +
+    row(details([[deliveryLabel, where], ...(place.deliveryNotes ? [["Delivery notes", place.deliveryNotes] as const] : []), ...(contact ? [["Contact", contact] as const] : []),
+      ...(order.reference ? [["Reference", order.reference] as const] : []), ...(taken ? [["Entered by", taken] as const] : [])])) +
+    (order.customerNote ? row(table(`<tr><td style="border:1px solid ${colours.text};border-radius:12px;padding:10px 14px;">${label("Customer comments")}<div style="font-size:15px;line-height:1.5;white-space:pre-line;margin-top:3px;">${esc(order.customerNote)}</div></td></tr>`)) : "") +
+    row(button(orderUrl, "Open the order"), LAST) + footer(`Sent by the Strangers staff site for each new wholesale order. ${settings}`) });
   return { subject, html, text };
 }
 
@@ -122,27 +134,15 @@ export function buildCustomerConfirmation(order: MailOrder, { showPrices, orders
     "By placing this order, you accepted the payment terms and conditions set up for your account.", "",
     `See your orders: ${ordersUrl}`, "", "Strangers Coffee",
   ].join("\n");
-  const cell = "padding:8px 10px;border-bottom:1px solid #e3e6eb;text-align:left;vertical-align:top;font-size:14px;";
-  const kv = (label: string, value: string) => `<tr><td style="padding:3px 12px 3px 0;color:#5d6675;font-size:14px;white-space:nowrap;vertical-align:top;">${esc(label)}</td><td style="padding:3px 0;font-size:14px;white-space:pre-line;">${esc(value)}</td></tr>`;
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:20px 0;"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;">
-<tr><td style="padding:22px 24px 6px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">Strangers Coffee · Wholesale</div>
-<h1 style="margin:4px 0 6px;font-size:22px;line-height:1.25;">Thanks, your order is confirmed</h1>
-<p style="margin:0;font-size:15px;line-height:1.5;">${hello ? `Hi ${esc(hello)}, thanks` : "Thanks"} for your order${order.business ? ` for ${esc(order.business)}` : ""}. We've received it and will be in touch if anything changes.</p>
-${asked ? `<p style="margin:10px 0 0;padding:8px 10px;border-radius:8px;background:#e8f1fd;color:#0b4f9c;font-size:14px;line-height:1.5;">${esc(asked)}</p>` : ""}
-<div style="font-size:13px;color:#5d6675;margin-top:8px;">Order ${esc(order.id)} · ${esc(when(order.createdAt))}</div></td></tr>
-<tr><td style="padding:14px 24px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
-<tr><th style="${cell}color:#5d6675;font-size:12px;">Bags</th><th style="${cell}color:#5d6675;font-size:12px;">Coffee</th><th style="${cell}color:#5d6675;font-size:12px;">Size</th><th style="${cell}color:#5d6675;font-size:12px;">Grind</th>${showPrices ? `<th style="${cell}color:#5d6675;font-size:12px;text-align:right;">Price</th>` : ""}</tr>
-${order.lines.map((l) => `<tr><td style="${cell}font-weight:700;">${l.quantity}</td><td style="${cell}">${esc(l.title)}${l.decaf ? " (decaf)" : ""}</td><td style="${cell}white-space:nowrap;">${esc(packName[l.pack] || l.packLabel || l.pack)}</td><td style="${cell}">${esc(l.grindLabel || "")}</td>${showPrices ? `<td style="${cell}text-align:right;white-space:nowrap;">${Number.isInteger(l.price) ? esc(money(l.price! * l.quantity)) : ""}</td>` : ""}</tr>`).join("")}
-</table></td></tr>
-<tr><td style="padding:12px 24px 0;font-size:14px;line-height:1.6;"><b>${bags} ${bags === 1 ? "bag" : "bags"}</b> · ${esc(kg(order.grams))}${showPrices ? `<br>Coffee ${esc(money(order.pence))} · ${shipped ? `Delivery ${esc(order.deliveryPence ? money(order.deliveryPence) : "free")}` : "Collection, no charge"}<br><b style="font-size:16px;">Total ${esc(money(total))}</b>` : ""}</td></tr>
-<tr><td style="padding:14px 24px 0;"><table role="presentation" cellpadding="0" cellspacing="0">
-${kv(deliveryLabel, where)}${order.reference ? kv("Your reference", order.reference) : ""}${order.customerNote ? kv("Your comments", order.customerNote) : ""}${terms ? kv("Payment terms", terms) : ""}
-</table></td></tr>
-<tr><td style="padding:14px 24px 0;font-size:13px;color:#5d6675;line-height:1.5;">By placing this order, you accepted the payment terms and conditions set up for your account.</td></tr>
-<tr><td style="padding:18px 24px 22px;"><a href="${esc(ordersUrl)}" style="display:inline-block;background:#0062cc;color:#fff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:10px;">See your orders</a></td></tr>
-</table><div style="font-size:12px;color:#5d6675;padding:12px;">Strangers Coffee · 10 Dove Street, Norwich NR2 1DE. Questions about this order? Just reply to this email.</div></td></tr></table></body></html>`;
+  const html = page({ rows:
+    row(`${label("Strangers Coffee · Wholesale")}${heading("Thanks, your order is confirmed")}` +
+      para(`${hello ? `Hi ${esc(hello)}, thanks` : "Thanks"} for your order${order.business ? ` for ${esc(order.business)}` : ""}. We've received it and will be in touch if anything changes.`) +
+      (asked ? note(esc(asked), "info", 12) : "") + `<div style="margin-top:10px;">${quiet(`Order ${esc(order.id)} · ${esc(when(order.createdAt))}`, 13)}</div>`, { top: 22 }) +
+    row(bagTable(order.lines, showPrices ? "prices" : "customer")) +
+    row(`<b>${bags} ${bags === 1 ? "bag" : "bags"}</b> · ${esc(kg(order.grams))}${showPrices ? `<br>Coffee ${esc(money(order.pence))} · ${shipped ? `Delivery ${esc(order.deliveryPence ? money(order.deliveryPence) : "free")}` : "Collection, no charge"}<br><b style="font-size:17px;">Total ${esc(money(total))}</b>` : ""}`, { size: 14 }) +
+    row(details([[deliveryLabel, where], ...(order.reference ? [["Your reference", order.reference] as const] : []), ...(order.customerNote ? [["Your comments", order.customerNote] as const] : []), ...(terms ? [["Payment terms", terms] as const] : [])])) +
+    row(quiet("By placing this order, you accepted the payment terms and conditions set up for your account.", 13)) +
+    row(button(ordersUrl, "See your orders"), LAST) + footer("Strangers Coffee · 10 Dove Street, Norwich NR2 1DE. Questions about this order? Just reply to this email.") });
   return { subject, html, text };
 }
 
@@ -202,26 +202,11 @@ export function buildDispatchEmail(order: MailOrder, ordersUrl: string) {
     shipped ? "If anything's missing or damaged when it arrives, just reply to this email." : "If anything's missing or not right, just reply to this email.", "",
     `See your orders: ${ordersUrl}`, "", "Strangers Coffee",
   ].join("\n");
-  const tone = shipped ? { bg: "#e8f1fd", fg: "#0b4f9c", label: statusLabel } : { bg: "#e9f6ee", fg: "#1d6b3a", label: "Collected from the Roastery" };
-  const cell = "padding:7px 10px;border-bottom:1px solid #e3e6eb;text-align:left;vertical-align:top;font-size:14px;";
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:20px 0;"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;">
-<tr><td style="padding:22px 24px 6px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">Strangers Coffee · Wholesale</div>
-<div style="display:inline-block;margin:12px 0 4px;padding:6px 12px;border-radius:999px;background:${tone.bg};color:${tone.fg};font-size:13px;font-weight:700;letter-spacing:.02em;">${bike ? "&#128690;" : shipped ? "&#128666;" : "&#9749;"} ${esc(tone.label)}</div>
-<h1 style="margin:6px 0 6px;font-size:22px;line-height:1.25;">${esc(headline)}</h1>
-<p style="margin:0;font-size:15px;line-height:1.5;">${hello ? `Hi ${esc(hello)}, ` : ""}${esc(lead)}</p></td></tr>
-${boxes.length ? `<tr><td style="padding:14px 24px 0;"><strong>Your order is travelling in ${boxes.length} boxes.</strong><ul style="padding-left:20px;">${boxes.map(box => box.url
-  ? `<li style="padding:5px 0;"><a href="${esc(box.url)}">Track ${box.label.toLowerCase()}</a></li>`
-  : `<li style="padding:5px 0;">${box.label} · tracking unavailable</li>`).join("")}</ul></td></tr>` : ""}
-${tracking ? `<tr><td style="padding:14px 24px 0;"><a href="${esc(tracking)}" style="display:inline-block;background:#0062cc;color:#fff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:10px;">Track your delivery</a></td></tr>` : ""}
-<tr><td style="padding:16px 24px 0;font-size:13px;color:#5d6675;">Order ${esc(order.id)}${order.reference ? ` · your reference ${esc(order.reference)}` : ""}</td></tr>
-<tr><td style="padding:6px 24px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
-${order.lines.map((l) => `<tr><td style="${cell}font-weight:700;width:40px;">${l.quantity}</td><td style="${cell}">${esc(l.title)}${l.decaf ? " (decaf)" : ""}</td><td style="${cell}white-space:nowrap;">${esc(packName[l.pack] || l.packLabel || l.pack)}</td><td style="${cell}">${esc(l.grindLabel || "")}</td></tr>`).join("")}
-</table></td></tr>
-<tr><td style="padding:14px 24px 0;font-size:14px;line-height:1.5;">${shipped ? "If anything's missing or damaged when it arrives, just reply to this email." : "If anything's missing or not right, just reply to this email."}</td></tr>
-<tr><td style="padding:16px 24px 22px;"><a href="${esc(ordersUrl)}" style="color:#0062cc;font-weight:600;text-decoration:none;">See your orders</a></td></tr>
-</table><div style="font-size:12px;color:#5d6675;padding:12px;">Strangers Coffee · 10 Dove Street, Norwich NR2 1DE.</div></td></tr></table></body></html>`;
+  const tone: Status = shipped ? { tone: "info", label: `${bike ? "\u{1F6B2}" : "\u{1F69A}"} ${statusLabel}` } : { tone: "ok", label: "\u2615 Collected from the Roastery" };
+  const html = updateEmail({ tone, headline, hello, lead, order, lines: order.lines, ordersUrl,
+    more: (boxes.length ? row(`<strong>Your order is travelling in ${boxes.length} boxes.</strong><ul style="margin:6px 0 0;padding-left:20px;">${boxes.map(box => `<li style="padding:5px 0;">${box.url
+      ? link(box.url, `Track ${box.label.toLowerCase()}`) : `${box.label} · tracking unavailable`}</li>`).join("")}</ul>`) : "") + (tracking ? row(button(tracking, "Track your delivery")) : ""),
+    help: shipped ? "If anything's missing or damaged when it arrives, just reply to this email." : "If anything's missing or not right, just reply to this email." });
   return { subject, html, text };
 }
 
@@ -241,21 +226,8 @@ export function buildReadyEmail(order: MailOrder, ordersUrl: string) {
     `Order ${order.id}${order.reference ? ` · your reference ${order.reference}` : ""}`, ...order.lines.map(lineText), "",
     "If you have any questions, just reply to this email.", "", `See your orders: ${ordersUrl}`, "", "Strangers Coffee",
   ].join("\n");
-  const cell = "padding:7px 10px;border-bottom:1px solid #e3e6eb;text-align:left;vertical-align:top;font-size:14px;";
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:20px 0;"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;">
-<tr><td style="padding:22px 24px 6px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">Strangers Coffee · Wholesale</div>
-<div style="display:inline-block;margin:12px 0 4px;padding:6px 12px;border-radius:999px;background:#fff4dc;color:#8a5300;font-size:13px;font-weight:700;letter-spacing:.02em;">&#128230; Ready to collect</div>
-<h1 style="margin:6px 0 6px;font-size:22px;line-height:1.25;">${esc(headline)}</h1>
-<p style="margin:0;font-size:15px;line-height:1.5;">${hello ? `Hi ${esc(hello)}, ` : ""}${esc(lead)} Pop in during our opening hours.</p></td></tr>
-<tr><td style="padding:16px 24px 0;font-size:13px;color:#5d6675;">Order ${esc(order.id)}${order.reference ? ` · your reference ${esc(order.reference)}` : ""}</td></tr>
-<tr><td style="padding:6px 24px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
-${order.lines.map((l) => `<tr><td style="${cell}font-weight:700;width:40px;">${l.quantity}</td><td style="${cell}">${esc(l.title)}${l.decaf ? " (decaf)" : ""}</td><td style="${cell}white-space:nowrap;">${esc(packName[l.pack] || l.packLabel || l.pack)}</td><td style="${cell}">${esc(l.grindLabel || "")}</td></tr>`).join("")}
-</table></td></tr>
-<tr><td style="padding:14px 24px 0;font-size:14px;line-height:1.5;">If you have any questions, just reply to this email.</td></tr>
-<tr><td style="padding:16px 24px 22px;"><a href="${esc(ordersUrl)}" style="color:#0062cc;font-weight:600;text-decoration:none;">See your orders</a></td></tr>
-</table><div style="font-size:12px;color:#5d6675;padding:12px;">Strangers Coffee · 10 Dove Street, Norwich NR2 1DE.</div></td></tr></table></body></html>`;
+  const html = updateEmail({ tone: { tone: "warn", label: "\u{1F4E6} Ready to collect" }, headline, hello, lead: `${lead} Pop in during our opening hours.`, order, lines: order.lines, ordersUrl,
+    help: "If you have any questions, just reply to this email." });
   return { subject, html, text };
 }
 
@@ -297,22 +269,8 @@ export function buildStandingChangeEmail(order: MailOrder & { dispatchDate?: str
     `Order ${order.id}${order.reference ? ` · your reference ${order.reference}` : ""}`, ...lines.map(lineText), ...(lines.length ? [""] : []),
     "If this isn't right, just reply to this email.", "", `See your orders: ${ordersUrl}`, "", "Strangers Coffee",
   ].join("\n");
-  const tone = skipped ? { bg: "#fdf1e3", fg: "#8a4b0b", label: "Delivery skipped" } : { bg: "#e8f1fd", fg: "#0b4f9c", label: "Standing order changed" };
-  const cell = "padding:7px 10px;border-bottom:1px solid #e3e6eb;text-align:left;vertical-align:top;font-size:14px;";
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:20px 0;"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;">
-<tr><td style="padding:22px 24px 6px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">Strangers Coffee · Wholesale</div>
-<div style="display:inline-block;margin:12px 0 4px;padding:6px 12px;border-radius:999px;background:${tone.bg};color:${tone.fg};font-size:13px;font-weight:700;letter-spacing:.02em;">${esc(tone.label)}</div>
-<h1 style="margin:6px 0 6px;font-size:22px;line-height:1.25;">${esc(headline)}</h1>
-<p style="margin:0;font-size:15px;line-height:1.5;">${hello ? `Hi ${esc(hello)}, ` : ""}${esc(lead)}</p></td></tr>
-<tr><td style="padding:16px 24px 0;font-size:13px;color:#5d6675;">Order ${esc(order.id)}${order.reference ? ` · your reference ${esc(order.reference)}` : ""}</td></tr>
-${lines.length ? `<tr><td style="padding:6px 24px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
-${lines.map((l) => `<tr><td style="${cell}font-weight:700;width:40px;">${l.quantity}</td><td style="${cell}">${esc(l.title)}${l.decaf ? " (decaf)" : ""}</td><td style="${cell}white-space:nowrap;">${esc(packName[l.pack] || l.packLabel || l.pack)}</td><td style="${cell}">${esc(l.grindLabel || "")}</td></tr>`).join("")}
-</table></td></tr>` : ""}
-<tr><td style="padding:14px 24px 0;font-size:14px;line-height:1.5;">If this isn't right, just reply to this email.</td></tr>
-<tr><td style="padding:16px 24px 22px;"><a href="${esc(ordersUrl)}" style="color:#0062cc;font-weight:600;text-decoration:none;">See your orders</a></td></tr>
-</table><div style="font-size:12px;color:#5d6675;padding:12px;">Strangers Coffee · 10 Dove Street, Norwich NR2 1DE.</div></td></tr></table></body></html>`;
+  const tone: Status = skipped ? { tone: "warn", label: "Delivery skipped" } : { tone: "info", label: "Standing order changed" };
+  const html = updateEmail({ tone, headline, hello, lead, order, lines, ordersUrl, help: "If this isn't right, just reply to this email." });
   return { subject, html, text };
 }
 
@@ -334,22 +292,8 @@ export function buildStandingRequestEmail(order: MailOrder, decision: "approved"
     `Order ${order.id}${order.reference ? ` · your reference ${order.reference}` : ""}`, ...lines.map(lineText), ...(lines.length ? [""] : []),
     "If this isn't right, just reply to this email.", "", `See your orders: ${ordersUrl}`, "", "Strangers Coffee",
   ].join("\n");
-  const tone = approved ? { bg: "#e7f6ec", fg: "#146c34", label: `Standing order, ${every}` } : { bg: "#fdf1e3", fg: "#8a4b0b", label: "Standing order request" };
-  const cell = "padding:7px 10px;border-bottom:1px solid #e3e6eb;text-align:left;vertical-align:top;font-size:14px;";
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:20px 0;"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;">
-<tr><td style="padding:22px 24px 6px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">Strangers Coffee · Wholesale</div>
-<div style="display:inline-block;margin:12px 0 4px;padding:6px 12px;border-radius:999px;background:${tone.bg};color:${tone.fg};font-size:13px;font-weight:700;letter-spacing:.02em;">${esc(tone.label)}</div>
-<h1 style="margin:6px 0 6px;font-size:22px;line-height:1.25;">${esc(headline)}</h1>
-<p style="margin:0;font-size:15px;line-height:1.5;">${hello ? `Hi ${esc(hello)}, ` : ""}${esc(lead)}</p></td></tr>
-<tr><td style="padding:16px 24px 0;font-size:13px;color:#5d6675;">Order ${esc(order.id)}${order.reference ? ` · your reference ${esc(order.reference)}` : ""}</td></tr>
-${lines.length ? `<tr><td style="padding:6px 24px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
-${lines.map((l) => `<tr><td style="${cell}font-weight:700;width:40px;">${l.quantity}</td><td style="${cell}">${esc(l.title)}${l.decaf ? " (decaf)" : ""}</td><td style="${cell}white-space:nowrap;">${esc(packName[l.pack] || l.packLabel || l.pack)}</td><td style="${cell}">${esc(l.grindLabel || "")}</td></tr>`).join("")}
-</table></td></tr>` : ""}
-<tr><td style="padding:14px 24px 0;font-size:14px;line-height:1.5;">If this isn't right, just reply to this email.</td></tr>
-<tr><td style="padding:16px 24px 22px;"><a href="${esc(ordersUrl)}" style="color:#0062cc;font-weight:600;text-decoration:none;">See your orders</a></td></tr>
-</table><div style="font-size:12px;color:#5d6675;padding:12px;">Strangers Coffee · 10 Dove Street, Norwich NR2 1DE.</div></td></tr></table></body></html>`;
+  const tone: Status = approved ? { tone: "ok", label: `Standing order, ${every}` } : { tone: "warn", label: "Standing order request" };
+  const html = updateEmail({ tone, headline, hello, lead, order, lines, ordersUrl, help: "If this isn't right, just reply to this email." });
   return { subject, html, text };
 }
 
@@ -406,7 +350,10 @@ export async function notifyCustomerChange(env: Env, ctx: ExecutionContext | und
     ? `${order.business || "A customer"}: standing order ${change === "skipped" ? "delivery skipped" : "changed"} by ${by}`
     : `${already ? "Already " + (already === "Ready" ? "ready" : "preparing") + ": " : ""}${business} ${change === "skipped" ? "skipped a standing order delivery" : "changed a standing order"}`;
   const text = [`${business} ${what}.`, ...(warning ? [warning] : []), order.id, "", ...lines, ...(lines.length ? [""] : []), `Open the order: ${url}`].join("\n");
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:20px 0;"><tr><td align="center"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;"><tr><td style="padding:22px 24px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">Standing order ${change === "skipped" ? "skipped" : "changed"}</div><h1 style="margin:4px 0 8px;font-size:20px;">${esc(order.business || "A customer")}</h1><p style="font-size:15px;margin:0 0 10px;">${esc(business)} ${esc(what)}.</p>${warning ? `<p style="font-size:15px;margin:0 0 10px;padding:10px 12px;border-radius:10px;background:#fdf1e3;color:#8a4b0b;font-weight:600;">${esc(warning)}</p>` : ""}${lines.length ? `<ul style="font-size:14px;padding-left:18px;">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : ""}<a href="${esc(url)}" style="display:inline-block;background:#0062cc;color:#fff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:10px;">Open the order</a></td></tr></table></td></tr></table></body></html>`;
+  const html = page({ rows:
+    row(`${label(`Standing order ${change === "skipped" ? "skipped" : "changed"}`)}${heading(order.business || "A customer")}${para(`${esc(business)} ${esc(what)}.`)}${warning ? note(`<b>${esc(warning)}</b>`, "warn", 12) : ""}` +
+      (lines.length ? `<ul style="font-size:14px;margin:12px 0 0;padding-left:18px;">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : ""), { top: 22 }) +
+    row(button(url, "Open the order"), LAST) });
   const run = (async () => {
     try {
       const settings = await orderEmailSettings(env);
@@ -433,7 +380,10 @@ export async function notifyCourierReply(env: Env, reply: { orderId: string | nu
     : "Not sure which order: more than one is waiting for him, or none is.";
   const subject = `Bike courier replied${reply.orderId ? ": " + (reply.business || reply.orderId) : ""}`;
   const text = ["The bike courier replied on WhatsApp.", "", about, "", reply.text, "", when, "", `Open ${reply.orderId ? "the order" : "wholesale orders"}: ${url}`].join("\n");
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:20px 0;"><tr><td align="center"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;"><tr><td style="padding:22px 24px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">Bike courier replied</div><h1 style="margin:4px 0 8px;font-size:20px;">${esc(reply.orderId ? reply.business || "A customer" : "Which order?")}</h1><p style="font-size:14px;margin:0 0 12px;color:#5d6675;">${esc(about)}</p><blockquote style="margin:0 0 12px;padding:10px 14px;border-left:4px solid #0062cc;background:#f4f7fb;font-size:16px;white-space:pre-wrap;">${esc(reply.text)}</blockquote><p style="font-size:13px;margin:0 0 14px;color:#5d6675;">${esc(when)} UK time</p><a href="${esc(url)}" style="display:inline-block;background:#0062cc;color:#fff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:10px;">Open ${reply.orderId ? "the order" : "wholesale orders"}</a></td></tr></table></td></tr></table></body></html>`;
+  const html = page({ rows:
+    row(`${label("Bike courier replied")}${heading(reply.orderId ? reply.business || "A customer" : "Which order?")}<div style="margin:4px 0 12px;">${quiet(esc(about))}</div>` +
+      `<blockquote style="margin:0 0 12px;padding:10px 14px;border-left:4px solid ${colours.accent};background:${colours.sunk};color:${colours.text};font-size:16px;white-space:pre-wrap;">${esc(reply.text)}</blockquote>${quiet(`${esc(when)} UK time`, 13)}`, { top: 22 }) +
+    row(button(url, `Open ${reply.orderId ? "the order" : "wholesale orders"}`), LAST) });
   for (const to of settings.to) await send(env, { to: { id: "orders", name: to, email: to, email_prefs: "{}", active: 1 }, kind: "order", mail: { subject, text, html }, about: `bike courier reply${reply.orderId ? " about " + reply.orderId : ""}`, from: FROM(env) });
 }
 
@@ -447,7 +397,9 @@ export async function notifyApplication(env: Env, app: { business: string; conta
   const rows: [string, string][] = [["Business", app.business], ["Contact", app.contact], ["Email", app.email], ...(app.accountsEmail ? [["Accounts email", app.accountsEmail] as [string, string]] : []), ...(app.phone ? [["Phone", app.phone] as [string, string]] : []), ...(app.address ? [["Address", app.address.replace(/\n/g, ", ")] as [string, string]] : []), ["Applied", when + " UK time"]];
   const subject = `New trade account application: ${app.business}`;
   const text = [`${app.business} has applied for a trade account on the ordering site.`, "", ...rows.map(([k, v]) => `${k}: ${v}`), "", "Approve or decline it in Admin (Overview → Wholesale applications):", adminUrl, "", "They can't sign in or order until it's approved. Reply to this email to contact them."].join("\n");
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:20px 0;"><tr><td align="center"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;"><tr><td style="padding:22px 24px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">New trade account application</div><h1 style="margin:4px 0 12px;font-size:20px;">${esc(app.business)}</h1><table role="presentation" cellpadding="0" cellspacing="0" style="font-size:14px;margin:0 0 14px;">${rows.map(([k, v]) => `<tr><td style="padding:3px 16px 3px 0;color:#5d6675;vertical-align:top;">${esc(k)}</td><td style="padding:3px 0;">${esc(v)}</td></tr>`).join("")}</table><p style="font-size:14px;margin:0 0 14px;color:#5d6675;">They can't sign in or order until it's approved. Reply to this email to contact them.</p><a href="${esc(adminUrl)}" style="display:inline-block;background:#0062cc;color:#fff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:10px;">Review in Admin</a></td></tr></table></td></tr></table></body></html>`;
+  const html = page({ rows:
+    row(`${label("New trade account application")}${heading(app.business)}`, { top: 22 }) + row(details(rows)) +
+    row(quiet("They can't sign in or order until it's approved. Reply to this email to contact them.")) + row(button(adminUrl, "Review in Admin"), LAST) });
   for (const to of settings.to) await send(env, { to: { id: "orders", name: to, email: to, email_prefs: "{}", active: 1 }, kind: "order", mail: { subject, text, html }, about: `trade account application (${app.business})`, from: FROM(env), replyTo: app.email });
 }
 

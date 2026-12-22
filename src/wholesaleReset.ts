@@ -12,12 +12,12 @@ import { checkPassword, checkUsername, hashPassword, newId } from "./auth";
 import { audit } from "./audit";
 import { ApiError, type Env, json, readJson } from "./http";
 import { cleanEmail, emailReady, send } from "./email/send";
+import { button, esc, footer, heading, label, page, para, quiet, row } from "./email/blocks";
 import { DEFAULT_ORDER_EMAIL, orderEmailSettings } from "./email/orderSettings";
 import { wholesaleAccountLink, wholesaleLinkToken } from "./wholesaleLinks";
 
 const RESET_MS = 60 * 60000;
 const digest = async (token: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)))].map((n) => n.toString(16).padStart(2, "0")).join("");
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 export const FORGOT_ANSWER = "If that matches a wholesale account, we'll send a reset link to the saved order email. It works once and expires after an hour. Check your junk folder too.";
 
 export async function migrateResets(env: Env) {
@@ -44,20 +44,14 @@ export async function contactEmail(env: Env) {
   return (await orderEmailSettings(env)).to[0] || DEFAULT_ORDER_EMAIL;
 }
 
-function resetEmail(business: string, contact: string, username: string, link: string) {
+export function resetEmail(business: string, contact: string, username: string, link: string) {
   const hello = contact.split(/\s+/)[0];
   const subject = "Reset your Strangers Coffee wholesale password";
   const text = [hello ? `Hi ${hello},` : "Hello,", "", `Someone asked to reset the password for ${business}'s wholesale ordering sign-in.`, "", `Your username: ${username}`, "", `Choose a new password: ${link}`, "", "The link works once and lasts an hour. If you didn't ask for this, ignore this email: your password hasn't changed.", "", "Strangers Coffee"].join("\n");
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:20px 0;"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;">
-<tr><td style="padding:24px 24px 8px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">Strangers Coffee · Wholesale</div>
-<h1 style="margin:6px 0 8px;font-size:22px;line-height:1.25;">Reset your password</h1>
-<p style="margin:0;font-size:15px;line-height:1.55;">${hello ? `Hi ${esc(hello)}, someone` : "Someone"} asked to reset the password for <b>${esc(business)}</b>'s wholesale ordering sign-in.</p>
-<p style="margin:12px 0 0;font-size:15px;line-height:1.55;">Your username: <b>${esc(username)}</b></p></td></tr>
-<tr><td style="padding:18px 24px 6px;"><a href="${esc(link)}" style="display:inline-block;background:#0062cc;color:#fff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:10px;">Choose a new password</a></td></tr>
-<tr><td style="padding:10px 24px 22px;font-size:13px;color:#5d6675;line-height:1.5;">The link works once and lasts an hour. If you didn't ask for this, ignore this email: your password hasn't changed.</td></tr>
-</table><div style="font-size:12px;color:#5d6675;padding:12px;">Strangers Coffee · 10 Dove Street, Norwich NR2 1DE.</div></td></tr></table></body></html>`;
+  const html = page({ rows:
+    row(`${label("Strangers Coffee · Wholesale")}${heading("Reset your password")}${para(`${hello ? `Hi ${esc(hello)}, someone` : "Someone"} asked to reset the password for <b>${esc(business)}</b>'s wholesale ordering sign-in.`)}${para(`Your username: <b>${esc(username)}</b>`)}`, { top: 22 }) +
+    row(button(link, "Choose a new password"), { top: 18 }) + row(quiet("The link works once and lasts an hour. If you didn't ask for this, ignore this email: your password hasn't changed.", 13), { bottom: 22 }) +
+    footer("Strangers Coffee · 10 Dove Street, Norwich NR2 1DE.") });
   return { subject, html, text };
 }
 

@@ -229,8 +229,19 @@ test("Admin turns open demand into a roast plan and traces a held batch through 
   await shot(page, "plan");
   await page.evaluate(() => { window.print = () => { window.printedPlan = document.querySelector(".rh-paper")?.innerText; }; });
   await act("print").click();
+  await page.waitForFunction(() => window.printedPlan);
   assert.match(await page.evaluate(() => window.printedPlan), /River Mill/);
   assert.equal(await page.locator(".rh-paper").count(), 0);
+  // It still prints, dark on white, once Orders has loaded the packing sheets' own print styles.
+  await page.evaluate(() => window.SCAdminAssets.load("wh-confirm"));
+  await page.emulateMedia({ media: "print" });
+  assert.deepEqual(await page.evaluate(() => {
+    const paper = document.body.appendChild(Object.assign(document.createElement("section"), { className: "rh-paper", textContent: "Plan" }));
+    const { display, color } = getComputedStyle(paper), background = getComputedStyle(document.body).backgroundColor;
+    paper.remove();
+    return { display, color, background };
+  }), { display: "block", color: "rgb(11, 18, 32)", background: "rgb(255, 255, 255)" });
+  await page.emulateMedia({ media: "screen" });
   assert.deepEqual(errors, []);
 });
 

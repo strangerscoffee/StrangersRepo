@@ -1,0 +1,640 @@
+{
+ "calendar": "c645b9a6d284",
+ "emails": {
+  "rota published": {
+   "subject": "43d27ba13312",
+   "words": "8f2d3c869eca",
+   "links": "1d3d3131608d",
+   "text": "6a7a570af4af"
+  },
+  "rota published, one shift": {
+   "subject": "43d27ba13312",
+   "words": "edbb149df3b1",
+   "links": "1d3d3131608d",
+   "text": "f9c49b55b25c"
+  },
+  "rota changed": {
+   "subject": "3a5a076b3278",
+   "words": "7ff20c1ea9e3",
+   "links": "1d3d3131608d",
+   "text": "b99fe6f30dcb"
+  },
+  "rota changed, none left": {
+   "subject": "fb3d091dccbb",
+   "words": "c1c23af57d15",
+   "links": "1d3d3131608d",
+   "text": "68aceceba143"
+  },
+  "rota cover asker approved": {
+   "subject": "42f64db3b81a",
+   "words": "88505ad22d0c",
+   "links": "1d3d3131608d",
+   "text": "cef3a8e409d7"
+  },
+  "rota cover asker declined": {
+   "subject": "c09fb032041a",
+   "words": "bdca69bf6240",
+   "links": "1d3d3131608d",
+   "text": "e0e7f60c0a70"
+  },
+  "rota claim asker approved": {
+   "subject": "13beb59d6727",
+   "words": "935452a1e511",
+   "links": "1d3d3131608d",
+   "text": "c0d9bf58663f"
+  },
+  "rota claim asker declined": {
+   "subject": "6b098f9b1953",
+   "words": "d61fca58f2de",
+   "links": "1d3d3131608d",
+   "text": "db89b4b21cb8"
+  },
+  "rota cover taker approved": {
+   "subject": "7cf721fa5b68",
+   "words": "cbb98095d54f",
+   "links": "1d3d3131608d",
+   "text": "7ae684464bbb"
+  },
+  "rota cover taker declined": {
+   "subject": "3a587c4a09d0",
+   "words": "b8ab6a084396",
+   "links": "1d3d3131608d",
+   "text": "b24b84a75567"
+  },
+  "rota claim taker approved": {
+   "subject": "13beb59d6727",
+   "words": "935452a1e511",
+   "links": "1d3d3131608d",
+   "text": "c0d9bf58663f"
+  },
+  "rota claim taker declined": {
+   "subject": "6b098f9b1953",
+   "words": "d61fca58f2de",
+   "links": "1d3d3131608d",
+   "text": "db89b4b21cb8"
+  },
+  "time off approved": {
+   "subject": "8b559b8da052",
+   "words": "d198fad543f7",
+   "links": "1d3d3131608d",
+   "text": "390c59897518"
+  },
+  "time off declined": {
+   "subject": "faa1c8ad0b27",
+   "words": "34075383e61a",
+   "links": "1d3d3131608d",
+   "text": "fc30a5daafce"
+  },
+  "leave dates": {
+   "subject": "9f64383560b8",
+   "words": "34bba4e223c5",
+   "links": "1d3d3131608d",
+   "text": "339da5f8ce64"
+  },
+  "extra hours claim": {
+   "subject": "6a45d1209899",
+   "words": "43aa3036aef3",
+   "links": "4a58b1594323",
+   "text": "bf44fdbfce15"
+  },
+  "extra hours claim, new shift": {
+   "subject": "6a45d1209899",
+   "words": "1505ea3b593e",
+   "links": "4a58b1594323",
+   "text": "62f5d93416f5"
+  },
+  "extra hours approved": {
+   "subject": "9d541a2a8751",
+   "words": "912d01918b0b",
+   "links": "37d2672ece32",
+   "text": "3bbbc3024dd1"
+  },
+  "extra hours declined": {
+   "subject": "77158de1dbff",
+   "words": "6dbd296fa887",
+   "links": "37d2672ece32",
+   "text": "7c573bde0a90"
+  },
+  "open shift": {
+   "subject": "8430d1759496",
+   "words": "0badb717063b",
+   "links": "1d3d3131608d",
+   "text": "d334ea5a3ca7"
+  },
+  "open shifts": {
+   "subject": "f44cff7fa71b",
+   "words": "8fcff7d962a4",
+   "links": "1d3d3131608d",
+   "text": "fd38ab6058c6"
+  },
+  "rota test": {
+   "subject": "8640a6b5942c",
+   "words": "bab67f3cc357",
+   "links": "1d3d3131608d",
+   "text": "eac90da4e33c"
+  },
+  "holiday added": {
+   "subject": "142c59e038e8",
+   "words": "3b993aff0908",
+   "links": "2ed8409c0105",
+   "text": "1d1ff617ff15"
+  },
+  "holiday admin": {
+   "subject": "7e6bf4dbec17",
+   "words": "e73a32951d03",
+   "links": "4563e8b18903",
+   "text": "0ee1d33f9628"
+  },
+  "holiday admin, quarter only": {
+   "subject": "49b0bb986c3f",
+   "words": "068990409b80",
+   "links": "4563e8b18903",
+   "text": "96775fc13ca4"
+  },
+  "profile changed": {
+   "subject": "ca5e118b1323",
+   "words": "09c82c813cda",
+   "links": "cb2ef8b67160",
+   "text": "734559be2fb9"
+  },
+  "label replaced": {
+   "subject": "3ab6e7234b6b",
+   "words": "7d07c2cef339",
+   "links": "3893ce64a597",
+   "text": "0c8179b332fe"
+  },
+  "monday summary": {
+   "subject": "dfb608afd1b2",
+   "words": "f2e0036789e4",
+   "links": "991382673e75",
+   "text": "e05016c68bd5"
+  },
+  "monday summary, all clear": {
+   "subject": "b8c406fce19f",
+   "words": "7b50e783f5b1",
+   "links": "581f67f99b43",
+   "text": "b6e7799874ed"
+  },
+  "holiday reminder half": {
+   "subject": "0d9681004222",
+   "words": "fe7d4510416f",
+   "links": "2ed8409c0105",
+   "text": "d6d0cd43c02f"
+  },
+  "holiday reminder three": {
+   "subject": "1aa72eff2f69",
+   "words": "730a9c1794bf",
+   "links": "2ed8409c0105",
+   "text": "036104e19c00"
+  },
+  "holiday reminder final": {
+   "subject": "0fbc9a029c88",
+   "words": "3bd2edef7ffa",
+   "links": "2ed8409c0105",
+   "text": "ca6b9bb5f834"
+  },
+  "new order": {
+   "subject": "984cac1dac58",
+   "words": "e93cf22c393c",
+   "links": "27f930c7c83d",
+   "text": "14f4bbd15061"
+  },
+  "new order, entered by staff": {
+   "subject": "bc00fefd1435",
+   "words": "7634510b3bae",
+   "links": "27f930c7c83d",
+   "text": "d2945346cd26"
+  },
+  "new order, standing": {
+   "subject": "8731fb607d14",
+   "words": "a7671c442260",
+   "links": "27f930c7c83d",
+   "text": "ac53f17f47ac"
+  },
+  "new order, bike": {
+   "subject": "5efe2fc1c797",
+   "words": "32d5d54b4c9f",
+   "links": "27f930c7c83d",
+   "text": "10899652704d"
+  },
+  "confirmation": {
+   "subject": "08640f0bf33e",
+   "words": "1f1c9e4c1b6c",
+   "links": "89e1d76c181c",
+   "text": "5a74153f142c"
+  },
+  "confirmation, no prices": {
+   "subject": "08640f0bf33e",
+   "words": "43afb150bd66",
+   "links": "89e1d76c181c",
+   "text": "3f3cc989a551"
+  },
+  "confirmation, bike": {
+   "subject": "08640f0bf33e",
+   "words": "ebb2365b3112",
+   "links": "89e1d76c181c",
+   "text": "f2ddc74ca5b8"
+  },
+  "shipped, tracked": {
+   "subject": "bc85cb742cd3",
+   "words": "784d553ba5d4",
+   "links": "7c28e336716e",
+   "text": "1815db6d1521"
+  },
+  "shipped, two boxes": {
+   "subject": "bc85cb742cd3",
+   "words": "8c49636f94a5",
+   "links": "4046c858058e",
+   "text": "5d7f43ec051d"
+  },
+  "shipped, no link": {
+   "subject": "bc85cb742cd3",
+   "words": "2a8b3fa32fbd",
+   "links": "89e1d76c181c",
+   "text": "de9d572ebdaa"
+  },
+  "bike delivery": {
+   "subject": "02774e51ddb8",
+   "words": "5db8e1deb822",
+   "links": "89e1d76c181c",
+   "text": "10db239b9349"
+  },
+  "collected": {
+   "subject": "0eb4694a0a47",
+   "words": "7c305e826044",
+   "links": "89e1d76c181c",
+   "text": "1da6a8cdc7dc"
+  },
+  "ready to collect": {
+   "subject": "2397a0e82dad",
+   "words": "a6d21034e43b",
+   "links": "89e1d76c181c",
+   "text": "0a83d34d159c"
+  },
+  "standing skipped": {
+   "subject": "0a0fea6d31e8",
+   "words": "6f49ad5f75a5",
+   "links": "89e1d76c181c",
+   "text": "c66d5177b7ea"
+  },
+  "standing once": {
+   "subject": "f9f0895ba8b7",
+   "words": "ad49c9d14da1",
+   "links": "89e1d76c181c",
+   "text": "cd7d57ec88c6"
+  },
+  "standing ongoing": {
+   "subject": "f9f0895ba8b7",
+   "words": "6916405918ca",
+   "links": "89e1d76c181c",
+   "text": "0f07c81aa525"
+  },
+  "standing request approved": {
+   "subject": "280584c8750e",
+   "words": "e61f9148f2a5",
+   "links": "89e1d76c181c",
+   "text": "b63a13ab6636"
+  },
+  "standing request declined": {
+   "subject": "f91f11a2ac1b",
+   "words": "858aa965973f",
+   "links": "89e1d76c181c",
+   "text": "a7e84ec3072f"
+  },
+  "wholesale invite": {
+   "subject": "05c3a55f5dd2",
+   "words": "982180b5c56e",
+   "links": "40eccb3fc0f0",
+   "text": "4046a390f2a0"
+  },
+  "wholesale invite, no contact": {
+   "subject": "05c3a55f5dd2",
+   "words": "1a9fd67b488d",
+   "links": "dfbcb5cc610b",
+   "text": "13e014c88fd2"
+  },
+  "wholesale reset": {
+   "subject": "e0a463446b67",
+   "words": "b8cfd7d1a060",
+   "links": "f674f9d44639",
+   "text": "f9929e5537a3"
+  },
+  "crm second-order": {
+   "subject": "ab5493f668b7",
+   "words": "2d05521b9640",
+   "links": "67d5f3f31356",
+   "text": "2acc64340cb5"
+  },
+  "crm second-order, no details": {
+   "subject": "b3f7110e57e5",
+   "words": "86f757306df7",
+   "links": "2561baf93392",
+   "text": "72e2618979a9"
+  },
+  "crm refill": {
+   "subject": "d24baff03a09",
+   "words": "2605c1c8827d",
+   "links": "e87382f6b2fe",
+   "text": "e08a54eb1fa7"
+  },
+  "crm refill, no details": {
+   "subject": "5ec0ddaae56e",
+   "words": "238793a93c6c",
+   "links": "2561baf93392",
+   "text": "2531e905f9ce"
+  },
+  "crm welcome": {
+   "subject": "7d34cae04156",
+   "words": "d666d40dae58",
+   "links": "08ceef3701f9",
+   "text": "7803153c10b5"
+  },
+  "crm welcome, no details": {
+   "subject": "7d34cae04156",
+   "words": "8d6993c4b56e",
+   "links": "2561baf93392",
+   "text": "f14118f7e13d"
+  },
+  "crm winback": {
+   "subject": "a6d9ca2d105e",
+   "words": "0546879f1ae8",
+   "links": "08ceef3701f9",
+   "text": "2f10228db3a9"
+  },
+  "crm winback, no details": {
+   "subject": "a6d9ca2d105e",
+   "words": "ce23db553d0b",
+   "links": "2561baf93392",
+   "text": "a476b9d5bc76"
+  },
+  "crm basket": {
+   "subject": "2832d8c3e214",
+   "words": "35f7547474e4",
+   "links": "c50d5ed9fc6b",
+   "text": "fc55895b6436"
+  },
+  "crm basket, no details": {
+   "subject": "ba7ae74517e3",
+   "words": "314f13fc5a2c",
+   "links": "2561baf93392",
+   "text": "d6d72b102137"
+  },
+  "crm vip": {
+   "subject": "6d54f2da31ad",
+   "words": "16f87d2f6f85",
+   "links": "53f9afb91349",
+   "text": "9aad7395b23e"
+  },
+  "crm vip, no details": {
+   "subject": "6d54f2da31ad",
+   "words": "22006b1388f8",
+   "links": "ed7159fe81d6",
+   "text": "1bddb1cc99a9"
+  },
+  "crm general": {
+   "subject": "ac4afa3824ef",
+   "words": "9c3db8156b1a",
+   "links": "08ceef3701f9",
+   "text": "52ee8da7a7ee"
+  },
+  "crm general, no details": {
+   "subject": "ac4afa3824ef",
+   "words": "fad57a7cde9f",
+   "links": "2561baf93392",
+   "text": "1d6af33ca8e4"
+  },
+  "crm brew-guide": {
+   "subject": "118502c3e9e8",
+   "words": "e2f2c7a3ef93",
+   "links": "b21911fae7e4",
+   "text": "9292cf540484"
+  },
+  "crm brew-guide, no details": {
+   "subject": "118502c3e9e8",
+   "words": "217ddc33e2e6",
+   "links": "b21911fae7e4",
+   "text": "c8e8db1aeb8e"
+  },
+  "crm dispatch": {
+   "subject": "d18e3bd63294",
+   "words": "62f1d5697871",
+   "links": "c56c77680c6c",
+   "text": "1cf98a7d5be1"
+  },
+  "crm dispatch, no details": {
+   "subject": "ecabd4424cbc",
+   "words": "7e06aab2903f",
+   "links": "1b28b6f787b4",
+   "text": "cf158823709a"
+  },
+  "crm wholesale-reorder": {
+   "subject": "d769d6bfa5e8",
+   "words": "78c8755f11e5",
+   "links": "0a857311b814",
+   "text": "962bbb86773d"
+  },
+  "crm wholesale-reorder, no details": {
+   "subject": "331e9377af36",
+   "words": "1d0a761547e2",
+   "links": "1b28b6f787b4",
+   "text": "d434b2adcf22"
+  },
+  "crm invoice": {
+   "subject": "2d0b4b54394a",
+   "words": "2c81ae0ff8cd",
+   "links": "48dc90e12ee4",
+   "text": "a2de201020c1"
+  },
+  "crm invoice, no details": {
+   "subject": "0ee4c33eed68",
+   "words": "d19c0022cd2c",
+   "links": "48dc90e12ee4",
+   "text": "8829f0f33100"
+  },
+  "crm care-follow-up": {
+   "subject": "787b027990d6",
+   "words": "754f1f8db384",
+   "links": "1b28b6f787b4",
+   "text": "616790db5a59"
+  },
+  "crm care-follow-up, no details": {
+   "subject": "787b027990d6",
+   "words": "1658bad4ddc5",
+   "links": "1b28b6f787b4",
+   "text": "5f125076e048"
+  },
+  "crm written by hand": {
+   "subject": "158de2555fe3",
+   "words": "dae179972441",
+   "links": "2561baf93392",
+   "text": "1ea3f3c3ee70"
+  },
+  "alert: customer changed": {
+   "subject": "4f58417861f0",
+   "words": "02a5bd07f1ac",
+   "links": "27f930c7c83d",
+   "text": "8bb12ebcbf84",
+   "envelope": "95918c59db02"
+  },
+  "alert: customer skipped": {
+   "subject": "3499fd9ec277",
+   "words": "7b04aefbee71",
+   "links": "27f930c7c83d",
+   "text": "7e9240501c26",
+   "envelope": "95918c59db02"
+  },
+  "alert: staff changed": {
+   "subject": "bf68b410fbd8",
+   "words": "9b4fd57109ef",
+   "links": "27f930c7c83d",
+   "text": "04e95c4c2501",
+   "envelope": "95918c59db02"
+  },
+  "courier reply": {
+   "subject": "50cf76206626",
+   "words": "beb98da6716c",
+   "links": "27f930c7c83d",
+   "text": "68c6592f290c",
+   "envelope": "95918c59db02"
+  },
+  "courier reply, no order": {
+   "subject": "1aa7ed2327a0",
+   "words": "a18758d22c37",
+   "links": "360e432ef107",
+   "text": "91f68b4af382",
+   "envelope": "95918c59db02"
+  },
+  "trade application": {
+   "subject": "745634209c8d",
+   "words": "b9cebfaa1a44",
+   "links": "406a7c1e26fd",
+   "text": "f77bedd3abfd",
+   "envelope": "c5f0958b6bf1"
+  },
+  "shop account verify": {
+   "subject": "f7f136205ea5",
+   "words": "118282b4d034",
+   "links": "4564d0fe4484",
+   "text": "d7b213af2849",
+   "envelope": "16cbecdf2bc8"
+  },
+  "shop account reset": {
+   "subject": "ef12966f47e1",
+   "words": "55298296c420",
+   "links": "d1b73347a174",
+   "text": "23bc28d42ced",
+   "envelope": "16cbecdf2bc8"
+  }
+ },
+ "pdfs": {
+  "invoice": {
+   "pages": "6b86b273ff34",
+   "title": "94d6b26c0ebd",
+   "words": "d960b6c7c438",
+   "layout": "69574ea8238b",
+   "created": "8ae33f4c004d"
+  },
+  "invoice, draft": {
+   "pages": "6b86b273ff34",
+   "title": "df1d362a01aa",
+   "words": "bdd9140cd616",
+   "layout": "261da3dae096",
+   "created": "8ae33f4c004d"
+  },
+  "invoice, voided": {
+   "pages": "6b86b273ff34",
+   "title": "d7cb3a4f7311",
+   "words": "17f2e6f7c4a0",
+   "layout": "231efb721a65",
+   "created": "8ae33f4c004d"
+  },
+  "invoice, long": {
+   "pages": "7902699be42c",
+   "title": "94d6b26c0ebd",
+   "words": "e555f6d2939f",
+   "layout": "1d32de3b4dc3",
+   "created": "8ae33f4c004d"
+  },
+  "invoice, paid": {
+   "pages": "6b86b273ff34",
+   "title": "94d6b26c0ebd",
+   "words": "356502ed22ba",
+   "layout": "570151eb181b",
+   "created": "8ae33f4c004d"
+  },
+  "invoice, part-paid": {
+   "pages": "6b86b273ff34",
+   "title": "94d6b26c0ebd",
+   "words": "fcbc86a2d796",
+   "layout": "f65280f79850",
+   "created": "8ae33f4c004d"
+  },
+  "invoice, under review": {
+   "pages": "6b86b273ff34",
+   "title": "94d6b26c0ebd",
+   "words": "4298a9ba656a",
+   "layout": "c9f24c626bd5",
+   "created": "8ae33f4c004d"
+  },
+  "statement": {
+   "pages": "6b86b273ff34",
+   "title": "231203804a39",
+   "words": "1bf4f29b4da6",
+   "layout": "282e906efe42",
+   "created": "9cb19ffdd67e"
+  },
+  "statement, empty": {
+   "pages": "6b86b273ff34",
+   "title": "231203804a39",
+   "words": "bc78aabc1b37",
+   "layout": "8c1a9abe8863",
+   "created": "9cb19ffdd67e"
+  },
+  "statement, long": {
+   "pages": "ef2d127de37b",
+   "title": "231203804a39",
+   "words": "254805db0965",
+   "layout": "1dcddd8d4c3d",
+   "created": "9cb19ffdd67e"
+  },
+  "payment receipt": {
+   "pages": "6b86b273ff34",
+   "title": "1f68f4ebf4da",
+   "words": "e5248a1e9986",
+   "layout": "7bbe9e88f0fd",
+   "created": "e6d94a3dace0"
+  },
+  "credit note": {
+   "pages": "6b86b273ff34",
+   "title": "deb0d108d52e",
+   "words": "3d4b05af43bd",
+   "layout": "4e8e6986e60c",
+   "created": "3a8afda66f51"
+  },
+  "refund": {
+   "pages": "6b86b273ff34",
+   "title": "2383babd50c4",
+   "words": "e71b5d9845cf",
+   "layout": "0a264b8e20ee",
+   "created": "3a8afda66f51"
+  },
+  "shop receipt, test": {
+   "pages": "6b86b273ff34",
+   "title": "c0fbbc76372a",
+   "words": "8fd084229664",
+   "layout": "517f7f6967d3"
+  },
+  "shop receipt": {
+   "pages": "6b86b273ff34",
+   "title": "c0fbbc76372a",
+   "words": "a889aacbf8cd",
+   "layout": "8c185f3b2f1f"
+  },
+  "shop receipt, cancelled": {
+   "pages": "6b86b273ff34",
+   "title": "c0fbbc76372a",
+   "words": "a305969fc91e",
+   "layout": "3c6a620786aa"
+  }
+ }
+}

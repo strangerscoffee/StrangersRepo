@@ -19,7 +19,7 @@
    const resource=document.createElement(script?'script':'link');
    resource.dataset.scManaged='1';
    if(script){resource.async=false;resource.src=definition.src;}
-   else{resource.rel='stylesheet';resource.href=definition.href;}
+   else{resource.rel='stylesheet';resource.href=definition.href;if(definition.media)resource.media=definition.media;}
    const task=new Promise((resolve,reject)=>{
     const failed=()=>{clearTimeout(timer);resource.remove();reject(new Error('Could not load '+(script?definition.src:definition.href)));};
     const timer=setTimeout(failed,10000);

@@ -348,7 +348,10 @@ window.AdminRoasting = function ({ html, svg, api, put, openSheet, closeSheet, r
   }
 
   // Use a compact, static plan for printing, independent of where the operator opened it.
-  function printPlan() {
+  async function printPlan() {
+    // The colours for paper. Without them it still prints black on white.
+    await window.SCAdminAssets.load("paper").catch(() => {});
+    if (!data) return;
     const t = totals(), paper = document.createElement("section");
     paper.className = "rh-paper";
     put(paper, html`<h1>Strangers · Roast plan</h1><p>${day(data.today, true)} · ${scope()}</p>

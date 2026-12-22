@@ -8,6 +8,7 @@ import { daySignatureNeedsReview } from "../slackDiaryText";
 import { Env } from "../http";
 import { EmailKind, Outgoing, adminEmailBase, emailReady, linksFor, prefsOf, send, weeklySitesOf } from "./send";
 import { deliverStaffEmails, enqueueStaffEmails, type StaffEmail } from "./staffOutbox";
+import { FONT, type Tone, button, cell, colours, footer, heading, label, link, page, quiet, row, table, tones, wordmark } from "./blocks";
 import { Built, Links, addDays, esc } from "./templates";
 
 const SITES = [
@@ -181,35 +182,34 @@ export async function weeklyData(env: Env, siteIds: string[], today: string, bas
 
 /* ---------- the email ---------- */
 
-const MUTED = "#5d6675", LINE = "#e3e6eb", FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
-const TONE = { urgent: ["#b42318", "#fdecea"], week: ["#8a4f00", "#fff4e0"], plan: ["#0058b8", "#eef4fc"] } as const;
-const CELL: Record<Cell, [string, string, string]> = { ok: ["#1f7a45", "#ffffff", "✓"], miss: ["#c4321f", "#ffffff", "✕"], warn: ["#e8a317", "#3d2600", "!"], closed: ["#e3e7ed", "#6b7382", "–"] };
+const TONE = { urgent: "bad", week: "warn", plan: "info" } as const satisfies Record<string, Tone>;
+const CELL: Record<Cell, [string, string, string]> = { ok: [colours.ok, colours.onAccent, "✓"], miss: [colours.bad, colours.onAccent, "✕"], warn: [colours.warn, colours.onAccent, "!"], closed: [colours.line, colours.quiet, "–"] };
 const change = (now: number, before: number, goodUp: boolean) => {
-  if (now === before) return [MUTED, "Same as last week"] as const;
+  if (now === before) return [colours.quiet, "Same as last week"] as const;
   const up = now > before, good = up === goodUp;
-  return [good ? "#1f7a45" : "#b42318", `${up ? "Up" : "Down"} ${Math.abs(now - before)} on last week`] as const;
+  return [good ? colours.ok : colours.bad, `${up ? "Up" : "Down"} ${Math.abs(now - before)} on last week`] as const;
 };
 
 /** How last week's missed days compare with the week before. */
 const missedNote = (now: number, before: number): readonly [string, string] =>
-  now === before ? [MUTED, now ? "Same as last week" : "None missed"] : now < before ? ["#1f7a45", `${before - now} fewer missed than last week`] : ["#b42318", `${now - before} more missed than last week`];
+  now === before ? [colours.quiet, now ? "Same as last week" : "None missed"] : now < before ? [colours.ok, `${before - now} fewer missed than last week`] : [colours.bad, `${now - before} more missed than last week`];
 
 /** What each item's small square says (short enough to fit). */
 const TILE: Record<string, string> = { Temps: "°C", Urgent: "FIX", Diary: "DAY", Cleaning: "CLEAN", Checks: "CHECK", Review: "4 WK", Rota: "ROTA" };
 
-function itemRows(items: Item[], tone: keyof typeof TONE, boxed: boolean) {
-  const [fg, bg] = TONE[tone];
-  return items.map((it) => `<tr><td style="padding:${boxed ? "0 0 8px" : "0"};">
-<a href="${esc(it.href)}" style="display:block;text-decoration:none;color:#14181f;${boxed ? `background:#fff7f6;border:1px solid #f6d5d1;border-radius:12px;padding:12px;` : `border-bottom:1px solid #eceff3;padding:12px 0;`}">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
-<td width="52" valign="top"><div style="width:40px;height:36px;border-radius:10px;background:${bg};color:${fg};font:800 10px/36px ${FONT};text-align:center;letter-spacing:0.02em;">${esc(TILE[it.tag] || it.tag.slice(0, 4).toUpperCase())}</div></td>
+function itemRows(items: Item[], tone: keyof typeof TONE) {
+  const [fg, bg] = tones[TONE[tone]];
+  const urgent = tone === "urgent"; // each in its own red outline
+  return items.map((it) => `<tr><td style="${urgent ? "padding:0 0 8px;" : `${cell}padding:12px 0;`}">
+<a href="${esc(it.href)}" style="display:block;text-decoration:none;color:${colours.text};${urgent ? `border:1px solid ${colours.bad};border-radius:12px;padding:12px;` : ""}">
+${table(`<tr>
+<td width="52" valign="top"><div style="width:42px;height:36px;border-radius:10px;background:${bg};color:${fg};font:800 11px/36px ${FONT};text-align:center;">${esc(TILE[it.tag] || it.tag.slice(0, 4).toUpperCase())}</div></td>
 <td valign="top" style="font-family:${FONT};"><div style="font-size:15px;font-weight:700;line-height:1.3;">${esc(it.title)}</div>
-<div style="font-size:13px;color:${MUTED};line-height:1.4;margin-top:2px;">${esc(it.detail)}</div>
-<div style="font-size:13.5px;font-weight:700;color:#0062cc;margin-top:4px;">${esc(it.action)} ›</div></td></tr></table></a></td></tr>`).join("");
+<div style="font-size:13px;color:${colours.quiet};line-height:1.4;margin-top:2px;">${esc(it.detail)}</div>
+<div style="font-size:14px;font-weight:700;color:${colours.accentText};margin-top:4px;">${esc(it.action)} ›</div></td></tr>`)}</a></td></tr>`).join("");
 }
-const section = (label: string, color: string, rows: string) => rows ? `<tr><td style="padding:18px 22px 4px;font-family:${FONT};">
-<div style="font-size:12px;font-weight:800;letter-spacing:0.08em;color:${color};margin-bottom:8px;">${label}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${rows}</table></td></tr>` : "";
+const section = (name: string, tone: keyof typeof TONE, items: Item[]) =>
+  items.length ? row(`<div style="margin-bottom:8px;">${label(name, tones[TONE[tone]][0])}</div>${table(itemRows(items, tone))}`, { top: 18 }) : "";
 
 export function weeklyEmail(w: Weekly, links: Links, diaryUrl: string): Built {
   const n = w.urgent.length + w.thisWeek.length + w.toPlan.length, first = w.name.split(" ")[0];
@@ -218,51 +218,40 @@ export function weeklyEmail(w: Weekly, links: Links, diaryUrl: string): Built {
   const where = w.sites.length === 4 ? "the four sites" : "the " + listNames(w.sites);
   const subject = n ? `${plural(n, "thing")} need${n === 1 ? "s" : ""} you · week of ${fmt(w.week, { day: "numeric", month: "short" })}` : `All clear · week of ${fmt(w.week, { day: "numeric", month: "short" })}`;
   const chips = [[w.urgent.length, "urgent", "urgent"], [w.thisWeek.length, "this week", "week"], [w.toPlan.length, "to plan", "plan"]].filter(([c]) => c)
-    .map(([c, t, k]) => `<span style="display:inline-block;font-size:12.5px;font-weight:700;color:${TONE[k as keyof typeof TONE][0]};background:${TONE[k as keyof typeof TONE][1]};border-radius:99px;padding:5px 11px;margin:0 6px 6px 0;">${c} ${t}</span>`).join("");
+    .map(([c, t, k]) => `<span style="display:inline-block;font-size:13px;font-weight:700;color:${tones[TONE[k as keyof typeof TONE]][0]};background:${tones[TONE[k as keyof typeof TONE]][1]};border-radius:99px;padding:5px 11px;margin:0 6px 6px 0;">${c} ${t}</span>`).join("");
   const hero = n
-    ? `<h1 style="margin:0;font-size:28px;line-height:1.15;letter-spacing:-0.02em;">${plural(n, "thing")} need${n === 1 ? "s" : ""} you</h1>
-<p style="margin:6px 0 12px;font-size:15px;line-height:1.45;color:#39404d;">Morning ${esc(first)}. Here's last week at ${esc(where)}, and what to sort first.</p>${chips}`
-    : `<table role="presentation" cellpadding="0" cellspacing="0"><tr><td width="64" valign="middle"><div style="width:52px;height:52px;border-radius:26px;background:#1f7a45;color:#ffffff;font:800 26px/52px ${FONT};text-align:center;">✓</div></td>
-<td valign="middle"><h1 style="margin:0;font-size:28px;line-height:1.15;letter-spacing:-0.02em;">All clear</h1><p style="margin:4px 0 0;font-size:15px;color:#39404d;">Nothing needs you this week, ${esc(first)}.</p></td></tr></table>
-<p style="margin:12px 0 0;font-size:14.5px;line-height:1.5;color:#39404d;">${w.employeeDetails ? "Every open day was signed off, every reading was in range, no cleaning is overdue and there are no requests waiting." : "Every open day was signed off, every reading was in range and no cleaning is overdue. This summary covers business safety; private employee records are excluded."}</p>`;
-  const head = `<tr><td style="padding:6px 0;font:700 10.5px ${FONT};color:${MUTED};"></td>${Array.from({ length: 7 }, (_, i) => { const d = addDays(w.week, i); return `<td align="center" style="padding:0 2px 4px;font:10.5px/1.25 ${FONT};color:${MUTED};"><b>${fmt(d, { weekday: "narrow" })}</b><br>${fmt(d, { day: "numeric" })}</td>`; }).join("")}</tr>`;
-  const rows = w.grid.map((g) => `<tr><td style="padding:2px 6px 2px 0;font:700 13px ${FONT};color:${g.inUse ? "#14181f" : MUTED};white-space:nowrap;">${esc(g.name)}</td>${g.inUse
+    ? `${heading(`${plural(n, "thing")} need${n === 1 ? "s" : ""} you`, 28)}
+<p style="margin:6px 0 12px;font-size:15px;line-height:1.45;">Morning ${esc(first)}. Here's last week at ${esc(where)}, and what to sort first.</p>${chips}`
+    : `<table role="presentation" cellpadding="0" cellspacing="0"><tr><td width="64" valign="middle"><div style="width:52px;height:52px;border-radius:26px;background:${colours.ok};color:${colours.onAccent};font:800 26px/52px ${FONT};text-align:center;">✓</div></td>
+<td valign="middle">${heading("All clear", 28)}<p style="margin:4px 0 0;font-size:15px;">Nothing needs you this week, ${esc(first)}.</p></td></tr></table>
+<p style="margin:12px 0 0;font-size:15px;line-height:1.5;">${w.employeeDetails ? "Every open day was signed off, every reading was in range, no cleaning is overdue and there are no requests waiting." : "Every open day was signed off, every reading was in range and no cleaning is overdue. This summary covers business safety; private employee records are excluded."}</p>`;
+  const head = `<tr><td style="padding:6px 0;font:700 11px ${FONT};color:${colours.quiet};"></td>${Array.from({ length: 7 }, (_, i) => { const d = addDays(w.week, i); return `<td align="center" style="padding:0 2px 4px;font:11px/1.25 ${FONT};color:${colours.quiet};"><b>${fmt(d, { weekday: "narrow" })}</b><br>${fmt(d, { day: "numeric" })}</td>`; }).join("")}</tr>`;
+  const rows = w.grid.map((g) => `<tr><td style="padding:2px 6px 2px 0;font:700 13px ${FONT};color:${g.inUse ? colours.text : colours.quiet};white-space:nowrap;">${esc(g.name)}</td>${g.inUse
     ? g.cells.map((c) => `<td style="padding:2px;"><div style="height:28px;border-radius:7px;background:${CELL[c][0]};color:${CELL[c][1]};font:800 13px/28px ${FONT};text-align:center;">${CELL[c][2]}</div></td>`).join("")
-    : `<td colspan="7" style="font:12.5px ${FONT};color:${MUTED};">Not in use yet</td>`}</tr>`).join("");
+    : `<td colspan="7" style="font:13px ${FONT};color:${colours.quiet};">Not in use yet</td>`}</tr>`).join("");
   const used = new Set(w.grid.flatMap((g) => g.cells));
-  const key = (["ok", "miss", "warn", "closed"] as Cell[]).filter((c) => used.has(c)).map((c) => `<span style="margin-right:12px;white-space:nowrap;">${CELL[c][2]} ${{ ok: "signed off", miss: "missed", warn: "a reading out of range", closed: "closed" }[c]}</span>`).join("");
+  const key = (["ok", "miss", "warn", "closed"] as Cell[]).filter((c) => used.has(c)).map((c) => `<span style="display:inline-block;margin-right:12px;">${CELL[c][2]} ${{ ok: "signed off", miss: "missed", warn: "a reading out of range", closed: "closed" }[c]}</span>`).join("");
   const s = w.stats;
-  const tile = (big: string, small: string, note: readonly [string, string]) => `<td width="33%" valign="top" style="padding:0 4px;"><div style="background:#ffffff;border:1px solid ${LINE};border-radius:10px;padding:10px 12px;font-family:${FONT};">
-<div style="font-size:19px;font-weight:800;">${esc(big)}</div><div style="font-size:12px;color:${MUTED};line-height:1.3;">${esc(small)}</div><div style="font-size:11.5px;font-weight:700;color:${note[0]};margin-top:4px;">${esc(note[1])}</div></div></td>`;
-  const diaryBox = `<tr><td style="padding:18px 22px 0;"><div style="padding:16px;border-radius:14px;background:#f6f8fb;font-family:${FONT};">
-<div style="font-size:12px;font-weight:800;letter-spacing:0.08em;color:${MUTED};margin-bottom:10px;">THE DIARY LAST WEEK</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="table-layout:fixed;"><col width="74">${head}${rows}</table>
-<div style="margin-top:10px;font-size:12px;color:${MUTED};">${key}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;"><tr>
+  const tile = (big: string, small: string, note: readonly [string, string]) => `<td width="33%" valign="top" style="padding:0 3px;"><div style="background:${colours.surface};border:1px solid ${colours.line};border-radius:12px;padding:10px 9px;color:${colours.text};font-family:${FONT};">
+<div style="font-size:19px;font-weight:800;">${esc(big)}</div><div style="font-size:12px;color:${colours.quiet};line-height:1.3;">${esc(small)}</div><div style="font-size:12px;line-height:1.35;font-weight:700;color:${note[0]};margin-top:4px;">${esc(note[1])}</div></div></td>`;
+  const diaryBox = row(`<div style="padding:14px 11px;border-radius:16px;background:${colours.sunk};color:${colours.text};font-family:${FONT};word-break:normal;">
+<div style="margin-bottom:10px;">${label("THE DIARY LAST WEEK")}</div>
+${table(`<col width="74">${head}${rows}`, "table-layout:fixed;")}
+<div style="margin-top:10px;font-size:12px;color:${colours.quiet};">${key}</div>
+${table(`<tr>
 ${tile(`${s.signed}/${s.open}`, "days signed off", missedNote(s.open - s.signed, s.openPrev - s.signedPrev))}
 ${tile(String(s.out), s.out === 1 ? "reading out of range" : "readings out of range", change(s.out, s.outPrev, false))}
-${tile(String(s.deliveries), s.rejected ? `deliveries, ${s.rejected} rejected` : "deliveries, none rejected", [MUTED, s.rejectedNote || (s.deliveries ? "All accepted" : "None logged")])}
-</tr></table></div></td></tr>`;
-  const alsoRows = w.also.map(([k, v], i) => `<tr><td style="padding:10px 0;${i < w.also.length - 1 ? "border-bottom:1px solid #eceff3;" : ""}font:14.5px ${FONT};color:#39404d;">${esc(k)}</td><td align="right" style="padding:10px 0;${i < w.also.length - 1 ? "border-bottom:1px solid #eceff3;" : ""}font:700 14.5px ${FONT};">${esc(v)}</td></tr>`).join("");
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${esc(subject)}</title></head>
-<body style="margin:0;padding:0;background:#eef1f6;">
-<div style="display:none;max-height:0;overflow:hidden;opacity:0;">${esc(n ? [...w.urgent, ...w.thisWeek, ...w.toPlan].slice(0, 3).map((i) => i.title).join(" · ") : "Every open day signed off and nothing waiting.")}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef1f6;"><tr><td align="center" style="padding:20px 12px 32px;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid ${LINE};border-radius:16px;font-family:${FONT};color:#14181f;">
-<tr><td style="padding:20px 22px 18px;border-bottom:1px solid ${LINE};">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="font-weight:800;letter-spacing:0.32em;font-size:13px;">STRANGERS</td><td align="right" style="font-size:12px;font-weight:600;color:${MUTED};">${esc(range)}</td></tr></table>
-<div style="margin-top:14px;">${hero}</div></td></tr>
-${section("URGENT", TONE.urgent[0], itemRows(w.urgent, "urgent", true))}
-${section("THIS WEEK", TONE.week[0], itemRows(w.thisWeek, "week", false))}
-${section("TO PLAN", TONE.plan[0], itemRows(w.toPlan, "plan", false))}
-${diaryBox}
-${alsoRows ? `<tr><td style="padding:20px 22px 0;"><div style="font:800 12px ${FONT};letter-spacing:0.08em;color:${MUTED};margin-bottom:4px;">ALSO THIS WEEK</div><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${alsoRows}</table></td></tr>` : ""}
-<tr><td style="padding:18px 22px 22px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
-<td width="50%" style="padding-right:4px;"><a href="${esc(diaryUrl)}" style="display:block;text-align:center;background:#0062cc;color:#ffffff;font-weight:700;text-decoration:none;border-radius:12px;padding:13px 10px;">Open the diary</a></td>
-<td width="50%" style="padding-left:4px;"><a href="${esc(links.rota)}" style="display:block;text-align:center;background:#eef4fc;color:#0058b8;font-weight:700;text-decoration:none;border-radius:12px;padding:13px 10px;">Open the rota</a></td></tr></table></td></tr>
-<tr><td style="border-top:1px solid ${LINE};padding:14px 22px 18px;font-size:12.5px;line-height:1.5;color:${MUTED};">Every Monday at 07:30, to managers of ${esc(where)}.<br>
-<a href="${esc(links.prefs)}" style="color:${MUTED};">Choose which emails you get</a> · <a href="${esc(links.unsubscribe)}" style="color:${MUTED};">Unsubscribe</a></td></tr>
-</table></td></tr></table></body></html>`;
+${tile(String(s.deliveries), s.rejected ? `deliveries, ${s.rejected} rejected` : "deliveries, none rejected", [colours.quiet, s.rejectedNote || (s.deliveries ? "All accepted" : "None logged")])}
+</tr>`, "margin-top:14px;table-layout:fixed;")}</div>`, { top: 18 });
+  const alsoRows = w.also.map(([k, v]) => `<tr><td style="${cell}font-size:15px;">${esc(k)}</td><td align="right" style="${cell}padding-left:12px;font-size:15px;font-weight:700;">${esc(v)}</td></tr>`).join("");
+  const html = page({ title: subject,
+    preheader: n ? [...w.urgent, ...w.thisWeek, ...w.toPlan].slice(0, 3).map((i) => i.title).join(" · ") : "Every open day signed off and nothing waiting.",
+    rows: row(`${table(`<tr><td>${wordmark()}</td><td align="right">${quiet(esc(range), 13)}</td></tr>`)}<div style="margin-top:14px;">${hero}</div>`, { top: 20, bottom: 4 }) +
+      section("URGENT", "urgent", w.urgent) + section("THIS WEEK", "week", w.thisWeek) + section("TO PLAN", "plan", w.toPlan) + diaryBox +
+      (alsoRows ? row(`<div style="margin-bottom:8px;">${label("ALSO THIS WEEK")}</div>${table(alsoRows)}`, { top: 20 }) : "") +
+      row(table(`<tr><td width="50%" style="padding-right:4px;">${button(diaryUrl, "Open the diary", { wide: true })}</td><td width="50%" style="padding-left:4px;">${button(links.rota, "Open the rota", { kind: "quiet", wide: true })}</td></tr>`), { top: 18, bottom: 22 }) +
+      footer(`Every Monday at 07:30, to managers of ${esc(where)}.<br>
+${link(links.prefs, "Choose which emails you get", colours.quiet)} · ${link(links.unsubscribe, "Unsubscribe", colours.quiet)}`) });
   const textItems = (label: string, xs: Item[]) => xs.length ? `\n${label}\n${xs.map((i) => `- ${i.title} (${i.detail})\n  ${i.action}: ${i.href}`).join("\n")}\n` : "";
   const text = `${n ? `${plural(n, "thing")} need${n === 1 ? "s" : ""} you` : "All clear"}: week of ${dayMonth(w.week)} at ${where}.\n${textItems("URGENT", w.urgent)}${textItems("THIS WEEK", w.thisWeek)}${textItems("TO PLAN", w.toPlan)}
 Last week: ${s.signed} of ${s.open} days signed off, ${plural(s.out, "reading")} out of range, ${plural(s.deliveries, "delivery", "deliveries")} (${s.rejected} rejected).

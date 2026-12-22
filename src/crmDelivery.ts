@@ -6,7 +6,7 @@ import { verifyCrmCandidate } from "./crmTriggers";
 import { audit } from "./audit";
 import { recipientSuppressed } from "./email/delivery";
 import { sendOutcome } from "./email/send";
-import { esc } from "./email/templates";
+import { FONT, colours, esc } from "./email/blocks";
 import { ApiError, invalid, json, readBytes, readJson, type Env } from "./http";
 import { siteOrigins } from "./staging";
 import {
@@ -796,7 +796,7 @@ export async function runCrmDelivery(env: Env): Promise<void> {
 
 const unsubscribeHTML = (title: string, description: string, action = "", status = 200) => new Response(
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>${esc(title)} · Strangers Coffee</title><style>body{background:#f4f0e6;color:#15382d;font:1rem/1.55 system-ui,sans-serif;margin:0;padding:12vh 1.25rem}main{max-width:30rem;margin:auto}h1{line-height:1.15}button{border:0;border-radius:1.5rem;background:#15382d;color:#fff;font:inherit;padding:.75rem 1.25rem;cursor:pointer}button:focus-visible{outline:3px solid #726900;outline-offset:4px}</style>
+  <title>${esc(title)} · Strangers Coffee</title><style>body{background:${colours.page};color:${colours.text};font:1rem/1.5 ${FONT};margin:0;padding:12vh 1rem}main{max-width:30rem;margin:auto;padding:1.5rem;background:${colours.surface};border:1px solid ${colours.line};border-radius:16px}h1{line-height:1.25}button{border:0;border-radius:99px;background:${colours.accent};color:${colours.onAccent};font:inherit;font-weight:700;padding:.8rem 1.4rem;cursor:pointer}button:focus-visible{outline:2px solid ${colours.quiet};outline-offset:2px}</style>
   </head><body><main><p>Strangers Coffee</p><h1>${esc(title)}</h1><p>${esc(description)}</p>${action}</main></body></html>`,
   { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer",
     "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",

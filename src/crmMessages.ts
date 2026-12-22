@@ -1,4 +1,4 @@
-import { esc } from "./email/templates";
+import { FONT, button, colours, esc, footer, heading, link, page, para, quiet, row } from "./email/blocks";
 import { crmHeroAlt, messageTemplates, type MessageChannel, type MessageCopy, type MessageOccasion, type MessageValues } from "./crmMessageContent";
 import { siteOrigins } from "./staging";
 
@@ -51,10 +51,6 @@ const MEDIA_PATH = "/admin/crm-media/";
 const MEDIA = ADMIN + MEDIA_PATH;
 const LOGO = MEDIA + "mark.png";
 const retailOrigins = new Set([RETAIL, RETAIL.replace("https://", "https://www."), RETAIL_PREVIEW]);
-
-const FOREST = "#103b2c", INK = "#123d2d", TEXT = "#314639", MUTED = "#506254";
-const PAPER = "#fdf8e9", BASE = "#f4f2e7", LINE = "#dcded2";
-const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif";
 
 const singleLine = (value: unknown, max: number) => typeof value === "string"
   ? value.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max).trimEnd() : "";
@@ -117,43 +113,21 @@ function facts(context: CrmMessageContext): MessageValues {
   };
 }
 
-function recipeRow() {
-  return `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#ebefe1" style="margin:0 0 20px;background:#ebefe1;border-radius:10px;">
+const recipe = () => row(`<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="${colours.sunk}" style="background:${colours.sunk};border-radius:12px;">
 <tr>${[["Coffee", "15 g"], ["Water", "250 g"], ["Bloom", "30 sec"]].map(([label, value], i) =>
-    `<td width="33%" style="padding:11px 9px;color:${INK};font-family:${FONT};font-size:15px;line-height:1.35;${i ? "border-left:1px solid #c4d0b9;" : ""}">
-<span style="color:${MUTED};font-size:12px;">${label}</span><br><strong>${value}</strong></td>`).join("")}</tr></table>`;
-}
+    `<td width="33%" style="padding:11px 9px;color:${colours.text};font-family:${FONT};font-size:15px;line-height:1.35;${i ? `border-left:1px solid ${colours.line};` : ""}">
+${quiet(label, 12)}<br><strong>${value}</strong></td>`).join("")}</tr></table>`, { top: 16 });
 
 function email(copy: MessageCopy, media: string, unsubscribe?: string): string {
-  const photo = copy.hero ? `<tr><td bgcolor="${BASE}" style="background:${BASE};color:${TEXT};font-family:${FONT};">
+  const brand = `<tr><td style="padding:14px 18px;"><table role="presentation" cellspacing="0" cellpadding="0"><tr>
+<td width="28" style="padding-right:10px;"><img src="${LOGO}" alt="" width="28" height="28" style="display:block;width:28px;height:28px;border-radius:6px;border:0;"></td>
+<td style="font-family:${FONT};font-size:16px;font-weight:bold;line-height:1.3;color:${colours.text};">${BRAND}</td></tr></table></td></tr>`;
+  const photo = copy.hero ? `<tr><td bgcolor="${colours.sunk}" style="background:${colours.sunk};color:${colours.text};font-family:${FONT};">
 <img src="${esc(media + copy.hero + ".jpg")}" alt="${esc(crmHeroAlt[copy.hero])}" width="600" height="214" style="display:block;width:100%;max-width:600px;height:auto;border:0;font-size:14px;"></td></tr>` : "";
-  const button = copy.action ? `<table role="presentation" cellspacing="0" cellpadding="0" style="margin:22px 0 0;"><tr>
-<td bgcolor="${FOREST}" style="background:${FOREST};border-radius:25px;mso-padding-alt:13px 20px;">
-<a href="${esc(copy.action.url)}" style="display:inline-block;padding:13px 20px;color:${PAPER};font-family:${FONT};font-size:15px;font-weight:bold;line-height:20px;text-decoration:none;border-radius:25px;mso-padding-alt:0;">${esc(copy.action.label)}</a>
-</td></tr></table>` : "";
-  const preference = unsubscribe ? `<br><a href="${esc(unsubscribe)}" style="color:${FOREST};text-decoration:underline;">Unsubscribe</a>` : "";
-  const paragraphs = copy.paragraphs.map(p => `<p style="margin:0 0 13px;color:${TEXT};font-size:16px;line-height:1.6;overflow-wrap:break-word;">${esc(p).replace(/\n/g, "<br>")}</p>`).join("");
-  return `<!doctype html>
-<html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(copy.subject)}</title></head>
-<body style="margin:0;padding:0;background:${BASE};color:${TEXT};font-family:${FONT};">
-<div style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;mso-hide:all;font-size:1px;line-height:1px;">${esc(copy.preheader)}</div>
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="${BASE}" style="background:${BASE};"><tr><td align="center" style="padding:18px 10px;">
-<!--[if mso]><table role="presentation" cellspacing="0" cellpadding="0" width="600"><tr><td><![endif]-->
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#fffcf5" style="max-width:600px;background:#fffcf5;border:1px solid ${LINE};">
-<tr><td bgcolor="${FOREST}" style="padding:15px 22px;background:${FOREST};color:${PAPER};">
-<table role="presentation" cellspacing="0" cellpadding="0"><tr>
-<td width="38" style="padding-right:10px;"><img src="${LOGO}" alt="" width="28" height="28" style="display:block;width:28px;height:28px;border-radius:5px;border:0;"></td>
-<td style="font-family:${FONT};font-size:17px;font-weight:bold;line-height:1.3;color:${PAPER};">${BRAND}</td>
-</tr></table></td></tr>
-${photo}
-<tr><td style="padding:26px 22px 29px;font-family:${FONT};">
-<h1 style="margin:0 0 18px;color:${INK};font-family:${copy.hero ? "Georgia,'Times New Roman',serif" : FONT};font-size:${copy.hero ? 32 : 25}px;font-weight:${copy.hero ? "normal" : "bold"};line-height:1.13;overflow-wrap:break-word;">${esc(copy.headline)}</h1>
-${copy.recipe ? recipeRow() : ""}${paragraphs}${button}
-</td></tr>
-<tr><td bgcolor="${BASE}" style="padding:15px 22px;border-top:1px solid ${LINE};background:${BASE};color:${MUTED};font-family:${FONT};font-size:13px;line-height:1.65;">Roasted in Norwich · ${BRAND}${preference}</td></tr>
-</table>
-<!--[if mso]></td></tr></table><![endif]-->
-</td></tr></table></body></html>`;
+  return page({ title: copy.subject, preheader: copy.preheader, rows: brand + photo + row(heading(copy.headline, copy.hero ? 28 : 24), { top: 18 }) + (copy.recipe ? recipe() : "") +
+    row(copy.paragraphs.map(p => para(esc(p).replace(/\n/g, "<br>"))).join(""), { top: 6, bottom: copy.action ? 0 : 24 }) +
+    (copy.action ? row(button(copy.action.url, copy.action.label), { top: 20, bottom: 24 }) : "") +
+    footer(`Roasted in Norwich · ${BRAND}${unsubscribe ? `<br>${link(unsubscribe, "Unsubscribe", colours.quiet)}` : ""}`) });
 }
 
 // Suggested campaign copy is editable, before the renderer adds branding, actions and opt-out links.

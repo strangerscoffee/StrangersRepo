@@ -6,6 +6,10 @@
       "reason": "Made from scripts/design/source.mjs, the one place these values are written."
     },
     {
+      "file": "public/shared/pdf-colours.js",
+      "reason": "Made from scripts/design/source.mjs, the one place these values are written."
+    },
+    {
       "file": "public/admin/label-pdfjs.js",
       "reason": "Mozilla's PDF reader, copied in unchanged."
     },
@@ -154,7 +158,7 @@
     "public/admin/roasting.css": {
       "textSizes": { "11pt/1.45 system-ui,sans-serif": 1, "12px": 13, "13px": 14, "14px": 9, "15px": 3, "16px": 1, "19px": 2, "24px": 1, "500 16px var(--body)": 1, "700 3px/1 sans-serif": 1, "700 5px/1 sans-serif": 1, "clamp(12px,1.25cqi,15px)": 1, "clamp(12px,3.7cqi,14px)": 1, "clamp(13px,4cqi,15px)": 1, "clamp(14px,1.6cqi,16px)": 1, "clamp(15px,4cqi,19px)": 1, "clamp(17px,2.4cqi,28px)": 1, "clamp(17px,2cqi,19px)": 1, "clamp(20px,5.9cqi,24px)": 1, "clamp(23px,3.4cqi,36px)": 1, "clamp(25px,3.7cqi,32px)": 1 },
       "corners": { "10px": 1, "1px": 1, "3px": 1, "50%": 1, "6%": 1, "8px": 3, "99px": 2 },
-      "colours": { "#1111": 1, "#1112": 1, "#1113": 1, "#160d3917": 1, "#160d392b": 1, "#232236": 1, "#30244719": 1, "#3332": 1, "#33ae8c": 1, "#393940": 1, "#404044": 1, "#41c4ac": 1, "#454342": 1, "#47474b": 1, "#69696c": 1, "#70bde9": 1, "#7255c0": 1, "#8ebb85": 1, "#90a3ed": 1, "#9c93c3": 1, "#ccc": 1, "#daa364": 1, "#deddda": 1, "#e5e4e0": 1, "#e8e8e4": 1, "#e98544": 1, "#f783a1": 1, "#fcfaff": 1, "#fff": 2, "#fff4": 1, "#fff5": 1, "black": 1, "white": 2 },
+      "colours": { "#1111": 1, "#1112": 1, "#1113": 1, "#160d3917": 1, "#160d392b": 1, "#232236": 1, "#30244719": 1, "#3332": 1, "#33ae8c": 1, "#393940": 1, "#404044": 1, "#41c4ac": 1, "#454342": 1, "#47474b": 1, "#69696c": 1, "#70bde9": 1, "#7255c0": 1, "#8ebb85": 1, "#90a3ed": 1, "#9c93c3": 1, "#daa364": 1, "#deddda": 1, "#e5e4e0": 1, "#e8e8e4": 1, "#e98544": 1, "#f783a1": 1, "#fcfaff": 1, "#fff": 2, "#fff4": 1, "#fff5": 1, "white": 1 },
       "purple": { "#160d3917": 1, "#160d392b": 1, "#232236": 1, "#30244719": 1, "#7255c0": 1, "#9c93c3": 1, "#fcfaff": 1 },
       "shadows": { "0 0 0 .5px #30244719": 1, "drop-shadow(0 1px 1px #160d392b) drop-shadow(0 2px 3px #160d3917)": 1 }
     },
@@ -330,14 +334,8 @@
       "purple": { "rgba(175, 82, 222, .08)": 1, "rgba(191, 90, 242, .14)": 1 },
       "textSizes": { "12px": 1, "13px": 1, "14px": 1, "15px": 2, "650 15px/1.2 var(--body)": 1, "clamp(2.5rem, 13vw, 5rem)": 1, "min(5.6vw, 6.6rem)": 1 }
     },
-    "public/diary/allergen-report.js": {
-      "colours": { "#17733a": 2, "#2b2f36": 1, "#444444": 2, "#555555": 1, "#777777": 1, "#7a4b00": 2, "#b3261e": 3, "#dcf3e3": 1, "#fbd3cf": 1, "#fde2df": 2, "#ffe7b8": 1, "#fff1d6": 1 }
-    },
     "public/diary/inspection-editor.js": {
       "textSizes": { "13px": 1, "14px": 1 }
-    },
-    "public/diary/reports.js": {
-      "colours": { "#111111": 1, "#555555": 3 }
     },
     "public/diary/workspace-refinements.css": {
       "textSizes": { ".75rem": 2, ".8125rem": 5, ".875rem": 3, ".9375rem": 2, "16px": 1, "clamp(1.75rem, 3.5vw, 2.5rem)": 1, "var(--workspace-control-font, 13px)": 6, "var(--workspace-section-font, 15px)": 6, "var(--workspace-title-font, 23px)": 1 },
@@ -364,9 +362,6 @@
       "textSizes": { ".75rem": 1, ".8125rem": 2, ".8125rem/1.5 var(--mono)": 1, ".8rem": 2, ".9375rem": 1, ".9rem": 2, "1.15rem": 1, "11px": 1, "12px": 9, "13.5px": 1, "13px": 19, "14px": 25, "15px": 3, "16px": 4, "19px": 1, "20px": 1, "21px": 1, "22px": 1, "23px": 1, "27px": 1, "30px": 1, "31px": 1, "clamp(18px, 2vw, 22px)": 1, "clamp(19px, 2.5vw, 24px)": 1, "var(--workspace-control-font, 13px)": 3, "var(--workspace-section-font, 15px)": 2, "var(--workspace-title-font, 23px)": 3 },
       "colours": { "#0007": 1, "rgba(0,0,0,.45)": 1 },
       "shadows": { "inset 0 0 0 1px var(--accent)": 1, "inset 3px 0 var(--accent)": 1 }
-    },
-    "public/pdf.js": {
-      "colours": { "#111111": 5, "#1a1a1a": 1, "#2b2f36": 1, "#333333": 1, "#555555": 1, "#666666": 2, "#999999": 1, "#c9ced6": 1, "#d9dde3": 2, "#f4f6f9": 1, "#ffffff": 1 }
     },
     "public/rota/extra.css": {
       "textSizes": { "12px": 1, "13px": 4, "14px": 2, "15px": 1, "16px": 2, "18px": 1, "var(--workspace-section-font,15px)": 1 },
@@ -427,12 +422,12 @@
     "public/shared/wholesale-packing.css": {
       "corners": { "10px": 2, "12px": 1, "16px": 1, "3px": 1, "4px": 1, "50%": 1, "6px": 1, "8px": 2 },
       "textSizes": { ".75rem": 1, ".76rem": 1, ".7rem": 1, ".82rem": 1, ".95rem": 1, "1.25rem": 1, "10.5pt": 1, "10pt": 1, "11.5px": 1, "11pt": 3, "11pt/1.4 -apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,Helvetica,Arial,sans-serif": 1, "11px": 1, "12px": 5, "13px": 3, "14px": 1, "20pt": 1, "22pt": 1, "8.5pt": 2, "9.5pt": 1, "9pt": 3, "clamp(26px,5vw,34px)": 1 },
-      "colours": { "#111": 7, "#333": 1, "#555": 6, "#c9c9c9": 1, "#eef3fb": 1, "#f3f3f3": 1, "#fff": 2, "rgba(24,21,36,.42)": 1 },
+      "colours": { "rgba(24,21,36,.42)": 1 },
       "purple": { "rgba(24,21,36,.42)": 1 }
     },
     "public/shared/wholesale-preparation.css": {
       "textSizes": { "10px": 1, "11px": 1, "12.5px": 2, "12px": 2, "13.5px": 1, "13px": 2, "14px": 1, "15.5px": 1, "16px": 2, "26px": 1, "max(14px,var(--workspace-control-font,14px))": 1, "var(--workspace-control-font, 13px)": 3, "var(--workspace-section-font, 15px)": 1 },
-      "colours": { "#111": 1, "#30275d": 1, "#433881": 1, "#584690": 1, "#67578e": 1, "#777": 1, "#f1ecff": 1, "#fff": 3, "#ffffff12": 1, "#ffffff44": 1, "#ffffff55": 1, "hsl(var(--w-grind-h) 68% 46%)": 1, "hsl(var(--w-grind-h) 70% 26%)": 1, "hsl(var(--w-grind-h) 70% 55% / .17)": 2, "hsl(var(--w-grind-h) 78% 64%)": 2, "hsl(var(--w-grind-h) 80% 50% / .12)": 1, "hsl(var(--w-grind-h) 90% 80%)": 2, "rgb(0 0 0/.18)": 1 },
+      "colours": { "#30275d": 1, "#433881": 1, "#584690": 1, "#67578e": 1, "#f1ecff": 1, "#fff": 3, "#ffffff12": 1, "#ffffff44": 1, "#ffffff55": 1, "hsl(var(--w-grind-h) 68% 46%)": 1, "hsl(var(--w-grind-h) 70% 26%)": 1, "hsl(var(--w-grind-h) 70% 55% / .17)": 2, "hsl(var(--w-grind-h) 78% 64%)": 2, "hsl(var(--w-grind-h) 80% 50% / .12)": 1, "hsl(var(--w-grind-h) 90% 80%)": 2, "rgb(0 0 0/.18)": 1 },
       "shadows": { "hsl(var(--w-grind-h) 68% 46%)": 1, "hsl(var(--w-grind-h) 78% 64%)": 2, "inset 0 0 0 1px rgb(0 0 0/.18)": 1, "inset 0 0 0 1px var(--w-grind-edge,var(--accent))": 1 },
       "corners": { "10px": 1, "11px": 1, "12px": 3, "15px": 1, "4px": 1, "6px": 1, "99px": 2, "9px": 1, "var(--workspace-radius-control, 10px)": 1, "var(--workspace-radius-control,10px)": 1 },
       "purple": { "#30275d": 1, "#433881": 1, "#584690": 1, "#67578e": 1, "#f1ecff": 1 }

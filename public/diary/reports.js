@@ -1,11 +1,12 @@
 import { PL_COLS, PL_META, PL_NAME, rowsKey, RISK_L, RISK_S, RISK_BANDS, riskBand, riskKeyEl, riskOf } from './plan-format.js';
+import { pdfColours as colours } from '../shared/pdf-colours.js';
 import { longNow, pdfDate, pdfHeader, pdfTable, allergenItems, ALG_SECTIONS, algKind, algFoodNote, algSummary,
   ALG_COLS, algRows, ALG_KEY } from './allergen-report.js';
 
 // The risk key in a PDF: the formula, both numbered scales, the three bands and the 5×5 grid of scores.
 function riskKeyPdf(f){
   f.need(310); // keep the whole key on one page
-  f.para("Risk = likelihood × severity: score each from 1 to 5, then multiply.",{size:9.5,bold:true,color:"#111111"}).gap(4);
+  f.para("Risk = likelihood × severity: score each from 1 to 5, then multiply.",{size:9.5,bold:true,color:colours.text}).gap(4);
   pdfTable(f,[{l:"Score",w:40,align:"center"},{l:"Likelihood",flex:1},{l:"Severity",flex:1}],
     [0,1,2,3,4].map(i=>[{t:String(i+1),b:true},`${RISK_L[i][0]}: ${RISK_L[i][1].toLowerCase()}`,`${RISK_S[i][0]}: ${RISK_S[i][1].toLowerCase()}`]),{size:8,head:8});
   f.gap(8);
@@ -320,15 +321,15 @@ function inspectPdf(){
   secs.forEach((x,i)=>{
     if(x.plan||x.id==="allergens"||x.id==="allergens-drink"||x.id==="allergens-food")f.startPage(false);
     f.heading(`${i+1}. ${x.title}`,{size:13});
-    if(x.intro)f.para(x.intro,{size:8.5,color:"#555555"}).gap(4);
+    if(x.intro)f.para(x.intro,{size:8.5,color:colours.quiet}).gap(4);
     if(x.stats)f.facts(x.stats.map(([n,l])=>[n,l]),{labelW:70,size:10});
     if(x.facts){if(x.stats)f.gap(6);f.facts(x.facts.filter(r=>r[1]),{size:9})}
     if(x.cols){if(x.facts||x.stats)f.gap(6);
       if(x.rows.length)pdfTable(f,x.cols,x.rows,x.matrix?{rotateHead:true,headH:96,size:8}:{size:7.8,head:7.5});
-      else if(x.empty)f.para(x.empty,{size:9,color:"#555555"});
+      else if(x.empty)f.para(x.empty,{size:9,color:colours.quiet});
     }
     if(x.riskKey)riskKeyPdf(f.gap(8));
-    if(x.after)f.gap(6).para(x.after,{size:8,color:"#555555"});
+    if(x.after)f.gap(6).para(x.after,{size:8,color:colours.quiet});
     f.gap(14);
   });
   P.save(f.finish(),`EHO inspection records - Strangers ${site.name} - ${R.from} to ${R.to}.pdf`);

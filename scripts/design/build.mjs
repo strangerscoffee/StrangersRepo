@@ -229,6 +229,10 @@ export function coloursModule(design = source) {
     '// The shared light colours for emails and PDFs, with see-through ones worked out on white.\n\n' + lists.join('\n');
 }
 
+/** The PDF colours again as plain JavaScript, for the PDFs made in the browser. */
+export const pdfColoursScript = (design = source) =>
+  coloursModule({ ...design, documents: { pdfColours: design.documents.pdfColours } }).replace(' for emails and PDFs', ' for PDFs').replace(' as const', '');
+
 /* ---------- the Shared parts page in Admin ---------- */
 
 /** What each colour is for and its lowest score, for /admin#parts. The page reads the values themselves from tokens.css. */
@@ -259,7 +263,7 @@ export function scoresScript(design = source) {
 /** Each generated file and what it should hold. Refuses first if anything is hard to read. */
 export function generate(design = source) {
   check(design);
-  return { 'public/shared/tokens.css': tokensCss(design), 'src/design/colours.ts': coloursModule(design), 'public/admin/parts-look.js': scoresScript(design) };
+  return { 'public/shared/tokens.css': tokensCss(design), 'src/design/colours.ts': coloursModule(design), 'public/shared/pdf-colours.js': pdfColoursScript(design), 'public/admin/parts-look.js': scoresScript(design) };
 }
 
 /** The generated files that don't match the source. */

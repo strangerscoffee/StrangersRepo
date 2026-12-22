@@ -1,5 +1,6 @@
 // Uses the same small native PDF writer as the diary, without a browser or outside service.
 import "../public/pdf.js";
+import { pdfColours as colours } from "./design/colours.ts";
 import { wholesaleInvoiceLogo } from "./wholesaleInvoiceLogo.js";
 import { financeFonts } from "./financeFonts.ts";
 
@@ -49,10 +50,7 @@ const profile = {
 };
 const { DiaryPDF } = globalThis as unknown as { DiaryPDF: { writer(options: typeof profile): PdfApi } };
 export const pdf = DiaryPDF.writer(profile);
-export const colours = {
-  ink: "#222035", muted: "#615F73", violet: "#5B43AC", pale: "#F1EEFC", soft: "#F8F7FC", line: "#DEDCE9",
-  green: "#19624E", amber: "#88440D",
-};
+export { colours };
 const currency = new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" });
 export const money = (pence: number) => currency.format(pence === 0 ? 0 : pence / 100);
 
@@ -88,27 +86,27 @@ export function financeFlow({ title, reference, referenceLabel, author, createdA
     margin: 36, footer,
     header(page, m, first) {
       const center = page.W / 2, right = page.W - m, logoWidth = first ? 46 : 24;
-      page.svg(wholesaleInvoiceLogo.path, center - logoWidth / 2, m, logoWidth / wholesaleInvoiceLogo.width, { fill: colours.ink });
+      page.svg(wholesaleInvoiceLogo.path, center - logoWidth / 2, m, logoWidth / wholesaleInvoiceLogo.width, { fill: colours.text });
       const label = title === "ACCOUNT STATEMENT" ? "Account statement" : title;
       let y = m + logoWidth;
       if (first) {
-        page.text(label, center, y + 36, { size: 32, headline: true, color: colours.ink, align: "center" });
+        page.text(label, center, y + 36, { size: 32, headline: true, color: colours.text, align: "center" });
         y += 57;
         const prefix = referenceLabel ? referenceLabel + "  " : "";
         const prefixWidth = pdf.width(prefix, 10);
         const size = Math.min(11, (page.W - m * 2 - prefixWidth) / pdf.width(reference, 1, true));
         const start = center - (prefixWidth + pdf.width(reference, size, true)) / 2;
-        if (prefix) page.text(prefix.trim(), start, y, { size: 10, color: colours.muted });
-        page.text(reference, start + prefixWidth, y, { size, color: colours.violet, bold: true });
+        if (prefix) page.text(prefix.trim(), start, y, { size: 10, color: colours.quiet });
+        page.text(reference, start + prefixWidth, y, { size, color: colours.accentText, bold: true });
       } else {
         // Give the title and reference their own sides of the centred mark.
-        page.text(label, m, y - 7, { size: 12, bold: true, color: colours.ink });
+        page.text(label, m, y - 7, { size: 12, bold: true, color: colours.text });
         page.text(pdf.fit(reference, center - m - 24, 9, true), right, y - 7,
-          { size: 9, color: colours.violet, bold: true, align: "right" });
+          { size: 9, color: colours.accentText, bold: true, align: "right" });
       }
       if (notice) {
         y += 17;
-        page.text(notice, center, y, { size: 9, color: noticeColor ?? colours.amber, bold: true, align: "center" });
+        page.text(notice, center, y, { size: 9, color: noticeColor ?? colours.warn, bold: true, align: "center" });
       }
       if (!first) page.line(m, y + 9, right, y + 9, { color: colours.line });
       return y + 20;
@@ -126,15 +124,15 @@ export function summaryStrip(flow: PdfFlow, fields: SummaryField[], featured: "f
   flow.need(61);
   const y = flow.y;
   const panelX = featured === "first" ? m : m + width - panel;
-  const accent = fields[featured === "first" ? 0 : fields.length - 1].color || colours.violet;
-  const tint = accent === colours.green ? "#E8F5EF" : accent === colours.amber ? "#FFF2E4" : colours.pale;
+  const accent = fields[featured === "first" ? 0 : fields.length - 1].color || colours.accentText;
+  const tint = accent === colours.ok ? colours.okSoft : accent === colours.warn ? colours.warnSoft : colours.accentSoft;
   roundedPanel(doc, panelX, y, panel, 60, tint);
   let x = featured === "first" ? m + panel + gap : m;
-  fields.forEach(({ label, value, size = 12, color = colours.ink }, i) => {
+  fields.forEach(({ label, value, size = 12, color = colours.text }, i) => {
     const hero = i === (featured === "first" ? 0 : fields.length - 1);
     const left = hero ? panelX + 14 : x;
     const available = hero ? panel - 28 : cell - 12;
-    doc.text(label, left, y + 19, { size: 8.6, color: hero ? accent : colours.muted, bold: true });
+    doc.text(label, left, y + 19, { size: 8.6, color: hero ? accent : colours.quiet, bold: true });
     doc.text(value, left, y + (hero ? 45 : 42), {
       size: Math.min(hero ? 22 : size, available / pdf.width(value, 1, true)), bold: true, color: hero ? accent : color,
     });
@@ -144,5 +142,5 @@ export function summaryStrip(flow: PdfFlow, fields: SummaryField[], featured: "f
 }
 
 export const tableStyle = {
-  size: 9.25, head: 8.4, pad: 6, headFill: colours.pale, headColor: colours.violet, zebra: null, lineColor: colours.line,
+  size: 9.25, head: 8.4, pad: 6, headFill: colours.accentSoft, headColor: colours.accentText, zebra: null, lineColor: colours.line,
 };

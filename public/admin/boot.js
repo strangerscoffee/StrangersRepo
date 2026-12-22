@@ -16,11 +16,12 @@
   }
   // Styles are inserted at their original position in the head, preserving the cascade
   // whichever section is opened first. Scripts are only executed after a completed preload.
-  function download(url, insert, type = "script") {
+  function download(url, insert, type = "script", media) {
     const link = document.createElement("link");
     link.dataset.scManaged = "1";
-    link.rel = type === "stylesheet" ? "stylesheet" : "preload";
-    if (link.rel === "preload") link.as = type;
+    link.rel = type === "stylesheet" ? type : "preload";
+    if (link.rel !== type) link.as = type;
+    if (media) link.media = media;
     link.href = url.href;
     return new Promise(resolve => {
       const finish = result => {
@@ -136,15 +137,14 @@
   function loadStyle(template, definition) {
     if (styles.has(definition)) return styles.get(definition);
     const url = assetUrl(definition.getAttribute("href"), ".css");
-    const insert = link => template.before(link);
+    const load = () => download(url, link => template.before(link), "stylesheet", definition.media);
     const task = (async () => {
-      const warm = preloads.get(definition);
-      const preloaded = warm ? await warm : "ready";
-      const result = preloaded === "ready" ? await download(url, insert, "stylesheet") : preloaded;
+      let result = await (preloads.get(definition) || "ready");
+      if (result === "ready") result = await load();
       if (result === "ready") return;
       if (result !== "timeout" && navigator.onLine !== false) {
         url.searchParams.set("sc-asset-retry", "1");
-        if (await download(url, insert, "stylesheet") === "ready") return;
+        if (await load() === "ready") return;
       }
       throw new Error("Couldn't load " + url.pathname);
     })().catch(error => {

@@ -17,6 +17,7 @@ import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson } from "./http";
 import { tidyPostalAddress } from "./wholesaleCustomers";
 import { customerKey } from "./insightsMath";
+import { button, esc, footer, heading, label, page, para, quiet, row } from "./email/blocks";
 import { cleanEmail, emailReady, send } from "./email/send";
 import { get, save } from "./wholesaleStore";
 import { wholesaleAccountLink, wholesaleLinkToken } from "./wholesaleLinks";
@@ -24,7 +25,6 @@ import type { Customer } from "./wholesaleAccounts";
 
 const INVITE_MS = 14 * 86400000;
 const digest = async (token: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)))].map((n) => n.toString(16).padStart(2, "0")).join("");
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const str = (v: unknown, max: number) => typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "";
 
 export async function migrateInvites(env: Env) {
@@ -87,19 +87,14 @@ export async function inviteStates(env: Env) {
   return out;
 }
 
-function inviteEmail(business: string, contact: string, link: string) {
+export function inviteEmail(business: string, contact: string, link: string) {
   const hello = contact.split(/\s+/)[0];
   const subject = "Order your Strangers Coffee online";
   const text = [hello ? `Hi ${hello},` : "Hello,", "", `You can now order Strangers Coffee for ${business} online: see the coffee list, place orders, repeat past ones and keep track of deliveries.`, "", `Set up your account (choose a username and password): ${link}`, "", "The link works once and lasts 14 days. If it runs out, just reply and we'll send another.", "", "Strangers Coffee"].join("\n");
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:20px 0;"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;">
-<tr><td style="padding:24px 24px 8px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">Strangers Coffee · Wholesale</div>
-<h1 style="margin:6px 0 8px;font-size:22px;line-height:1.25;">Order your coffee online</h1>
-<p style="margin:0;font-size:15px;line-height:1.55;">${hello ? `Hi ${esc(hello)}, you` : "You"} can now order Strangers Coffee for <b>${esc(business)}</b> online: see the coffee list, place orders, repeat past ones and keep track of deliveries.</p></td></tr>
-<tr><td style="padding:18px 24px 6px;"><a href="${esc(link)}" style="display:inline-block;background:#0062cc;color:#fff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:10px;">Set up your account</a></td></tr>
-<tr><td style="padding:10px 24px 22px;font-size:13px;color:#5d6675;line-height:1.5;">You'll choose your own username and password. The link works once and lasts 14 days; if it runs out, just reply and we'll send another.</td></tr>
-</table><div style="font-size:12px;color:#5d6675;padding:12px;">Strangers Coffee · 10 Dove Street, Norwich NR2 1DE.</div></td></tr></table></body></html>`;
+  const html = page({ rows:
+    row(`${label("Strangers Coffee · Wholesale")}${heading("Order your coffee online")}${para(`${hello ? `Hi ${esc(hello)}, you` : "You"} can now order Strangers Coffee for <b>${esc(business)}</b> online: see the coffee list, place orders, repeat past ones and keep track of deliveries.`)}`, { top: 22 }) +
+    row(button(link, "Set up your account"), { top: 18 }) + row(quiet("You'll choose your own username and password. The link works once and lasts 14 days; if it runs out, just reply and we'll send another.", 13), { bottom: 22 }) +
+    footer("Strangers Coffee · 10 Dove Street, Norwich NR2 1DE.") });
   return { subject, html, text };
 }
 

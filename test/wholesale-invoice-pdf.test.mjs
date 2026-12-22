@@ -341,7 +341,7 @@ test("invoice status copies distinguish a dated cash payment, a credit and an am
   const original = renderWholesaleInvoicePdf(invoice);
   const paid = capture(invoice, { current: position() });
   assert.match(pdfText(paid.bytes).text, /PAID  ·  20 Nov 2026[\s\S]*Amount due\n£0.00/);
-  assert.match(pdfText(paid.bytes).raw, /0\.1 0\.38 0\.31 rg/);
+  assert.match(pdfText(paid.bytes).raw, /0\.09 0\.42 0\.21 rg/); // the shared "ok" green
   assert.deepEqual(geometryProblems(paid.boxes), []);
   const partial = capture(invoice, { current: position({
     status: "part-paid", appliedPence: 3000, balancePence: 5000, payments: position().payments.slice(0, 1),

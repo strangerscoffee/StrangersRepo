@@ -313,10 +313,11 @@
 .rh-paper {display:none}
 @media print {
   body:has(>.rh-paper)>:not(.rh-paper) {display:none!important}
-  body:has(>.rh-paper) {background:white; margin:0}
-  .rh-paper {display:block; font:11pt/1.45 system-ui,sans-serif; color:black; overflow-wrap:anywhere}
+  :root:has(>body>.rh-paper),body:has(>.rh-paper) {background:var(--sc-surface,Canvas); color-scheme:light; margin:0}
+  body:has(>.rh-paper)::before {display:none}
+  .rh-paper {display:block; font:11pt/1.45 system-ui,sans-serif; color:var(--sc-text,CanvasText); overflow-wrap:anywhere}
   .rh-paper table {width:100%; border-collapse:collapse; margin:1.5em 0}
-  .rh-paper :is(td,th) {padding:6px; text-align:left; border-bottom:1px solid #ccc}
+  .rh-paper :is(td,th) {padding:6px; text-align:left; border-bottom:1px solid var(--sc-control-line)}
   .rh-paper tr,.rh-paper p {break-inside:avoid}
   .rh-paper p {margin:6px 0}
 }

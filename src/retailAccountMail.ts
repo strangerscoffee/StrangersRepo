@@ -1,5 +1,6 @@
 import type { Env } from "./http";
 import { cleanEmail } from "./email/address";
+import { button, page, para, row } from "./email/blocks";
 
 type MailKind = "verify" | "reset";
 
@@ -17,10 +18,9 @@ export async function sendRetailAccountMail(
   const configuredSender = env.EMAIL_FROM || "";
   const verifiedAddress = cleanEmail(/<([^<>]+)>/.exec(configuredSender)?.[1] || configuredSender);
   const senderDomain = verifiedAddress ? verifiedAddress.split("@")[1] : "staffstrangerscoffee.com";
-  const htmlLink = link.href.replace(/&/g, "&amp;");
   const text = `${request}\n\n${action}: ${link.href}\n\nThis link can be used once. If you didn’t request it, you can ignore this email.`;
-  const html = `<p>${request}</p><p><a href="${htmlLink}">${action}</a></p>
-    <p>This link can be used once. If you didn’t request it, you can ignore this email.</p>`;
+  const html = page({ rows: row(para(request)) + row(button(link.href, action)) +
+    row(para("This link can be used once. If you didn’t request it, you can ignore this email."), { top: 6, bottom: 22 }) });
 
   try {
     const id = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));

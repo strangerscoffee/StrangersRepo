@@ -23,7 +23,7 @@
 .w-grind-filters svg.i{height:15px;width:15px;flex:none}
 @media(max-width:600px){.w-packing-list>.w-packing-line{grid-template-columns:46px minmax(0,1fr);gap:7px 11px;padding:14px 12px}.w-packing-line .w-pack-quantity{width:46px}.w-packing-line .tx .w-pack-coffee{font-size:15.5px}.w-packing-line .end{grid-column:2;justify-self:end;padding:0}.w-packing-line .tx .w-grind-badge{font-size:13.5px}.w-packing-line .tx .w-grind-hint{font-size:12px}}
 @media(forced-colors:active){.w-grind-tone{--w-grind-edge:CanvasText;--w-grind-bg:Canvas;--w-grind-ink:CanvasText}.w-grind-badge{outline:1px solid CanvasText}}
-@media print{.w-grind-filters,#wGrindCount{display:none}.w-packing-list>[data-grind-line][hidden]{display:grid!important}.w-grind-tone{--w-grind-edge:#777;--w-grind-bg:transparent;--w-grind-ink:#111}.w-packing-line{break-inside:avoid}}
+@media print{.w-grind-filters,#wGrindCount{display:none}.w-packing-list>[data-grind-line][hidden]{display:grid!important}.w-grind-tone{--w-grind-edge:var(--sc-control-line);--w-grind-bg:transparent;--w-grind-ink:var(--sc-text)}.w-packing-line{break-inside:avoid}}
 
 /* Coffee colours (packaging colours; stripes for two-colour bags): a wide edge on each packing line and a swatch by the name. */
 .w-packing-list>.w-packing-line.w-coffee-tone{border-left:1px solid var(--line);padding-left:24px;background:var(--w-coffee) 0 0/9px 100% no-repeat,var(--sunk);print-color-adjust:exact;-webkit-print-color-adjust:exact}

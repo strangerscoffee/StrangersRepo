@@ -1,7 +1,7 @@
 /*
  * The one place the shared look is written down: colours, type sizes, corners, spacing and speeds.
- * Change a value here, then run `npm run design`. It writes public/shared/tokens.css, src/design/colours.ts and
- * public/admin/parts-look.js, and stops if any listed text would be hard to read.
+ * Change a value here, then run `npm run design`. It writes public/shared/tokens.css, src/design/colours.ts,
+ * public/shared/pdf-colours.js and public/admin/parts-look.js, and stops if any listed text would be hard to read.
  *
  * It starts from the blue wholesale look in public/theme.css and public/wholesale/. A comment beginning "was" marks
  * a value that moved, always because the old one was too faint to read or to see.
@@ -221,7 +221,7 @@ export const materials = {
 
 /**
  * Emails and PDFs are always light, and can't use see-through colours, so each colour is worked out on white.
- * Nothing uses these yet: today's emails and invoices keep their own until release 1.7.
+ * src/email/blocks.ts, src/financePdf.ts and public/pdf.js draw with these.
  */
 export const documents = {
   emailColours: ['page', 'surface', 'sunk', 'line', 'text', 'quiet', 'accent', 'onAccent', 'accentText', 'accentSoft',

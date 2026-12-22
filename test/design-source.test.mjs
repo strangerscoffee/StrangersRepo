@@ -6,6 +6,7 @@ import { transform } from 'esbuild';
 import { check, contrast, contrastScores, generate, kebab, outOfDate, parseColour, SITE_KEYS, tokensCss } from '../scripts/design/build.mjs';
 import * as source from '../scripts/design/source.mjs';
 import { emailColours, pdfColours } from '../src/design/colours.ts';
+import { pdfColours as browserColours } from '../public/shared/pdf-colours.js';
 import { ROOT } from './harness.mjs';
 
 const css = readFileSync(ROOT + '/public/shared/tokens.css', 'utf8');
@@ -135,6 +136,7 @@ test('the four sites each set the same eleven values', () => {
 });
 
 test('emails and PDFs get the same colours, solid and light', () => {
+  assert.deepEqual(browserColours, pdfColours, 'PDFs made in the browser too');
   for (const list of [emailColours, pdfColours]) {
     for (const [name, value] of Object.entries(list)) {
       assert.match(value, /^#[0-9a-f]{6}$/);

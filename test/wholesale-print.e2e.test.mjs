@@ -275,6 +275,14 @@ test("print new orders, pick orders to print, and see the bags to process", asyn
     assert.equal((printed.match(/Strangers Coffee Company Ltd/g) || []).length, 2, `${name}: our name on each packing sheet`);
     assert.match(printed, /10 Dove Street, Norwich, NR2 1DE/); assert.match(printed, /sales@strangerscoffee\.com/);
     assert.equal(await p.evaluate(() => [...document.querySelectorAll("#wPrintArea .wp-logo")].every((img) => img.complete && img.naturalWidth > 0)), true, "logo loaded before printing");
+    // On paper: the shared dark words on white, with boxes to tick, whatever the screen's theme. The screen keeps its own colours.
+    await p.emulateMedia({ media: "print" });
+    assert.deepEqual(await p.locator("#wPrintArea").evaluate((area) => {
+      const paper = getComputedStyle(area), box = getComputedStyle(area.querySelector(".wp-box"));
+      return [paper.color, paper.backgroundColor, box.borderTopStyle, box.borderTopColor, getComputedStyle(area.querySelector(".wp-page")).breakAfter];
+    }), ["rgb(11, 18, 32)", "rgb(255, 255, 255)", "solid", "rgb(11, 18, 32)", "page"]);
+    await p.emulateMedia({ media: "screen" });
+    assert.equal(await p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--sc-text")), "");
     if (process.env.WHOLESALE_SCREENSHOT_DIR && name === "phone") { await p.emulateMedia({ media: "print" }); await p.pdf({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/packing-sheet.pdf`, format: "A4" }); await p.emulateMedia({ media: "screen" }); }
 
     await p.evaluate(() => { window.__printed = ""; });

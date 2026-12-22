@@ -3,7 +3,7 @@ import { readToken, signToken, type User } from './auth';
 import { recipientSuppressed } from './email/delivery';
 import { orderSender } from './email/sender';
 import { cleanEmail, emailReady, sendOutcome, type Outgoing } from './email/send';
-import { esc } from './email/templates';
+import { esc, page, para, row } from './email/blocks';
 import { ApiError, type Env, invalid, json, readJson } from './http';
 import { CANCELLATION_REASON, cancelledOrderExists } from './invoiceCancellation';
 import { ukDay } from './insightsMath';
@@ -122,7 +122,7 @@ async function verifiedDraft(req: Request, env: Env, invoice: InvoiceDocument) {
   const mail = {
     subject: `Payment reminder · ${invoice.number}`,
     text: paragraphs.join('\n\n'),
-    html: paragraphs.map(paragraph => '<p>' + esc(paragraph) + '</p>').join(''),
+    html: page({ rows: row(paragraphs.map(paragraph => para(esc(paragraph))).join(''), { bottom: 22 }) }),
   };
   const outgoing: Outgoing = {
     to: { id: invoice.customerId, name: customer.business, email: recipient, email_prefs: '{}', active: 1 },

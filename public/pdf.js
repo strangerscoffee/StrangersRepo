@@ -2,6 +2,7 @@
 // Strangers logo. It runs in the browser, so PDFs are made on the device with no outside service or library.
 // Text uses the standard Helvetica fonts (no embedding) in WinAnsi encoding, which covers £, °, ×, – and accents.
 // Exposes window.DiaryPDF: { create(opts) → Doc, Flow, save(bytes, fileName), writer(profile) }.
+import { pdfColours as colours } from './shared/pdf-colours.js';
 (function(){
 "use strict";
 // Advance widths (1/1000 em) for WinAnsi codes 32–255, from the standard Adobe font metrics.
@@ -72,7 +73,7 @@ class Doc{
   get pageCount(){return this.pages.length}
   onPage(i){this.ops=this.pages[i];return this}
   // Coordinates are from the top-left in points; y for text is the baseline.
-  text(s,x,y,{size=10,bold=false,color="#111111",align="left",rotate=0,headline=false}={}){
+  text(s,x,y,{size=10,bold=false,color=colours.text,align="left",rotate=0,headline=false}={}){
     const cs=codes(s);if(!cs.length)return this;
     const w=width(s,size,bold,headline),dx=align==="right"?-w:align==="center"?-w/2:0;
     const c=rgb(color);
@@ -88,19 +89,19 @@ class Doc{
     this.ops.push(`q ${f?f.map(num).join(" ")+" rg ":""}${s?s.map(num).join(" ")+" RG "+num(lw)+" w ":""}${num(x)} ${num(this.H-y-h)} ${num(w)} ${num(h)} re ${f&&s?"B":f?"f":"S"} Q`);
     return this;
   }
-  line(x1,y1,x2,y2,{color="#999999",lw=0.5}={}){
+  line(x1,y1,x2,y2,{color=colours.quiet,lw=0.5}={}){
     const c=rgb(color);
     this.ops.push(`q ${c.map(num).join(" ")} RG ${num(lw)} w ${num(x1)} ${num(this.H-y1)} m ${num(x2)} ${num(this.H-y2)} l S Q`);
     return this;
   }
   // A tick mark drawn as a line, `s` points wide, top-left at (x, y).
-  tick(x,y,s,{color="#111111",lw=1.4}={}){
+  tick(x,y,s,{color=colours.text,lw=1.4}={}){
     const c=rgb(color),P=(a,b)=>`${num(x+a*s)} ${num(this.H-(y+b*s))}`;
     this.ops.push(`q ${c.map(num).join(" ")} RG ${num(lw)} w 1 J 1 j ${P(0.08,0.55)} m ${P(0.4,0.85)} l ${P(0.94,0.15)} l S Q`);
     return this;
   }
   // Fill an SVG path (absolute M, L, C, Z only, as in public/logo.svg) scaled into place, even-odd rule.
-  svg(d,x,y,scale,{fill="#111111"}={}){
+  svg(d,x,y,scale,{fill=colours.text}={}){
     const c=rgb(fill),out=[];const re=/([MLCZ])([^MLCZ]*)/gi;let m;
     const P=(px,py)=>`${num(x+px*scale)} ${num(this.H-(y+py*scale))}`;
     while((m=re.exec(d))){
@@ -157,14 +158,14 @@ class Flow{
   need(h){if(this.y+h>this.bottom){this.startPage(false);return true}return false}
   gap(h=8){this.y+=h;return this}
   // A heading that's wider than the page wraps; it stays on the same page as what follows it (keep).
-  heading(t,{size=15,color="#111111",rule=true,keep=60}={}){
+  heading(t,{size=15,color=colours.text,rule=true,keep=60}={}){
     const lines=wrap(t,this.width,size,true);
     this.need(lines.length*size*1.2+keep);
     lines.forEach((ln,i)=>{this.y+=i?size*1.2:size;this.doc.text(ln,this.m,this.y,{size,bold:true,color})});
-    this.y+=6;if(rule){this.doc.line(this.m,this.y,this.m+this.width,this.y,{color:"#c9ced6",lw:0.6});this.y+=8}
+    this.y+=6;if(rule){this.doc.line(this.m,this.y,this.m+this.width,this.y,{color:colours.line,lw:0.6});this.y+=8}
     return this;
   }
-  para(t,{size=9.5,color="#333333",bold=false,lh=1.35,indent=0}={}){
+  para(t,{size=9.5,color=colours.text,bold=false,lh=1.35,indent=0}={}){
     for(const ln of wrap(t,this.width-indent,size,bold)){this.need(size*lh);this.y+=size*lh;this.doc.text(ln,this.m+indent,this.y-size*0.25,{size,color,bold})}
     return this;
   }
@@ -178,7 +179,7 @@ class Flow{
       this.need(Math.min(n,Math.max(3,labels.length))*lh+2);
       for(let i=0;i<n;i++){
         if(i)this.need(lh);
-        if(labels[i])this.doc.text(labels[i],this.m,this.y+size,{size,bold:true,color:"#555555"});
+        if(labels[i])this.doc.text(labels[i],this.m,this.y+size,{size,bold:true,color:colours.quiet});
         if(lines[i])this.doc.text(lines[i],this.m+labelW,this.y+size,{size});
         this.y+=lh;
       }
@@ -188,7 +189,7 @@ class Flow{
   }
   // cols: [{label, w (points, or a share of the rest when "flex"), align, size}];
   // rows: arrays of cells, each a string or {t, color, fill, bold, tick}.
-  table(cols,rows,{size=8,head=8,pad=3.5,zebra="#f4f6f9",headFill="#2b2f36",headColor="#ffffff",headH=null,rotateHead=false,lineColor="#d9dde3"}={}){
+  table(cols,rows,{size=8,head=8,pad=3.5,zebra=colours.sunk,headFill=colours.accentSoft,headColor=colours.accentText,headH=null,rotateHead=false,lineColor=colours.line}={}){
     const fixed=cols.reduce((a,c)=>a+(typeof c.w==="number"?c.w:0),0),flex=cols.filter(c=>typeof c.w!=="number");
     const share=(this.width-fixed)/Math.max(1,flex.reduce((a,c)=>a+(c.flex||1),0));
     const ws=cols.map(c=>typeof c.w==="number"?c.w:share*(c.flex||1));
@@ -240,11 +241,11 @@ class Flow{
         let x=this.m;
         cells.forEach((c,i)=>{
           if(c.fill)this.doc.rect(x,this.y,ws[i],ph,{fill:c.fill});
-          if(c.tick){if(!from){const s=Math.min(ws[i]-4,10);this.doc.tick(x+(ws[i]-s)/2,this.y+(ph-s)/2,s,{color:c.color||"#111111"})}}
+          if(c.tick){if(!from){const s=Math.min(ws[i]-4,10);this.doc.tick(x+(ws[i]-s)/2,this.y+(ph-s)/2,s,{color:c.color||colours.text})}}
           else lines[i].slice(from,to).forEach((ln,j)=>{
             const al=cols[i].align,tx=al==="center"?x+ws[i]/2:al==="right"?x+ws[i]-pad:x+pad;
             const detail=from+j>=primaryLines[i],z=detail?size*.91:zs[i];
-            this.doc.text(ln,tx,this.y+pad+z*0.95+j*lh,{size:z,bold:!detail&&bold[i],color:(detail&&c.detailColor)||c.color||"#1a1a1a",align:al||"left"});
+            this.doc.text(ln,tx,this.y+pad+z*0.95+j*lh,{size:z,bold:!detail&&bold[i],color:(detail&&c.detailColor)||c.color||colours.text,align:al||"left"});
           });
           x+=ws[i];
         });
@@ -261,11 +262,11 @@ class Flow{
     for(let i=0;i<n;i++){
       this.doc.onPage(i);
       const y=this.doc.H-this.m+4;
-      this.doc.line(this.m,y-10,this.doc.W-this.m,y-10,{color:"#d9dde3",lw:0.4});
+      this.doc.line(this.m,y-10,this.doc.W-this.m,y-10,{color:colours.line,lw:0.4});
       const pg=`Page ${i+1} of ${n}`;
       // The footer text is shortened (with …) so it never runs into the page number.
-      if(this.footer)this.doc.text(fit(this.footer,this.width-width(pg,7.5,false)-16,7.5,false),this.m,y,{size:7.5,color:"#666666"});
-      this.doc.text(pg,this.doc.W-this.m,y,{size:7.5,color:"#666666",align:"right"});
+      if(this.footer)this.doc.text(fit(this.footer,this.width-width(pg,7.5,false)-16,7.5,false),this.m,y,{size:7.5,color:colours.quiet});
+      this.doc.text(pg,this.doc.W-this.m,y,{size:7.5,color:colours.quiet,align:"right"});
     }
     return this.doc.output();
   }
