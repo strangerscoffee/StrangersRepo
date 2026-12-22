@@ -99,6 +99,46 @@ The Diary loads these foundations and its feature styles:
 3. `public/ui.css`: the app layout: top bar, tab bar, sidebar, sheets and menus, page heading, section cards, list rows, Today, Week and the Records and More sections.
 4. `public/shared/workspace-theme.css`: shared surfaces, typography, control shapes, action gaps and panel insets for the signed-in workspaces and staff sign-in.
 
+## Shared look for every site
+
+The look all the sites are moving to is written in one place, `scripts/design/source.mjs`: colours, type sizes, corners, spacing and speeds, each with what it's for. It starts from the blue wholesale look.
+
+- `npm run design` makes `public/shared/tokens.css` and `src/design/colours.ts` (solid light colours for emails and PDFs). Commit them with the source; don't edit them. `npm run design:check` and `test/design-source.test.mjs` fail when they're out of date.
+- The build refuses words under 4.5 to 1 on anything they're listed on, and control borders and focus rings under 3 to 1, in light, dark and more contrast. Text on the page is checked over the soft corner colours too. Add a pair in the source for every new combination.
+- Every name starts `--sc-`, and everything is in `@layer reset, tokens, parts, layout, site`, so older rules win until they're deleted.
+- `data-site="shop"`, `trade`, `staff` or `admin` sets eleven values for how a site feels (`--sc-text-size`, `--sc-control-size` and so on). Put it on `<html>` to have the browser follow light and dark too. The Kitchen Diary already uses `data-site` for its four branches, so select on the exact value, never `[data-site]`.
+- Text sizes are written in rem, so larger text set in the browser makes them all larger. Three sizes are worked out from the site's own (`--sc-lead-size`, `--sc-figure-size`, `--sc-page-title-size`): a page heading is 42px on the shop and wholesale (32px on a phone), 30px on staff pages and 24px in Admin.
+- The same build makes `public/admin/parts-look.js`, the names, uses and lowest contrast scores that the Shared parts page shows.
+
+### Shared parts
+
+`public/shared/parts.css` and `public/shared/parts.js` are the pieces every site will be made of. Only Admin's private Shared parts page loads them so far. Loading them on an older page changes nothing on it.
+
+- See every part in Admin → account menu → Shared parts (`/admin#parts`, admins only): each one for all four sites, in light and dark, with every colour, its name and its contrast score, and whole pages at phone, iPad and desktop width. The page is `public/admin/parts.js` and `parts.css`, loaded only when it's opened. Add new parts there.
+- Load `tokens.css`, `parts.css`, `/shared/core.js`, then `/shared/parts.js`. Put `class="sc-page"` on a page made of the parts, or `class="sc-ui"` round one piece of an older page.
+- The parts that move are `<sc-stepper>`, `<sc-tabs>`, `<sc-menu>` and `<sc-sheet>`. They work in plain HTML, `SC.el()` or Admin's `html`, can be redrawn at any time, and clean up after themselves. `parts.js` says how to write each one.
+- `SCParts` holds the helpers: `html` and `put` (escaped), `icon`, `money` (whole pence), `day`, `time` and `when` (UK time), `sheet`, `confirm`, `toast`, `busy` and `problem`. An element goes in through `put()`, never inside `html`.
+- Everything tapped is at least 44px on touch screens on every site, Admin included, and fields are at least 16px there.
+- Fields you can type in are white (or the dark surface). Only one that can't be changed is sunk. An inset panel is glass on the page, sunk inside a panel or window, and plain inside another inset. Plain buttons use the text colour in notices and bars. These keep every pair of colours one the build has checked, so don't work round them.
+- The bars that stay in view set `scroll-padding`, so the keyboard never lands behind one. On a very short screen, such as a page at 400%, they scroll away with the page.
+- Browsers without container queries (iPhones before iOS 16) get the phone's layout at every width.
+- The wholesale address serves `tokens.css`, `parts.css` and `parts.js` before sign-in (`WHOLESALE_SHARED` in `src/index.ts`). The shop's own file list doesn't have them yet.
+- `test/shared-parts.e2e.test.mjs` tries each part by keyboard and touch, made all three ways, under a stricter content policy than any site has.
+
+## Keeping the look tidy
+
+- `npm run styles` (also part of `npm test`) stops new one-off styles: colours, text sizes, corners and shadows written straight into `public/` instead of using the shared values, plus anything purple. What's there today is listed in `scripts/style-exceptions.json`: each file's values and how often it has them. None can be added or swapped for another, and `calc()` may only nudge a shared size (2px for text and shadows, 8px for corners). When you've tidied some, the check asks you to run `npm run styles:lower`, which can only lower the numbers. It compares the list with main's, so test.yml fetches two commits. `npm run styles -- --start` writes the first list and is refused once main has one. `node scripts/check-styles.mjs --list <file>` shows each one with its line. Drawings of bags, Norwich and the roaster are listed there as artwork, with the reason, because they stay.
+- The same check keeps a list of the server files that use the wholesale orders table directly (`scripts/wholesale-order-files.json`). It can only get shorter: new code asks one of those files instead.
+
+## Before and after pictures
+
+`npm run pictures -- before` photographs the main pages as they were on main, `after` as they are in your files, and `compare` writes a report showing what moved, with every changed point in red. It ends with an error when anything changed. Take the pictures around any change to shared styles.
+
+- It covers wholesale, the shop, staff orders, the rota, the diary, staff sign-in and Admin, on a phone, an iPad and a desktop, light and dark. `npm run pictures -- list` names every page. A full set takes several minutes, so choose part of it: `--site shop,rota`, `--page wholesale/review`, `--size phone`, `--mode dark`.
+- The site runs on your machine with made-up records and a clock that stands still at 10:20 on Tuesday 10 November 2026. Outside services are answered locally. Two runs of the same version give the same pictures, so any difference is real. Only a colour one step out of 256 away is let through, because nobody can see it.
+- Pictures are saved in `strangers-pictures` beside the project, or wherever `--out` says, and never inside it.
+- Add new pages to `scripts/pictures/pages.mjs`, and the records they need to `scripts/pictures/seed.mjs`. Never use real people or prices from real orders there.
+
 ## Responsive controls
 
 - Size wholesale packing summaries, collection handovers, and Settings exports using the space in their panel. A desktop sidebar can leave these controls with as little space as a phone. Packing quantities keep their units and labels when the table reflows.

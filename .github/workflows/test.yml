@@ -24,7 +24,10 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     steps:
+      # The commit before as well, so the style guard can see that its lists only shrink (scripts/check-styles.mjs).
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: 22

@@ -62,6 +62,9 @@ export { LiveHub } from "./live";
 export { ConsumerEditorStore } from "./consumerEditorStore";
 export { QuickBooksReceiptAlarm } from "./quickbooks/paymentReceiptAlarm";
 
+// The shared code and styles the wholesale address can load before anyone signs in. None of it holds any data.
+const WHOLESALE_SHARED = ["/theme.css", "/shared/core.js", "/shared/focus.js", "/shared/tokens.css", "/shared/parts.css", "/shared/parts.js"];
+
 // The native Preview build sets this constant after verifying its account bindings and hosts.
 declare const STRANGERS_BRANCH_PREVIEW_VERIFIED: boolean;
 
@@ -448,7 +451,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL, me
   if (p.startsWith("/_releases/")) {
     const asset = /^\/_releases\/[a-f0-9]{20}(\/[-\w/]+\.(?:js|css))$/.exec(p)?.[1];
     const publicCode = asset && !isRetailShopPath(asset) && (isPublicAsset(asset) || isPublicCode(app, asset) ||
-      (app === "preview" && ["/theme.css", "/shared/core.js", "/shared/focus.js"].includes(asset)));
+      (app === "preview" && WHOLESALE_SHARED.includes(asset)));
     if (!isGet || !asset || !publicCode) return new Response("Not found", { status: 404 });
     const response = await staticFile(req, env, asset);
     // The standalone reporter can recover an expired page without loading a mixture of old and new app modules.
@@ -500,7 +503,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL, me
   // App code must load even when the session ends between HTML and its module requests. Otherwise the
   // browser receives sign-in HTML as JavaScript and cannot run its normal identity/redirect handling.
   // The source-price snapshot, catalogue API, customer images and every private page remain protected.
-  if (wholesaleHost && isGet && (isWholesaleCode(p) || ["/theme.css", "/shared/core.js", "/shared/focus.js"].includes(p) || p === "/wholesale/images/logo.svg")) return staticFile(req, env, p);
+  if (wholesaleHost && isGet && (isWholesaleCode(p) || WHOLESALE_SHARED.includes(p) || p === "/wholesale/images/logo.svg")) return staticFile(req, env, p);
   // Shared staff sessions use the diary sign-in. Origin-bound sessions sign in on their own address.
   if (isGet && (p === "/signin" || p === "/signin.html")) {
     if (env.STAFF_HOST_SESSIONS === "2" && hostSession) {

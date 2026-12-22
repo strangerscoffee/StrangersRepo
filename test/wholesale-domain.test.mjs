@@ -105,6 +105,11 @@ test("wholesale domain: customer-only sign-in and approval work without exposing
   const focus = await call("GET", "/shared/focus.js");
   assert.equal(focus.response.status, 200); assert.match(focus.response.headers.get("content-type"), /javascript/);
   assert.match(focus.text, /data-sc-pointer/);
+  // The shared colours, parts and mark hold no data, so they load on this address before anyone signs in too.
+  for (const [path, type, words] of [["/shared/tokens.css", /css/, /--sc-text/], ["/shared/parts.css", /css/, /\.sc-panel/], ["/shared/parts.js", /javascript/, /SCParts/], ["/mark.svg", /svg/, /<svg/]]) {
+    const shared = await call("GET", path);
+    assert.equal(shared.response.status, 200, path); assert.match(shared.response.headers.get("content-type"), type); assert.match(shared.text, words);
+  }
   const staff = await call("GET", "/wholesale/staff-signin");
   const target = new URL(staff.response.headers.get("location"));
   assert.equal(target.origin, "https://staffstrangerscoffee.com"); assert.equal(target.pathname, "/signin"); assert.equal(target.searchParams.get("next"), "https://staffstrangerscoffee.com/wholesale/");
