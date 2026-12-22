@@ -30,7 +30,7 @@ const laneByTask = {
   "wholesale-slack": "delivery", "dispatch-emails": "delivery", "staff-emails": "delivery",
   "diary-reminders": "delivery", "holiday-reminders": "delivery", "weekly-summaries": "delivery", "crm-delivery": "delivery",
   "receipt-wake": "accounts", "automatic-invoices": "accounts", "invoice-batches": "accounts", "quickbooks-payments": "accounts",
-  "quickbooks-history": "maintenance", "quickbooks-history-wake": "maintenance", "insights": "maintenance",
+  "quickbooks-history": "maintenance", "shop-sales": "maintenance", "quickbooks-history-wake": "maintenance", "insights": "maintenance",
   "crm-sync": "maintenance", "crm-triggers": "maintenance", "checkout-diagnostics-retention": "maintenance",
   "backup": "maintenance", "tracking-retention": "maintenance", "history-retention": "maintenance", "payment-retention": "maintenance",
 } as const satisfies Record<ScheduledJobId, DirectLane>;

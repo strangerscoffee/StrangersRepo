@@ -6,7 +6,7 @@ export type Pack = "quarter" | "kilo" | "half" | "other";
 /** A coffee line from a site order or mapped QuickBooks transaction. */
 export interface SaleLine {
   day: string; customer: string; coffee: string; title: string; pack: Pack; bags: number; grams: number; pence: number;
-  source: "site" | "history"; order: string; adjustment?: boolean; identity?: string;
+  source: "site" | "history" | "shop"; order: string; adjustment?: boolean; identity?: string;
 }
 export interface OpenLine { coffee: string; title: string; grams: number; bags: number; customer?: string; dispatchDate?: string; identity?: string }
 export interface InsightSettings { batchKg: number; yieldKg: number; historyUntil: string | null }

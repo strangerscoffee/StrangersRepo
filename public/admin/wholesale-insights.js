@@ -930,6 +930,15 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     await saveCsv(exported, `strangers-coffee-sales-change-${salesDrivers.to}.csv`);
   }
 
+  /* ---------- shop sales from Zettle (public/admin/shop-sales.js) ---------- */
+  let shopSales;
+  async function shopView() {
+    try {
+      shopSales ??= (await import("/admin/shop-sales.js")).createShopSales({ api, html, raw, svg, put, openSheet, closeSheet, toast, rerender: () => showSelection() });
+    } catch { return html`<p class="err" role="alert">Shop sales couldn't load. Reload Admin and try again.</p>`; }
+    return shopSales.view();
+  }
+
   /* ---------- the page ---------- */
   async function view(read = path => api("GET", path), {finance} = {}) {
     workspace = finance || operationsView;
@@ -974,7 +983,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     if (operationalRead === "forecast-evidence") evidence = supplemental;
     if (operationalRead === "followups") followups = supplemental;
     if (operationalRead === "sales-explained") { salesModule = supplemental?.module; salesDrivers = supplemental?.response; }
-    const views = finance ? [] : [["roast", "Roast plan"], ["forecast", "Forecast"], ["followups", "Customer follow-ups"], ["drivers", "Sales drivers"]];
+    const views = finance ? [] : [["roast", "Roast plan"], ["forecast", "Forecast"], ["followups", "Customer follow-ups"], ["drivers", "Sales drivers"], ["shops", "Shop sales"]];
     const customerLabel = finance && data.customer ? privateName(data.customer.name) : data.customer?.name || "All customers";
     return html`<div class="ins-workspace${finance ? " ins-finance" : ""}">${finance ? privateReportNote() : ""}${workspace === "accounting" ? "" : html`<div class="toolbar"><p class="hint${finance ? " ins-private-value" : ""}">${sourceText}</p>
       ${finance ? html`<div class="row ins-actions"><button class="btn soft" type="button" data-act="wh-ins-import">${svg("plus")}Import QuickBooks history</button>${s.historyRows ? html`<button class="btn soft" type="button" data-act="wh-ins-products">QuickBooks products${s.unreviewedProducts ? html` <span class="badge ins-private-value">${s.unreviewedProducts}</span>` : ""}</button>` : ""}${empty ? "" : html`<button class="btn soft" type="button" data-act="wh-ins-csv">${svg("dl")}Download CSV</button>`}</div>`
@@ -984,7 +993,8 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       ${workspace === "accounting" ? html`<div class="ins-results">${accountingReport(accounting, issue)}</div>` :
       workspace === "sales" ? salesRegister(cut, empty, customerLabel) :
       workspace === "followups" ? html`<div class="ins-results">${followupView()}</div>` :
-      workspace === "drivers" ? html`<div class="ins-results">${salesDriversView()}</div>` : html`
+      workspace === "drivers" ? html`<div class="ins-results">${salesDriversView()}</div>` :
+      workspace === "shops" ? html`<div class="ins-results">${await shopView()}</div>` : html`
         ${!empty ? html`<div class="ins-filters ins-private-value"><button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${customerLabel}</button>${data.customer ? html`<button class="btn soft sm" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}All customers</button>` : ""}</div>` : ""}
         <div class="ins-results">${workspace === "forecast" ? html`${forecastEvidenceView()}${forecast()}` : dispatchView()}</div>`}</div>`;
   }
@@ -1210,9 +1220,10 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     restore(saved) { if (saved) ({ operationsView = "roast", followupFilter = "all", period, measure, customer, accountingYear = "", accountingAccount = "", accountingMonth = "",
       salesSelection = "overview", salesCoffee = "", salesDetailOpen = false } = saved); },
     openRoastPlan() { operationsView = "roast"; customer = null; dispatchDay = ""; },
-    clear() { generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = operationsView = "roast"; followupFilter = "all"; period = "13"; measure = "pence"; accountingYear = accountingAccount = accountingMonth = salesCoffee = ""; salesSelection = "overview"; salesDetailOpen = false; roastExpanded.clear(); counts = []; stockVersions = new Map(); dispatchDay = ""; scenario = { kind: "expected" }; evidence = followups = salesDrivers = null; salesFilters = { channel: "external", coffee: "", branch: "" }; },
+    clear() { shopSales = undefined; generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = operationsView = "roast"; followupFilter = "all"; period = "13"; measure = "pence"; accountingYear = accountingAccount = accountingMonth = salesCoffee = ""; salesSelection = "overview"; salesDetailOpen = false; roastExpanded.clear(); counts = []; stockVersions = new Map(); dispatchDay = ""; scenario = { kind: "expected" }; evidence = followups = salesDrivers = null; salesFilters = { channel: "external", coffee: "", branch: "" }; },
     async act(name, id) {
-      if (name === "wh-ins-view" && ["roast","forecast","followups","drivers"].includes(id) && operationsView !== id) {
+      if (name.startsWith("wh-ins-shop-")) { await shopSales?.act(name, id); return; }
+      if (name === "wh-ins-view" && ["roast","forecast","followups","drivers","shops"].includes(id) && operationsView !== id) {
         operationsView = id;
         await showSelection({ focus: `[data-act="wh-ins-view"][data-id="${id}"]` });
       }

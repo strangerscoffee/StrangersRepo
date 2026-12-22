@@ -1,0 +1,40 @@
+// Shop sales from Zettle: the pure sums (src/shopSalesMath.ts).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { aggregateDay, defaultRole, productName, ukMidnight, addDays, packOf } from "../src/shopSalesMath.ts";
+
+test("UK midnight is 00:00 GMT in winter and 23:00 UTC the day before in summer", () => {
+  assert.equal(new Date(ukMidnight("2025-01-15")).toISOString(), "2025-01-15T00:00:00.000Z");
+  assert.equal(new Date(ukMidnight("2025-07-15")).toISOString(), "2025-07-14T23:00:00.000Z");
+  assert.equal(new Date(ukMidnight("2025-03-30")).toISOString(), "2025-03-30T00:00:00.000Z"); // clocks go forward at 1am
+  assert.equal(new Date(ukMidnight("2025-10-26")).toISOString(), "2025-10-25T23:00:00.000Z"); // clocks go back at 2am
+  assert.equal(addDays("2025-12-31", 1), "2026-01-01");
+});
+
+test("each shop starts as the owner decided: Dove Street demand, the trade-ordering shops view only, Ber Street and Jarrolds out", () => {
+  assert.equal(defaultRole("Dove Street"), "demand");
+  assert.equal(defaultRole("Pottergate"), "view");
+  assert.equal(defaultRole("All Saints Green"), "view");
+  assert.equal(defaultRole("Ber Street"), "off");
+  assert.equal(defaultRole("Jarrolds"), "off");
+});
+
+test("a day's receipts add up per shop and product, options name the bag, refunds take sales back", () => {
+  assert.equal(productName({ name: "Bom Jesus", variantName: "250g" }), "Bom Jesus – 250g");
+  assert.equal(productName({ name: "Flat White", variantName: "Flat White" }), "Flat White");
+  assert.equal(productName({}), "Custom amount");
+  const dove = { uuid: "dove", displayName: "Dove Street" }, pot = { uuid: "pot", displayName: "Pottergate" };
+  const { rows, sites } = aggregateDay([
+    { site: dove, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "2", unitPrice: 900 }, { name: "Flat White", quantity: "1", unitPrice: 350 }] },
+    { site: dove, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "1", unitPrice: 900 }] },
+    { site: dove, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "-1", unitPrice: 900 }] }, // a refund
+    { site: pot, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "3", unitPrice: 900 }] },
+    { products: [{ name: "Bom Jesus 500g", quantity: "1", unitPrice: 1600 }] },
+  ]);
+  const get = (site, product) => rows.find(r => r.site === site && r.product === product);
+  assert.deepEqual(get("dove", "Bom Jesus – 250g"), { site: "dove", product: "Bom Jesus – 250g", qty: 2, pence: 1800 });
+  assert.equal(get("pot", "Bom Jesus – 250g").qty, 3);
+  assert.equal(get("none", "Bom Jesus 500g").qty, 1);
+  assert.deepEqual(sites.map(s => s.name).sort(), ["Dove Street", "No shop recorded", "Pottergate"]);
+  assert.equal(packOf(500), "half");
+});

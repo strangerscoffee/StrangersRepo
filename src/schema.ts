@@ -1204,6 +1204,10 @@ const MIGRATIONS: Migration[] = [
     const { migrateEmailOrders } = await import("./emailOrders/store");
     await migrateEmailOrders(env);
   } },
+  { id: 128, name: "Shop sales from Zettle", run: async env => {
+    const { migrateShopSales } = await import("./shopSales");
+    await migrateShopSales(env);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

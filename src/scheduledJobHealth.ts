@@ -21,6 +21,7 @@ export const jobs = {
   "royal-mail-dispatch": ["Royal Mail dispatch recovery", 20 * minute],
   "royal-mail-bookings": ["Royal Mail booking checks", 20 * minute],
   "bike-courier": ["Local bike courier notifications", 20 * minute],
+  "shop-sales": ["Shop sales from Zettle", 3 * hour],
   "dispatch-emails": ["Dispatch emails", 20 * minute],
   "automatic-invoices": ["Automatic invoicing", 20 * minute],
   "invoice-batches": ["Invoice batches", 20 * minute],

@@ -417,3 +417,10 @@ html[data-hide-figures] .ins-sales-detail :is(.ins-section[aria-labelledby=insFc
 
 /* The period buttons wrap rather than overflow a narrow panel (Month to date and Last month, 17 Dec 2026). */
 .ins-periods .seg{flex-wrap:wrap;max-width:100%}
+
+/* Shop sales from Zettle (public/admin/shop-sales.js) */
+.shop-sales .shop-site { display: grid; gap: 8px; padding-top: 16px; margin-top: 16px; border-top: 1px solid var(--sep, rgba(127,127,127,.25)); }
+.shop-sales .shop-site h4 { margin: 0; font-size: 17px; }
+.shop-sales .shop-site .w-queue-controls { flex-wrap: wrap; }
+.shop-sales details > summary { cursor: pointer; padding: 6px 0; font-weight: 600; }
+.shop-sales .shop-off { margin-top: 16px; }
