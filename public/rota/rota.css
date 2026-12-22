@@ -594,6 +594,9 @@ body[data-page="mine"] .pagehead{max-width:1120px}
 .mtable thead .n{white-space:nowrap}
 .mtable tbody :is(th,.payroll-work) .s{display:block;font-size:12px;font-weight:500;color:var(--muted)}
 .mtable tbody th .payroll-warning{color:var(--warn)}
+.mtable tbody th .payroll-adjust{color:var(--accent);white-space:normal}
+.payroll-adjustments h2{margin:0 0 4px;font-size:17px}
+.payroll-adjust-list li b{display:block}
 .payroll-work{white-space:nowrap}
 .mtable td.away{font-size:13px;color:var(--muted);line-height:1.35}
 .mtable td.away span{display:block}

@@ -8,6 +8,23 @@
   const plural = (number, one) => number + " " + (number === 1 ? one : one + "s");
   const warn = () => svgi('<path d="M12 4l9 16H3zM12 10v4M12 17h.01"/>');
 
+  const monthName = (month) => fmt(month + "-01", { month: "long" });
+  const signed = (n) => (n > 0 ? "+" : "−") + hrs(Math.abs(n));
+  // Changes to earlier signed-off months, carried into this month's payroll.
+  function adjustmentsPanel(r) {
+    const list = r.adjustments || [];
+    if (!list.length) return null;
+    const months = [...new Set(list.map(a => monthName(a.period)))].join(" and ");
+    return el("section", { class: "panel payroll-adjustments", "aria-label": "Adjustments from earlier months" },
+      el("h2", { text: `Adjustments from ${months}` }),
+      el("p", { class: "note", text: `These changed after ${months} was signed off, so they weren't in that payroll. They're included in this month's payroll CSV (the Adjustment columns).` }),
+      el("ul", { class: "payroll-list payroll-adjust-list" }, ...list.map(a => el("li", {},
+        el("b", { text: a.name }),
+        el("span", { text: a.note }),
+        el("span", { class: "s", text: [a.hours ? `${signed(a.hours)}h to pay` : "", a.sickDays ? `${signed(a.sickDays)} sick ${Math.abs(a.sickDays) === 1 ? "day" : "days"}` : "",
+          a.holidayDays ? `${signed(a.holidayDays)} holiday ${Math.abs(a.holidayDays) === 1 ? "day" : "days"}` : ""].filter(Boolean).join(" · ") })))));
+  }
+
   function review(r, monthly) {
     const names = { roastery: "Roastery", cafe: "Cafe", asg: "ASG", factory: "Factory", office: "Office" };
     const stats = el("div", { class: "stat3 hstats" }, ...[
@@ -34,6 +51,7 @@
       el("tbody", {}, ...r.people.map((p) => el("tr", {},
         el("th", { scope: "row" }, el("span", { text: p.name }), p.active ? null : el("span", { class: "s", text: "No longer here" }),
           changed.has(p.userId) ? el("span", { class: "s payroll-warning", text: "Changed since sign-off" }) : null,
+          ...(p.adjustments || []).map(a => el("span", { class: "s payroll-adjust", text: `Adjustment from ${monthName(a.period)}: ${[a.hours ? signed(a.hours) + "h" : "", a.sickDays ? signed(a.sickDays) + " sick" : ""].filter(Boolean).join(", ") || "see above"}` })),
           previousText(p) ? el("span", { class: "s", text: "Previously " + previousText(p) }) : null,
           p.missingRecords ? el("span", { class: "s payroll-warning", text: `${plural(p.missingRecords, "shift")} without recorded hours` }) : null,
           p.overtimeReview?.length ? el("span", { class: "s", text: `Provisional overtime · ${p.overtimeReview.map(({ week, reason }) =>
@@ -71,8 +89,10 @@
       el("b", { text: `${plural(r.openShifts, "unassigned shift")} excluded` }),
       el("span", { class: "payroll-private-value", text: `${hrs(r.openHours)}h of planned work without an assigned person.` }))));
     if (signoff.status === "changed") notes.unshift(el("div", { class: "alert rp warn", role: "status" }, el("span", { class: "ic" }, warn()), el("span", { class: "t" },
-      el("b", { text: "Payroll changed after sign-off" }),
-      el("span", { text: "Review the current figures and sign off again before exporting." }),
+      el("b", { text: monthly && r.carriedInto ? `Changed after sign-off: carried into ${monthName(r.carriedInto)}` : "Payroll changed after sign-off" }),
+      el("span", { text: monthly && r.carriedInto
+        ? `The signed-off figures stay as submitted. The differences below are added to ${monthName(r.carriedInto)}'s payroll as adjustments.`
+        : "Review the current figures and sign off again before exporting." }),
       signoff.removed.length ? el("span", { class: "payroll-private-value", text: `Removed from this period: ${signoff.removed.join(", ")}.` }) : null,
       signoff.unassignedChanged ? el("span", { text: "Unassigned shifts changed." }) : null)));
     const missing = r.missing.length ? el("details", { class: "panel payroll-details" },
@@ -81,9 +101,9 @@
         el("b", { text: s.name }), el("span", { text: `${shortM(s.day)} · ${names[s.site] || s.site} · ${s.start}–${s.end}` }))))) : null;
     const siteHours = Object.entries(r.siteTotals).filter(([, h]) => h > 0).map(([id, h]) => `${names[id]} ${hrs(h)}h`).join(" · ");
     return [
-      ...notes, missing, stats, el("section", { class: "panel tablepanel", tabindex: r.people.length ? 0 : null, "aria-label": monthly ? "Monthly hours by person" : "Weekly payroll by person" }, r.people.length ? table : el("p", { class: "empty", text: "No shifts or time off in this period." })),
+      ...notes, adjustmentsPanel(r), missing, stats, el("section", { class: "panel tablepanel", tabindex: r.people.length ? 0 : null, "aria-label": monthly ? "Monthly hours by person" : "Weekly payroll by person" }, r.people.length ? table : el("p", { class: "empty", text: "No shifts or time off in this period." })),
       el("p", { class: "note", text: `Work for payroll uses recorded hours and ${hrs(r.estimated)}h of planned hours where no record exists. Work hours exclude unpaid breaks. Paid holiday is separate. Overtime uses each completed week's dated contract where available.${siteHours ? " · " + siteHours : ""}` })
-    ];
+    ].filter(Boolean);
   }
 
   function signoffActions(r, { query, isCurrent, api, toast, refresh }) {
@@ -100,7 +120,9 @@
     const actionFocus = "payroll:signoff";
     let submit, warning;
 
-    if (signoff.status === "signed") {
+    // A signed-off month that changed later keeps its signed CSV (what was submitted); changes go into the next month.
+    const carried = !!month && signoff.status === "changed" && !!latest;
+    if (signoff.status === "signed" || carried) {
       const filename = `payroll-hours-${suffix}.csv`;
       const url = `${query}&format=csv&signoff=${latest.id}`;
       submit = el("a", { class: "btn", href: url, download: filename, "data-payroll-focus": actionFocus, onclick: async event => {
@@ -127,7 +149,7 @@
         } catch (error) {
           if (isCurrent()) { toast(error.message); await refresh(); }
         } finally { submit.removeAttribute("aria-busy"); }
-      } }, "Download payroll CSV");
+      } }, carried ? "Download signed-off payroll CSV" : "Download payroll CSV");
     } else {
       const check = signoff.warnings ? el("input", { type: "checkbox", onchange: () => { submit.disabled = !check.checked; } }) : null;
       if (check) warning = el("label", { class: "payroll-ack" }, check, el("span", { text: r.unconfirmed
@@ -151,8 +173,9 @@
       } }, "Sign off payroll");
     }
     return el("section", { class: "panel payroll-signoff", "aria-label": "Payroll sign-off" },
-      el("h2", { text: summary }),
-      el("p", { class: signoff.status === "signed" ? "note payroll-private-value" : "note", text: signoff.status === "signed" ? signature(latest) : "Sign off these figures to unlock the payroll CSV." }),
+      el("h2", { text: carried ? "Payroll signed off" : summary }),
+      el("p", { class: signoff.status === "signed" || carried ? "note payroll-private-value" : "note", text: signoff.status === "signed" || carried ? signature(latest) : "Sign off these figures to unlock the payroll CSV." }),
+      carried ? el("p", { class: "note", text: `Changes since then are carried into ${monthName(r.carriedInto)}'s payroll.` }) : null,
       warning, el("div", { class: "row hdl" }, submit, evidence), history);
   }
 

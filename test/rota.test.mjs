@@ -627,13 +627,54 @@ test("a month's hours for payroll: weekly overtime allocated to the dates worked
   const csv = await rota("GET", "hours?month=2030-10&format=csv", undefined, ADMIN);
   assert.match(csv.headers.get("content-disposition"), /payroll-hours-2030-10\.csv/);
   const lines = csv.text.trim().split(/\r\n/);
-  assert.equal(lines[0], "Name,\"Hours (actual if amended, otherwise scheduled)\",Basic hours,Overtime hours,Holiday days,Holiday hours,Holiday dates,Sick days,Sick dates,Unpaid days,Unpaid dates,Unauthorised days,Unauthorised dates,Other time off days,Other time off dates,Shifts,Shifts amended,Roastery hours,Cafe hours,ASG hours,Factory hours,Office hours,Contract hours a week,Still employed,Hours source,Planned work hours,Recorded work hours,Unconfirmed shifts,Estimated holiday days");
-  assert.ok(lines.includes("Priya Shah,15,10,5,1.5,0,14–15 Oct,3,\"Mon 7 Oct, Tue 8 Oct, Wed 9 Oct\",0,,0,,0,,2,0,0,15,0,0,0,8,Yes,\"Scheduled, not confirmed\",15,0,2,0"), csv.text);
+  assert.equal(lines[0], "Name,\"Hours (actual if amended, otherwise scheduled)\",Basic hours,Overtime hours,Holiday days,Holiday hours,Holiday dates,Sick days,Sick dates,Unpaid days,Unpaid dates,Unauthorised days,Unauthorised dates,Other time off days,Other time off dates,Shifts,Shifts amended,Roastery hours,Cafe hours,ASG hours,Factory hours,Office hours,Contract hours a week,Still employed,Hours source,Planned work hours,Recorded work hours,Unconfirmed shifts,Estimated holiday days,Adjustment from earlier months: hours,Adjustment: basic hours,Adjustment: overtime hours,Adjustment: sick days,Adjustment: sick dates,Adjustment: holiday days,Adjustment: holiday hours,Adjustment: unpaid days,Adjustment: unauthorised days,Adjustment notes");
+  assert.ok(lines.includes("Priya Shah,15,10,5,1.5,0,14–15 Oct,3,\"Mon 7 Oct, Tue 8 Oct, Wed 9 Oct\",0,,0,,0,,2,0,0,15,0,0,0,8,Yes,\"Scheduled, not confirmed\",15,0,2,0,,,,,,,,,,"), csv.text);
   const shifts = await rota("GET", "hours?month=2030-10&format=shifts", undefined, ADMIN);
   const rows = shifts.text.trim().split(/\r\n/);
   assert.equal(rows[0], "Date,Name,Site,Planned start,Planned finish,Planned break (min),Actual start,Actual finish,Actual break (min),Paid hours (actual or scheduled),Amended because,Hours source");
   assert.ok(rows.includes("2030-10-29,Priya Shah,Cafe,08:00,18:30,30,,,,10,,\"Scheduled, not confirmed\""), shifts.text);
   assert.ok(!rows.some((l) => l.startsWith("2030-09-30")), "September's shift isn't in October's list");
+});
+
+test("changes to a signed-off month are carried into the next month's payroll, once", async () => {
+  // October 2030 was signed off above, with Priya's 10h shift on Tue 29 Oct paid as scheduled. She then reports sick:
+  // she went home after an hour.
+  const shift = srv.sql(`SELECT id FROM rota_shifts WHERE user_id='${ids.Priya}' AND day='2030-10-29'`)[0].id;
+  await srv.sqlAsync(`UPDATE rota_shifts SET actual_start='08:00', actual_end='09:00', actual_break=0, adjust_note='Went home sick at 09:00' WHERE id='${shift}'`);
+  await srv.sqlAsync(`INSERT INTO rota_time_off(id,user_id,from_day,to_day,reason,status,created_at,kind,from_time,to_time) VALUES
+    ('late-sick','${ids.Priya}','2030-10-29','2030-10-29','','approved',${Date.now()},'sick',NULL,NULL)`);
+  const oct = await rota("GET", "hours?month=2030-10", undefined, ADMIN);
+  assert.equal(oct.body.signoff.status, "changed");
+  assert.equal(oct.body.carriedInto, "2030-11");
+  const octCsv = await rota("GET", "hours?month=2030-10&format=csv", undefined, ADMIN);
+  assert.equal(octCsv.status, 200, "October's signed-off CSV, as submitted, still downloads");
+  assert.ok(octCsv.text.includes("Priya Shah,15,10,5,"), "with the figures that were signed off");
+
+  const nov = await rota("GET", "hours?month=2030-11", undefined, ADMIN);
+  assert.equal(nov.status, 200, nov.text);
+  const adj = nov.body.adjustments.find((a) => a.userId === ids.Priya);
+  assert.equal(adj.period, "2030-10");
+  assert.equal(adj.hours, -9);
+  assert.equal(adj.overtime, -2, "the week's overtime falls with it");
+  assert.equal(adj.basicHours, -7);
+  assert.equal(adj.sickDays, 1);
+  assert.deepEqual(adj.sickAdded, ["2030-10-29"]);
+  assert.match(adj.note, /^October: off sick Tue 29 Oct; −9h worked/);
+  assert.equal(nov.body.people.find((p) => p.userId === ids.Priya).adjustments.length, 1, "on Priya's row, even with no November shifts");
+  const signed = await rota("POST", "hours/sign-off", { period: "2030-11", version: nov.body.signoff.version, acknowledgeWarnings: true });
+  assert.equal(signed.status, 200, signed.text);
+  const novCsv = (await rota("GET", "hours?month=2030-11&format=csv", undefined, ADMIN)).text;
+  assert.ok(novCsv.split(/\r\n/).find((l) => l.startsWith("Priya Shah,")).endsWith(',-9,-7,-2,1,Tue 29 Oct,0,0,0,0,"October: off sick Tue 29 Oct; −9h worked (−7h basic, −2h overtime)"'), novCsv);
+
+  // Carried once: December has nothing from October until October changes again.
+  assert.deepEqual((await rota("GET", "hours?month=2030-12", undefined, ADMIN)).body.adjustments, []);
+  await srv.sqlAsync(`DELETE FROM rota_time_off WHERE id='late-sick'`);
+  const dec = await rota("GET", "hours?month=2030-12", undefined, ADMIN);
+  const again = dec.body.adjustments.find((a) => a.userId === ids.Priya);
+  assert.equal(again.hours, 0, "the hours were already carried into November");
+  assert.equal(again.sickDays, -1);
+  assert.deepEqual(again.sickRemoved, ["2030-10-29"]);
+  assert.equal((await rota("GET", "hours?month=2030-11", undefined, ADMIN)).body.carriedInto, "2030-12");
 });
 
 test("opening hours by day: Sundays and Saturdays can differ, and cover is checked against them", async () => {
@@ -1377,9 +1418,11 @@ test("payroll closes its reviewed weekly and monthly figures, preserves old sign
     assert.equal(changed.signoff.status, "changed");
     assert.deepEqual(changed.signoff.changed, [id]);
     assert.equal(changed.people.find(p => p.userId === id).recordedHours, 12.5);
-    assert.equal((await get(query + "&format=csv")).status, 409);
+    // A month keeps its signed-off CSV, as submitted (later changes are carried into the next month); a week doesn't.
+    const csv = await get(query + "&format=csv");
+    if (query === monthQuery) { assert.equal(csv.status, 200); assert.equal(csv.text, before); } else assert.equal(csv.status, 409);
   }
-  assert.equal((await get(lockedQuery)).status, 409);
+  assert.equal((await get(lockedQuery)).text, before, "the signed-off month as submitted");
   assert.equal((await sign(approved)).status, 409, "an old retry cannot approve the amendment");
   const revised = (await get(monthQuery)).body;
   await srv.sqlAsync("UPDATE rota_leave_days SET units=400 WHERE time_off_id='pay-hours'");

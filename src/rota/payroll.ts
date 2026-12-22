@@ -125,7 +125,7 @@ function summarizeWork(shifts: Shift[], overtimeMinutes: ReadonlyMap<Shift, numb
   };
 }
 
-async function readPayroll(env: Env, period: string) {
+async function readPayroll(env: Env, period: string, carry = true) {
   const monthly = isMonth(period);
   if (!monthly && (!isDay(period) || mondayOf(period) !== period)) throw invalid("Choose a calendar month or the Monday of a week.");
   const { from, to } = monthly ? monthRange(period) : { from: period, to: addDays(period, 6) };
@@ -254,8 +254,25 @@ async function readPayroll(env: Env, period: string) {
       unpaidDays: days("unpaid"), unpaidDates: dates("unpaid"),
       unauthorisedDays: days("unauthorised"), unauthorisedDates: dates("unauthorised"),
       otherDays: days("other"), otherDates: dates("other"),
+      adjustments: [] as Adjustment[],
     };
   }).sort((a, b) => a.name.localeCompare(b.name) || a.userId.localeCompare(b.userId));
+
+  // Changes to earlier signed-off months, carried into this one (the owner's decision, 22 Dec 2026).
+  const carried = monthly && carry ? await carriedAdjustments(env, period) : { adjustments: [] as Adjustment[], figures: {} as Record<string, Figures[]> };
+  for (const adj of carried.adjustments) {
+    let row = rows.find(r => r.userId === adj.userId);
+    if (!row) {
+      const p = people.get(adj.userId);
+      row = { userId: adj.userId, name: p?.name || adj.name, role: p?.role || "", active: p?.active === 1, contractMin: p?.contractMin ?? null, contractMax: p?.contractMax ?? null,
+        overtimeReview: [], hours: 0, basicHours: 0, overtime: 0, plannedHours: 0, recordedHours: 0, estimatedHours: 0, shifts: 0, amended: 0, missingRecords: 0,
+        sites: Object.fromEntries(ROTA_SITES.map(x => [x.id, 0])), holidayDays: 0, holidayHours: 0, holidayDates: "", estimatedHolidayDays: 0,
+        sickDays: 0, sickDates: "", sickDayList: [], unpaidDays: 0, unpaidDates: "", unauthorisedDays: 0, unauthorisedDates: "", otherDays: 0, otherDates: "", adjustments: [] };
+      rows.push(row);
+    }
+    row.adjustments.push(adj);
+  }
+  rows.sort((a, b) => a.name.localeCompare(b.name) || a.userId.localeCompare(b.userId));
 
   const shiftStatus = (s: Shift) => s.adjusted ? "Actual hours recorded" : s.day >= today ? "Scheduled, not confirmed" : !pub.has(mondayOf(s.day)) ? "Unpublished schedule, not confirmed" : "Published schedule, not independently confirmed";
   const draftWeeks = weeks.filter((w) => !pub.has(w) && shifts.some((s) => s.day >= w && s.day <= addDays(w, 6) && inPeriod(s)));
@@ -278,6 +295,9 @@ async function readPayroll(env: Env, period: string) {
     upcoming: worked.filter(s => !s.adjusted && s.day >= today).length,
     unconfirmed: worked.filter(s => !s.adjusted).length,
     pendingClaims: claims[0]?.n ?? 0,
+    adjustments: carried.adjustments,
+    // A signed-off month that changed later: its changes go into the next month's payroll, not a new sign-off.
+    carriedInto: monthly ? nextMonth(period) : null,
   };
 
   const peopleEvidence = await Promise.all(rows.map(async (row) => {
@@ -321,7 +341,78 @@ async function readPayroll(env: Env, period: string) {
     removed: previous?.evidence.people.filter(p => !personVersions.has(p.userId)).map(p => p.name) || [],
     unassignedChanged: !!previous && previous.evidence.unassigned !== evidence.unassigned,
   };
-  return { revision: revision[0].v, report, evidence, dataVersion, signoff, latest, saved: saved[0], worked, shiftStatus };
+  return { revision: revision[0].v, report, evidence, dataVersion, signoff, latest, saved: saved[0], worked, shiftStatus, carried: carried.figures };
+}
+
+// ---- Changes after sign-off, carried into a later month ----
+// A month's signed-off figures are what was paid. When they change afterwards (sickness reported late, amended
+// hours, extra hours approved late, holiday booked or cancelled), each person's difference is carried into the next
+// month that isn't signed off yet: shown on its review and in its payroll CSV, and recorded as included when that
+// month is signed off, so it's never carried twice. Up to three months back.
+const FIGURES = ["hours", "basicHours", "overtime", "holidayDays", "holidayHours", "sickDays", "unpaidDays", "unauthorisedDays", "otherDays"] as const;
+type Figures = { userId: string; name: string; sickDayList?: { date: string; half: boolean }[]; holidayDates?: string; unpaidDates?: string; unauthorisedDates?: string; otherDates?: string }
+  & Partial<Record<(typeof FIGURES)[number], number>>;
+export type Adjustment = { period: string; userId: string; name: string; note: string; sickAdded: string[]; sickRemoved: string[] } & Record<(typeof FIGURES)[number], number>;
+
+export function nextMonth(month: string, n = 1): string {
+  const d = dateOf(month + "-01");
+  d.setUTCMonth(d.getUTCMonth() + n);
+  return isoOf(d).slice(0, 7);
+}
+const monthName = (month: string) => dateOf(month + "-01").toLocaleDateString("en-GB", { month: "long", timeZone: "UTC" });
+const dayText = (day: string) => dateOf(day).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).replace(",", "");
+const figuresOf = (rows: Figures[]): Figures[] => rows.map(r => ({
+  userId: r.userId, name: r.name, ...Object.fromEntries(FIGURES.map(k => [k, r[k] ?? 0])),
+  sickDayList: r.sickDayList ?? [], holidayDates: r.holidayDates ?? "", unpaidDates: r.unpaidDates ?? "", unauthorisedDates: r.unauthorisedDates ?? "", otherDates: r.otherDates ?? "",
+}));
+
+/** Each person's difference between what was signed off (or last carried) for a month and its figures now. */
+export function differences(period: string, before: Figures[], now: Figures[]): Adjustment[] {
+  const was = new Map(before.map(p => [p.userId, p])), is = new Map(now.map(p => [p.userId, p]));
+  const out: Adjustment[] = [];
+  for (const userId of new Set([...was.keys(), ...is.keys()])) {
+    const a = was.get(userId), b = is.get(userId);
+    const delta = Object.fromEntries(FIGURES.map(k => [k, round2((b?.[k] ?? 0) - (a?.[k] ?? 0))])) as Record<(typeof FIGURES)[number], number>;
+    const key = (d: { date: string; half: boolean }) => d.date + (d.half ? "½" : "");
+    const sickWas = new Set((a?.sickDayList ?? []).map(key)), sickIs = new Set((b?.sickDayList ?? []).map(key));
+    const sickAdded = (b?.sickDayList ?? []).filter(d => !sickWas.has(key(d))).map(d => d.date + (d.half ? " (half day)" : ""));
+    const sickRemoved = (a?.sickDayList ?? []).filter(d => !sickIs.has(key(d))).map(d => d.date + (d.half ? " (half day)" : ""));
+    if (FIGURES.every(k => !delta[k]) && !sickAdded.length && !sickRemoved.length) continue;
+    const sign = (n: number) => (n > 0 ? "+" : "−") + Math.abs(n);
+    const days = (n: number, what: string) => `${sign(n)} ${Math.abs(n) === 1 ? "day" : "days"} ${what}`;
+    const dated = (list: string[]) => list.map(d => d.replace(/^(\d{4}-\d{2}-\d{2})/, (m) => dayText(m))).join(", ");
+    const parts = [
+      sickAdded.length ? `off sick ${dated(sickAdded)}` : "", sickRemoved.length ? `no longer off sick ${dated(sickRemoved)}` : "",
+      delta.hours ? `${sign(delta.hours)}h worked` + (delta.overtime ? ` (${sign(delta.basicHours)}h basic, ${sign(delta.overtime)}h overtime)` : "") : "",
+      delta.holidayDays ? days(delta.holidayDays, "holiday") : "", delta.holidayHours ? `${sign(delta.holidayHours)}h holiday` : "",
+      delta.unpaidDays ? days(delta.unpaidDays, "unpaid") : "", delta.unauthorisedDays ? days(delta.unauthorisedDays, "unauthorised") : "",
+      delta.otherDays ? days(delta.otherDays, "other time off") : "",
+    ].filter(Boolean);
+    out.push({ period, userId, name: b?.name || a?.name || "Someone", ...delta, sickAdded, sickRemoved, note: `${monthName(period)}: ${parts.join("; ")}` });
+  }
+  return out.sort((x, y) => x.name.localeCompare(y.name));
+}
+
+async function carriedAdjustments(env: Env, month: string) {
+  const earlier = [3, 2, 1].map(n => nextMonth(month, -n));
+  const { results } = await env.DB.prepare(`SELECT period, signed_at AS at, snapshot FROM rota_payroll_signoffs
+    WHERE id IN (SELECT MAX(id) FROM rota_payroll_signoffs WHERE period IN (?, ?, ?) GROUP BY period)`).bind(...earlier).all<{ period: string; at: number; snapshot: string }>();
+  const signed = new Map(results.map(r => [r.period, { at: r.at, data: JSON.parse(r.snapshot) as { report: { people: Figures[] }; carried?: Record<string, Figures[]> } }]));
+  const adjustments: Adjustment[] = [], figures: Record<string, Figures[]> = {};
+  for (const period of earlier) {
+    const own = signed.get(period);
+    if (!own) continue;
+    // The newest of its own sign-off and a later month's sign-off that carried its changes.
+    let base = { at: own.at, people: own.data.report.people };
+    for (const later of earlier.filter(p => p > period)) {
+      const s = signed.get(later), carriedHere = s?.data.carried?.[period];
+      if (s && carriedHere && s.at > base.at) base = { at: s.at, people: carriedHere };
+    }
+    const now = figuresOf((await readPayroll(env, period, false)).report.people);
+    figures[period] = now;
+    adjustments.push(...differences(period, figuresOf(base.people), now));
+  }
+  return { adjustments, figures };
 }
 
 type Payroll = Awaited<ReturnType<typeof readPayroll>>;
@@ -333,7 +424,9 @@ function payrollCsv(data: Payroll, format: "csv" | "shifts"): string {
     if (format === "csv") {
       lines.push(["Name", "Hours (actual if amended, otherwise scheduled)", "Basic hours", "Overtime hours", "Holiday days", "Holiday hours", "Holiday dates", "Sick days", "Sick dates",
         "Unpaid days", "Unpaid dates", "Unauthorised days", "Unauthorised dates", "Other time off days", "Other time off dates", "Shifts", "Shifts amended", ...ROTA_SITES.map((s) => s.name + " hours"),
-        "Contract hours a week", "Still employed", "Hours source", "Planned work hours", "Recorded work hours", "Unconfirmed shifts", "Estimated holiday days"].map(cell).join(","));
+        "Contract hours a week", "Still employed", "Hours source", "Planned work hours", "Recorded work hours", "Unconfirmed shifts", "Estimated holiday days",
+        ...(data.report.month ? ["Adjustment from earlier months: hours", "Adjustment: basic hours", "Adjustment: overtime hours", "Adjustment: sick days", "Adjustment: sick dates",
+          "Adjustment: holiday days", "Adjustment: holiday hours", "Adjustment: unpaid days", "Adjustment: unauthorised days", "Adjustment notes"] : [])].map(cell).join(","));
       for (const r of rows) {
         lines.push([r.name, r.hours, r.basicHours, r.overtime, r.holidayDays, r.holidayHours, r.holidayDates, r.sickDays, r.sickDates,
           r.unpaidDays, r.unpaidDates, r.unauthorisedDays, r.unauthorisedDates, r.otherDays, r.otherDates, r.shifts, r.amended, ...ROTA_SITES.map((s) => r.sites[s.id]),
@@ -341,7 +434,8 @@ function payrollCsv(data: Payroll, format: "csv" | "shifts"): string {
           r.active ? "Yes" : "No", [
             ...new Set(worked.filter(s => s.userId === r.userId).map(shiftStatus)),
             ...(r.overtimeReview.length ? ["Basic and overtime provisional: " + r.overtimeReview.map(reviewText).join("; ")] : []),
-          ].join("; "), r.plannedHours, r.recordedHours, r.shifts - r.amended, r.estimatedHolidayDays].map(cell).join(","));
+          ].join("; "), r.plannedHours, r.recordedHours, r.shifts - r.amended, r.estimatedHolidayDays,
+          ...(data.report.month ? adjustmentCells(r.adjustments) : [])].map(cell).join(","));
       }
     } else {
       const names = new Map(rows.map((r) => [r.userId, r.name]));
@@ -355,6 +449,13 @@ function payrollCsv(data: Payroll, format: "csv" | "shifts"): string {
     return lines.join("\r\n") + "\r\n";
 }
 
+function adjustmentCells(list: Adjustment[]) {
+  const total = (k: (typeof FIGURES)[number]) => list.length ? round2(list.reduce((t, a) => t + a[k], 0)) : "";
+  const sick = list.flatMap(a => a.sickAdded.map(d => dayText(d.slice(0, 10)) + d.slice(10)).concat(a.sickRemoved.map(d => "not " + dayText(d.slice(0, 10)) + d.slice(10))));
+  return [total("hours"), total("basicHours"), total("overtime"), total("sickDays"), sick.join(", "), total("holidayDays"), total("holidayHours"),
+    total("unpaidDays"), total("unauthorisedDays"), list.map(a => a.note).join(" | ")];
+}
+
 function download(csv: string, name: string): Response {
   return new Response(csv, {
     headers: { "content-type": "text/csv; charset=utf-8", "cache-control": "no-store", "content-disposition": `attachment; filename="${name}"` },
@@ -366,7 +467,8 @@ export async function payrollHours(env: Env, period: string, format: string | nu
   const suffix = data.report.month ? period : `week-of-${period}`;
   if (format === "shifts") return download(payrollCsv(data, format), `shifts-${suffix}.csv`);
   if (format === "csv") {
-    if (data.signoff.status !== "signed" || (signoffId !== null && signoffId !== String(data.latest?.id))) {
+    const submitted = data.signoff.status === "signed" || (data.report.month && data.signoff.status === "changed");
+    if (!submitted || (signoffId !== null && signoffId !== String(data.latest?.id))) {
       throw conflict("Review and sign off the latest payroll figures before downloading the CSV.");
     }
     return download(data.saved.csv, `payroll-hours-${suffix}.csv`);
@@ -390,7 +492,7 @@ export async function signPayroll(env: Env, user: User, period: string, version:
       SELECT ?, ?, ?, ${SQL_NOW_MS}, ?, (SELECT name FROM users WHERE id = ?), ?, ?, ?
       WHERE (${payrollRevisionRead}) = ? AND COALESCE((SELECT MAX(id) FROM rota_payroll_signoffs WHERE period = ?), 0) = ?${write.sql}`)
       .bind(period, version, data.dataVersion, user.id, user.id, signoff.warnings ? 1 : 0,
-        JSON.stringify({ report: data.report, evidence: data.evidence }), payrollCsv(data, "csv"),
+        JSON.stringify({ report: data.report, evidence: data.evidence, carried: data.carried }), payrollCsv(data, "csv"),
         data.revision, period, latest?.id ?? 0, ...write.args).run();
     if (saved.meta.changes) {
       const signed = await readPayroll(env, period);
