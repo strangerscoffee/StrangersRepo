@@ -313,6 +313,33 @@ npm run test:e2e                   # browser test; needs Playwright: npm i -D pl
 
 To deploy from a terminal instead of from GitHub: `npx wrangler login`, then `npm run deploy`.
 
+## Staging (dev.staffstrangerscoffee.com)
+
+A private copy of the whole site for trying changes before they go live. It's a separate Worker, `strangers-staging`, with its own database, files and live updates. It holds made-up data only and can't reach live data, customers or any provider.
+
+The owner's step-by-step guide is [docs/staging.md](docs/staging.md): setting it up, using it, going live and going back. `npm run go-live:check` reports whether the branch is ready to go live. It only looks: going live is still a pull request into `main`, after the owner says yes.
+
+| Address | What it is |
+|---|---|
+| `dev.staffstrangerscoffee.com` | Diary, staff orders (`/orders`) and Staff Login |
+| `rota.dev…`, `admin.dev…` | Rota and Admin |
+| `trade.dev…`, `shop.dev…` | Wholesale ordering and the online shop |
+
+- **The build decides.** `scripts/deploy-staging.mjs` makes the settings from `wrangler.jsonc` each time and sets the build constant `STRANGERS_STAGING`, which only `src/staging.ts` reads. No variable or secret can turn staging behaviour on in the live Worker.
+- **Nothing is sent.** Calls to outside hosts are refused (`ALLOWED_HOSTS` in `src/staging.ts` is empty). Emails are saved instead: read them at `/staging/outbox`. There are no scheduled runs: an admin runs the jobs from `/staging/jobs`.
+- **Sample data.** `/staging/data` fills an empty staging site with made-up people, businesses and records, all signing in with one password the admin chooses there. **Start again** clears everything except accounts made by hand, then fills it afresh. The records are in `src/stagingSeed*.ts`. When a migration adds a table that starts with a row of its own, add the table to `KEEP` in `src/stagingSeed.ts` (`staging-data.test.mjs` says when).
+- **Links to the live site.** On staging's pages, a link or form that leads to a live Strangers address (`strangerscoffee.com`, `strangerscoffee.trade`, `staffstrangerscoffee.com`) leads to the same place on staging instead (`stagingLink` in `src/staging.ts`). A page script that writes such a link itself must use the `data-shop-origin` or `data-admin-origin` attribute on `<html>`, which only staging has. Gift cards, sold only on the current online shop, can't be bought there.
+- **The passcode.** Every address asks for it once every 30 days. Changing the secret asks everyone again. Each connection gets 30 wrong tries in 15 minutes, and everyone together 300; devices already in stay in. Without it, or with fewer than 12 characters, staging stays closed.
+- **Sign-ins are staging's own.** Its cookies start with `dev_`, and live ones sent by the browser are dropped. Wholesale customers and shop accounts are separate from staff sign-ins, as on live. Shop accounts are kept by an outside service, so signing in there says it's unavailable.
+
+It's deployed with Wrangler by the publisher repository's "Deploy staging" GitHub workflow, for one reviewed commit at a time, never by Workers Builds:
+
+1. Add three repository secrets there: `STAGING_CLOUDFLARE_API_TOKEN` (the "Edit Cloudflare Workers" template plus Account D1 Edit, limited to the Strangers account and `staffstrangerscoffee.com`), `STAGING_PASSCODE` (12 or more characters) and `STAGING_SETUP_CODE` (32 or more, not the live one). Add no provider keys.
+2. Set `staging-release.json` on its `claude/strangers-staging` branch to the full commit and its `claude/` branch here, and push. The first run makes the Worker, its database (`strangers-staging`), file store and five addresses. `npm run deploy:staging` saves the two codes as the Worker's `STAGING_PASSCODE` and `SETUP_CODE` secrets through a private temporary file.
+3. Open `https://dev.staffstrangerscoffee.com`, enter the passcode and create the first admin account with the setup code.
+
+`npm run deploy:staging -- --print` shows the settings and `-- --dry-run` builds without deploying. Tests: `staging-config.test.mjs`, `staging.test.mjs`, `staging.e2e.test.mjs`.
+
 ## Limits and costs
 
 Everything fits Cloudflare's free tier, with no card needed. One thing to watch: each open diary tab checks for changes every 5 seconds while visible (every 30 seconds in the background), and each check is a Worker request. The free tier allows 100,000 requests a day, roughly eight tablets showing the diary for 12 hours. Beyond that, either move to Workers Paid ($5/month) or slow the polling in `public/claude-shim.js` (`VISIBLE_MS`). KV's free tier allows 1,000 PDF uploads a day and 1 GB of PDFs.

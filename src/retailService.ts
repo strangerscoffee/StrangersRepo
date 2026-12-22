@@ -1,8 +1,9 @@
 import { type Env, json } from "./http";
 import { ensureSchema } from "./schema";
+import { siteOrigins } from "./staging";
 
 export const RETAIL_SITES_ORIGIN = "https://strangers-coffee-retail-demo.magicloom512.chatgpt.site";
-const PREVIEW_ORIGIN = "https://preview.staffstrangerscoffee.com";
+const PREVIEW_ORIGIN = siteOrigins.shop;
 const KEY_NAME = "retail_service_v1";
 const SERVICE_VERSION = "STRANGERS-RETAIL-SERVICE-V1";
 const MAX_BODY_BYTES = 32 * 1024;

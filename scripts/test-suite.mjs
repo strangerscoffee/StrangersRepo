@@ -7,10 +7,10 @@ const suites = {
   browser: ['--test', '--test-concurrency=3'],
 };
 
-export function suiteFiles(suite) {
+export function suiteFiles(suite, cwd = process.cwd()) {
   if (!Object.hasOwn(suites, suite)) throw new Error('Choose the api or browser test suite.');
-  const files = globSync('test/*.test.mjs').filter(file => /[/.\\]e2e\.test\.mjs$/.test(file) === (suite === 'browser'));
-  if (suite === 'api') files.push(...globSync('integrations/*/test/*.test.mjs'));
+  const files = globSync('test/*.test.mjs', { cwd }).filter(file => /[/.\\]e2e\.test\.mjs$/.test(file) === (suite === 'browser'));
+  if (suite === 'api') files.push(...globSync('integrations/*/test/*.test.mjs', { cwd }));
   if (!files.length) throw new Error('No test files found for ' + suite);
   return files.sort();
 }
@@ -38,7 +38,12 @@ function run(suite, shard, args) {
     files = splitSuite(files, Number(match[2]))[Number(match[1]) - 1].files;
     console.log(`Running ${suite} shard ${shard} with ${files.length} files`);
   }
-  const result = spawnSync(process.execPath, [...suites[suite], ...files, ...args], { stdio: 'inherit' });
+  // scripts/test-record.mjs also wants the results in a file. Only this run writes there, not the tests' own processes.
+  const results = process.env.STRANGERS_TEST_RESULTS;
+  delete process.env.STRANGERS_TEST_RESULTS;
+  const reporters = results ? ['--test-reporter=spec', '--test-reporter-destination=stdout',
+    '--test-reporter=' + new URL('test-record-reporter.mjs', import.meta.url).href, '--test-reporter-destination=' + results] : [];
+  const result = spawnSync(process.execPath, [...suites[suite], ...reporters, ...files, ...args], { stdio: 'inherit' });
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
 }

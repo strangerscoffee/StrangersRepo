@@ -8,6 +8,7 @@ import { recipientSuppressed } from "./email/delivery";
 import { sendOutcome } from "./email/send";
 import { esc } from "./email/templates";
 import { ApiError, invalid, json, readBytes, readJson, type Env } from "./http";
+import { siteOrigins } from "./staging";
 import {
   canonicalDestination, consentFor, crmSender, DAY, deliveryActive, deliveryChannel, deliveryChannels,
   deliveryConfigured, deliveryFlags, deliveryIdentity, deliveryIsCurrent, deliveryNotFound, deliveryOccasion,
@@ -217,10 +218,10 @@ type Intent = {
 function officialContext(profile: Profile): CrmMessageContext {
   return profile.source === "consumer" ? {
     firstName: profile.name.trim().split(/\s+/)[0],
-    links: { shop: "https://strangerscoffee.com/", contact: "https://strangerscoffee.com/contact" },
+    links: { shop: siteOrigins.publicShop + "/", contact: siteOrigins.publicShop + "/contact" },
   } : {
     businessName: profile.name,
-    links: { wholesaleAccount: "https://strangerscoffee.trade/", contact: "https://strangerscoffee.com/contact" },
+    links: { wholesaleAccount: siteOrigins.wholesale + "/", contact: siteOrigins.publicShop + "/contact" },
   };
 }
 

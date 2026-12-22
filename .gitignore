@@ -3,11 +3,14 @@ dist/
 /public/_releases/
 /public/._releases-build/
 /.wrangler.production-*.json
+/.wrangler.staging-*.json
 /.wrangler.branch-preview-*.json
 /.wrangler.test-local.jsonc
 .wrangler/
 .dev.vars
 .dev.vars.*
+/.env
+/.env.*
 *.log
 !.dev.vars.example
 rota-handoff/

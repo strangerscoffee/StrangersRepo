@@ -1,6 +1,6 @@
-import {canonicalPath, resolvePageSeo} from '/api/admin/consumer/editor/assets/editor-seo.js';
+import {canonicalPath, resolvePageSeo, shopOrigin} from '/api/admin/consumer/editor/assets/editor-seo.js';
 
-const publicOrigin = 'https://preview.staffstrangerscoffee.com';
+const publicOrigin = shopOrigin;
 const panels = {search:'Search', social:'Sharing', indexing:'Indexing'};
 export const hasPageSeo = scope => !['shared','finder','cart'].includes(scope);
 

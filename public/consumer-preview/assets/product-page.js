@@ -236,6 +236,9 @@ function relatedProducts(product, catalogue) {
 }
 
 function voucherMarkup(id, voucher) {
+  // Gift cards are sold on the current online shop. The staging site, the only one with this attribute, mustn't lead there.
+  const buy = globalThis.document?.documentElement?.dataset?.shopOrigin ? '<button type="button" class="button primary" disabled>Gift cards aren’t sold on staging</button>'
+    : `<a class="button primary" href="https://strangerscoffee.com/coffee/p/${id}">Buy on the Strangers shop</a>`;
   return `${breadcrumb(voucher.name, true)}
     <div class="retail-product-intro">
       ${galleryMarkup([{ src: voucher.image, label: voucher.name }], voucher.name, 'Strangers Coffee')}
@@ -245,7 +248,7 @@ function voucherMarkup(id, voucher) {
         <p class="retail-product-lede">${html(voucher.note)}</p>
         <p class="retail-voucher-price">From £10.00</p>
         <div class="retail-voucher-actions">
-          <a class="button primary" href="https://strangerscoffee.com/coffee/p/${id}">Buy on the Strangers shop</a>
+          ${buy}
           <a href="/terms-conditions/">Gift voucher terms</a>
         </div>
       </div>

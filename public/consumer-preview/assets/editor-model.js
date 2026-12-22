@@ -6,6 +6,9 @@ import { products } from './products.js';
 import { authModes } from './account.js';
 import { finderOptions } from './finder.js';
 
+// This storefront's own address. The staging site has another: src/staging.ts sets it for the Worker, and on the page.
+export const shopOrigin = globalThis.strangersShopOrigin || globalThis.document?.documentElement?.dataset?.shopOrigin || 'https://preview.staffstrangerscoffee.com';
+
 export const THEMES = Object.freeze({ heritage: 'Strangers green', espresso: 'Espresso', oat: 'Oat', sage: 'Sage' });
 export const LAYOUTS = Object.freeze({ standard: 'Standard', wide: 'Wide', compact: 'Compact' });
 export const WIDGET_TYPES = Object.freeze({
@@ -404,7 +407,7 @@ export function safeLink(value, pages) {
   if (!value) return '';
   if (/\s|\\|[\u0000-\u001f\u007f]/.test(value) || /%(?:[01][0-9a-f]|7f|2f|5c|2e)/i.test(value)) invalid('Choose a valid link.');
   if (/^#[A-Za-z][\w.:-]*$/.test(value) || /^mailto:[^?@\s]+@[^/@\s]+\.[^/?@\s]+$/.test(value) || /^tel:\+?[\d()-]+$/.test(value)) return value;
-  const base = 'https://preview.staffstrangerscoffee.com';
+  const base = shopOrigin;
   let url;
   try { url = new URL(value,base); } catch { invalid('Choose a valid link.'); }
   if (url.protocol !== 'https:' || url.username || url.password || value.startsWith('//')) invalid('Choose an HTTPS or storefront link.');
@@ -422,7 +425,7 @@ export function safeLink(value, pages) {
 // canonicals and reject them in manual entries, as well as private destinations.
 export function canonicalPath(value, pages = {}) {
   if (value === '') return '';
-  const origin = 'https://preview.staffstrangerscoffee.com';
+  const origin = shopOrigin;
   const problem = () => invalid('Use a public storefront page path without a query or fragment.');
   if (typeof value !== 'string' || value.length > 2048 || /[\s\\?#%]/.test(value) ||
       !/^(?:\/(?!\/)|https:\/\/)/.test(value) || /(?:^|\/)\.{1,2}(?:\/|$)/.test(value)) problem();

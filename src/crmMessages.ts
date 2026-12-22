@@ -1,5 +1,6 @@
 import { esc } from "./email/templates";
 import { crmHeroAlt, messageTemplates, type MessageChannel, type MessageCopy, type MessageOccasion, type MessageValues } from "./crmMessageContent";
+import { siteOrigins } from "./staging";
 
 export interface CrmMessageContext {
   firstName?: string;
@@ -45,14 +46,11 @@ export const crmOccasions: MessageOccasion[] = messageTemplates.map(({id, label,
   ({ id, label, group, channels: [...channels], marketing, description }));
 
 const BRAND = "Strangers Coffee Company";
-const RETAIL = "https://strangerscoffee.com";
-const RETAIL_PREVIEW = "https://preview.staffstrangerscoffee.com";
-const WHOLESALE = "https://strangerscoffee.trade";
-const ADMIN = "https://admin.staffstrangerscoffee.com";
+const { publicShop: RETAIL, shop: RETAIL_PREVIEW, wholesale: WHOLESALE, admin: ADMIN } = siteOrigins;
 const MEDIA_PATH = "/admin/crm-media/";
 const MEDIA = ADMIN + MEDIA_PATH;
 const LOGO = MEDIA + "mark.png";
-const retailOrigins = new Set([RETAIL, "https://www.strangerscoffee.com", RETAIL_PREVIEW]);
+const retailOrigins = new Set([RETAIL, RETAIL.replace("https://", "https://www."), RETAIL_PREVIEW]);
 
 const FOREST = "#103b2c", INK = "#123d2d", TEXT = "#314639", MUTED = "#506254";
 const PAPER = "#fdf8e9", BASE = "#f4f2e7", LINE = "#dcded2";

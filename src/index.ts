@@ -1,6 +1,7 @@
 // Strangers Coffee Kitchen Diary staff site.
 // Serves the diary page (public/index.html) and the API it uses through claude-shim.js, and, on its own
 // hostname (ROTA_HOST), the staff rota (public/rota/, src/rota.ts). One Worker, one database, one set of accounts.
+import { STAGING, stagingSite } from "./staging"; // first, so staging's guard is in place before anything else loads
 import { workspaceMeasurement } from "./platform/workspaceMetrics";
 import { drainBikeCourier } from "./wholesale/bikeCourierOutbox";
 import { refreshInsights } from "./insights";
@@ -65,7 +66,7 @@ export { QuickBooksReceiptAlarm } from "./quickbooks/paymentReceiptAlarm";
 // The native Preview build sets this constant after verifying its account bindings and hosts.
 declare const STRANGERS_BRANCH_PREVIEW_VERIFIED: boolean;
 
-export default {
+const site = {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (typeof STRANGERS_BRANCH_PREVIEW_VERIFIED !== "undefined" && !STRANGERS_BRANCH_PREVIEW_VERIFIED) {
       return new Response("This review build requires verified Preview storage and a review host.", { status: 503, headers: { "cache-control": "no-store" } });
@@ -167,6 +168,8 @@ export default {
     }));
   },
 } satisfies ExportedHandler<Env, IntegrationSignal>;
+
+export default stagingSite(site, { runJobs: (env, tick) => runScheduledWork(env, tick, scheduledTasks, logScheduledFailure), sampleData: () => import("./stagingSeed") });
 
 // Build closures on the consuming Worker so a queued signal cannot carry configuration or work payloads.
 function scheduledTasks(env: Env, event: Tick): JobTask[] {
@@ -475,7 +478,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL, me
   const links = appLinks(url, env.ROTA_HOST, env.ADMIN_HOST, env.PREVIEW_HOST, env.LEGACY_PREVIEW_HOST);
   // The wholesale customer domain must not mint staff cookies or accept them for ordering.
   const staffDomain = (env.COOKIE_DOMAIN || "").toLowerCase().replace(/^\./, "");
-  const customerOnly = app === "preview" && !!staffDomain && url.hostname !== staffDomain && !url.hostname.endsWith("." + staffDomain);
+  // Staging's ordering address is under its staff domain, but keeps the same separation as live.
+  const customerOnly = app === "preview" && !!staffDomain && (STAGING || (url.hostname !== staffDomain && !url.hostname.endsWith("." + staffDomain)));
   if (customerOnly && p.startsWith("/api/") && !p.startsWith("/api/wholesale/") && p !== "/api/errors") throw new ApiError(404, "not_found", "Not available on the ordering address.");
   const wholesaleHost = app === "preview" || app === "diary";
   const wholesaleSignin = app === "preview" ? "/signin" : "/wholesale/signin";

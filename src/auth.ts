@@ -437,24 +437,24 @@ async function transfer(req: Request, env: Env, route: string, session: StaffSes
  * Take one attempt from this connection's allowance before checking anything, in one statement, so attempts
  * sent at the same moment can't all see the old count. A right answer gives it back (`refundIpAttempt`).
  */
-async function takeIpAttempt(env: Env, ip: string, message: string, mayWait = false): Promise<number> {
+export async function takeIpAttempt(env: Env, ip: string, message: string, mayWait = false, limit = IP_FAILS): Promise<number> {
   const window = Math.floor(Date.now() / WINDOW_MS) * WINDOW_MS;
   // Refused attempts must not occupy more slots while valid sign-ins
   // from the same network are waiting to refund their reservations.
   const r = await env.DB.prepare(`INSERT INTO rate_limits (ip, window, n) VALUES (?, ?, 1)
       ON CONFLICT (ip, window) DO UPDATE SET n = n + 1 WHERE n < ? RETURNING n`)
-    .bind("login:" + ip, window, IP_FAILS).first<{ n: number }>();
+    .bind("login:" + ip, window, limit).first<{ n: number }>();
   // A crowded shift can have 30 *correct* logins still in progress.
   // Queue a password sign-in once before refusing. The same atomic limit
   // must admit it before any username lookup or credential comparison.
   if (!r && mayWait) {
     await new Promise(resolve => setTimeout(resolve, 300 + Math.floor(Math.random() * 300)));
-    return takeIpAttempt(env, ip, message);
+    return takeIpAttempt(env, ip, message, false, limit);
   }
   if (!r) throw new ApiError(429, "rate_limited", message);
   return window;
 }
-async function refundIpAttempt(env: Env, ip: string, window: number): Promise<void> {
+export async function refundIpAttempt(env: Env, ip: string, window: number): Promise<void> {
   await env.DB.prepare("UPDATE rate_limits SET n = MAX(0, n - 1) WHERE ip = ? AND window = ?").bind("login:" + ip, window).run();
 }
 /**
