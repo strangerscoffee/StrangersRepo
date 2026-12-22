@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en-GB" data-sc-app="wholesale">
+<html lang="en-GB" data-sc-app="wholesale" data-site="trade">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8,21 +8,22 @@
   <meta name="theme-color" content="#05070b" media="(prefers-color-scheme: dark)">
   <title>Terms and conditions · Strangers Coffee Wholesale</title>
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/shared/tokens.css">
+  <link rel="stylesheet" href="/shared/parts.css">
   <link rel="stylesheet" href="/wholesale/wholesale.css">
   <script src="/errors.js"></script>
   <script src="/wholesale/terms.js" defer></script>
 </head>
-<body class="wholesale-login">
+<body class="wholesale-login sc-page">
   <div class="login-layout">
-    <main class="login-panel privacy-panel" aria-labelledby="terms-title-page">
+    <main class="login-panel privacy-panel sc-panel" aria-labelledby="terms-title-page">
       <div class="login-logo"><img src="/wholesale/images/logo.svg" width="130" height="78" alt="Strangers Coffee Company"></div>
       <h1 id="terms-title-page">Wholesale Coffee Order Terms and Conditions</h1>
       <p class="privacy-updated">Strangers Coffee Company Ltd · company number 09563876</p>
-      <p>These terms apply to wholesale orders placed with Strangers Coffee Company Ltd, including through our ordering website, strangerscoffee.trade. Questions: <a href="mailto:sales@strangerscoffee.com">sales@strangerscoffee.com</a>. How we use your information is in our <a href="privacy">privacy policy</a>.</p>
+      <p>These terms apply to wholesale orders placed with Strangers Coffee Company Ltd, including through our ordering website, strangerscoffee.trade. Questions: <a class="sc-link" href="mailto:sales@strangerscoffee.com">sales@strangerscoffee.com</a>. How we use your information is in our <a class="sc-link" href="privacy">privacy policy</a>.</p>
       <div id="terms-page"></div>
       <noscript><p>Turn on JavaScript to read the terms, or email us for a copy.</p></noscript>
-      <a class="text-button login-back privacy-back" href="./">Back to Strangers Wholesale</a>
+      <a class="sc-button login-back privacy-back" data-kind="plain" href="./">Back to Strangers Wholesale</a>
     </main>
     <footer class="login-footer"><p>Strangers Coffee Company</p></footer>
   </div>

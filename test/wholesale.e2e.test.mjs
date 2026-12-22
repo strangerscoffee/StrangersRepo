@@ -54,16 +54,16 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       const themeCount = await page.evaluate(() => Array.from(document.styleSheets).filter(sheet => {
         if (!sheet.href) return false;
         const url = new URL(sheet.href);
-        return url.origin === location.origin && /^\/(?:_releases\/[0-9a-f]{20}\/)?theme\.css$/.test(url.pathname);
+        return url.origin === location.origin && /^\/(?:_releases\/[0-9a-f]{20}\/)?shared\/(?:tokens|parts)\.css$/.test(url.pathname);
       }).length);
-      assert.equal(themeCount, 1, 'ordering loads the shared staff/Admin theme');
+      assert.equal(themeCount, 2, 'ordering loads the look every site shares');
       assert.equal(await page.locator('main h1').textContent(), 'Wholesale');
       assert.equal(await page.locator('.beta-badge, .help-note, #help-dialog').count(), 0);
       const design = await page.evaluate(() => {
         const card = document.querySelector('#products article');
         const controls = [...card.querySelectorAll('button, .pack-choice'), ...document.querySelectorAll('.filter, .basket-link, #my-orders, #account-toggle, #preview-sign-out')].filter(control => control.getClientRects().length);
         const probe = document.createElement('span');
-        probe.style.backgroundColor = 'var(--accent)'; document.body.append(probe);
+        probe.style.backgroundColor = 'var(--sc-accent)'; document.body.append(probe);
         const accent = getComputedStyle(probe).backgroundColor; probe.remove();
         return { font: getComputedStyle(document.body).fontFamily, headingFont: getComputedStyle(card.querySelector('h3')).fontFamily, actionColour: getComputedStyle(card.querySelector('[type="submit"]')).backgroundColor, accent, smallTargets: controls.filter((control) => { const box = control.getBoundingClientRect(); return box.width < 43.5 || box.height < 43.5; }).map((control) => control.getAttribute('aria-label') || control.textContent) };
       });

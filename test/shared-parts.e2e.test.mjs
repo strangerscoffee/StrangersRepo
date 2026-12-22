@@ -661,6 +661,54 @@ test("solid glass, firmer edges and forced colours when the device asks", async 
   });
 });
 
+test("plain markup gets the same look: a quantity, boxes, a popover menu, a glass window, short notes and folds", () => on("/words", PHONE, async p => {
+  await p.locator(".sc-stack").first().evaluate(stack => stack.insertAdjacentHTML("afterbegin", `<div id="plain">
+    <div class="sc-stepper"><button type="button" aria-label="Fewer" disabled><svg class="sc-icon"></svg></button><span class="sc-stepper-box"><input type="number" value="12" aria-label="Bags"></span><button type="button" aria-label="More"><svg class="sc-icon"></svg></button></div>
+    <sc-stepper name="own" value="12" label="Bags of Peru"></sc-stepper>
+    <div class="sc-choice" data-kind="boxes" role="radiogroup" aria-label="How"><label><input type="radio" name="how" checked><span>Delivery</span></label><label><input type="radio" name="how"><span>Collect from the Roastery</span></label></div>
+    <button type="button" class="sc-button" popovertarget="sort">Sort</button><div class="sc-menu-list" id="sort" popover role="menu"><button type="button" role="menuitemradio" aria-checked="true"><span><strong>Popular</strong><span class="sc-hint">This month</span></span></button><button type="button" role="menuitemradio" aria-checked="false"><span>Price</span></button></div>
+    <button type="button" class="sc-button" id="sending" aria-busy="true">Sending</button><p class="sc-notice" data-tone="bad" data-plain id="note">Cancelled.</p><div class="sc-notice" id="own-picture"><svg class="sc-icon"></svg><p>Fresh</p></div>
+    <details class="sc-fold"><summary>Details</summary><p>Ten bags.</p></details>
+    <dialog class="sc-sheet" id="glass" data-kind="glass" data-scroll="all" aria-label="Terms"><header class="sc-sheet-head"><h2 class="sc-title">Terms</h2></header><div class="sc-sheet-body">${"<p>Words to read.</p>".repeat(80)}</div><footer class="sc-sheet-foot"><button class="sc-button" type="button" id="done">Done</button></footer></dialog></div>`));
+  const found = await p.evaluate(() => {
+    const $ = selector => document.querySelector("#plain " + selector), look = (node, part) => getComputedStyle(node, part), size = node => { const { width, height } = node.getBoundingClientRect(); return [Math.round(width), Math.round(height)]; };
+    return { mine: size($(".sc-stepper")), own: size($("sc-stepper")), buttons: [...document.querySelectorAll("#plain .sc-stepper>button")].map(size), boxes: [...document.querySelectorAll("#plain .sc-choice>label>span")].map(size),
+      closed: look($("#sort")).display, ring: look($("#sending"), "::after").animationName, busy: look(document.querySelector(".sc-button:not([aria-busy])"), "::after").content, plain: [look($("#note"), "::before").content, look($("#own-picture"), "::before").content], fold: size($("summary"))[1] };
+  });
+  assert.deepEqual(found.mine, found.own, "the same size however it's made");
+  assert.ok([...found.buttons.flat(), ...found.boxes.map(([, height]) => height), found.fold].every(size => size >= 44), JSON.stringify(found));
+  assert.equal(found.boxes[0][0], found.boxes[1][0], "two boxes share the width");
+  assert.deepEqual([found.closed, found.ring, found.busy, ...found.plain], ["none", "sc-part-turn", "none", "none", "none"]);
+  await p.locator("#plain [popovertarget]").click();
+  const ticks = await p.locator("#sort>button").evaluateAll(rows => rows.map(row => [row.offsetHeight >= 44, getComputedStyle(row, "::after").visibility]));
+  assert.deepEqual(ticks, [[true, "visible"], [true, "hidden"]], "the chosen one has a tick, not only a colour");
+  await p.keyboard.press("Escape"); await p.locator("#sort").waitFor({ state: "hidden" });
+  await p.locator("#plain summary").click(); await p.getByText("Ten bags.").waitFor();
+  await p.locator("#glass").evaluate(sheet => { sheet.showModal(); sheet.scrollTop = 400; });
+  const held = await p.locator("#glass").evaluate(sheet => { const box = sheet.getBoundingClientRect(), at = part => sheet.querySelector(part).getBoundingClientRect(); return [sheet.scrollTop > 0, Math.abs(at(".sc-sheet-head").top - box.top) < 3, Math.abs(at(".sc-sheet-foot").bottom - box.bottom) < 3, getComputedStyle(sheet).backdropFilter !== "none"]; });
+  assert.deepEqual(held, [true, true, true, true], "the head and foot stay while the words between them move");
+  await p.setViewportSize({ width: 320, height: 256 });
+  await p.locator("#done").click(); // On a very short screen the foot isn't in the way: it scrolls with the words.
+}));
+test("a wrong number of bags has a red ring of its own, and the open tab an edge", async () => {
+  for (const [theme, options] of [["light", DESK], ["dark", DESK], ["light", { ...DESK, forcedColors: "active" }]]) await on("/words?theme=" + theme, options, async p => {
+    await p.locator(".sc-stack").first().evaluate(stack => stack.insertAdjacentHTML("afterbegin", `<div id="wrong"><div class="sc-stepper"><button type="button">-</button><span class="sc-stepper-box"><input type="number" value="0" aria-label="Bags" aria-invalid="true"></span><button type="button">+</button></div>
+      <div class="sc-stepper"><button type="button">-</button><span class="sc-stepper-box"><input type="number" value="1" aria-label="Right" aria-invalid="false"></span><button type="button">+</button></div></div>`));
+    const wrong = p.getByRole("spinbutton", { name: "Bags", exact: true }).first();
+    await wrong.focus(); await p.keyboard.press("Tab"); await p.keyboard.press("Shift+Tab");
+    const found = await p.evaluate(() => {
+      const [bad, fine] = document.querySelectorAll("#wrong input"), look = e => getComputedStyle(e), probe = document.querySelector("#wrong"), edge = () => look(probe).color;
+      const token = name => { probe.style.color = `var(--sc-${name})`; return edge(); };
+      const [open, other] = document.querySelectorAll(".sc-tab-row>button");
+      return { ring: [look(bad).borderTopWidth, look(bad).borderTopColor], fine: look(fine).borderTopWidth, focus: look(bad).outlineStyle, same: bad.offsetHeight === fine.offsetHeight && bad.offsetWidth === fine.offsetWidth, bad: token("bad"), glass: token("glass-edge"), open: look(open).borderTopColor, other: look(other).borderTopColor };
+    });
+    assert.deepEqual([found.ring[0], found.fine, found.focus, found.same], ["2px", "0px", "solid", true], "seen with or without the keyboard on it, and nothing moves");
+    if (options.forcedColors) return;
+    assert.equal(found.ring[1], found.bad);
+    assert.deepEqual([found.open, found.other], [found.glass, "rgba(0, 0, 0, 0)"]);
+  });
+});
+
 test("printed, a dark page is light and its bars stay put", () => on("/words?theme=dark", DESK, async p => {
   await p.emulateMedia({ media: "print" });
   assert.deepEqual(await p.evaluate(() => [getComputedStyle(document.querySelector(".sc-page")).backgroundColor, getComputedStyle(document.querySelector(".sc-header")).position, document.querySelector(".sc-bottom").getClientRects().length]), ["rgb(255, 255, 255)", "static", 0]);

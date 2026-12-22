@@ -91,7 +91,7 @@ const pastDay = (at) => new Date(at).toLocaleDateString("en-GB", { day: "numeric
 const dueDay = (day) => new Date(day + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }).replace(",", "")
   + (day.slice(0, 4) === SC.londonToday().slice(0, 4) ? "" : " " + day.slice(0, 4));
 const bagCount = (value) => `${value} ${value === 1 ? "bag" : "bags"}`;
-const contactLink = (order) => `<a class="link-button" href="mailto:sales@strangerscoffee.com${order ? "?subject=" + encodeURIComponent("Order " + shortOrder(order.id)) : ""}">Contact Strangers</a>`;
+const contactLink = (order) => `<a class="sc-link" href="mailto:sales@strangerscoffee.com${order ? "?subject=" + encodeURIComponent("Order " + shortOrder(order.id)) : ""}">Contact Strangers</a>`;
 const canOrder = () => session?.customer?.status !== "On hold";
 // Strangers can hide prices from a business (its own shops): then the page shows bags and weights, never money.
 const pricesShown = () => session?.showPrices !== false;
@@ -171,7 +171,7 @@ function renderMoreSites() {
   const others = session.customer && !session.preview && !pendingAttempt ? siteChoices().filter(location => location.id !== field.value) : [];
   const ticked = new Set(moreSites());
   box.hidden = !others.length;
-  $("#more-site-choices").innerHTML = others.map(location => `<label class="more-site"><input type="checkbox" name="moreSites" value="${escape(location.id)}" ${ticked.has(location.id) ? "checked" : ""}><span><strong>${escape(location.name)}</strong><small>${escape([location.address, location.postcode].filter(Boolean).join(" · ") || "Delivery address not yet added")}</small></span></label>`).join("");
+  $("#more-site-choices").innerHTML = others.map(location => `<label class="more-site sc-tick" data-card><input type="checkbox" name="moreSites" value="${escape(location.id)}" ${ticked.has(location.id) ? "checked" : ""}><span><strong>${escape(location.name)}</strong><small class="sc-hint">${escape([location.address, location.postcode].filter(Boolean).join(" · ") || "Delivery address not yet added")}</small></span></label>`).join("");
   updatePlaceButton();
 }
 function updatePlaceButton() {
@@ -190,7 +190,7 @@ function renderAccountLocations() {
   const defaultId = accountDefaultLocation || (openingDefault && accountLocations.some(location => location.id === openingDefault) ? openingDefault : "primary");
   $("#account-locations").innerHTML = accountLocations.map(location => {
     const key = locationKey(location), primary = location.id === "primary", currentDefault = location.id === defaultId;
-    return `<article class="saved-location" data-account-location="${escape(key)}"><div class="location-row-heading"><strong>${escape(location.name)}</strong>${currentDefault ? '<span class="location-default">Default</span>' : ""}</div><p>${escape([location.address, location.postcode].filter(Boolean).join(" · ") || "Add a delivery address")}</p><div class="location-row-actions"><button class="text-button" type="button" data-location-edit="${escape(key)}">Edit location</button>${!currentDefault && location.id ? `<button class="text-button" type="button" data-location-default="${escape(key)}">Make default</button>` : ""}${!primary ? `<button class="text-button location-remove" type="button" data-location-remove="${escape(key)}">Remove</button>` : ""}</div>${!location.id ? '<p class="location-hint">Not saved yet. Choose Save details.</p>' : ""}</article>`;
+    return `<article class="saved-location sc-panel" data-kind="inset" data-account-location="${escape(key)}"><div class="location-row-heading"><strong>${escape(location.name)}</strong>${currentDefault ? '<span class="location-default sc-status" data-tone="info">Default</span>' : ""}</div><p>${escape([location.address, location.postcode].filter(Boolean).join(" · ") || "Add a delivery address")}</p><div class="location-row-actions"><button class="sc-button" data-kind="plain" type="button" data-location-edit="${escape(key)}">Edit location</button>${!currentDefault && location.id ? `<button class="sc-button" data-kind="plain" type="button" data-location-default="${escape(key)}">Make default</button>` : ""}${!primary ? `<button class="sc-button location-remove" data-kind="plain" type="button" data-location-remove="${escape(key)}">Remove</button>` : ""}</div>${!location.id ? '<p class="location-hint sc-hint">Not saved yet. Choose Save details.</p>' : ""}</article>`;
   }).join("");
   $("#add-location").disabled = accountLocations.length >= 20 || accountSaving;
   $("#location-limit-note").hidden = accountLocations.length < 20;
@@ -276,11 +276,13 @@ document.addEventListener("focusin", (event) => {
 });
 document.addEventListener("mouseup", (event) => { if (event.target === quantityJustFocused) event.preventDefault(); quantityJustFocused = null; });
 document.addEventListener("keydown", () => { quantityJustFocused = null; });
+const MINUS = '<svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12"/></svg>';
+const PLUS = '<svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg>';
 function stepper(id, quantity, label, errorId) {
-  return `<div class="stepper">
-    <button type="button" data-step="-1" data-for="${id}" aria-label="${escape(`Decrease bags of ${label}`)}" ${quantity <= 1 ? "disabled" : ""}>−</button>
-    <input id="${id}" type="number" min="1" max="${MAX_QUANTITY}" step="1" inputmode="numeric" enterkeyhint="done" required value="${quantity}" title="Type a number of bags" aria-label="${escape(`Number of bags of ${label}`)}" aria-describedby="${errorId}">
-    <button type="button" data-step="1" data-for="${id}" aria-label="${escape(`Increase bags of ${label}`)}" ${quantity >= MAX_QUANTITY ? "disabled" : ""}>+</button>
+  return `<div class="stepper sc-stepper">
+    <button type="button" data-step="-1" data-for="${id}" aria-label="${escape(`Decrease bags of ${label}`)}" ${quantity <= 1 ? "disabled" : ""}>${MINUS}</button>
+    <span class="sc-stepper-box"><input id="${id}" type="number" min="1" max="${MAX_QUANTITY}" step="1" inputmode="numeric" enterkeyhint="done" required value="${quantity}" title="Type a number of bags" aria-label="${escape(`Number of bags of ${label}`)}" aria-describedby="${errorId}"></span>
+    <button type="button" data-step="1" data-for="${id}" aria-label="${escape(`Increase bags of ${label}`)}" ${quantity >= MAX_QUANTITY ? "disabled" : ""}>${PLUS}</button>
   </div>`;
 }
 
@@ -292,17 +294,17 @@ function renderProducts(preserveDrafts) {
   coffeeChoices.close();
   for (const timer of addedTimers.values()) clearTimeout(timer);
   addedTimers.clear();
-  $("#products").innerHTML = products.map((product, index) => `<article class="product-card${product.yours ? " yours" : ""}" data-product="${product.id}" aria-labelledby="name-${product.id}">
-    <div class="product-gallery"><div class="product-image"><div class="product-photo">${product.imageUrls.length ? `<img data-product-photo src="${escape(product.imageUrls[Math.min(photoIndexes.get(product.id) || 0, product.imageUrls.length - 1)])}" alt="${escape(product.title)}" width="722" height="511" ${index > 1 ? 'loading="lazy"' : 'fetchpriority="high"'}>` : '<div class="image-placeholder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h12v7a6 6 0 0 1-12 0V7Zm12 1h2a3 3 0 0 1 0 6h-2M3 22h15M8 4V1M12 4V1"/></svg><span>Photo coming soon</span></div>'}</div>${product.badge ? `<span class="product-badge">${escape(product.badge)}</span>` : ""}</div>
-    ${product.imageUrls.length > 1 ? `<div class="photo-controls"><button type="button" data-photo-step="-1" aria-label="Previous photo of ${escape(product.name)}">Previous</button><span data-photo-count>${Math.min(photoIndexes.get(product.id) || 0, product.imageUrls.length - 1) + 1} / ${product.imageUrls.length}</span><button type="button" data-photo-step="1" aria-label="Next photo of ${escape(product.name)}">Next</button></div>` : ""}
-    </div><div class="product-info">${product.yours ? '<p class="product-yours">Your coffee</p>' : product.whiteLabel ? '<p class="product-yours">White label</p>' : ""}<div class="product-meta"><p class="product-origin">${escape(product.origin)}</p>${product.inStock ? "" : '<p class="product-stock out">Out of stock</p>'}</div><h3 class="product-name" id="name-${product.id}">${escape(product.name)}</h3>${product.process && product.process !== product.badge ? `<p class="product-process">${escape(product.process)}</p>` : ''}<p class="tasting-notes">${escape(product.notes)}</p></div>
+  $("#products").innerHTML = products.map((product, index) => `<article class="product-card sc-panel${product.yours ? " yours" : ""}" data-product="${product.id}" aria-labelledby="name-${product.id}">
+    <div class="product-gallery"><div class="product-image"><div class="product-photo">${product.imageUrls.length ? `<img data-product-photo src="${escape(product.imageUrls[Math.min(photoIndexes.get(product.id) || 0, product.imageUrls.length - 1)])}" alt="${escape(product.title)}" width="722" height="511" ${index > 1 ? 'loading="lazy"' : 'fetchpriority="high"'}>` : '<div class="image-placeholder"><svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h12v7a6 6 0 0 1-12 0V7Zm12 1h2a3 3 0 0 1 0 6h-2M3 22h15M8 4V1M12 4V1"/></svg><span>Photo coming soon</span></div>'}</div>${product.badge ? `<span class="product-badge">${escape(product.badge)}</span>` : ""}</div>
+    ${product.imageUrls.length > 1 ? `<div class="photo-controls"><button class="sc-button" data-kind="plain" data-size="small" type="button" data-photo-step="-1" aria-label="Previous photo of ${escape(product.name)}">Previous</button><span data-photo-count>${Math.min(photoIndexes.get(product.id) || 0, product.imageUrls.length - 1) + 1} / ${product.imageUrls.length}</span><button class="sc-button" data-kind="plain" data-size="small" type="button" data-photo-step="1" aria-label="Next photo of ${escape(product.name)}">Next</button></div>` : ""}
+    </div><div class="product-info">${product.yours ? '<p class="product-yours sc-status" data-tone="info">Your coffee</p>' : product.whiteLabel ? '<p class="product-yours sc-status" data-tone="info">White label</p>' : ""}<div class="product-meta"><p class="product-origin">${escape(product.origin)}</p>${product.inStock ? "" : '<p class="product-stock out sc-status" data-tone="bad">Out of stock</p>'}</div><h3 class="product-name" id="name-${product.id}">${escape(product.name)}</h3>${product.process && product.process !== product.badge ? `<p class="product-process">${escape(product.process)}</p>` : ''}<p class="tasting-notes">${escape(product.notes)}</p></div>
     <form class="product-config" data-product="${product.id}">
       <fieldset class="pack-options${packsFor(product).length === 1 ? " one-size" : ""}" hidden><legend>Bag weight for ${escape(product.name)}</legend>${packsFor(product).map(([id, pack]) => `<input type="radio" name="pack" value="${id}" ${id === sizeFor(product, bagSize) ? "checked" : ""} aria-label="${escape(pack.label)}">`).join("")}</fieldset>
-      <div class="variant-fields"><button class="pack-picker" type="button" data-pack-open aria-haspopup="menu" aria-controls="coffee-choice-menu" aria-expanded="false" aria-labelledby="bag-choice-${product.id} name-${product.id}" ${packsFor(product).length === 1 ? 'disabled' : ''}><span id="bag-choice-${product.id}"><small>Bag weight</small> <strong data-pack-label>${escape(packs[sizeFor(product, bagSize)].short)} bag${packsFor(product).length === 1 ? 's only' : ''}</strong></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
-      <div class="grind-field"><select name="grind" hidden aria-label="Grind for ${escape(product.name)}">${availableGrinds(product).map(option => `<option value="${escape(option.id)}">${escape(option.label)}</option>`).join("")}</select><button class="grind-picker" type="button" data-grind-open aria-haspopup="menu" aria-controls="coffee-choice-menu" aria-expanded="false" aria-labelledby="grind-choice-${product.id} name-${product.id}"><span class="grind-current" id="grind-choice-${product.id}"><small>Bean / grind</small> <strong data-grind-label>${escape(availableGrinds(product)[0]?.label || "Unavailable")}</strong><span data-grind-hint hidden>${escape(availableGrinds(product)[0]?.hint || "")}</span></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></div></div>
+      <div class="variant-fields"><button class="pack-picker" type="button" data-pack-open aria-haspopup="menu" aria-controls="coffee-choice-menu" aria-expanded="false" aria-labelledby="bag-choice-${product.id} name-${product.id}" ${packsFor(product).length === 1 ? 'disabled' : ''}><span id="bag-choice-${product.id}"><small>Bag weight</small> <strong data-pack-label>${escape(packs[sizeFor(product, bagSize)].short)} bag${packsFor(product).length === 1 ? 's only' : ''}</strong></span><svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+      <div class="grind-field"><select name="grind" hidden aria-label="Grind for ${escape(product.name)}">${availableGrinds(product).map(option => `<option value="${escape(option.id)}">${escape(option.label)}</option>`).join("")}</select><button class="grind-picker" type="button" data-grind-open aria-haspopup="menu" aria-controls="coffee-choice-menu" aria-expanded="false" aria-labelledby="grind-choice-${product.id} name-${product.id}"><span class="grind-current" id="grind-choice-${product.id}"><small>Bean / grind</small> <strong data-grind-label>${escape(availableGrinds(product)[0]?.label || "Unavailable")}</strong><span data-grind-hint hidden>${escape(availableGrinds(product)[0]?.hint || "")}</span></span><svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></div></div>
       <div class="product-price"><strong data-price>${money(unitPrice(product, sizeFor(product, bagSize)))}</strong><span data-price-unit>per ${escape(packs[sizeFor(product, bagSize)].label)}</span></div>
-      <div class="add-row">${stepper(`qty-${product.id}`, 1, product.name, `error-${product.id}`)}<button class="button button-dark" type="submit" aria-label="Add ${escape(product.name)} to basket" ${isAvailable(product) ? "" : "disabled"}><span data-add-label>${product.inStock ? 'Add' : 'Out of stock'}</span><span data-add-symbol aria-hidden="true">+</span><svg data-add-check viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button></div>
-      <p class="quantity-error" id="error-${product.id}" hidden role="status">Choose a whole number of bags, from 1 to ${MAX_QUANTITY}.</p>
+      <div class="add-row">${stepper(`qty-${product.id}`, 1, product.name, `error-${product.id}`)}<button class="sc-button" type="submit" aria-label="Add ${escape(product.name)} to basket" ${isAvailable(product) ? "" : "disabled"}><span data-add-label>${product.inStock ? 'Add' : 'Out of stock'}</span><span data-add-symbol aria-hidden="true">+</span><svg class="sc-icon" data-add-check viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button></div>
+      <p class="sc-problem" id="error-${product.id}" hidden role="status">Choose a whole number of bags, from 1 to ${MAX_QUANTITY}.</p>
     </form>
   </article>`).join("");
   if (!drafts?.size) return;
@@ -461,10 +463,10 @@ function renderBasket() {
       ${product.imageUrls?.length ? `<img src="${escape(product.imageUrls[0])}" alt="" width="42" height="48">` : '<span class="basket-photo-placeholder" aria-hidden="true">—</span>'}
       <div><h3>${escape(product.name)}</h3><p class="line-variant">${escape(packs[line.pack].label)} · ${escape(grindLabel(productFor(line.productId), line.grind))}${pricesShown() ? `<br>${money(unitPrice(product, line.pack))} per bag` : ""}${!isAvailable(product) || !lineOrderable(line) ? "<br>Unavailable — remove to continue." : ""}</p>
       <div class="line-actions">${stepper(`line-qty-${index}`, line.quantity, `${product.name}, ${packs[line.pack].label}, ${grindLabel(productFor(line.productId), line.grind)}`, `line-error-${index}`)}${pricesShown() ? `<strong class="line-price">${money(unitPrice(product, line.pack) * line.quantity)}</strong>` : ""}</div>
-      <p class="quantity-error" id="line-error-${index}" role="status" hidden>Choose a whole number from 1 to ${MAX_QUANTITY}.</p>
-      <button class="remove-button" type="button" data-remove aria-label="Remove ${escape(`${product.name}, ${packs[line.pack].label}, ${grindLabel(productFor(line.productId), line.grind)}`)}">Remove</button></div>
+      <p class="sc-problem" id="line-error-${index}" role="status" hidden>Choose a whole number from 1 to ${MAX_QUANTITY}.</p>
+      <button class="remove-button sc-button" data-kind="plain" type="button" data-remove aria-label="Remove ${escape(`${product.name}, ${packs[line.pack].label}, ${grindLabel(productFor(line.productId), line.grind)}`)}">Remove</button></div>
     </div>`;
-  }).join("") : `<div class="empty-basket"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3h3l3 12h11l3-9H6M9 19a1 1 0 1 0 0 .01M18 19a1 1 0 1 0 0 .01"/></svg><h3>Your basket is empty</h3><p>Choose a coffee, bag size and grind, then add it here.</p></div>`;
+  }).join("") : `<div class="empty-basket sc-empty"><svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3h3l3 12h11l3-9H6M9 19a1 1 0 1 0 0 .01M18 19a1 1 0 1 0 0 .01"/></svg><h3 class="sc-heading">Your basket is empty</h3><p>Choose a coffee, bag size and grind, then add it here.</p></div>`;
   renderBasketSummary();
   if (focusedLine) {
     const row = $("#order-items").querySelector(`[data-line="${CSS.escape(focusedLine)}"]`);
@@ -499,7 +501,9 @@ function renderBasketSummary() {
   // The minimum order (6 kg of any coffees and bag sizes) unless Strangers has exempted this business.
   const minimum = minimumGrams(), short = Math.max(0, minimum - sum.grams);
   $("#minimum-note").hidden = !minimum || (basket.length && !short);
-  $("#minimum-note").classList.toggle("short", !!(basket.length && short));
+  const note = $("#minimum-note"), needsMore = !!(basket.length && short);
+  note.className = needsMore ? "minimum-note short sc-notice" : "minimum-note sc-quiet";
+  note.toggleAttribute("data-plain", needsMore); note.dataset.tone = needsMore ? "warn" : "plain";
   $("#minimum-note").textContent = !minimum ? "" : !basket.length ? `Minimum order ${weight(minimum)} of coffee: any mix of coffees and bag sizes.` : `Add ${weight(short)} more to reach the ${weight(minimum)} minimum order.`;
   const continuation = sitePlan();
   if (!continuation?.remaining.length || pendingAttempt) showBasketReviewProblem();
@@ -544,7 +548,7 @@ function renderOrderProgress(sum) {
   if (!progress) return;
   box.classList.toggle("done", !!progress.done);
   $("#mobile-progress-track").hidden = progress.part === undefined;
-  $("#mobile-progress-fill").style.width = `${Math.round((progress.part || 0) * 100)}%`;
+  $("#mobile-progress-track").value = Math.round((progress.part || 0) * 100);
   $("#mobile-progress-text").textContent = progress.text;
 }
 function updateMobileBasket() { $("#mobile-basket").hidden = !basket.length || orderVisible; }
@@ -727,7 +731,7 @@ $("#review-collect-instead").addEventListener("click", () => {
 $("#review-location").addEventListener("click", () => {
   if (!session.customer || saving || pendingAttempt) return;
   const selected = $("#review-form").elements.locationId.value;
-  $("#location-choices").innerHTML = '<legend class="sr-only">Saved locations</legend>' + siteChoices().map(location => `<label><input type="radio" name="location-choice" value="${escape(location.id)}" ${location.id === selected ? "checked" : ""}><span><strong>${escape(location.name)}</strong><small>${escape([location.address, location.postcode].filter(Boolean).join(" · ") || "Delivery address not yet added")}</small></span></label>`).join("");
+  $("#location-choices").innerHTML = '<legend class="sc-said">Saved locations</legend>' + siteChoices().map(location => `<label class="sc-tick" data-card><input type="radio" name="location-choice" value="${escape(location.id)}" ${location.id === selected ? "checked" : ""}><span><strong>${escape(location.name)}</strong><small class="sc-hint">${escape([location.address, location.postcode].filter(Boolean).join(" · ") || "Delivery address not yet added")}</small></span></label>`).join("");
   $("#location-choice-dialog").showModal();
 });
 $("#more-site-choices").addEventListener("change", updatePlaceButton);
@@ -1048,7 +1052,7 @@ function showMultiReceipt(done, problem) {
   if (done.length > 1) {
     $("#complete-title").textContent = "Orders received";
     $("#complete-message").textContent = `Thank you. ${done.length} orders have been received by Strangers, one for each site. Follow their progress in My orders.`;
-    $("#complete-orders").innerHTML = done.map(item => `<li><strong>${escape(item.site || "Your account")}</strong><span>${escape(shortOrder(item.order.id))}${pricesShown() && orderTotal(item.order) !== null ? ` · ${money(orderTotal(item.order))}` : ""}</span></li>`).join("");
+    $("#complete-orders").innerHTML = done.map(item => `<li class="sc-row"><strong>${escape(item.site || "Your account")}</strong><span>${escape(shortOrder(item.order.id))}${pricesShown() && orderTotal(item.order) !== null ? ` · ${money(orderTotal(item.order))}` : ""}</span></li>`).join("");
     $("#complete-orders").hidden = false;
     $("#complete-location").hidden = true;
     const totals = done.map(item => orderTotal(item.order));
@@ -1468,9 +1472,9 @@ function renderAccountConflicts(conflicts) {
   accountConflicts = conflicts;
   $("#account-conflicts").hidden = !conflicts.length;
   $("#account-conflict-choices").innerHTML = conflicts.map((conflict, index) => `<fieldset>
-    <legend>${escape(conflict.label)}</legend>
-    <label><input type="radio" name="account-conflict-${index}" value="saved" ${conflict.choice === "saved" ? "checked" : ""}><span><strong>Use saved value</strong><small>${escape(conflict.saved)}</small></span></label>
-    <label><input type="radio" name="account-conflict-${index}" value="draft" ${conflict.choice === "draft" ? "checked" : ""}><span><strong>Use my edit</strong><small>${escape(conflict.draft)}</small></span></label>
+    <legend class="sc-label">${escape(conflict.label)}</legend>
+    <label class="sc-tick" data-card><input type="radio" name="account-conflict-${index}" value="saved" ${conflict.choice === "saved" ? "checked" : ""}><span><strong>Use saved value</strong><small class="sc-hint">${escape(conflict.saved)}</small></span></label>
+    <label class="sc-tick" data-card><input type="radio" name="account-conflict-${index}" value="draft" ${conflict.choice === "draft" ? "checked" : ""}><span><strong>Use my edit</strong><small class="sc-hint">${escape(conflict.draft)}</small></span></label>
   </fieldset>`).join("");
 }
 function readAccountConflictChoices() {
@@ -1615,13 +1619,16 @@ function historySchedule(order) {
   const every = order.standing?.every;
   if ([1, 2, 4, "month"].includes(every)) parts.push(`Standing order, ${every === "month" ? "every month" : every === 1 ? "every week" : `every ${every} weeks`}`);
   const once = Array.isArray(order.repeatLines) && order.repeatLines.length ? " This delivery only: the next one goes back to your usual bags." : "";
-  const amended = Number.isSafeInteger(order.amendedAt) ? `<p class="history-amended">${order.amendedByCustomer ? "You changed the bags" : "Updated by Strangers"} on ${pastDay(order.amendedAt)}. The bags below are the updated order.${once}</p>` : "";
+  const amended = Number.isSafeInteger(order.amendedAt) ? `<p class="history-amended sc-notice" data-plain>${order.amendedByCustomer ? "You changed the bags" : "Updated by Strangers"} on ${pastDay(order.amendedAt)}. The bags below are the updated order.${once}</p>` : "";
   const request = order.standingRequest, valid = request && !order.standing && [1, 2, 4, "month"].includes(request.every);
   const asked = !valid ? "" : request.status === "declined" ? `You asked for this to repeat ${everyLabel(request.every)}. It hasn't been set up as a standing order. ${contactLink(order)} if you'd like a regular order.`
     : request.status === "requested" ? `You asked for this to repeat ${everyLabel(request.every)}. Strangers will confirm the standing order and its dispatch day.` : "";
   return (parts.length ? `<p class="history-schedule">${parts.join(" · ")}</p>` : "") + (asked ? `<p class="history-standing-request">${asked}</p>` : "") + amended;
 }
 const everyLabel = (every) => every === "month" ? "every month" : every === 1 ? "every week" : `every ${every} weeks`;
+// Each status keeps the shared colour for its kind; its words always say which it is.
+const STATE_TONES = { New: "info", Preparing: "warn", "Returned to sender": "bad", Cancelled: "bad" };
+const stateTone = status => STATE_TONES[status] || "ok";
 function historyStatus(order) {
   const states = ["New", "Preparing", "Ready", "Dispatched"];
   const collection = order.delivery === "Roastery collection";
@@ -1643,13 +1650,13 @@ function historyStatus(order) {
   const returned = order.status === "Dispatched" && order.deliveryIssue === "returned" && session?.customer && !order.preview && isPostalDelivery(order.delivery);
   const status = returned ? "Returned to sender" : delivered ? "Delivered" : Object.hasOwn(descriptions, order.status) ? order.status : "Status unavailable";
   const description = returned ? `Royal Mail has returned your parcel. ${contactLink(order)} for help with your order.` : delivered ? "Delivery confirmed by Royal Mail." : descriptions[status] || `${contactLink(order)} for an update.`;
-  const badge = `<span class="order-state status-${status.toLowerCase().replaceAll(" ", "-")}">${escape(statusLabel(status))}</span>`;
-  if (status === "Cancelled" && order.skipped) return `<span class="order-state status-cancelled">Skipped</span><p class="history-cancelled">${order.skipped.customer ? "You skipped this delivery." : "Strangers skipped this delivery."} ${hasStandingFollowUp(order) ? "A follow-up order was created. Check its current status in My orders." : "Your next delivery isn’t confirmed yet."}</p>`;
-  if (status === "Cancelled") return `${badge}<p class="history-cancelled">This order was cancelled.${order.invoice ? ` Cancelling an order doesn’t automatically cancel its invoice or issue a refund. ${contactLink(order)} if you need help with your balance.` : " No further preparation updates are expected."}</p>`;
+  const badge = `<span class="order-state sc-status status-${status.toLowerCase().replaceAll(" ", "-")}" data-tone="${stateTone(status)}">${escape(statusLabel(status))}</span>`;
+  if (status === "Cancelled" && order.skipped) return `<span class="order-state sc-status status-cancelled" data-tone="bad">Skipped</span><p class="history-cancelled sc-notice" data-tone="bad" data-plain>${order.skipped.customer ? "You skipped this delivery." : "Strangers skipped this delivery."} ${hasStandingFollowUp(order) ? "A follow-up order was created. Check its current status in My orders." : "Your next delivery isn’t confirmed yet."}</p>`;
+  if (status === "Cancelled") return `${badge}<p class="history-cancelled sc-notice" data-tone="bad" data-plain>This order was cancelled.${order.invoice ? ` Cancelling an order doesn’t automatically cancel its invoice or issue a refund. ${contactLink(order)} if you need help with your balance.` : " No further preparation updates are expected."}</p>`;
   return `<div class="history-status">${badge}<p>${description}</p></div>${current >= 0 ? `<ol class="history-progress" aria-label="Order progress">${states.map((step, i) => {
     // The last stage has nothing after it: reaching it finishes the order.
     const done = i < current || (i === current && i === states.length - 1);
-    return `<li ${done ? 'class="done"' : ""} ${i === current ? 'aria-current="step"' : ""}><span class="progress-marker" aria-hidden="true">${done ? "✓" : i + 1}</span><span>${escape(statusLabel(step))}<span class="sr-only">${done ? ", completed" : i === current ? ", current stage" : ", not reached"}</span></span></li>`;
+    return `<li ${done ? 'class="done"' : ""} ${i === current ? 'aria-current="step"' : ""}><span class="progress-marker" aria-hidden="true">${done ? "✓" : i + 1}</span><span>${escape(statusLabel(step))}<span class="sc-said">${done ? ", completed" : i === current ? ", current stage" : ", not reached"}</span></span></li>`;
   }).join("")}</ol>` : ""}`;
 }
 function historyTrackingUrl(order, link = order.trackingUrl) {
@@ -1674,7 +1681,7 @@ function historyParcelTracking(order) {
     const label = `Box ${box.number} of ${boxes.length}`;
     const status = Object.hasOwn(statuses, box.status) ? statuses[box.status] : statuses.unknown;
     return `<li><div><strong>${escape(label)}</strong><small>${status}</small>${tracking && box.trackingNumber ? `<span class="history-reference">${escape(box.trackingNumber)}</span>` : ""}</div>${tracking
-      ? `<a class="button button-outline" href="${escape(tracking)}" target="_blank" rel="noopener noreferrer" aria-label="Track ${escape(label.toLowerCase())} (opens in a new tab)">Track box</a>` : ""}</li>`;
+      ? `<a class="sc-button" data-kind="quiet" href="${escape(tracking)}" target="_blank" rel="noopener noreferrer" aria-label="Track ${escape(label.toLowerCase())} (opens in a new tab)">Track box</a>` : ""}</li>`;
   }).join("");
   return `<section class="history-parcels" aria-label="Parcel tracking"><h4>${heading}</h4><ul>${rows}</ul></section>`;
 }
@@ -1712,13 +1719,13 @@ function historyCard(order, expanded) {
     : !isDelivery ? "No delivery charge"
     : order.freeDelivery ? "Free delivery for this account"
     : `Free on orders of ${money(FREE_SHIPPING_FROM_PENCE)} or more`;
-  return `<article class="history-card" data-history-order="${escape(order.id)}"><div class="history-card-head"><h3>${pastDay(order.createdAt)}</h3>${pricesShown() && orderTotal(order) !== null ? `<strong>${money(orderTotal(order))}</strong>` : ""}</div><p class="history-summary">${escape(shortOrder(order.id))} · ${bagCount(order.packs)} · ${escape(deliveryName(order.delivery))}${locationName ? " · " + escape(locationName) : ""}</p>${order.reference ? `<p class="history-summary">Reference: ${escape(order.reference)}</p>` : ""}${historySchedule(order)}${historyStatus(order)}${order.standingIssue ? `<p class="standing-hint">Your next standing delivery needs a check from Strangers. ${contactLink(order)} before expecting it.</p>` : ""}
+  return `<article class="history-card sc-panel" data-kind="inset" data-history-order="${escape(order.id)}"><div class="history-card-head"><h3>${pastDay(order.createdAt)}</h3>${pricesShown() && orderTotal(order) !== null ? `<strong>${money(orderTotal(order))}</strong>` : ""}</div><p class="history-summary">${escape(shortOrder(order.id))} · ${bagCount(order.packs)} · ${escape(deliveryName(order.delivery))}${locationName ? " · " + escape(locationName) : ""}</p>${order.reference ? `<p class="history-summary">Reference: ${escape(order.reference)}</p>` : ""}${historySchedule(order)}${historyStatus(order)}${order.standingIssue ? `<p class="standing-hint">Your next standing delivery needs a check from Strangers. ${contactLink(order)} before expecting it.</p>` : ""}
     ${parcels}
     ${trackingUrl && order.trackingNumbers?.length === 1 ? `<p class="history-reference">Tracking number <strong>${escape(order.trackingNumbers[0])}</strong></p>` : ""}
-    ${trackingUrl ? `<a class="button button-outline history-tracking" data-order-tracking="${escape(order.id)}" href="${escape(trackingUrl)}" target="_blank" rel="noopener noreferrer">Track delivery <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg><span class="sr-only">(opens in a new tab)</span></a>` : ""}
-    <details class="history-details" ${expanded.has(order.id) ? "open" : ""}><summary>Order details · ${bagCount(order.packs)}</summary><p class="history-id">${escape(order.id)}</p><ul class="history-lines">${order.lines.map(line => `<li><span>${line.quantity} × ${escape(coffeeName(line))}</span><small>${escape(line.packLabel)} · ${escape(line.grindLabel)}</small>${pricesShown() ? `<strong>${money(line.price * line.quantity)}</strong>` : ""}</li>`).join("")}${Number.isSafeInteger(order.deliveryPence) && pricesShown() ? `<li><span>${deliveryLabel}</span><small>${deliveryReason}</small><strong>${order.deliveryPence ? money(order.deliveryPence) : "Free"}</strong></li>` : ""}</ul>${order.customerNote ? `<p class="history-address"><b>Your comments</b><br>${escape(order.customerNote)}</p>` : ""}${locationName ? `<p class="history-address"><b>Location at order</b><br>${escape(locationName)}</p>` : ""}${snapshot?.address && isDelivery ? `<p class="history-address"><b>Delivery address at order</b><br>${escape(snapshot.address)}<br>${escape(snapshot.postcode || "")}</p>` : ""}${order.deliveryNotes ? `<p class="history-address">${escape(order.deliveryNotes)}</p>` : ""}${order.paymentTerms ? `<p class="payment-terms">Payment terms: ${escape(order.paymentTerms.label)}${order.paymentTerms.note ? `<br>${escape(order.paymentTerms.note)}` : ""}</p>` : ""}</details>
-    ${standingChangeable(order) ? `<div class="standing-actions"><button class="button button-dark" type="button" data-standing-change="${escape(order.id)}">Change bags</button><button class="button button-outline" type="button" data-standing-skip="${escape(order.id)}">Skip this delivery</button></div><p class="standing-hint">You can change or skip this delivery until it's dispatched.</p><p class="quantity-error standing-reload-error" role="status" hidden></p>` : ""}
-    <button class="button button-outline history-reorder" type="button" data-reorder="${escape(order.id)}" ${pendingAttempt ? "disabled" : ""}>Order again</button></article>`;
+    ${trackingUrl ? `<a class="sc-button history-tracking" data-kind="quiet" data-order-tracking="${escape(order.id)}" href="${escape(trackingUrl)}" target="_blank" rel="noopener noreferrer">Track delivery <svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg><span class="sc-said">(opens in a new tab)</span></a>` : ""}
+    <details class="history-details sc-fold" ${expanded.has(order.id) ? "open" : ""}><summary>Order details · ${bagCount(order.packs)}</summary><p class="history-id">${escape(order.id)}</p><ul class="history-lines">${order.lines.map(line => `<li><span>${line.quantity} × ${escape(coffeeName(line))}</span><small>${escape(line.packLabel)} · ${escape(line.grindLabel)}</small>${pricesShown() ? `<strong>${money(line.price * line.quantity)}</strong>` : ""}</li>`).join("")}${Number.isSafeInteger(order.deliveryPence) && pricesShown() ? `<li><span>${deliveryLabel}</span><small>${deliveryReason}</small><strong>${order.deliveryPence ? money(order.deliveryPence) : "Free"}</strong></li>` : ""}</ul>${order.customerNote ? `<p class="history-address"><b>Your comments</b><br>${escape(order.customerNote)}</p>` : ""}${locationName ? `<p class="history-address"><b>Location at order</b><br>${escape(locationName)}</p>` : ""}${snapshot?.address && isDelivery ? `<p class="history-address"><b>Delivery address at order</b><br>${escape(snapshot.address)}<br>${escape(snapshot.postcode || "")}</p>` : ""}${order.deliveryNotes ? `<p class="history-address">${escape(order.deliveryNotes)}</p>` : ""}${order.paymentTerms ? `<p class="payment-terms sc-panel" data-kind="inset">Payment terms: ${escape(order.paymentTerms.label)}${order.paymentTerms.note ? `<br>${escape(order.paymentTerms.note)}` : ""}</p>` : ""}</details>
+    ${standingChangeable(order) ? `<div class="standing-actions"><button class="sc-button" type="button" data-standing-change="${escape(order.id)}">Change bags</button><button class="sc-button" data-kind="quiet" type="button" data-standing-skip="${escape(order.id)}">Skip this delivery</button></div><p class="standing-hint">You can change or skip this delivery until it's dispatched.</p><p class="sc-problem standing-reload-error" role="status" hidden></p>` : ""}
+    <button class="sc-button history-reorder" data-kind="quiet" type="button" data-reorder="${escape(order.id)}" ${pendingAttempt ? "disabled" : ""}>Order again</button></article>`;
 }
 function renderOrderHistory() {
   const list = $("#order-history");
@@ -1730,7 +1737,7 @@ function renderOrderHistory() {
   const scroller = $("#orders-body");
   const oldTop = selector ? active.getBoundingClientRect().top : null;
 
-  list.innerHTML = history.length ? history.map(order => historyCard(order, expanded)).join("") : '<div class="history-empty"><h3>No orders yet</h3><p>Your orders will appear here once you place one. You can then track progress or order again.</p></div>';
+  list.innerHTML = history.length ? history.map(order => historyCard(order, expanded)).join("") : '<div class="history-empty sc-panel sc-empty" data-kind="inset"><h3 class="sc-heading">No orders yet</h3><p>Your orders will appear here once you place one. You can then track progress or order again.</p></div>';
   if (!selector) return;
   const updated = list.querySelector(`[data-history-order="${CSS.escape(card.dataset.historyOrder)}"]`);
   const action = selector === ".history-parcels a"
@@ -1871,12 +1878,12 @@ function renderDeliveryCalendar({ events, through, today, capped, laterOrders })
   const list = $("#upcoming-calendar");
   list.innerHTML = [...dates].map(([date, orders]) => `<section class="delivery-day">
     <h3>${date ? `<time datetime="${escape(date)}">${dueDay(date)}</time>` : "Awaiting a date"}</h3>
-    <ul>${orders.map(order => `<li class="${order.projected ? "delivery-projected" : ""}">
+    <ul class="sc-rows">${orders.map(order => `<li class="sc-row${order.projected ? " delivery-projected" : ""}">
       <span><strong>${order.projected ? "Standing order" : escape(order.reference === order.id ? shortOrder(order.id) : order.reference)}</strong>
         <small>${escape([order.branch, order.method && deliveryName(order.method)].filter(Boolean).join(" · "))}</small></span>
       <span class="delivery-state">${order.projected ? "Projected" : !date ? "Received" : date < today ? "Awaiting dispatch or collection" : "Confirmed"}</span>
     </li>`).join("")}</ul></section>`).join("");
-  if (!events.length) list.innerHTML = '<div class="history-empty"><h3>No upcoming deliveries</h3><p>Open orders and confirmed dates will appear here.</p></div>';
+  if (!events.length) list.innerHTML = '<div class="history-empty sc-panel sc-empty" data-kind="inset"><h3 class="sc-heading">No upcoming deliveries</h3><p>Open orders and confirmed dates will appear here.</p></div>';
   $("#upcoming-status").textContent = `${capped ? "Showing the first 200 open orders. Projections are unavailable for this list." : "Up to " + dueDay(through) + "."}${laterOrders && !capped ? ` ${laterOrders} confirmed ${laterOrders === 1 ? "order is" : "orders are"} scheduled after this period.` : ""}`;
 }
 async function loadUpcoming(visit = ordersVisit) {
@@ -2156,10 +2163,10 @@ function standingQuantityLimit(line) {
 function drawStanding() {
   $("#standing-lines").innerHTML = standing.lines.map((l, i) => {
     const name = coffeeName(l), label = escape(`${name}, ${l.packLabel}, ${l.grindLabel}`), id = `standing-qty-${i}`;
-    return `<div class="standing-line"><span><b>${escape(name)}</b><small>${escape(l.packLabel)} · ${escape(l.grindLabel)}${pricesShown() && l.price ? ` · ${money(l.price)} each` : ""}</small><small class="standing-left-out" hidden>Left out</small></span><div class="stepper">
-      <button type="button" data-step="-1" data-for="${id}" aria-label="Decrease bags of ${label}">−</button>
-      <input id="${id}" type="number" inputmode="numeric" enterkeyhint="done" min="0" max="${standingQuantityLimit(l)}" step="1" value="${l.quantity}" data-standing-line="${i}" aria-label="Bags of ${label}">
-      <button type="button" data-step="1" data-for="${id}" aria-label="Increase bags of ${label}">+</button></div></div>`;
+    return `<div class="standing-line sc-panel" data-kind="inset"><span><b>${escape(name)}</b><small class="sc-hint">${escape(l.packLabel)} · ${escape(l.grindLabel)}${pricesShown() && l.price ? ` · ${money(l.price)} each` : ""}</small><small class="standing-left-out sc-hint" hidden>Left out</small></span><div class="stepper sc-stepper">
+      <button type="button" data-step="-1" data-for="${id}" aria-label="Decrease bags of ${label}">${MINUS}</button>
+      <span class="sc-stepper-box"><input id="${id}" type="number" inputmode="numeric" enterkeyhint="done" min="0" max="${standingQuantityLimit(l)}" step="1" value="${l.quantity}" data-standing-line="${i}" aria-label="Bags of ${label}"></span>
+      <button type="button" data-step="1" data-for="${id}" aria-label="Increase bags of ${label}">${PLUS}</button></div></div>`;
   }).join("") || '<p class="standing-empty">No bags yet: add a coffee below.</p>';
   drawStandingTotals();
 }
@@ -2426,6 +2433,7 @@ function showAnnouncement() {
   $("#announcement-title").hidden = !a.title;
   $("#announcement-message").textContent = a.message;
   bar.classList.toggle("important", a.tone === "important");
+  bar.dataset.tone = a.tone === "important" ? "warn" : "info";
   bar.hidden = false;
 }
 $("#announcement-close").addEventListener("click", () => {
@@ -2463,21 +2471,21 @@ function customerInvoiceCard(invoice, expanded) {
   const showPaymentInstructions = status.outstanding && !changed;
   const base = "/api/wholesale/invoices/" + encodeURIComponent(invoice.id);
   const checked = payment.checkedAt ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" }).format(new Date(payment.checkedAt)) : "";
-  return `<article class="customer-invoice-card" data-customer-invoice="${escape(invoice.id)}" aria-labelledby="customer-invoice-${escape(invoice.id)}">
+  return `<article class="customer-invoice-card sc-panel" data-kind="solid" data-customer-invoice="${escape(invoice.id)}" aria-labelledby="customer-invoice-${escape(invoice.id)}">
     <div class="invoice-card-head"><div><h3 id="customer-invoice-${escape(invoice.id)}">${escape(invoice.number)}</h3>
       <p class="invoice-card-date">${escape(invoiceDay(invoice.invoiceDate))}${invoice.deliveryLocation?.name ? " · " + escape(invoice.deliveryLocation.name) : ""}</p>
       ${invoice.originalInvoiceNumber ? `<p class="invoice-card-date">Replaces invoice ${escape(invoice.originalInvoiceNumber)}</p>` : ""}</div>
       <div class="invoice-card-total"><strong>${voided || settled ? money(0) + " due" : money(invoice.payment.totalPence ?? invoice.totals.grossPence)}</strong>${voided || settled ? "" : "<span>Invoice total</span>"}</div>
     </div>
     <div class="invoice-position">${status.html}</div>
-    ${cancellationReview ? `<p class="invoice-review-note">${escape(cancellationReview.reason)} Please wait for confirmation before paying.</p>` : ""}
+    ${cancellationReview ? `<p class="invoice-review-note sc-notice" data-tone="warn" data-plain>${escape(cancellationReview.reason)} Please wait for confirmation before paying.</p>` : ""}
     ${checked ? `<p class="invoice-checked">Payment status checked ${escape(checked)}</p>` : ""}
     ${changed ? '<p class="history-summary">The original invoice shows the details at issue. Check the current copy for the latest status.</p>' : ""}
     <div class="invoice-links">
       ${invoicePdfLink("status", base + "/status/pdf", "Current invoice PDF", invoice.number, true)}
       ${invoicePdfLink("original", base + "/pdf", "Original invoice PDF", invoice.number)}
     </div>
-    <details class="invoice-details" ${expanded.has(String(invoice.id)) ? "open" : ""}><summary>Payment history, receipts and details</summary>
+    <details class="invoice-details sc-fold" ${expanded.has(String(invoice.id)) ? "open" : ""}><summary>Payment history, receipts and details</summary>
       <div class="invoice-detail-body">
         <section class="invoice-history" aria-label="Payment history">
           <h4>Payment history</h4>
@@ -2485,7 +2493,7 @@ function customerInvoiceCard(invoice, expanded) {
         <p class="invoice-postal"><b>Billed to</b><br>${escape([invoice.billTo.name, invoice.billTo.address, invoice.billTo.postcode].filter(Boolean).join("\n"))}</p>
         ${showPaymentInstructions && invoice.paymentTerms ? `<p class="invoice-detail-note" data-payment-instructions hidden>${escape(invoice.paymentTerms.label)}${invoice.paymentTerms.note ? " · " + escape(invoice.paymentTerms.note) : ""}</p>` : ""}
         <p class="invoice-detail-note">${invoice.orderIds?.length > 1 ? invoice.orderIds.length + " orders" : "Order " + escape(shortOrder(invoice.orderId))}${invoice.orderReference ? " · " + escape(invoice.orderReference) : ""}</p>
-        <dl class="invoice-amounts"><div><dt>Net subtotal</dt><dd>${money(invoice.totals.netPence)}</dd></div><div><dt>VAT</dt><dd>${money(invoice.totals.vatPence)}</dd></div><div><dt>${voided || changed ? "Original invoice total" : "Invoice total"}</dt><dd>${money(invoice.totals.grossPence)}</dd></div></dl>
+        <dl class="invoice-amounts sc-sums"><div><dt>Net subtotal</dt><dd>${money(invoice.totals.netPence)}</dd></div><div><dt>VAT</dt><dd>${money(invoice.totals.vatPence)}</dd></div><div><dt>${voided || changed ? "Original invoice total" : "Invoice total"}</dt><dd>${money(invoice.totals.grossPence)}</dd></div></dl>
         ${showPaymentInstructions && invoice.paymentInstructions ? `<p class="invoice-postal" data-payment-instructions hidden><b>How to pay</b><br>${escape(invoice.paymentInstructions)}</p>` : ""}
       </div>
     </details>
@@ -2522,7 +2530,8 @@ function customerPaymentStatus(invoice, record) {
     tone = overdue ? "overdue" : "unpaid"; detail = due ? "Due " + invoiceDay(due) : "Payment due under the agreed terms";
   }
   const outstanding = !paid && !voided && !review && payment.outstandingPence > 0;
-  const html = `<div class="invoice-status-line"><span class="invoice-state ${tone}">${label}</span> <span${label === "Paid" && paidDate ? ' class="invoice-paid-date"' : ""}>${detail === null ? contactLink() + " to confirm the current balance." : escape(detail)}</span>${!voided && payment.hasVoidedPayment ? '<span class="invoice-state review">Payment voided</span>' : ""}</div>
+  const look = { paid: "ok", unpaid: "warn", overdue: "bad", review: "warn", voided: "plain" }[tone];
+  const html = `<div class="invoice-status-line"><span data-tone="${look}" class="sc-status invoice-state ${tone}">${label}</span> <span${label === "Paid" && paidDate ? ' class="invoice-paid-date"' : ""}>${detail === null ? contactLink() + " to confirm the current balance." : escape(detail)}</span>${!voided && payment.hasVoidedPayment ? '<span data-tone="warn" class="sc-status invoice-state review">Payment voided</span>' : ""}</div>
     ${outstanding ? `<p class="invoice-balance${partial ? " partial" : ""}">${partial ? "Remaining balance" : "Outstanding"} <strong>${money(payment.outstandingPence)}</strong></p>` : ""}`;
   return { html, outstanding, stale };
 }
@@ -2532,8 +2541,8 @@ function invoiceDay(value) {
 }
 function invoicePdfLink(kind, path, label, number, primary = false) {
   const attribute = kind === "original" ? "data-invoice-pdf" : `data-invoice-${kind}-pdf`;
-  return `<a class="button ${primary ? "button-dark" : "button-outline"} invoice-pdf" ${attribute} href="${escape(path)}" target="_blank" rel="noopener">
-    ${label}<span class="sr-only"> for ${escape(number)} (opens in a new tab)</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
+  return `<a class="sc-button invoice-pdf" ${primary ? "" : 'data-kind="quiet"'} ${attribute} href="${escape(path)}" target="_blank" rel="noopener">
+    ${label}<span class="sc-said"> for ${escape(number)} (opens in a new tab)</span><svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
   </a>`;
 }
 function paymentHistoryHtml(invoice, record) {
@@ -2545,16 +2554,16 @@ function paymentHistoryHtml(invoice, record) {
   const missingDates = record.appliedPence > entries.reduce((sum, entry) => sum + entry.amountPence, 0);
   const receipt = record.receiptAvailable === true && payments.length
     ? invoicePdfLink("receipt", "/api/wholesale/invoices/" + encodeURIComponent(invoice.id) + "/receipt/pdf", "Payment receipt PDF", invoice.number) : "";
-  return `${rows.length ? `<dl class="invoice-amounts">${rows.join("")}</dl>` : '<p class="invoice-detail-note">No verified payments or credits to show.</p>'}
+  return `${rows.length ? `<dl class="invoice-amounts sc-sums">${rows.join("")}</dl>` : '<p class="invoice-detail-note">No verified payments or credits to show.</p>'}
     ${missingDates ? '<p class="invoice-detail-note">Some amounts have no confirmed payment or credit date.</p>' : ""}${receipt}`;
 }
 function adjustmentHtml(item) {
   if (!["credit", "refund"].includes(item.kind) || typeof item.id !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(item.id) || !Number.isSafeInteger(item.grossPence) || item.grossPence >= 0) throw new Error("Invalid document");
   const label = item.kind === "credit" ? "Credit note" : "Refund";
   return `<li><a data-adjustment-pdf href="/api/wholesale/invoices/adjustments/${encodeURIComponent(item.id)}/pdf" target="_blank" rel="noopener">
-    <span>${label} ${escape(item.number || "")}<small>${escape(invoiceDay(item.day))} · PDF <span class="sr-only">(opens in a new tab)</span></small></span>
+    <span>${label} ${escape(item.number || "")}<small>${escape(invoiceDay(item.day))} · PDF <span class="sc-said">(opens in a new tab)</span></small></span>
     <strong>${money(item.grossPence)}</strong>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
+    <svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg>
   </a></li>`;
 }
 // Load evidence only for the open disclosure. A replaced card or a new visit must
@@ -2570,7 +2579,7 @@ function openInvoiceDocuments(details) {
   const panel = document.createElement("div");
   panel.className = "invoice-documents";
   panel.innerHTML = `${account ? '<ul class="invoice-adjustment-list"></ul>' : '<div class="invoice-payments"></div>'}
-    <p role="status" class="invoice-detail-note"></p><button type="button" class="button button-outline" hidden></button>`;
+    <p role="status" class="invoice-detail-note"></p><button type="button" class="sc-button" data-kind="quiet" hidden></button>`;
   (account ? details : details.querySelector(".invoice-history")).append(panel);
   const list = panel.firstElementChild, message = panel.querySelector("p"), more = panel.querySelector("button");
   const identity = session.me.id, customer = session.customer.id, revision = invoiceAccessRevision;
@@ -2653,21 +2662,21 @@ function renderCustomerInvoices({ summary, statementAvailable }, previousCount) 
 
   const statement = statementAvailable === true && pricesShown() ? `
     <section class="invoice-statement">
-      <a class="button button-dark" data-statement-pdf href="/api/wholesale/invoices/statement/pdf" download aria-describedby="statement-coverage">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></svg>Download statement PDF
+      <a class="sc-button" data-statement-pdf href="/api/wholesale/invoices/statement/pdf" download aria-describedby="statement-coverage">
+        <svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></svg>Download statement PDF
       </a>
       <p id="statement-coverage">Includes open invoices, those under review and those issued this month.</p>
     </section>` : "";
   $("#customer-invoice-summary").innerHTML = `
     <div><span>Outstanding</span><strong>${money(summary.outstandingPence)}</strong></div>
     <div><span>Overdue</span><strong>${money(summary.overduePence)}</strong></div>
-    ${summary.reviewCount ? `<p class="invoice-review-note">${summary.reviewCount} ${summary.reviewCount === 1 ? "invoice has an unconfirmed balance" : "invoices have unconfirmed balances"}. Totals exclude balances under review.</p>` : ""}
+    ${summary.reviewCount ? `<p class="invoice-review-note sc-notice" data-tone="warn" data-plain>${summary.reviewCount} ${summary.reviewCount === 1 ? "invoice has an unconfirmed balance" : "invoices have unconfirmed balances"}. Totals exclude balances under review.</p>` : ""}
     ${statement}`;
   showInvoiceAdjustments(!!statement, previousCount === null);
   if (active.matches("[data-statement-pdf]")) ($("[data-statement-pdf]") || $("#history-invoices")).focus({ preventScroll: true });
   $("#history-invoice-note").hidden = !summary.outstandingPence;
   $("#history-invoice-note").textContent = `${money(summary.outstandingPence)} outstanding${summary.overdueCount ? " · " + summary.overdueCount + " overdue" : ""} · View invoices`;
-  list.innerHTML = customerInvoices.length ? customerInvoices.map(invoice => customerInvoiceCard(invoice, expanded)).join("") : '<div class="history-empty"><h3>No invoices yet</h3><p>Your issued invoices will appear here. ' + contactLink() + ' if you need an invoice for an order.</p></div>';
+  list.innerHTML = customerInvoices.length ? customerInvoices.map(invoice => customerInvoiceCard(invoice, expanded)).join("") : '<div class="history-empty sc-panel sc-empty" data-kind="inset"><h3 class="sc-heading">No invoices yet</h3><p>Your issued invoices will appear here. ' + contactLink() + ' if you need an invoice for an order.</p></div>';
   for (const details of list.querySelectorAll("details[open]")) openInvoiceDocuments(details);
   $("#invoice-count").textContent = invoiceTotal ? `Showing ${customerInvoices.length} of ${invoiceTotal} ${invoiceTotal === 1 ? "invoice" : "invoices"}` : "";
   finishHistoryPage($("#invoice-more"), invoiceCursor, list, previousCount);
@@ -2747,7 +2756,7 @@ async function loadInvoices(append = false) {
       if (error.status === 401) goSignIn();
       return;
     }
-    if (!append && !hasInvoices) $("#customer-invoices-list").innerHTML = '<div class="history-empty"><h3>Couldn’t load invoices</h3><p>Use Refresh invoices to try again.</p></div>';
+    if (!append && !hasInvoices) $("#customer-invoices-list").innerHTML = '<div class="history-empty sc-panel sc-empty" data-kind="inset"><h3 class="sc-heading">Couldn’t load invoices</h3><p>Use Refresh invoices to try again.</p></div>';
     $("#invoice-count").textContent = append ? "Couldn’t load earlier invoices. Try again." : hasInvoices ? "Refresh unavailable. Showing the last loaded invoices." : error.message;
   } finally {
     if (current()) setInvoiceLoading(false);

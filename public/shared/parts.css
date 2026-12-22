@@ -14,7 +14,7 @@
   :where(.sc-ui,.sc-page,.sc-sheet,.sc-toast) :where(button,select,summary,label){-webkit-tap-highlight-color:transparent;touch-action:manipulation}
   :where(.sc-ui,.sc-page,.sc-sheet) :where(img,svg){display:block;max-width:100%}
   :where(.sc-ui,.sc-page,.sc-sheet,.sc-toast) [hidden]{display:none!important}
-  :where(body:has(>.sc-page)){margin:0;background:var(--sc-page)}
+  :where(body.sc-page,body:has(>.sc-page)){margin:0;background:var(--sc-page)}
 }
 
 @layer parts{
@@ -116,7 +116,7 @@
   /* Only inside a panel or window is there room to go darker and keep coloured words readable. Nor does it go darker twice. */
   :is(.sc-panel,.sc-sheet) .sc-panel[data-kind=inset]{background:var(--sc-sunk)}
   .sc-panel[data-kind=inset] .sc-panel[data-kind=inset]{background:var(--sc-surface)}
-  .sc-panel[data-kind=inset] :is(.sc-choice,.sc-tab-row){background:var(--sc-page)}
+  .sc-panel[data-kind=inset] :is(.sc-choice:not([data-kind=boxes]),.sc-tab-row){background:var(--sc-page)}
 
   /* ---------- buttons ---------- */
 
@@ -138,6 +138,8 @@
   .sc-button[aria-busy=true]{cursor:progress}
   .sc-buttons{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sc-space-4)}
   .sc-ring{flex:none;width:1.1em;height:1.1em;border:2px solid;border-inline-end-color:transparent;border-radius:var(--sc-corner-round);animation:sc-part-turn var(--sc-speed-spin) linear infinite}
+  /* A page that marks its own button busy and leaves its words alone still gets the ring. */
+  .sc-button[aria-busy=true]:not(:has(.sc-ring,svg))::after{content:"";flex:none;width:12px;height:12px;border:2px solid;border-inline-end-color:transparent;border-radius:var(--sc-corner-round);animation:sc-part-turn var(--sc-speed-spin) linear infinite}
   @keyframes sc-part-turn{to{rotate:1turn}}
 
   /* ---------- fields ---------- */
@@ -213,7 +215,12 @@
   .sc-choice>label>span,.sc-choice>button,.sc-tab-row>button{display:flex;flex:1 1 auto;align-items:center;justify-content:center;gap:var(--sc-space-3);min-width:var(--sc-touch-target);min-height:calc(var(--sc-control-size) - 8px);padding:var(--sc-space-2) var(--sc-pad-control-size);border:1px solid transparent;border-radius:var(--sc-corner-pill);
     background:none;color:var(--sc-quiet);font-size:var(--sc-type-label);font-weight:var(--sc-weight-strong);line-height:var(--sc-leading-snug);text-align:center;cursor:pointer;transition:background-color var(--sc-speed-press),color var(--sc-speed-press)}
   .sc-tab-row>button{flex:1 0 auto;white-space:nowrap}
-  .sc-choice>label>input:checked+span,.sc-choice>[aria-pressed=true],.sc-tab-row>[aria-selected=true]{background:var(--sc-chosen);color:var(--sc-accent-text);box-shadow:var(--sc-nudge)}
+  .sc-choice>label>input:checked+span,.sc-choice>[aria-pressed=true],.sc-tab-row>[aria-selected=true]{border-color:var(--sc-glass-edge);background:var(--sc-chosen);color:var(--sc-accent-text);box-shadow:var(--sc-nudge)}
+  /* Each option in a box of its own, for a choice inside a form. */
+  .sc-choice[data-kind=boxes]{gap:var(--sc-space-4);width:100%;padding:0;border-radius:0;background:none}
+  .sc-choice[data-kind=boxes]>label{display:flex;flex:1 1 0}
+  .sc-choice[data-kind=boxes]>label>span{min-height:var(--sc-control-size);padding:var(--sc-space-4) var(--sc-space-5);border-radius:var(--sc-field-size);background:var(--sc-sunk);color:var(--sc-text)}
+  .sc-choice[data-kind=boxes]>label>input:checked+span{border-color:var(--sc-accent);background:var(--sc-accent-soft);color:var(--sc-accent-text);box-shadow:none}
   .sc-choice>label>input:focus-visible+span{outline:var(--sc-ring-shown,var(--sc-ring-width)) solid var(--sc-focus);outline-offset:var(--sc-ring-gap)}
   :is(.sc-ui,.sc-page,.sc-sheet) .sc-tab-row>button:focus-visible{outline-offset:0}
   .sc-choice>label>input:disabled+span{text-decoration:line-through;cursor:not-allowed}
@@ -229,8 +236,19 @@
   sc-menu[align=end] .sc-menu-list:not([popover]){inset-inline-end:0}
   .sc-menu-list:not([data-open]){display:none}
   .sc-menu-list[data-open]{animation:sc-part-arrive var(--sc-move-size) var(--sc-ease-out)}
+  /* A menu the page opens with the browser's own popover, without <sc-menu>. */
+  .sc-menu-list:popover-open{display:block;animation:sc-part-arrive var(--sc-move-size) var(--sc-ease-out)}
+  .sc-menu-list::backdrop{display:none} /* Safari takes the colour of its own edges from even a clear one. */
   @keyframes sc-part-arrive{from{opacity:0;translate:0 -6px}}
   .sc-menu-list>:is(button,a){display:flex;align-items:center;gap:var(--sc-space-5);width:100%;min-height:var(--sc-touch-target);padding:var(--sc-space-4) var(--sc-space-6);border:0;border-radius:var(--sc-corner-small);background:none;color:inherit;font-size:var(--sc-type-detail);font-weight:var(--sc-weight-medium);line-height:var(--sc-leading-snug);text-align:start;text-decoration:none;cursor:pointer}
+  .sc-menu-list>:is(button,a)>span:not(.sc-status,.sc-count){display:grid;gap:var(--sc-space-1);min-width:0;overflow-wrap:anywhere}
+  .sc-menu-list :is(button,a)>span>strong{font-weight:var(--sc-weight-firm)}
+  /* One of these at a time: the chosen one has a tick. */
+  .sc-menu-list>[role=menuitemradio]::after{content:"";flex:none;width:20px;height:20px;margin-inline-start:auto;border-radius:var(--sc-corner-round);visibility:hidden;
+    background:var(--sc-accent);-webkit-mask:var(--sc-part-picture) center/contain no-repeat;mask:var(--sc-part-picture) center/contain no-repeat;
+    --sc-part-picture:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='black' fill-rule='evenodd' d='M12 0a12 12 0 1 0 0 24a12 12 0 0 0 0-24zM10.4 17.6 5.2 12.4 7 10.6 10.4 14 17 7.4 18.8 9.2z'/%3E%3C/svg%3E")}
+  .sc-menu-list>[aria-checked=true]{background:var(--sc-accent-soft);color:var(--sc-accent-text)}
+  .sc-menu-list>[aria-checked=true]::after{visibility:visible}
   .sc-menu-list>[data-kind=danger]{color:var(--sc-bad)}
   .sc-menu-list>:is(:disabled,[aria-disabled=true]){color:var(--sc-quiet);cursor:not-allowed}
   .sc-menu-list>hr{height:1px;margin:var(--sc-space-3) var(--sc-space-6);border:0;background:var(--sc-line)}
@@ -252,6 +270,12 @@
   .sc-sheet-foot{flex:none;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--sc-space-4);padding:var(--sc-space-6) var(--sc-space-8) var(--sc-space-8);border-block-start:1px solid var(--sc-line)}
   .sc-sheet[data-size=small] .sc-sheet-foot{padding-block-start:0;border:0}
   .sc-sheet[data-size=small] .sc-sheet-foot>.sc-button{flex:1 1 auto}
+  /* data-kind=glass lets the page behind show through. data-scroll=all moves everything between a head and foot that stay. */
+  .sc-sheet[data-kind=glass]{background:var(--sc-glass-thick);-webkit-backdrop-filter:var(--sc-blur);backdrop-filter:var(--sc-blur)}
+  .sc-sheet[data-scroll=all][open]{display:block;overflow:auto;overscroll-behavior:contain}
+  .sc-sheet[data-scroll=all] :is(.sc-sheet-head,.sc-sheet-foot){position:sticky;z-index:2;background:var(--sc-surface)}
+  .sc-sheet[data-scroll=all] .sc-sheet-head{inset-block-start:0;border-block-end:1px solid var(--sc-line)}
+  .sc-sheet[data-scroll=all] .sc-sheet-foot{inset-block-end:0}
   html:has(.sc-sheet[open]){overflow:hidden}
   @media (min-width:700px){
     .sc-sheet{inset:0;margin:auto}
@@ -268,23 +292,27 @@
 
   /* ---------- quantity ---------- */
 
-  sc-stepper{display:inline-flex;align-items:center;gap:var(--sc-space-1);min-height:var(--sc-control-size);border:1px solid var(--sc-control-line);border-radius:var(--sc-corner-pill);background:linear-gradient(var(--sc-sunk),var(--sc-sunk)) var(--sc-surface);font-weight:var(--sc-weight-firm)}
-  sc-stepper>button{flex:none;display:grid;place-items:center;width:var(--sc-control-size);height:var(--sc-control-size);margin-block:-1px;padding:0;border:0;border-radius:var(--sc-corner-pill);background:none;color:var(--sc-accent-text);cursor:pointer;transition:background-color var(--sc-speed-press),scale var(--sc-speed-press) var(--sc-ease-spring)}
-  sc-stepper>button:active:not([aria-disabled=true]){scale:.9}
-  sc-stepper>button[aria-disabled=true]{color:var(--sc-quiet);cursor:not-allowed}
-  sc-stepper>button[aria-disabled=true]>.sc-icon{opacity:.55}
-  sc-stepper .sc-icon{width:20px;height:20px;stroke-width:2.2}
+  /* <sc-stepper> does the counting itself. class="sc-stepper" is only the look, for a page that has its own rules for a typed number. */
+  :is(sc-stepper,.sc-stepper){display:inline-flex;align-items:center;gap:var(--sc-space-1);min-height:var(--sc-control-size);border:1px solid var(--sc-control-line);border-radius:var(--sc-corner-pill);background:linear-gradient(var(--sc-sunk),var(--sc-sunk)) var(--sc-surface);font-weight:var(--sc-weight-firm)}
+  :is(sc-stepper,.sc-stepper)>button{flex:none;display:grid;place-items:center;width:var(--sc-control-size);height:var(--sc-control-size);margin-block:-1px;padding:0;border:0;border-radius:var(--sc-corner-pill);background:none;color:var(--sc-accent-text);cursor:pointer;transition:background-color var(--sc-speed-press),scale var(--sc-speed-press) var(--sc-ease-spring)}
+  :is(sc-stepper,.sc-stepper)>button:active:not(:disabled,[aria-disabled=true]){scale:.9}
+  :is(sc-stepper,.sc-stepper)>button:is(:disabled,[aria-disabled=true]){color:var(--sc-quiet);cursor:not-allowed}
+  :is(sc-stepper,.sc-stepper)>button:is(:disabled,[aria-disabled=true])>.sc-icon{opacity:.55}
+  :is(sc-stepper,.sc-stepper) .sc-icon{width:20px;height:20px;stroke-width:2.2}
   .sc-stepper-box{position:relative;display:grid;width:3.4em;margin-block:-1px;border-radius:var(--sc-corner-small)}
   .sc-stepper-box::before{content:"";position:absolute;inset:6px 0;border-radius:inherit;background:var(--sc-chosen);box-shadow:var(--sc-nudge)}
-  sc-stepper[zero] .sc-stepper-box{width:4.9em}
+  :is(sc-stepper,.sc-stepper)[zero] .sc-stepper-box{width:4.9em}
   .sc-stepper-box>input{position:relative;width:100%;height:var(--sc-control-size);padding:0;border:0;border-radius:inherit;background:none;font-size:var(--sc-input-size);font-variant-numeric:tabular-nums;text-align:center}
+  .sc-stepper-box>input[aria-invalid=true]{border:2px solid var(--sc-bad)}
   :is(.sc-ui,.sc-page,.sc-sheet) .sc-stepper-box>input:focus-visible{outline-offset:0}
+  .sc-stepper-box>input[type=number]{-webkit-appearance:textfield;appearance:textfield}
+  .sc-stepper-box>input::-webkit-inner-spin-button,.sc-stepper-box>input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
   .sc-stepper-zero{position:absolute;inset:0;display:none;place-items:center;font-size:var(--sc-small-size);color:var(--sc-quiet);white-space:nowrap;pointer-events:none}
-  sc-stepper[data-zero] .sc-stepper-box:not(:focus-within)>.sc-stepper-zero{display:grid}
-  sc-stepper[data-zero] .sc-stepper-box:not(:focus-within)>input{color:transparent}
-  sc-stepper[disabled]{border-color:var(--sc-line)}
-  sc-stepper[disabled] .sc-stepper-box::before{background:none;box-shadow:none}
-  sc-stepper[disabled] input{color:var(--sc-quiet);-webkit-text-fill-color:currentColor;opacity:1}
+  :is(sc-stepper,.sc-stepper)[data-zero] .sc-stepper-box:not(:focus-within)>.sc-stepper-zero{display:grid}
+  :is(sc-stepper,.sc-stepper)[data-zero] .sc-stepper-box:not(:focus-within)>input{color:transparent}
+  :is(sc-stepper,.sc-stepper)[disabled]{border-color:var(--sc-line)}
+  :is(sc-stepper,.sc-stepper)[disabled] .sc-stepper-box::before{background:none;box-shadow:none}
+  :is(sc-stepper,.sc-stepper)[disabled] input{color:var(--sc-quiet);-webkit-text-fill-color:currentColor;opacity:1}
 
   /* ---------- messages ---------- */
 
@@ -294,6 +322,11 @@
   .sc-toast>button{flex:none;min-height:var(--sc-touch-target);margin:-6px -14px -6px 0;padding:0 var(--sc-space-6);border:0;border-radius:var(--sc-corner-pill);background:none;color:var(--sc-accent-text);font-weight:var(--sc-weight-title);cursor:pointer}
   .sc-notice{position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sc-space-2);padding:var(--sc-space-6) var(--sc-space-7);padding-inline-start:50px;border:1px solid transparent;border-radius:var(--sc-corner-inner);background:var(--sc-accent-soft);color:var(--sc-text);line-height:var(--sc-leading-snug)}
   .sc-notice .sc-link{color:inherit}
+  /* data-plain is a short note beside the thing it's about: no picture, and its words in the colour. */
+  .sc-notice[data-plain]{display:block;padding:var(--sc-space-5) var(--sc-space-6);border-radius:var(--sc-field-size);font-size:var(--sc-small-size);line-height:var(--sc-leading-normal)}
+  .sc-notice[data-plain][data-tone=ok]{color:var(--sc-ok)}
+  .sc-notice[data-plain][data-tone=warn]{color:var(--sc-warn)}
+  .sc-notice[data-plain][data-tone=bad]{color:var(--sc-bad)}
   .sc-notice::before{content:"";position:absolute;inset-block-start:var(--sc-space-6);inset-inline-start:var(--sc-space-7);width:22px;height:22px;background:var(--sc-accent-text);-webkit-mask:var(--sc-part-picture) center/contain no-repeat;mask:var(--sc-part-picture) center/contain no-repeat;
     --sc-part-picture:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 11.5V16M12 8h.01'/%3E%3C/svg%3E")}
   .sc-notice>:is(b,strong){font-weight:var(--sc-weight-firm)}
@@ -304,6 +337,12 @@
   .sc-notice[data-tone=bad]{background:var(--sc-bad-soft)}
   .sc-notice:is([data-tone=warn],[data-tone=bad])::before{background:var(--sc-warn);--sc-part-picture:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4 2.8 20h18.4zM12 10.5v4M12 17.2h.01'/%3E%3C/svg%3E")}
   .sc-notice[data-tone=bad]::before{background:var(--sc-bad)}
+  .sc-notice:is([data-plain],:has(>.sc-icon))::before{content:none}
+  /* A picture of its own, in place of the usual one. */
+  .sc-notice>.sc-icon{position:absolute;inset-block-start:var(--sc-space-6);inset-inline-start:var(--sc-space-7);width:22px;height:22px;color:var(--sc-accent-text)}
+  .sc-notice[data-tone=ok]>.sc-icon{color:var(--sc-ok)}
+  .sc-notice[data-tone=warn]>.sc-icon{color:var(--sc-warn)}
+  .sc-notice[data-tone=bad]>.sc-icon{color:var(--sc-bad)}
 
   /* ---------- lists and tables ---------- */
 
@@ -338,6 +377,15 @@
     .sc-table tbody>tr>th{display:block;padding-block-end:var(--sc-space-1);text-align:start}
   }
 
+  /* ---------- opens and closes ---------- */
+
+  .sc-fold>summary{display:flex;align-items:center;justify-content:space-between;gap:var(--sc-space-5);min-height:var(--sc-touch-target);color:var(--sc-accent-text);font-size:var(--sc-type-label);font-weight:var(--sc-weight-strong);line-height:var(--sc-leading-snug);list-style:none;cursor:pointer}
+  .sc-fold>summary::-webkit-details-marker{display:none}
+  .sc-fold>summary::after{content:"+";content:"+" / "";flex:none;font-size:var(--sc-type-section);font-weight:var(--sc-weight-medium);line-height:1}
+  .sc-fold[open]>summary::after{content:"\2212";content:"\2212" / ""}
+  .sc-fold[open]>:not(summary){animation:sc-part-show var(--sc-speed-content) var(--sc-ease-out)}
+  @keyframes sc-part-show{from{opacity:.3}}
+
   /* ---------- progress, nothing here yet, and loading ---------- */
 
   .sc-progress{display:grid;gap:var(--sc-space-4);line-height:var(--sc-leading-snug)}
@@ -366,6 +414,21 @@
   :is(.sc-ui,.sc-page) .sc-sk-photo{height:var(--sc-picture-size);border-radius:var(--sc-corner-inner)}
   :is(.sc-ui,.sc-page) .sc-sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 
+  /* The logo and its line, from core.js, and the window that covers a page until its sign-in has been checked.
+     Core.js writes how that window covers everything into the page itself. This is only how it looks. */
+  .sc-loading{display:grid;justify-items:center;gap:var(--sc-space-9);text-align:center}
+  .sc-loading-logo{display:block;width:144px;height:86px;background:currentColor;-webkit-mask:url(/logo.svg) center/contain no-repeat;mask:url(/logo.svg) center/contain no-repeat}
+  .sc-loading p{margin:0;color:var(--sc-quiet);font:var(--sc-weight-normal) var(--sc-type-label)/var(--sc-leading-normal) var(--sc-font-text)}
+  .sc-loading-track{display:block;width:112px;height:3px;overflow:hidden;border-radius:var(--sc-corner-pill);background:var(--sc-line)}
+  .sc-loading-track::before{content:"";display:block;width:45%;height:100%;border-radius:inherit;background:var(--sc-accent);animation:sc-part-pass 1.3s ease-in-out infinite}
+  @keyframes sc-part-pass{0%{translate:-110% 0}100%{translate:330% 0}}
+  #sc-session-shield[data-phase=error] .sc-loading-track{visibility:hidden}
+  #sc-session-shield button{min-width:144px;min-height:var(--sc-touch-target);padding:var(--sc-space-5) var(--sc-space-9);border:0;border-radius:var(--sc-corner-pill);background:var(--sc-accent);color:var(--sc-on-accent);font:var(--sc-weight-strong) var(--sc-type-label)/var(--sc-leading-snug) var(--sc-font-text);cursor:pointer}
+  #sc-session-shield button:focus-visible{outline:var(--sc-ring-shown,var(--sc-ring-width)) solid var(--sc-focus);outline-offset:var(--sc-ring-gap)}
+  /* Whatever was open goes at once, without its closing movement. */
+  html:is([data-sc-session-locked],[data-orders-locked]) :is(.sc-sheet,.sc-menu-list,.sc-toast){transition:none!important;animation:none!important}
+  html:is([data-sc-session-locked],[data-orders-locked]) .sc-sheet::backdrop{transition:none!important;animation:none!important}
+
   /* ---------- basket ---------- */
 
   .sc-lines{container-type:inline-size}
@@ -377,7 +440,7 @@
   .sc-line-words{grid-area:words;display:grid;gap:var(--sc-space-1);min-width:0}
   .sc-line-words>:first-child{font-weight:var(--sc-weight-firm)}
   .sc-line-price{grid-area:price;align-self:start;font-weight:var(--sc-weight-firm);font-variant-numeric:tabular-nums}
-  .sc-line>sc-stepper{grid-area:count;justify-self:start}
+  .sc-line>:is(sc-stepper,.sc-stepper){grid-area:count;justify-self:start}
   .sc-line>.sc-button{grid-area:remove;justify-self:end;margin-inline-end:calc(var(--sc-space-5) * -1);color:var(--sc-quiet)}
   @container (min-width:600px){
     .sc-line{grid-template:"picture words count price remove" auto/auto minmax(0,1fr) auto minmax(5em,auto) auto}
@@ -411,8 +474,8 @@
     .sc-button[data-kind=danger]:hover:not(:disabled,[aria-disabled=true]){background:linear-gradient(var(--sc-hover),var(--sc-hover)) var(--sc-bad-soft)}
     .sc-button[data-kind=remove]:hover:not(:disabled,[aria-disabled=true]){background:linear-gradient(var(--sc-hover),var(--sc-hover)) var(--sc-bad)}
     .sc-panel[data-kind=inset] .sc-button[data-kind=plain]:hover:not(:disabled,[aria-disabled=true]){color:var(--sc-text)}
-    sc-stepper>button:hover:not([aria-disabled=true]){background:var(--sc-accent-soft)}
-    .sc-toast>button:hover,:is(a,button).sc-row:hover:not([aria-current=true],[aria-pressed=true]),.sc-menu-list>:is(button,a):hover:not(:disabled,[aria-disabled=true]),.sc-nav a:hover:not([aria-current=page]){background:var(--sc-hover)}
+    :is(sc-stepper,.sc-stepper)>button:hover:not(:disabled,[aria-disabled=true]){background:var(--sc-accent-soft)}
+    .sc-toast>button:hover,:is(a,button).sc-row:hover:not([aria-current=true],[aria-pressed=true]),.sc-menu-list>:is(button,a):hover:not(:disabled,[aria-disabled=true],[aria-checked=true]),.sc-nav a:hover:not([aria-current=page]){background:var(--sc-hover)}
     :is(.sc-choice>button,.sc-tab-row>button):hover:not([aria-pressed=true],[aria-selected=true]),.sc-choice>label:hover>input:not(:checked,:disabled)+span{color:var(--sc-text)}
   }
   :is(a,button).sc-row:active:not([aria-current=true],[aria-pressed=true]),.sc-menu-list>:is(button,a):active:not(:disabled,[aria-disabled=true]){background:var(--sc-pressed)}
@@ -429,6 +492,7 @@
     html:has(.sc-header),html:has(.sc-total-bar),html:has(.sc-bottom),html:has(.sc-bottom):has(.sc-total-bar){scroll-padding-block:0}
     .sc-sheet[open]{display:block;overflow:auto}
     .sc-sheet-body{overflow:visible}
+    .sc-sheet[data-scroll=all] .sc-sheet-foot{position:static}
   }
   @media (prefers-contrast:more){
     :is(.sc-button,.sc-status,.sc-notice){border-color:currentColor}
@@ -437,17 +501,20 @@
   }
   @media (prefers-reduced-motion:reduce){
     /* Speeds are already nothing. A ring that can't turn becomes a plain mark beside the words. */
-    .sc-ring{border-inline-end-color:currentColor;border-style:dotted;animation:none}
-    :is(.sc-ui,.sc-page) .sc-sk-bar::after{display:none}
-    .sc-button:active,sc-stepper>button:active{scale:1}
+    .sc-ring,.sc-button[aria-busy=true]:not(:has(.sc-ring,svg))::after{border-inline-end-color:currentColor;border-style:dotted;animation:none}
+    :is(.sc-ui,.sc-page) .sc-sk-bar::after{display:none;animation:none}
+    .sc-loading-track::before{width:100%;opacity:.55;animation:none}
+    .sc-fold[open]>:not(summary){animation:none}
+    .sc-button:active,:is(sc-stepper,.sc-stepper)>button:active{scale:1}
   }
   @media (forced-colors:active){
-    :is(.sc-choice,.sc-tab-row){outline:1px solid ButtonText;outline-offset:-1px}
+    :is(.sc-choice:not([data-kind=boxes]),.sc-tab-row){outline:1px solid ButtonText;outline-offset:-1px}
+    .sc-choice[data-kind=boxes]>label>span{border-color:ButtonText}
     .sc-choice>label>input:checked+span,.sc-choice>[aria-pressed=true],.sc-tab-row>[aria-selected=true],.sc-nav [aria-current=page],.sc-bottom-bar [aria-current=page],.sc-row:is([aria-current=true],[aria-pressed=true]){forced-color-adjust:none;background:Highlight;color:HighlightText}
     .sc-tick>input,.sc-switch>input{-webkit-appearance:auto;appearance:auto}
     .sc-tick>input::before,.sc-switch>input::before{display:none}
-    .sc-select::after,.sc-search::before,.sc-notice::before,.sc-brand-mark{forced-color-adjust:none;background:CanvasText}
-    .sc-button:is(:disabled,[aria-disabled=true]):not([aria-busy=true]),.sc-menu-list>:is(:disabled,[aria-disabled=true]),sc-stepper>button[aria-disabled=true]{border-color:GrayText;color:GrayText}
+    .sc-select::after,.sc-search::before,.sc-notice::before,.sc-menu-list>[role=menuitemradio]::after,.sc-brand-mark,.sc-loading-logo{forced-color-adjust:none;background:CanvasText}
+    .sc-button:is(:disabled,[aria-disabled=true]):not([aria-busy=true]),.sc-menu-list>:is(:disabled,[aria-disabled=true]),:is(sc-stepper,.sc-stepper)>button:is(:disabled,[aria-disabled=true]){border-color:GrayText;color:GrayText}
     .sc-count{border:1px solid}
     .sc-row:is([aria-current=true],[aria-pressed=true]) :is(.sc-quiet,.sc-icon){color:HighlightText}
     .sc-row:is([aria-current=true],[aria-pressed=true]) .sc-status{forced-color-adjust:auto}

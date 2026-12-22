@@ -276,6 +276,7 @@ test("beta checkout: an unsent request survives reload and retries its exact rev
     await page.locator("#submit-preview-order").click();
     await page.locator("#preview-submit-error:not([hidden])").waitFor();
     assert.equal((await ownOrders(customer.id)).length, 0, "the first request never reached the Worker");
+    assert.equal(await page.locator("#preview-submit-error").evaluate((node) => getComputedStyle(node).marginBlock), "0px", "the message takes no more of the review than its words");
     const key = await cartKey(page), peer = await context.newPage();
     await peer.goto(srv.base + "/robots.txt");
     await peer.evaluate(key => { localStorage.removeItem(key); localStorage.removeItem(key + ".pending-order"); }, key);
@@ -285,7 +286,14 @@ test("beta checkout: an unsent request survives reload and retries its exact rev
     assert.equal(await page.locator('article[data-product="colombia"] button[type="submit"]').isDisabled(), true);
     await page.reload();
     await page.locator("#products article").first().waitFor();
-    await openWholesaleBasket(page); await page.locator("#review-order").click();
+    await openWholesaleBasket(page);
+    const [locked, grey] = await page.locator("#order-items [data-remove]").evaluate((node) => {
+      const probe = Object.assign(document.createElement("i"), { style: "color:var(--sc-quiet)" }); node.after(probe);
+      const quiet = getComputedStyle(probe).color; probe.remove();
+      return [node.disabled && getComputedStyle(node).color, quiet];
+    });
+    assert.equal(locked, grey, "Remove looks as locked as it is");
+    await page.locator("#review-order").click();
     await page.locator("#review-dialog").waitFor();
     assert.equal(await page.locator('#review-form [name="reference"]').inputValue(), "BETA-FROZEN-REFERENCE");
     assert.equal(await page.locator('#review-form [name="reference"]').getAttribute("readonly"), "");

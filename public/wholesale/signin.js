@@ -101,7 +101,7 @@
     $('#login-new').classList.toggle('is-return', next !== 'login');
     $('#registration-toggle').textContent = next === 'register' ? 'Already have an account? Sign in' : next === 'registered' ? 'Back to sign-in' : 'Request a wholesale account';
     $('#auth-back').hidden = ['login', 'register', 'registered'].includes(next);
-    $('#auth-back').className = next === 'sent' ? 'button button-dark login-back' : 'text-button login-back';
+    if (next === 'sent') delete $('#auth-back').dataset.kind; else $('#auth-back').dataset.kind = 'plain';
     $('#forgot-again').hidden = next !== 'sent';
     const titles = { login: 'Welcome back.', register: 'Join us.', registered: 'Request received.', changing: 'Choose your own password.', invite: 'Set up your account.', forgot: 'Reset your password.', sent: 'Check your inbox.', reset: 'Choose a new password.' };
     $('#login-title').textContent = titles[next];

@@ -239,7 +239,7 @@ for (const [name, options] of layouts) {
       await page.locator("#standing-dialog").waitFor({ state: "hidden" });
       await page.locator(`[data-standing-skip="${standing.id}"]`).click();
       const [skip, danger] = await page.locator("#standing-skip-confirm").evaluate((node) => {
-        const probe = Object.assign(document.createElement("i"), { style: "color:var(--bad)" }); document.body.append(probe);
+        const probe = Object.assign(document.createElement("i"), { style: "color:var(--sc-bad)" }); document.body.append(probe);
         const colour = getComputedStyle(probe).color; probe.remove();
         return [getComputedStyle(node).backgroundColor, colour];
       });
@@ -269,5 +269,104 @@ test("typed limits still apply to the shop's quantity boxes", { timeout: 60000 }
     await page.getByText(/Choose a whole number of bags, from 1 to 999/).first().waitFor();
     assert.equal(await page.locator("#mobile-basket").isHidden(), true);
     assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
+test("a wrong number is outlined in red, on the coffee and in the basket", { timeout: 60000 }, async () => {
+  for (const [name, options] of [["wrong-light", layouts[0][1]], ["wrong-dark", layouts[4][1]]]) {
+    const { context, page, errors, home } = await customerPage(name, options);
+    const ring = (input) => input.evaluate((node) => {
+      const probe = Object.assign(document.createElement("i"), { style: "color:var(--sc-bad)" }); node.closest("dialog,body").append(probe);
+      const bad = getComputedStyle(probe).color, look = getComputedStyle(node); probe.remove();
+      return look.borderTopStyle === "solid" && look.borderTopWidth === "2px" && look.borderTopColor === bad;
+    });
+    try {
+      await home();
+      const card = page.locator('article[data-product="brazil"]'), typed = card.locator('input[type="number"]');
+      await card.locator('button[type="submit"]').click();
+      assert.equal(await ring(typed), false);
+      await typed.fill("0"); await typed.press("Tab");
+      assert.equal(await ring(typed), true, "the coffee's own box");
+      await shot(page, `${name}-card`);
+      await openWholesaleBasket(page);
+      const line = page.locator("#line-qty-0");
+      assert.equal(await ring(line), false);
+      await line.fill("0"); await line.press("Tab");
+      assert.equal(await line.getAttribute("aria-invalid"), "true");
+      assert.equal(await ring(line), true, "and the one in the basket");
+      assert.equal(await page.locator("#review-order").isDisabled(), true);
+      await shot(page, `${name}-basket`);
+      await line.fill("6");
+      assert.equal(await ring(line), false, "gone once it's right");
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  }
+});
+
+// Each screen, and the size of ordinary words set in the browser (16 is usual).
+for (const [width, height, text] of [[390, 844, 24], [390, 664, 24], [390, 664, 16], [320, 568, 16], [844, 390, 16], [1280, 600, 16]]) {
+  test(`${width} by ${height} with ${text}px words: coffees in the basket can be seen and changed`, { timeout: 60000 }, async () => {
+    const { context, page, errors, home } = await customerPage(`room-${width}-${height}-${text}`, { viewport: { width, height }, hasTouch: width < 1000, isMobile: width < 1000 });
+    try {
+      await (await context.newCDPSession(page)).send("Page.setFontSizes", { fontSizes: { standard: text, fixed: 13 } });
+      await home();
+      for (const id of ["brazil", "house"]) await page.locator(`article[data-product="${id}"] button[type="submit"]`).click();
+      await openWholesaleBasket(page);
+      // How much of something shows, after everything it's inside has cut it.
+      const shown = (selector) => page.locator(selector).evaluate((node) => {
+        const own = node.getBoundingClientRect(); let top = Math.max(0, own.top), bottom = Math.min(innerHeight, own.bottom);
+        for (let around = node.parentElement; around; around = around.parentElement) if (getComputedStyle(around).overflowY !== "visible") { const box = around.getBoundingClientRect(); top = Math.max(top, box.top); bottom = Math.min(bottom, box.bottom); }
+        return Math.round(bottom - top);
+      });
+      const list = await shown("#order-items");
+      await shot(page, `room-${width}-${height}-${text}`);
+      assert.ok(list >= Math.min(190, height - 130), `${list}px of the coffees show as the basket opens`);
+      if (height > 500) for (const part of ["input", "[data-remove]"]) assert.ok(await inView(page.locator(`#order-items [data-line] ${part}`).first()), `the first coffee's ${part} needs no scrolling`);
+      for (const line of [0, 1]) {
+        const input = page.locator(`#line-qty-${line}`), more = page.locator("#order-items [data-line]").nth(line).locator('[data-step="1"]');
+        await more.scrollIntoViewIfNeeded(); await more.click();
+        assert.equal(await input.inputValue(), "2");
+        await input.scrollIntoViewIfNeeded(); assert.ok(await inView(input), `bags of coffee ${line + 1}`);
+      }
+      await page.getByRole("radio", { name: "Collect from the Roastery" }).check();
+      const review = page.locator("#review-order");
+      await review.scrollIntoViewIfNeeded(); assert.ok(await inView(review), "and Review order can be reached");
+      assert.ok(await inView(page.locator("#basket-dialog [data-close]")), "Close stays in view");
+      for (let left = 2; left; left--) {
+        const remove = page.locator("#order-items [data-remove]").last();
+        await remove.scrollIntoViewIfNeeded(); assert.ok(await inView(remove)); await remove.click();
+        assert.equal(await page.locator("#order-items [data-line]").count(), left - 1);
+      }
+      assert.ok(await fits(page));
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}
+
+test("the coffee search is big enough that an iPad doesn't zoom in", { timeout: 60000 }, async () => {
+  const { context, page, home } = await customerPage("search", layouts[3][1]);
+  try {
+    await home();
+    await page.locator("#search-toggle").click();
+    const search = page.locator("#coffee-search");
+    assert.ok(parseFloat(await search.evaluate((node) => getComputedStyle(node).fontSize)) >= 16);
+    await page.locator(".catalogue-search").evaluate((node) => Promise.all(node.getAnimations().map((moving) => moving.finished)));
+    const [words, room] = await search.evaluate((node) => {
+      const pen = document.createElement("canvas").getContext("2d"), look = getComputedStyle(node); pen.font = `${look.fontWeight} ${look.fontSize} ${look.fontFamily}`;
+      return [pen.measureText(node.placeholder).width, node.clientWidth];
+    });
+    assert.ok(words <= room, `what to search for isn't cut off: ${Math.round(words)}px in ${room}px`);
+    await shot(page, "search-ipad");
+  } finally { await context.close(); }
+});
+
+test("signing in with forced colours: a button's outline stands clear of its words", { timeout: 60000 }, async () => {
+  const context = await browser.newContext({ ...layouts[0][1], forcedColors: "active" }), page = await context.newPage();
+  try {
+    await page.goto(srv.base + "/wholesale/signin");
+    const button = page.getByRole("button", { name: "Request a wholesale account" });
+    await button.waitFor();
+    assert.ok(parseFloat(await button.evaluate((node) => getComputedStyle(node).paddingInlineStart)) >= 8);
+    await shot(page, "signin-forced");
   } finally { await context.close(); }
 });

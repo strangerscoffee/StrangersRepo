@@ -1,7 +1,7 @@
 // Local catalogue controls. Ordering, prices and identity checks stay in wholesale.js.
 export function createCoffeeChoices({ allowed, locked }) {
   const menu = document.createElement('div');
-  menu.id = 'coffee-choice-menu'; menu.className = 'coffee-choice-menu';
+  menu.id = 'coffee-choice-menu'; menu.className = 'coffee-choice-menu sc-menu-list';
   menu.setAttribute('popover', 'auto'); menu.setAttribute('role', 'menu');
   document.body.append(menu);
   let opener = null, choose = null, pressedOpenTrigger = false;
@@ -28,16 +28,15 @@ export function createCoffeeChoices({ allowed, locked }) {
     pressedOpenTrigger = false;
     if (menu.matches(':popover-open') && opener === button) { close(true); return; }
     close(); opener = button; choose = onChoose;
-    const caption = document.createElement('p'); caption.className = 'coffee-choice-caption'; caption.textContent = title;
+    const caption = document.createElement('p'); caption.className = 'coffee-choice-caption sc-menu-words sc-quiet'; caption.textContent = title;
     menu.replaceChildren(caption); menu.setAttribute('aria-label', title);
     for (const option of options) {
       const item = document.createElement('button'); item.type = 'button';
       item.dataset.choice = option.id; item.setAttribute('role', 'menuitemradio');
       item.setAttribute('aria-checked', String(option.id === selected));
       const copy = document.createElement('span'), label = document.createElement('strong'); label.textContent = option.label; copy.append(label);
-      if (option.hint) { const hint = document.createElement('small'); hint.textContent = option.hint; copy.append(hint); }
-      const check = document.createElement('span'); check.className = 'coffee-choice-check'; check.textContent = '✓'; check.setAttribute('aria-hidden', 'true');
-      item.append(copy, check); menu.append(item);
+      if (option.hint) { const hint = document.createElement('small'); hint.className = 'sc-hint'; hint.textContent = option.hint; copy.append(hint); }
+      item.append(copy); menu.append(item);
     }
     opener.setAttribute('aria-expanded', 'true'); menu.showPopover(); position();
   }

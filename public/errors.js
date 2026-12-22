@@ -111,7 +111,7 @@
   const ownFrame = detail => (String(detail || "").match(/[a-z][\w+.-]*:\/\/[^\s)]+|\/[\w./-]+\.(?:js|mjs)(?:\?[^\s)]*)?(?::\d+:\d+)?/gi) || []).some(ours);
   const browserNoise = (message, detail, file) => /^(?:Could not find identifiable element|Invalid call to runtime\.sendMessage\(\)\. Tab not found)\.?$/.test(message) && !(file && ours(file)) && !ownFrame(detail);
   const wholesaleSignin = app === "wholesale" && /^(?:\/wholesale)?\/signin(?:\.html)?$/.test(p);
-  const startupFiles = new Set(["/theme.css", "/wholesale/wholesale.css", "/shared/focus.js", "/shared/core.js", "/wholesale/terms.js", "/wholesale/signin.js"]);
+  const startupFiles = new Set(["/shared/tokens.css", "/shared/parts.css", "/wholesale/wholesale.css", "/shared/focus.js", "/shared/core.js", "/wholesale/terms.js", "/wholesale/signin.js"]);
   const retryKey = "sc:wholesale-signin-reload";
   let startupFailed = false, reloading = false, interacted = false;
   if (wholesaleSignin) {

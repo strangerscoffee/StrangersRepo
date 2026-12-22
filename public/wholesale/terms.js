@@ -13,18 +13,27 @@
     ["Contact", "For questions about an order or these terms, contact us using the details provided in your account."],
   ];
   const make = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children); return n; };
+  const SVG = "http://www.w3.org/2000/svg";
+  function cross() {
+    const icon = document.createElementNS(SVG, "svg"), path = document.createElementNS(SVG, "path");
+    icon.setAttribute("class", "sc-icon"); icon.setAttribute("viewBox", "0 0 24 24"); icon.setAttribute("aria-hidden", "true");
+    path.setAttribute("d", "M6 6l12 12M18 6 6 18"); icon.append(path);
+    return icon;
+  }
   let dialog = null, opener = null;
   function build() {
-    const close = make("button", { className: "close-button", type: "button", textContent: "×" });
+    const close = make("button", { className: "sc-button close-button", type: "button" }, cross());
+    close.dataset.kind = "plain"; close.dataset.shape = "icon";
     close.setAttribute("aria-label", "Close terms and conditions");
     close.addEventListener("click", () => dialog.close());
-    const list = make("ol", { className: "terms-list" }, ...TERMS.map(([head, text]) => make("li", {}, make("h3", { textContent: head }), make("p", { textContent: text }))));
-    const done = make("button", { className: "button button-dark", type: "button", textContent: "Done" });
+    const list = make("ol", { className: "terms-list" }, ...TERMS.map(([head, text]) => make("li", {}, make("h3", { className: "sc-heading", textContent: head }), make("p", { textContent: text }))));
+    const done = make("button", { className: "sc-button", type: "button", textContent: "Done" });
     done.addEventListener("click", () => dialog.close());
-    dialog = make("dialog", { id: "terms-dialog", className: "terms-dialog" },
+    dialog = make("dialog", { id: "terms-dialog", className: "terms-dialog sc-sheet" },
       make("div", { className: "dialog-inner" },
-        make("div", { className: "dialog-chrome task-dialog-heading" }, make("h2", { id: "terms-title", textContent: TITLE }), close),
+        make("div", { className: "dialog-chrome sc-sheet-head" }, make("h2", { id: "terms-title", className: "sc-title", textContent: TITLE }), close),
         list, done));
+    dialog.dataset.kind = "glass"; dialog.dataset.scroll = "all";
     dialog.setAttribute("aria-labelledby", "terms-title");
     dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); }); // the backdrop
     dialog.addEventListener("close", () => { opener?.focus?.({ preventScroll: true }); opener = null; });
@@ -43,6 +52,6 @@
   });
   // The public terms page (terms.html) shows the same wording in place of a pop-up.
   const page = document.getElementById("terms-page");
-  if (page) page.append(make("ol", { className: "terms-list" }, ...TERMS.map(([head, text]) => make("li", {}, make("h2", { textContent: head }), make("p", { textContent: text })))));
+  if (page) page.append(make("ol", { className: "terms-list" }, ...TERMS.map(([head, text]) => make("li", {}, make("h2", { className: "sc-heading", textContent: head }), make("p", { textContent: text })))));
   window.SCWholesaleTerms = Object.freeze({ title: TITLE, terms: TERMS.map(([heading, text]) => ({ heading, text })), open });
 })();

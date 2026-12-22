@@ -40,5 +40,6 @@
   .pp-still{position:static;width:100%;max-width:340px;margin:0;opacity:1;translate:none;animation:none}
   .sc-sheet.pp-still{display:flex;max-width:440px;pointer-events:auto}
   .sc-toast.pp-still{width:fit-content}
+  .pp-popover{inset:0;width:fit-content;height:fit-content;margin:auto} /* in the middle: a real page puts it beside its button */
   .pp-pane:not(.sc-page)>.sc-total-bar{position:static}
 }

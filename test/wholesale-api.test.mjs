@@ -45,10 +45,14 @@ test("wholesale: keeps the existing hostname and isolates customer and staff ord
   try {
     const owner = await setup(preview.base);
     const signin = await call("GET", "/signin", undefined, null, preview.base);
-    assert.equal(signin.status, 200); assert.match(signin.text, /Wholesale sign-in/); assert.doesNotMatch(signin.text, /Wholesale Beta|beta-badge/); assert.match(signin.text, /href="(?:\/theme\.css\?v=[a-zA-Z0-9_-]+|\/_releases\/[a-f0-9]{20}\/theme\.css)"/);
-    const theme = await call("GET", "/theme.css", undefined, null, preview.base);
-    assert.equal(theme.status, 200); assert.match(theme.headers.get("content-type"), /text\/css/);
-    assert.match(theme.text, /--glass/);
+    assert.equal(signin.status, 200); assert.match(signin.text, /Wholesale sign-in/); assert.doesNotMatch(signin.text, /Wholesale Beta|beta-badge/);
+    // The look is the shared one, and signed-out visitors get its files.
+    for (const [path, says] of [["/shared/tokens.css", /--sc-glass/], ["/shared/parts.css", /\.sc-button/]]) {
+      const name = path.replaceAll("/", "\\/").replace(".", "\\.");
+      assert.match(signin.text, new RegExp(`href="(?:${name}\\?v=[a-zA-Z0-9_-]+|\\/_releases\\/[a-f0-9]{20}${name})"`));
+      const sheet = await call("GET", path, undefined, null, preview.base);
+      assert.equal(sheet.status, 200); assert.match(sheet.headers.get("content-type"), /text\/css/); assert.match(sheet.text, says);
+    }
     const signedOut = await call("GET", "/", undefined, null, preview.base);
     assert.equal(signedOut.status, 302); assert.equal(signedOut.headers.get("location"), "/signin");
     for (const path of ["/", "/index.html"]) {
