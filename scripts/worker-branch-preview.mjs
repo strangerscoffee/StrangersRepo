@@ -11,7 +11,7 @@ function checked(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-function storageId(binding, type) {
+export function storageId(binding, type) {
   if (binding?.type !== type) return undefined;
   const id = type === 'd1' ? (binding.database_id ?? binding.id) : binding.namespace_id;
   return typeof id === 'string' && id ? id.toLowerCase() : undefined;
@@ -163,12 +163,23 @@ function buildIdentity() {
   return { branch, sha };
 }
 
-function accountReader(account, token) {
+/** Which account to use, and how: from the build's own settings, or whoever is signed in to Wrangler. */
+export function cloudflareAccount(configured) {
+  const token = process.env.CLOUDFLARE_API_TOKEN || wranglerJson(['auth', 'token']).token;
+  let account = process.env.CLOUDFLARE_ACCOUNT_ID || configured;
+  if (!account) {
+    const { accounts } = wranglerJson(['whoami']);
+    if (accounts?.length === 1) account = accounts[0].id;
+  }
+  return { account, token };
+}
+
+export function accountReader(account, token, area = 'workers/') {
   checked(/^[0-9a-f]{32}$/i.test(account ?? '') && token, 'Select the Cloudflare account with CLOUDFLARE_ACCOUNT_ID and authenticate Wrangler with access to the build Worker.');
   return async (path, description, optional = false) => {
     let response;
     try {
-      response = await readPreview(fetch, 'https://api.cloudflare.com/client/v4/accounts/' + account + '/workers/' + path,
+      response = await readPreview(fetch, 'https://api.cloudflare.com/client/v4/accounts/' + account + '/' + area + path,
         { headers: { authorization: 'Bearer ' + token }, redirect: 'error' });
     } catch (error) {
       throw new Error(`Could not contact Cloudflare to read ${description}.`, { cause: error });
@@ -242,6 +253,11 @@ async function main() {
   }
   checked(flags.length === 0 || (flags.length === 1 && flags[0] === '--check'), 'Use npm run preview:worker or npm run preview:worker -- --check.');
   const { branch, sha } = buildIdentity();
+  if (process.env.WORKERS_CI) {
+    // Staging's own branch updates staging instead of making a review copy (docs/staging.md).
+    const { deployBranch, STAGING_BRANCH } = await import('./deploy-staging.mjs');
+    if (branch === STAGING_BRANCH) return deployBranch(sha, flags.length > 0);
+  }
   const { config, error } = ts.parseConfigFileTextToJson('wrangler.jsonc', readFileSync('wrangler.jsonc', 'utf8'));
   checked(!error, 'Could not read the Worker configuration.');
   const username = process.env.STRANGERS_PREVIEW_FIXTURE_USERNAME;
@@ -252,12 +268,7 @@ async function main() {
   const workerName = process.env.WRANGLER_CI_OVERRIDE_NAME || process.env.STRANGERS_PREVIEW_WORKER_NAME || config.name;
   console.log(`Checking isolated Preview settings for ${workerName} at ${sha.slice(0, 12)}.`);
   const name = encodeURIComponent(workerName);
-  const token = process.env.CLOUDFLARE_API_TOKEN || wranglerJson(['auth', 'token']).token;
-  let account = process.env.CLOUDFLARE_ACCOUNT_ID || config.account_id;
-  if (!account) {
-    const { accounts } = wranglerJson(['whoami']);
-    if (accounts?.length === 1) account = accounts[0].id;
-  }
+  const { account, token } = cloudflareAccount(config.account_id);
   const api = accountReader(account, token);
   const worker = 'workers/' + name;
   const preview = worker + '/previews/' + encodeURIComponent(branch);

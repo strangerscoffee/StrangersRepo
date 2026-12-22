@@ -1,13 +1,17 @@
 // The staging build of the site (src/staging.ts) in a local Workers runtime, from the config that would be deployed.
-import { createHash, randomBytes } from "node:crypto";
+import { pbkdf2Sync, randomBytes, randomInt } from "node:crypto";
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import { ROOT } from "./harness.mjs";
 import { readProduction, stagingConfig } from "../scripts/deploy-staging.mjs";
 
-export const makeKey = () => randomBytes(24).toString("base64url");
-export const sha256 = (key) => createHash("sha256").update(key).digest("hex");
-export const KEY = makeKey();
+/** A login like the ones scripts/staging-login.mjs makes. `kept` is what staging-login.json would hold. */
+export function makeLogin() {
+  const letters = "abcdefghjkmnpqrstuvwxyz23456789", salt = randomBytes(16).toString("hex");
+  const password = Array.from({ length: 3 }, () => Array.from({ length: 5 }, () => letters[randomInt(letters.length)]).join("")).join("-");
+  return { password, kept: { salt, hash: "p10000:" + pbkdf2Sync(password, salt, 10000, 32, "sha256").toString("hex") } };
+}
+export const LOGIN = makeLogin(), PASSWORD = LOGIN.password;
 export const origins = {
   diary: "https://dev.staffstrangerscoffee.com", rota: "https://rota.dev.staffstrangerscoffee.com", admin: "https://admin.dev.staffstrangerscoffee.com",
   wholesale: "https://trade.dev.staffstrangerscoffee.com", shop: "https://shop.dev.staffstrangerscoffee.com",
@@ -19,14 +23,12 @@ export const bundleWorker = (define) => build({
 
 const text = (value) => ({ type: "text", value });
 
-export const LINK = `${origins.diary}/staging/open#${KEY}`;
-
 /** `vars` stand in for Worker secrets as well. `assets` is the folder of site files. */
 export async function startStaging({ vars = {}, https = false, assets = ROOT + "/public" } = {}) {
-  const config = stagingConfig(await readProduction(), sha256(KEY));
+  const config = stagingConfig(await readProduction(), LOGIN.kept);
   const { outputFiles: [bundle] } = await bundleWorker(config.define);
   const outside = [], logs = [];
-  const options = (hash) => ({
+  const options = ({ salt, hash }) => ({
     host: "127.0.0.1", port: 0, https, cf: false, telemetry: { enabled: false },
     handleStructuredLogs: (entry) => { logs.push(String(entry.message)); },
     workers: [{
@@ -38,21 +40,21 @@ export async function startStaging({ vars = {}, https = false, assets = ROOT + "
         env: {
           ASSETS: { type: "assets" }, DB: { type: "d1", name: config.d1_databases[0].database_name }, FILES: { type: "kv", id: "staging-files" },
           ...Object.fromEntries(config.durable_objects.bindings.map((b) => [b.name, { type: "durable-object", worker: config.name, exportName: b.class_name }])),
-          ...Object.fromEntries(Object.entries({ ...config.vars, STAGING_LINK_SHA256: hash, ...vars }).filter(([, v]) => v !== null).map(([k, v]) => [k, text(v)])),
+          ...Object.fromEntries(Object.entries({ ...config.vars, STAGING_LOGIN_SALT: salt, STAGING_LOGIN_HASH: hash, ...vars }).filter(([, v]) => v != null).map(([k, v]) => [k, text(v)])),
         },
       },
       // Anything that gets past the guard lands here instead of the internet, and fails the tests.
       dev: { outboundService: { type: "fetcher", handler(request) { outside.push(new URL(request.url).host); throw new Error("Staging reached outside."); } } },
     }],
   });
-  const runtime = new Miniflare(options(sha256(KEY)));
+  const runtime = new Miniflare(options(LOGIN.kept));
   await runtime.ready;
 
-  let door = "";
+  let door = "", admin = "";
   const fetchAt = (url, { cookie = door, headers = {}, ...init } = {}) =>
     runtime.dispatchFetch(url, { redirect: "manual", ...init, headers: { ...(cookie ? { cookie } : {}), ...headers } });
-  const enter = (link, { origin = origins.diary, next = "/", headers = {} } = {}) => fetchAt(origin + "/staging/door", {
-    method: "POST", cookie: "", headers: { origin, "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams({ link, next }).toString(),
+  const enter = (password, { username = "strangers", origin = origins.diary, next = "/", headers = {} } = {}) => fetchAt(origin + "/staging/door", {
+    method: "POST", cookie: "", headers: { origin, "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams({ username, password, next }).toString(),
   });
   const json = async (method, url, body, cookie = door, headers = {}) => {
     const response = await fetchAt(url, { method, cookie, headers: { origin: new URL(url).origin, "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -62,9 +64,11 @@ export async function startStaging({ vars = {}, https = false, assets = ROOT + "
   return {
     runtime, outside, logs, fetchAt, enter, json,
     get door() { return door; },
-    async open() { const r = await enter(KEY); door = pair(r, "dev_staging_door"); return door; },
-    /** `null` leaves it out. */
-    async setLinkHash(hash) { await runtime.setOptions(options(hash)); },
+    /** Signs in at the door: `door` is its cookie by itself, and `admin` has staging's admin signed in as well. */
+    async open() { const r = await enter(PASSWORD); door = pair(r, "dev_staging_door"); admin = door + "; " + pair(r, "dev_sfbb_session"); return door; },
+    get admin() { return admin; },
+    /** A salt or hash left out isn't set. */
+    async setLogin(kept) { await runtime.setOptions(options(kept)); },
     db: () => runtime.getD1Database("DB"),
     stop: () => runtime.dispose(),
   };

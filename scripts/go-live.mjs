@@ -6,9 +6,9 @@
 //   npm run go-live:check -- --staging-release=abcdef12   or say it: the Build in staging's Admin → Settings
 //   npm run go-live:check -- --expect=vars.NEW_SETTING    a change to the live settings that was meant (repeatable)
 //
-// --url reads https://dev.staffstrangerscoffee.com only, from outside: it needs no link, password or key.
+// --url reads https://dev.staffstrangerscoffee.com only, from outside: it needs no password or key.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { pbkdf2Sync } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -76,14 +76,14 @@ export function checkMain(root, commit) {
 
 /* ---------- staging ---------- */
 
-/** The commit staging says it is serving, read from the page anyone without its private link gets. */
+/** The commit staging says it is serving, read from the sign-in form anyone gets. */
 export async function readStagingRelease(address, request = fetch) {
   const url = new URL(address);
   if (url.protocol !== 'https:' || url.port || url.username || (url.hostname !== STAGING && !url.hostname.endsWith('.' + STAGING))) throw new Error(`--url only reads https://${STAGING}.`);
   const page = await request(new URL('/', url), { redirect: 'manual', signal: AbortSignal.timeout(20000), headers: { accept: 'text/html' } });
   const html = await page.text();
   if (page.status === 503) throw new Error('Staging is closed or unavailable (it answered 503).');
-  if (page.status !== 401) throw new Error(`Staging didn't ask for its private link (it answered ${page.status}).`);
+  if (page.status !== 401) throw new Error(`Staging didn't ask for its login (it answered ${page.status}).`);
   const found = [...html.matchAll(/<meta name="sc-release" content="([a-f0-9]{40})">/g)];
   if (found.length !== 1) throw new Error('Staging doesn\'t say which version it is.');
   return found[0][1];
@@ -248,7 +248,8 @@ export function stagingInCode({ code, config }, hasStaging) {
 export async function stagingInUse({ code, config }) {
   const { Miniflare } = await import('miniflare');
   const text = value => ({ type: 'text', value: String(value) }), objects = config.durable_objects.bindings;
-  const site = config.vars.COOKIE_DOMAIN, key = 'made-up-key-for-the-go-live-check';
+  const site = config.vars.COOKIE_DOMAIN, salt = '0'.repeat(32), password = 'abcde-fghjk-mnpqr';
+  const login = { STAGING_LOGIN_SALT: salt, STAGING_LOGIN_HASH: 'p10000:' + pbkdf2Sync(password, salt, 10000, 32, 'sha256').toString('hex') };
   const runtime = new Miniflare({
     host: '127.0.0.1', port: 0, cf: false, telemetry: { enabled: false }, handleStructuredLogs() {},
     workers: [{
@@ -259,7 +260,7 @@ export async function stagingInUse({ code, config }) {
         env: {
           DB: { type: 'd1', name: 'go-live-check' }, FILES: { type: 'kv', id: 'go-live-check' },
           ...Object.fromEntries(objects.map(({ name, class_name }) => [name, { type: 'durable-object', worker: config.name, exportName: class_name }])),
-          ...Object.fromEntries(Object.entries({ ...config.vars, STRANGERS_STAGING: 'true', STAGING_LINK_SHA256: createHash('sha256').update(key).digest('hex') }).map(([name, value]) => [name, text(value)])),
+          ...Object.fromEntries(Object.entries({ ...config.vars, STRANGERS_STAGING: 'true', ...login }).map(([name, value]) => [name, text(value)])),
         },
       },
       dev: { outboundService: { type: 'fetcher', handler() { throw new Error('The go-live check reaches nothing outside.'); } } },
@@ -268,11 +269,11 @@ export async function stagingInUse({ code, config }) {
   try {
     const get = (path, init) => runtime.dispatchFetch(`https://${site}${path}`, { redirect: 'manual', ...init });
     const api = await get('/api/auth/me'), body = await api.text();
-    const door = await get('/staging/door', { method: 'POST', headers: { origin: `https://${site}`, 'content-type': 'application/x-www-form-urlencoded' }, body: 'link=' + key });
+    const door = await get('/staging/door', { method: 'POST', headers: { origin: `https://${site}`, 'content-type': 'application/x-www-form-urlencoded' }, body: 'username=strangers&password=' + password });
     await door.arrayBuffer();
     const setup = await get('/api/auth/setup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Made Up', username: 'made.up', password: 'made-up-password' }) });
     await setup.arrayBuffer();
-    if (/staging/i.test(body) || !(api.headers.get('content-type') || '').includes('json')) return 'The live build asked for staging\'s private link.';
+    if (/staging/i.test(body) || !(api.headers.get('content-type') || '').includes('json')) return 'The live build asked for staging\'s login.';
     if (door.status === 303 || door.headers.getSetCookie().some(cookie => cookie.startsWith('dev_'))) return 'The live build answered at staging\'s door.';
     if (setup.ok) return 'The live build made an admin account without a setup code.';
     return null;

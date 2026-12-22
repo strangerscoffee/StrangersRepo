@@ -1,4 +1,4 @@
-// The private staging site (src/staging.ts), as it would be deployed: the private link, cookies kept apart from live's,
+// The private staging site (src/staging.ts), as it would be deployed: its one login, cookies kept apart from live's,
 // nothing leaving it, the outbox and the jobs page. Run with `npm test`.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -9,9 +9,9 @@ import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import { readStagingRelease } from "../scripts/go-live.mjs";
 import { ROOT, startServer, SETUP_CODE } from "./harness.mjs";
-import { KEY, LINK, makeKey, origins, pair, sha256, startStaging } from "./staging-fixture.mjs";
+import { LOGIN, makeLogin, origins, pair, PASSWORD, startStaging } from "./staging-fixture.mjs";
 
-const WRONG = makeKey();
+const WRONG = makeLogin().password;
 
 // The module by itself, switched on the way the staging build does it. Its fetch replaces this process's.
 const outside = [], realFetch = globalThis.fetch;
@@ -36,11 +36,15 @@ async function account(username, role) {
 before(async () => {
   site = await startStaging({ vars: { SLACK_ORDERS_WEBHOOK_URL: "https://hooks.slack.com/services/made/up/hook", QUICKBOOKS_CLIENT_ID: "made-up" } });
   await site.open();
-  const made = await site.json("POST", origins.diary + "/api/auth/setup", { name: "Alex Example", username: "alex", password: "alex-password-1" });
-  assert.equal(made.status, 200, made.raw);
-  owner = `${site.door}; ${pair(made.response, "dev_sfbb_session")}`;
+  owner = site.admin;
   staff = await account("sam", "staff");
+  await fillState("done");
 });
+/** As if the sample data had got this far. */
+async function fillState(phase, more = {}) {
+  const db = await site.db();
+  await db.prepare("INSERT INTO staging_seed (id, data) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data").bind(JSON.stringify({ phase, unit: 1, total: 2, label: "Rota", at: 1, ...more })).run();
+}
 after(async () => {
   await site?.stop();
   assert.deepEqual(site?.outside, [], "nothing reached the outside");
@@ -90,27 +94,33 @@ test("cookies: only staging's own come in, and they go out under staging's names
   assert.equal(out(`a=v; ${D}; Domain=staffstrangerscoffee.com`), null);
 });
 
-test("every address asks for the private link: pages get the box for it, everything else a plain 401", async () => {
+test("every address asks for the login: pages get the form, everything else a plain 401", async () => {
   for (const [name, origin] of Object.entries(origins)) {
-    const page = await site.fetchAt(origin + "/?a=1", { cookie: "", headers: HTML });
+    const page = await site.fetchAt(origin + "/?a=1", { cookie: "", headers: HTML }), html = await page.text();
     assert.equal(page.status, 401, name);
-    assert.match(await page.text(), /<form id="open" method="post" action="\/staging\/door"><input type="hidden" name="next" value="\/\?a=1">/);
-    assert.match(page.headers.get("content-security-policy"), /default-src 'none'/);
+    assert.match(html, /<form method="post" action="\/staging\/door"><input type="hidden" name="next" value="\/\?a=1">/);
+    assert.match(html, /name="username" type="text" value="" autocomplete="username"/); assert.match(html, /name="password" type="password" autocomplete="current-password"/);
+    assert.doesNotMatch(html, /<script(?! src="\/staging\/door\.js")/);
+    assert.match(page.headers.get("content-security-policy"), /default-src 'none'.*form-action 'self' .*script-src 'self'$/);
+    assert.equal(page.headers.get("cache-control"), "no-store"); assert.equal(page.headers.get("referrer-policy"), "same-origin");
+    const script = await site.fetchAt(origin + "/staging/door.js", { cookie: "" });
+    assert.equal(script.status, 200); assert.match(script.headers.get("content-type"), /^text\/javascript/);
+    const all = html + await script.text(); assert.ok(!all.includes(LOGIN.kept.hash) && !all.includes(LOGIN.kept.salt) && !all.includes(PASSWORD));
     for (const path of ["/api/auth/me", "/api/health", "/_blob/x"]) {
       const api = await site.json("GET", origin + path, undefined, "");
       assert.equal(api.status, 401); assert.equal(api.data.code, "staging_closed"); assert.equal(api.response.headers.get("location"), null);
     }
-    const write = await site.json("POST", origin + "/api/auth/login", { username: "alex", password: "alex-password-1" }, "");
+    const write = await site.json("POST", origin + "/api/auth/login", { username: "strangers", password: PASSWORD }, "");
     assert.equal(write.data.code, "staging_closed");
-    for (const file of ["/shared/core.js", "/theme.css", "/logo.svg", "/staging/strip.css"]) assert.equal((await site.fetchAt(origin + file, { cookie: "" })).status, 401, file);
+    for (const file of ["/shared/core.js", "/theme.css", "/logo.svg", "/staging/strip.css", "/staging/data.js"]) assert.equal((await site.fetchAt(origin + file, { cookie: "" })).status, 401, file);
   }
-  // A signed-in session doesn't stand in for the link, nor does a live cookie or a made-up door cookie.
+  // A signed-in session doesn't stand in for the door, nor does a live cookie or a made-up door cookie.
   for (const cookie of [owner.split("; ")[1], `sfbb_session=${LIVE}`, "dev_staging_door=eyJlIjo5OTk5OTk5OTk5OTk5fQ.AAAA", site.door.replace(/.$/, (c) => c === "A" ? "B" : "A").replace("=", "=x")]) {
     assert.equal((await site.json("GET", origins.diary + "/api/auth/me", undefined, cookie)).data.code, "staging_closed");
   }
 });
 
-test("the live connection needs the private link, then a staging sign-in", async () => {
+test("the live connection needs the door open and a staging sign-in", async () => {
   const connect = (cookie) => site.fetchAt(origins.diary + "/api/live", { cookie, headers: { upgrade: "websocket", origin: origins.diary } });
   const shut = await connect("");
   assert.equal(shut.status, 401); assert.equal((await shut.json()).code, "staging_closed");
@@ -126,42 +136,72 @@ test("the live connection needs the private link, then a staging sign-in", async
 });
 
 test("the door cookie covers all five addresses for 30 days, and only opens a page on the same address", async () => {
-  const opened = await site.enter(KEY, { origin: origins.shop, next: "/coffee?size=1" });
+  const opened = await site.enter(PASSWORD, { origin: origins.shop, next: "/coffee?size=1" });
   assert.equal(opened.status, 303); assert.equal(opened.headers.get("location"), "/coffee?size=1");
   const [cookie] = opened.headers.getSetCookie();
   assert.match(cookie, /^dev_staging_door=[\w-]+\.[\w-]+; Path=\/; Domain=dev\.staffstrangerscoffee\.com; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000$/);
-  assert.ok(!cookie.includes(KEY));
   for (const next of ["https://evil.example/", "//evil.example/", "/\\evil.example", "/api/auth/me", "javascript:alert(1)", "/a/..//evil.example", "/staging/door", ""]) {
-    assert.equal((await site.enter(KEY, { next })).headers.get("location"), "/", next);
+    assert.equal((await site.enter(PASSWORD, { next })).headers.get("location"), "/", next);
   }
   for (const origin of Object.values(origins)) assert.notEqual((await site.fetchAt(origin + "/", { headers: HTML })).status, 401, origin);
   // Sent from another page.
-  assert.equal((await site.enter(KEY, { headers: { origin: "https://evil.example" } })).status, 403);
-  assert.equal((await site.enter(KEY, { headers: { origin: "https://staffstrangerscoffee.com" } })).status, 403);
+  assert.equal((await site.enter(PASSWORD, { headers: { origin: "https://evil.example" } })).status, 403);
+  assert.equal((await site.enter(PASSWORD, { headers: { origin: "https://staffstrangerscoffee.com" } })).status, 403);
 });
 
-test("the whole link or just its key opens staging, and nothing else does", async () => {
-  for (const link of [LINK, ` ${LINK}\n`, `${origins.rota}/staging/open#${KEY}`, "#" + KEY, KEY, KEY + " "]) assert.equal((await site.enter(link)).status, 303, link);
-  const from = { headers: { "cf-connecting-ip": "192.0.2.9" } };
-  for (const link of ["", "#", origins.diary + "/staging/open", LINK + "x", LINK.slice(0, -1), sha256(KEY), KEY.toLowerCase(), WRONG]) assert.equal((await site.enter(link, from)).status, 401, link);
-});
-
-test("anyone may load the link's page and its script, and neither holds anything", async () => {
+test("signing in at any address signs in to the site as staging's admin, with staging's own cookies", async () => {
   for (const origin of Object.values(origins)) {
-    const page = await site.fetchAt(origin + "/staging/open", { cookie: "", headers: HTML }), html = await page.text();
-    assert.equal(page.status, 200); assert.match(page.headers.get("content-security-policy"), /default-src 'none'.*; script-src 'self'$/);
-    assert.equal(page.headers.get("cache-control"), "no-store"); assert.equal(page.headers.get("x-robots-tag"), "noindex, nofollow"); assert.equal(page.headers.get("referrer-policy"), "same-origin");
-    assert.match(html, /<script src="\/staging\/open\.js"><\/script>/); assert.doesNotMatch(html, /<script(?! src=)/);
-    const script = await site.fetchAt(origin + "/staging/open.js", { cookie: "" });
-    assert.equal(script.status, 200); assert.match(script.headers.get("content-type"), /^text\/javascript/);
-    assert.ok(!(html + await script.text()).includes(sha256(KEY)), "not even the hash");
+    const opened = await site.enter(PASSWORD, { origin, headers: { cookie: `sfbb_session=${LIVE}` } }), cookies = opened.headers.getSetCookie();
+    assert.equal(opened.status, 303);
+    for (const cookie of cookies) { assert.match(cookie, /^dev_/); assert.ok(!cookie.includes(LIVE)); assert.match(cookie, /; HttpOnly; Secure; SameSite=Lax/); }
+    const cookie = pair(opened, "dev_staging_door") + "; " + pair(opened, "dev_sfbb_session");
+    for (const at of [origins.diary, origins.rota, origins.admin]) {
+      const { user, setupNeeded } = (await site.json("GET", at + "/api/auth/me", undefined, cookie)).data;
+      assert.deepEqual([user.name, user.role, setupNeeded], ["Staging admin", "admin", false], origin + at);
+    }
   }
-  // An added slash is the same page, on a device already in too: a redirect would carry the key on to another page.
-  for (const cookie of ["", undefined]) {
-    const page = await site.fetchAt(origins.diary + "/staging/open/", { cookie, headers: HTML });
-    assert.equal(page.status, 200); assert.match(await page.text(), /<script src="\/staging\/open\.js">/);
+});
+
+test("while staging is part filled, any page its admin opens leads back to the filling", async () => {
+  const open = (url, cookie = owner, headers = {}) => site.fetchAt(url, { cookie, headers: { ...HTML, ...headers } });
+  const filling = (url) => origins.diary + "/staging/data?next=" + encodeURIComponent(url);
+  try {
+    for (const phase of ["filling", "clearing"]) {
+      await fillState(phase);
+      for (const url of [origins.diary + "/", origins.diary + "/orders?a=1", origins.rota + "/", origins.admin + "/", origins.wholesale + "/signin", origins.shop + "/"]) {
+        const r = await open(url); assert.equal(r.status, 302, url); assert.equal(r.headers.get("location"), filling(url));
+      }
+    }
+    // Nobody else, and nothing but a page someone is looking at.
+    assert.equal((await open(origins.diary + "/", staff)).status, 200);
+    assert.equal((await open(origins.wholesale + "/signin", site.door)).status, 200);
+    assert.equal((await open(origins.diary + "/", owner, { "sec-fetch-dest": "iframe" })).status, 200);
+    for (const path of ["/shared/core.js", "/api/auth/me", "/staging/outbox"]) assert.equal((await site.fetchAt(origins.diary + path, { cookie: owner })).status, 200, path);
+    // One that stopped at a problem lets them out to put it right.
+    await fillState("filling", { failed: true });
+    assert.equal((await open(origins.admin + "/")).status, 200);
+  } finally { await fillState("done"); }
+  assert.equal((await open(origins.diary + "/")).status, 200);
+});
+
+test("the ordering site's sign-in says which login to use on staging", async () => {
+  const html = await (await site.fetchAt(origins.wholesale + "/signin", { headers: HTML })).text();
+  assert.match(html, /On staging, sign in as <strong>larkspur\.hotel<\/strong> with staging’s password\. <a href="https:\/\/dev\.staffstrangerscoffee\.com\/staging\/data">More businesses<\/a>/);
+  assert.doesNotMatch(await (await site.fetchAt(origins.diary + "/signin", { headers: HTML })).text(), /larkspur/);
+});
+
+test("the password is taken however it was typed, and nothing else opens staging", async () => {
+  const plain = PASSWORD.replaceAll("-", "");
+  for (const typed of [PASSWORD, plain, PASSWORD.toUpperCase(), ` ${PASSWORD}\n`, PASSWORD.replaceAll("-", " "), PASSWORD.replaceAll("-", "\u2013"), plain[0].toUpperCase() + plain.slice(1) + " "]) {
+    assert.equal((await site.enter(typed)).status, 303, "typed another way");
   }
-  assert.equal((await site.fetchAt(origins.diary + "/staging/open", { method: "POST", cookie: "", headers: { origin: origins.diary }, body: "link=" + KEY })).status, 401);
+  assert.equal((await site.enter(PASSWORD, { username: " Strangers " })).status, 303);
+  const from = { headers: { "cf-connecting-ip": "192.0.2.9" } };
+  for (const typed of ["", "-", PASSWORD + "x", PASSWORD.slice(0, -1), LOGIN.kept.hash, LOGIN.kept.salt, WRONG]) assert.equal((await site.enter(typed, from)).status, 401);
+  for (const username of ["", "strangers2", "admin", "sam"]) assert.equal((await site.enter(PASSWORD, { ...from, username })).status, 401, username);
+  const wrong = await site.enter(WRONG, { ...from, username: '"><b>', next: "/orders" }), html = await wrong.text();
+  assert.match(html, /That username or password isn&#39;t right\./); assert.match(html, /value="&#34;&#62;&#60;b&#62;"/); assert.match(html, /name="next" value="\/orders"/);
+  assert.ok(!html.includes(WRONG)); assert.deepEqual(wrong.headers.getSetCookie(), []);
 });
 
 test("the closed page says which commit staging is serving, and the go-live check reads it from outside", async (t) => {
@@ -172,80 +212,99 @@ test("the closed page says which commit staging is serving, and the go-live chec
   t.after(async () => { await released.stop(); await rm(folder, { recursive: true, force: true }); });
   const ask = (url, { method, headers }) => released.fetchAt(String(url), { method, headers, cookie: "" });
   for (const origin of Object.values(origins)) assert.equal(await readStagingRelease(origin, ask), commit, origin);
-  assert.match(await (await released.fetchAt(origins.diary + "/staging/open", { cookie: "" })).text(), new RegExp(`<meta name="sc-release" content="${commit}">`));
   await assert.rejects(readStagingRelease(origins.diary, (url, { headers }) => site.fetchAt(String(url), { headers, cookie: "" })), /doesn't say which version/);
-  await released.setLinkHash(null);
+  await released.setLogin({});
   await assert.rejects(readStagingRelease(origins.diary, ask), /closed or unavailable/);
 });
 
-test("the first admin needs no code, only the open door, and only once", async (t) => {
+test("staging's admin is made once, and put right at the next sign-in whatever happened to it", async (t) => {
   const fresh = await startStaging();
   t.after(() => fresh.stop());
-  const setup = (n, cookie, body = {}) => fresh.json("POST", origins.diary + "/api/auth/setup", { name: "Admin " + n, username: "admin." + n, password: "made-up-password", ...body }, cookie);
-  const users = async () => (await (await fresh.db()).prepare("SELECT COUNT(*) AS n FROM users").first()).n;
-  assert.equal((await setup(0, "")).data.code, "staging_closed");
+  const db = await fresh.db(), admins = async () => (await db.prepare("SELECT * FROM users WHERE username='strangers' OR name_key='staging admin'").all()).results;
+  const login = (body) => fresh.json("POST", origins.diary + "/api/auth/login", { username: "strangers", password: PASSWORD, ...body });
+  assert.equal((await fresh.json("POST", origins.diary + "/api/auth/setup", { name: "Someone", username: "someone", password: "made-up-password" }, "")).data.code, "staging_closed");
+  // Everyone's first visit at once.
+  const opened = await Promise.all(Array.from({ length: 6 }, () => fresh.enter(PASSWORD)));
+  assert.deepEqual(opened.map((r) => r.status), Array(6).fill(303));
+  assert.equal((await admins()).length, 1); assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM users").first()).n, 1);
   await fresh.open();
-  assert.equal(await users(), 0);
-  assert.equal((await setup(0, fresh.door, { password: "short" })).status, 400);
-  assert.equal((await fresh.json("GET", origins.diary + "/api/auth/me")).data.setupNeeded, true);
-  const tries = await Promise.all([1, 2, 3, 4, 5].map((n) => setup(n, fresh.door)));
-  assert.deepEqual(tries.map((r) => r.status).sort(), [200, 409, 409, 409, 409]);
-  assert.equal(await users(), 1);
-  for (const body of [{}, { code: KEY }, { code: LINK }]) assert.equal((await setup(6, fresh.door, body)).data.code, "already_set_up");
-  assert.equal(await users(), 1);
-  assert.equal((await fresh.json("GET", origins.diary + "/api/auth/me")).data.setupNeeded, false);
-});
+  const [{ id }] = await admins(), path = origins.admin + "/api/admin/users/" + id;
 
-test("a forgotten admin password takes the private link, and staging's sign-in page asks for that", async () => {
-  const html = await (await site.fetchAt(origins.diary + "/signin", { headers: HTML })).text();
-  assert.doesNotMatch(html, /setup code|SETUP_CODE|id="scode"/i);
-  assert.match(html, /<label for="rcode">Private link<\/label>/); assert.match(html, /using staging's private link\. Everyone else: ask an admin\./);
-
-  const made = await site.json("POST", origins.admin + "/api/admin/users", { name: "Kit Example", username: "kit", role: "admin", password: "temp-pass-1" }, owner);
-  assert.equal(made.status, 200, made.raw);
-  const recover = (code, password, ip = "192.0.2.20", cookie) => site.json("POST", origins.diary + "/api/auth/recover", { username: "kit", password, code }, cookie, { "cf-connecting-ip": ip });
-  assert.equal((await recover(LINK, "kit-password-1", undefined, "")).data.code, "staging_closed");
-  for (const [code, password] of [[LINK, "kit-password-1"], [KEY, "kit-password-2"]]) {
-    assert.equal((await recover(code, password)).status, 200);
-    assert.equal((await site.json("POST", origins.diary + "/api/auth/login", { username: "kit", password })).status, 200);
+  // No setup or recovery form or route: there is nothing to set up.
+  for (const route of ["setup", "recover"]) for (const code of [undefined, "", SETUP_CODE, PASSWORD]) {
+    const r = await fresh.json("POST", origins.diary + "/api/auth/" + route, { name: "Someone", username: "strangers", password: "made-up-password", code });
+    assert.equal(r.status, 403); assert.match(r.data.message, /one built-in admin/);
   }
-  const wrong = await recover(WRONG, "kit-password-3");
-  assert.equal(wrong.status, 403); assert.equal(wrong.data.message, "That isn't the link that opens staging now.");
-  for (const code of [undefined, "", SETUP_CODE, sha256(KEY)]) assert.equal((await recover(code, "kit-password-3")).status, 403, String(code));
-  const guesses = await Promise.all(Array.from({ length: 35 }, () => recover(WRONG, "kit-password-3", "192.0.2.21")));
-  assert.equal(guesses.filter((r) => r.status === 403).length, 30); assert.equal(guesses.filter((r) => r.status === 429).length, 5);
+  assert.match(await (await fresh.fetchAt(origins.diary + "/signin", { headers: HTML })).text(), /<button[^>]*data-go="recover"[^>]* hidden="?"?[^>]*>/);
+
+  // A tester changes its password, name, username and role, switches it off, and gives its name to someone else.
+  const other = await fresh.json("POST", origins.admin + "/api/admin/users", { name: "Other Admin", username: "other", role: "admin", password: "temp-pass-1" }, fresh.admin);
+  assert.equal(other.status, 200, other.raw);
+  const mine = await fresh.json("POST", origins.diary + "/api/auth/change", { username: "other", password: "temp-pass-1", newPassword: "other-password-1" }), theirs = fresh.door + "; " + pair(mine.response, "dev_sfbb_session");
+  const changed = await fresh.json("PATCH", path, { password: "something-else-1", name: "Renamed", username: "renamed", role: "staff", active: false }, theirs);
+  assert.equal(changed.status, 200, changed.raw);
+  for (const body of [{ name: "Staging admin", username: "strangers", role: "staff", password: "temp-pass-2" }]) assert.equal((await fresh.json("POST", origins.admin + "/api/admin/users", body, theirs)).status, 200);
+  assert.equal((await fresh.json("GET", origins.diary + "/api/auth/me", undefined, fresh.admin)).data.user, null);
+  const back = await login({ password: PASSWORD.toUpperCase().replaceAll("-", "") }); // Staff Login takes it the same ways
+  assert.equal(back.status, 200, back.raw); assert.equal(back.data.user.role, "admin"); assert.equal(back.data.user.id, id);
+  const [row, ...more] = await admins();
+  assert.deepEqual([row.id, row.name, row.username, row.role, row.active, row.must_change, row.pin_hash, row.pin_salt, more.length], [id, "Staging admin", "strangers", "admin", 1, 0, LOGIN.kept.hash, LOGIN.kept.salt, 0]);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM users").first()).n, 3, "nobody else is lost");
+
+  // Its name and username taken again and again, by made-up people whose ids all start the same.
+  for (const n of [1, 2, 3]) await db.prepare("INSERT INTO users (id,name,name_key,username,role,pin_hash,pin_salt,created_at,updated_at) VALUES (?,?,?,?,'staff','x','y',1,1)").bind("5a3b1e00000000000000000" + n, "Made Up " + n, "made up " + n, "made.up" + n).run();
+  for (const n of [1, 2, 3]) {
+    await db.prepare("UPDATE users SET name='Boss', name_key='boss', username='boss' WHERE id=?").bind(id).run();
+    await db.prepare("UPDATE users SET name='Staging admin', name_key='staging admin', username='strangers' WHERE id=?").bind("5a3b1e00000000000000000" + n).run();
+    assert.equal((await fresh.enter(PASSWORD)).status, 303, "time " + n);
+    assert.deepEqual((await admins()).map((r) => r.id), [id]);
+  }
+  for (const r of (await db.prepare("SELECT name, name_key, username FROM users WHERE id LIKE '5a3b1e%'").all()).results) {
+    assert.match(r.name, /^Staging admin [0-9a-f]{8}$/); assert.equal(r.name_key, r.name.toLowerCase()); assert.match(r.username, /^strangers-[0-9a-f]{8}$/);
+  }
+
+  // Its own password changed on the sign-in page, and locked out by wrong ones: the built-in one still works.
+  assert.equal((await fresh.json("POST", origins.diary + "/api/auth/change", { username: "strangers", password: PASSWORD, newPassword: "a-tester-chose-1" })).status, 200);
+  assert.equal((await login()).status, 200);
+  for (let i = 0; i < 5; i++) assert.equal((await login({ password: "wrong-password" })).status, i < 4 ? 401 : 423);
+  assert.equal((await login({ password: "a-tester-chose-1" })).status, 423);
+  assert.equal((await login()).status, 200);
+  assert.equal((await fresh.enter(PASSWORD)).status, 303);
 });
 
-test("wrong links are limited for each IP address, and right ones don't count", async () => {
+test("wrong passwords are limited for each IP address, and right ones don't count", async () => {
   const from = (ip) => ({ headers: { "cf-connecting-ip": ip } });
-  for (let i = 0; i < 35; i++) assert.equal((await site.enter(KEY, from("192.0.2.1"))).status, 303);
+  for (let i = 0; i < 35; i++) assert.equal((await site.enter(PASSWORD, from("192.0.2.1"))).status, 303);
   const wrong = await site.enter(WRONG, from("192.0.2.2"));
-  assert.equal(wrong.status, 401); assert.match(await wrong.text(), /That link doesn&#39;t open staging/); assert.deepEqual(wrong.headers.getSetCookie(), []);
+  assert.equal(wrong.status, 401); assert.match(await wrong.text(), /isn&#39;t right/); assert.deepEqual(wrong.headers.getSetCookie(), []);
   const guesses = await Promise.all(Array.from({ length: 34 }, () => site.enter(WRONG, from("192.0.2.2"))));
   assert.equal(guesses.filter((r) => r.status === 401).length, 29, "30 in all");
-  const limited = await site.enter(KEY, from("192.0.2.2"));
+  const limited = await site.enter(PASSWORD, from("192.0.2.2"));
   assert.equal(limited.status, 429); assert.match(await limited.text(), /Wait 15 minutes/);
-  assert.equal((await site.enter(KEY, from("192.0.2.3"))).status, 303);
+  assert.equal((await site.enter(PASSWORD, from("192.0.2.3"))).status, 303);
 });
 
-test("one IPv6 connection's many addresses share a limit, and so do wrong links from everywhere", async () => {
+test("one IPv6 connection's many addresses share a limit, and so do wrong passwords from everywhere", async () => {
   const from = (ip) => ({ headers: { "cf-connecting-ip": ip } }), db = await site.db();
   // Tries from the tests before this one can be in the quarter-hour before it.
   await db.prepare("DELETE FROM rate_limits WHERE ip = 'login:staging-door:everyone'").run();
   const wrong = await Promise.all(Array.from({ length: 40 }, (_, i) => site.enter(WRONG, from(`2001:db8:0:1::${(i + 1).toString(16)}`))));
   assert.equal(wrong.filter((r) => r.status === 401).length, 30, "30 for the connection");
-  assert.equal((await site.enter(KEY, from("2001:0db8:0000:0001:aaaa:bbbb:cccc:dddd"))).status, 429, "the same one, written in full");
-  assert.equal((await site.enter(KEY, from("2001:db8::1"))).status, 303, "another connection");
+  assert.equal((await site.enter(PASSWORD, from("2001:0db8:0000:0001:aaaa:bbbb:cccc:dddd"))).status, 429, "the same one, written in full");
+  assert.equal((await site.enter(PASSWORD, from("2001:db8::1"))).status, 303, "another connection");
 
   const left = async () => (await db.prepare("SELECT SUM(n) AS n FROM rate_limits WHERE ip = 'login:staging-door:everyone'").first()).n;
   const before = await left();
   assert.ok(before >= 30);
-  assert.equal((await site.enter(KEY, from("192.0.2.4"))).status, 303);
+  assert.equal((await site.enter(PASSWORD, from("192.0.2.4"))).status, 303);
   assert.equal(await left(), before, "right ones don't count");
-  await db.prepare("UPDATE rate_limits SET n = 300 WHERE ip = 'login:staging-door:everyone'").run();
+  // Enough wrong ones to use this up would take hundreds of connections, so nobody is easily kept out.
+  await db.prepare("UPDATE rate_limits SET n = 4000 WHERE ip = 'login:staging-door:everyone'").run();
+  assert.equal((await site.enter(PASSWORD, from("192.0.2.4"))).status, 303);
+  await db.prepare("UPDATE rate_limits SET n = 5000 WHERE ip = 'login:staging-door:everyone'").run();
   try {
     assert.equal((await site.enter(WRONG, from("192.0.2.5"))).status, 429);
-    assert.equal(await left(), 300);
+    assert.equal(await left(), 5000);
     assert.equal((await site.json("GET", origins.diary + "/api/auth/me", undefined, owner)).status, 200, "anyone already in stays in");
     const { n } = await db.prepare("SELECT COALESCE(SUM(n), 0) AS n FROM rate_limits WHERE ip = 'login:staging-door:192.0.2.5'").first();
     assert.equal(n, 0, "refused before it was checked, so it doesn't count against that address");
@@ -300,12 +359,12 @@ test("a live session cookie beside a staging one is ignored, and signing in or o
   const [door, session] = owner.split("; ");
   for (const cookie of [`sfbb_session=${LIVE}; ${owner}`, `${owner}; sfbb_session=${LIVE}`]) {
     const me = await site.json("GET", origins.diary + "/api/auth/me", undefined, cookie);
-    assert.equal(me.data.user?.name, "Alex Example", me.raw);
+    assert.equal(me.data.user?.name, "Staging admin", me.raw);
   }
   assert.equal((await site.json("GET", origins.diary + "/api/auth/me", undefined, `${door}; sfbb_session=${LIVE}`)).data.user ?? null, null);
   // Even a real staging session under the live name isn't taken.
   assert.equal((await site.json("GET", origins.diary + "/api/auth/me", undefined, `${door}; ${session.replace("dev_", "")}`)).data.user ?? null, null);
-  const signedIn = await site.json("POST", origins.diary + "/api/auth/login", { username: "alex", password: "alex-password-1" }, `${door}; sfbb_session=${LIVE}`);
+  const signedIn = await site.json("POST", origins.diary + "/api/auth/login", { username: "strangers", password: PASSWORD }, `${door}; sfbb_session=${LIVE}`);
   const out = await site.json("POST", origins.diary + "/api/auth/logout", {}, `${door}; ${pair(signedIn.response, "dev_sfbb_session")}; sfbb_session=${LIVE}`);
   assert.equal(out.status, 200, out.raw);
   for (const { response } of [signedIn, out]) {
@@ -320,7 +379,7 @@ test("a live session cookie beside a staging one is ignored, and signing in or o
 });
 
 test("one staff sign-in covers the diary, orders, rota and admin; ordering keeps its own accounts, as on live", async () => {
-  for (const origin of [origins.diary, origins.rota, origins.admin]) assert.equal((await site.json("GET", origin + "/api/auth/me", undefined, owner)).data.user.name, "Alex Example", origin);
+  for (const origin of [origins.diary, origins.rota, origins.admin]) assert.equal((await site.json("GET", origin + "/api/auth/me", undefined, owner)).data.user.name, "Staging admin", origin);
   for (const url of [origins.diary + "/", origins.diary + "/orders", origins.rota + "/", origins.admin + "/"]) assert.equal((await site.fetchAt(url, { cookie: owner, headers: HTML })).status, 200, url);
   const wholesale = await site.fetchAt(origins.wholesale + "/", { cookie: owner, headers: HTML });
   assert.ok(new URL(wholesale.headers.get("location") ?? "/", origins.wholesale).origin === origins.wholesale);
@@ -387,18 +446,18 @@ test("in the Workers runtime: Resend's answers, repeats kept once, and no other 
           tried("binding", () => env.ASSETS.fetch("https://assets/logo.svg")),
         ])));
         return fetch("https://api.resend.com" + new URL(req.url).pathname, { method: "POST", headers: req.headers, body: await req.text() });
-      } }, {});` },
+      } }, { sampleData: async () => ({ seedStatus: async () => ({ phase: "done" }) }) });` },
     bundle: true, write: false, format: "esm", platform: "browser", target: "es2022", external: ["cloudflare:*"], define: { STRANGERS_STAGING: "true" },
   });
   const outside = [];
   const runtime = new Miniflare({ host: "127.0.0.1", port: 0, cf: false, telemetry: { enabled: false }, handleStructuredLogs() {}, workers: [{
     config: { name: "ways-out", compatibilityDate: "2026-10-01", manifest: { modulesRoot: ROOT, mainModule: "ways.mjs", modules: { "ways.mjs": { type: "esm", contents: bundle.text } } },
-      assets: { directory: ROOT + "/public", runWorkerFirst: true, hasUserWorker: true }, env: { ASSETS: { type: "assets" }, DB: { type: "d1", name: "ways" }, STAGING_LINK_SHA256: { type: "text", value: sha256(KEY) } } },
+      assets: { directory: ROOT + "/public", runWorkerFirst: true, hasUserWorker: true }, env: { ASSETS: { type: "assets" }, DB: { type: "d1", name: "ways" }, STAGING_LOGIN_SALT: { type: "text", value: LOGIN.kept.salt }, STAGING_LOGIN_HASH: { type: "text", value: LOGIN.kept.hash } } },
     dev: { outboundService: { type: "fetcher", handler(request) { outside.push(request.url); throw new Error("outside"); } } },
   }] });
   try {
     const at = origins.diary;
-    const door = await runtime.dispatchFetch(at + "/staging/door", { method: "POST", redirect: "manual", headers: { origin: at, "content-type": "application/x-www-form-urlencoded" }, body: "link=" + KEY });
+    const door = await runtime.dispatchFetch(at + "/staging/door", { method: "POST", redirect: "manual", headers: { origin: at, "content-type": "application/x-www-form-urlencoded" }, body: "username=strangers&password=" + PASSWORD });
     const cookie = pair(door, "dev_staging_door"); assert.ok(cookie);
     const refused = (host) => `Staging can't contact ${host}. Nothing was sent.`;
     assert.deepEqual(await (await runtime.dispatchFetch(at + "/ways", { headers: { cookie } })).json(), {
@@ -447,38 +506,56 @@ test("scheduled jobs run once, for a staging admin, from staging's own page", as
   assert.match(everything, /<li>[\w-]+ <small>/); assert.doesNotMatch(everything, /didn&#39;t finish|didn't finish/, everything.match(/<li>.*<\/li>/)?.[0]);
 });
 
-test("a new link shuts everyone out, and a missing or bad hash keeps staging closed", async () => {
+test("a new login shuts out every device, brings the made-up people with it, and a missing or bad one keeps staging closed", async () => {
+  const next = makeLogin(), { salt, hash } = LOGIN.kept, db = await site.db();
+  // Two people with the built-in password, as the sample data makes them, and one with their own.
+  await db.prepare("INSERT INTO users (id,name,name_key,username,role,pin_hash,pin_salt,created_at,updated_at) VALUES ('5a3b1e000000000000000001','Made Up','made up','made.up','staff',?,?,1,1)").bind(hash, salt).run();
+  await db.prepare("INSERT INTO wholesale_accounts (id,customer_id,username,password_hash,password_salt,must_change,active,approval_status,created_at,updated_at) VALUES ('5a3b1e01-0000-4000-8000-000000000001','c','made.cafe',?,?,0,1,'approved',1,1)").bind(hash, salt).run();
   try {
-    await site.setLinkHash(sha256(WRONG));
+    // Even if a tester had changed the built-in admin's own password first.
+    await db.prepare("UPDATE users SET pin_hash='p10000:theirs', pin_salt='theirs' WHERE username='strangers'").run();
+    await site.setLogin(next.kept);
     assert.equal((await site.json("GET", origins.diary + "/api/auth/me", undefined, owner)).data.code, "staging_closed");
-    assert.equal((await site.enter(KEY)).status, 401); assert.equal((await site.enter(WRONG)).status, 303);
-    for (const hash of [null, "", KEY, sha256(KEY).slice(1), sha256(KEY).toUpperCase(), sha256(KEY) + "0"]) {
-      await site.setLinkHash(hash);
-      for (const [method, path] of [["GET", "/"], ["GET", "/api/auth/me"], ["GET", "/shared/core.js"], ["POST", "/staging/door"], ["GET", "/staging/open"], ["GET", "/staging/open.js"], ["GET", "/staging/jobs"]]) {
-        const shut = await site.fetchAt(origins.diary + path, { method, cookie: owner, headers: { ...HTML, origin: origins.diary }, ...(method === "POST" ? { body: "link=" + KEY } : {}) });
-        assert.equal(shut.status, 503, `${hash} ${path}`); assert.match(await shut.text(), /Staging is closed.*It has no private link\./s);
+    assert.equal((await site.enter(PASSWORD)).status, 401);
+    const door = pair(await site.enter(next.password), "dev_staging_door");
+    const login = (username, password, path = "/api/auth/login", origin = origins.diary) => site.json("POST", origin + path, { username, password }, door);
+    for (const [password, status] of [[next.password, 200], [PASSWORD, 401]]) {
+      assert.equal((await login("made.up", password)).status, status);
+      assert.equal((await login("made.cafe", password, "/api/wholesale/auth/login", origins.wholesale)).status, status);
+    }
+    assert.equal((await login("sam", "sam-password-1")).status, 200, "an account made by hand keeps its own");
+    for (const bad of [{}, { salt }, { hash }, { salt: "", hash }, { salt: salt.toUpperCase().replace(/\d/g, "A"), hash }, { salt: salt + "0", hash }, { salt, hash: hash.slice(7) }, { salt, hash: hash.replace("p10000", "p1") }, { salt, hash: hash + "0" }, { salt, hash: PASSWORD }]) {
+      await site.setLogin(bad);
+      for (const [method, path] of [["GET", "/"], ["GET", "/api/auth/me"], ["GET", "/shared/core.js"], ["POST", "/staging/door"], ["GET", "/staging/door.js"], ["GET", "/staging/data"]]) {
+        const shut = await site.fetchAt(origins.diary + path, { method, cookie: owner, headers: { ...HTML, origin: origins.diary }, ...(method === "POST" ? { body: "username=strangers&password=" + PASSWORD } : {}) });
+        assert.equal(shut.status, 503, path); assert.match(await shut.text(), /Staging is closed.*It has no login\./s);
       }
     }
-  } finally { await site.setLinkHash(sha256(KEY)); }
-  assert.equal((await site.json("GET", origins.diary + "/api/auth/me", undefined, owner)).data.user.name, "Alex Example");
+  } finally { await site.setLogin(LOGIN.kept); }
+  assert.equal((await site.json("GET", origins.diary + "/api/auth/me", undefined, owner)).data.user.name, "Staging admin");
 });
 
-test("the key is never kept or sent back: not in an answer, a cookie, the database, the file store or a log line", async () => {
+test("the password and its hash are never sent back or logged, and the password is never kept", async () => {
   const answers = [];
   const note = async (response) => { answers.push(JSON.stringify([...response.headers]) + await response.text()); return response; };
-  const from = { headers: { "cf-connecting-ip": "192.0.2.30" } };
-  await note(await site.fetchAt(origins.diary + "/staging/open", { cookie: "", headers: HTML }));
-  for (const link of [LINK, KEY]) await note(await site.enter(link, from));
-  await note(await site.enter(LINK + "x", from)); await note(await site.enter(LINK, { headers: { origin: "https://evil.example" } }));
-  for (const code of [LINK, LINK + "x"]) {
-    const r = await site.json("POST", origins.diary + "/api/auth/recover", { username: "nobody.here", password: "made-up-password", code });
-    assert.equal(r.status, code === LINK ? 404 : 403); answers.push(r.raw);
-  }
-  const db = await site.db(), { results: tables } = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '\\_cf%' ESCAPE '\\'").all();
+  const from = { headers: { "cf-connecting-ip": "192.0.2.30" } }, get = (path, cookie = owner, origin = origins.diary) => site.fetchAt(origin + path, { cookie, headers: HTML });
+  await note(await get("/", "")); await note(await get("/staging/door.js", ""));
+  for (const typed of [PASSWORD, PASSWORD + "x", PASSWORD.toUpperCase()]) await note(await site.enter(typed, from));
+  await note(await site.enter(PASSWORD, { headers: { origin: "https://evil.example" } }));
+  for (const body of [{ username: "strangers", password: PASSWORD }, { username: "strangers", password: PASSWORD + "x" }, { username: PASSWORD, password: PASSWORD }]) answers.push((await site.json("POST", origins.diary + "/api/auth/login", body)).raw);
+  for (const route of ["setup", "recover"]) answers.push((await site.json("POST", origins.diary + "/api/auth/" + route, { username: "strangers", password: PASSWORD, code: PASSWORD })).raw);
+  // What staging's own admin can look at, a backup and the error reports among them.
+  for (const path of ["/staging/data", "/staging/data.js", "/staging/outbox", "/staging/jobs", "/api/auth/me", "/signin"]) await note(await get(path));
+  for (const path of ["/api/admin/users", "/api/admin/overview", "/api/admin/errors", "/api/admin/activity", "/api/admin/security"]) await note(await get(path, owner, origins.admin));
+  const files = await site.runtime.getKVNamespace("FILES");
+  for (const { name } of (await files.list()).keys) answers.push(name, await files.get(name, "text"));
+  answers.push(...site.logs);
+  const said = answers.join("\n"), db = await site.db();
+  assert.ok(said.length > 5000);
+  for (const secret of [PASSWORD, PASSWORD.replaceAll("-", ""), LOGIN.kept.salt, LOGIN.kept.hash, LOGIN.kept.hash.slice(7)]) assert.ok(!said.toLowerCase().includes(secret));
+  const { results: tables } = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '\\_cf%' ESCAPE '\\'").all();
   assert.ok(tables.length > 50);
-  for (const { name } of tables) answers.push(JSON.stringify((await db.prepare(`SELECT * FROM "${name}"`).all()).results));
-  answers.push(JSON.stringify((await (await site.runtime.getKVNamespace("FILES")).list()).keys), ...site.logs);
-  assert.ok(!answers.join("\n").includes(KEY));
+  for (const { name } of tables) assert.ok(!JSON.stringify((await db.prepare(`SELECT * FROM "${name}"`).all()).results).toLowerCase().includes(PASSWORD), name);
 });
 
 test("seedAllowed says no to everyone but a signed-in staging admin", async () => {
@@ -487,7 +564,7 @@ test("seedAllowed says no to everyone but a signed-in staging admin", async () =
 });
 
 test("no variable or secret switches staging on in the ordinary build", async () => {
-  const live = await startServer({ vars: { STRANGERS_STAGING: "true", STAGING: "true", STAGING_LINK_SHA256: sha256(KEY) } });
+  const live = await startServer({ vars: { STRANGERS_STAGING: "true", STAGING: "true", STAGING_LOGIN_SALT: LOGIN.kept.salt, STAGING_LOGIN_HASH: LOGIN.kept.hash } });
   try {
     const page = await fetch(live.base + "/signin"), html = await page.text();
     assert.equal(page.status, 200);
@@ -495,21 +572,23 @@ test("no variable or secret switches staging on in the ordinary build", async ()
     assert.match(html, /<label for="scode">Setup code<\/label>/); assert.match(html, /<label for="rcode">Setup code<\/label>/);
     const auth = (route, body) => fetch(live.base + "/api/auth/" + route, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const admin = { name: "Alex Example", username: "alex", password: "alex-password-1" };
-    // The setup code is still needed, and the private link isn't one.
-    for (const code of [undefined, "", KEY, LINK]) {
+    // The setup code is still needed, and staging's password isn't one.
+    for (const code of [undefined, "", PASSWORD]) {
       const refused = await auth("setup", { ...admin, code });
       assert.equal(refused.status, 403); assert.equal((await refused.json()).message, "That setup code isn't right. It's the secret saved in Cloudflare.");
     }
+    assert.equal((await auth("login", { username: "strangers", password: PASSWORD })).status, 401);
     const made = await auth("setup", { ...admin, code: SETUP_CODE });
     assert.equal(made.status, 200);
-    assert.equal((await auth("recover", { username: "alex", password: "alex-password-2", code: LINK })).status, 403);
+    assert.equal((await auth("recover", { username: "alex", password: "alex-password-2", code: PASSWORD })).status, 403);
+    assert.equal((await auth("recover", { username: "alex", password: "alex-password-2", code: SETUP_CODE })).status, 200);
     const cookies = made.headers.getSetCookie();
     assert.ok(cookies.some((c) => c.startsWith("sfbb_session="))); assert.ok(!cookies.some((c) => c.includes("dev_")));
     const cookie = cookies.filter((c) => /^sfbb_session=[^;]/.test(c)).pop().split(";")[0];
-    for (const path of ["/staging/outbox", "/staging/jobs", "/staging/strip.css", "/staging/open", "/staging/open.js"]) {
+    for (const path of ["/staging/outbox", "/staging/jobs", "/staging/strip.css", "/staging/data", "/staging/door.js"]) {
       const missing = await fetch(live.base + path, { headers: { cookie }, redirect: "manual" });
       assert.notEqual(missing.status, 200, path);
     }
-    assert.equal((await fetch(live.base + "/staging/door", { method: "POST", headers: { cookie }, body: "link=" + KEY })).headers.getSetCookie().length, 0);
+    assert.equal((await fetch(live.base + "/staging/door", { method: "POST", headers: { cookie }, body: "username=strangers&password=" + PASSWORD })).headers.getSetCookie().length, 0);
   } finally { await live.stop(); }
 });

@@ -26,14 +26,13 @@ const ORDERS = ["Marlow Finch", "Tilly Marsh", "Fergus Holt"]; // who may see wh
 export const sampleStaff = PEOPLE.map(p => ({ name: p.name, username: username(p.name), what: p.role + (ORDERS.includes(p.name) ? ", with wholesale orders" : "") }));
 
 async function accounts(s: Seeder) {
-  if (!s.state.hash || !s.state.salt) throw new Error("The password has gone. Press Start again.");
   const taken = await s.db.prepare("SELECT name FROM users WHERE id NOT LIKE ? AND (name_key IN (SELECT value FROM json_each(?)) OR username IN (SELECT value FROM json_each(?)))")
     .bind(SAMPLE_ID + "%", JSON.stringify(PEOPLE.map(p => nameKey(p.name))), JSON.stringify(PEOPLE.map(p => username(p.name)))).first<{ name: string }>();
   if (taken) throw new Error(`An account you made is also called ${taken.name}. Rename it in Admin, then try again.`);
   await s.insert("users", ["id", "name", "name_key", "username", "role", "pin_hash", "pin_salt", "must_change", "active", "created_at", "created_by", "updated_at", "email", "start_date", "phone", "home_address"],
     await Promise.all(PEOPLE.map(async (p, i) => {
       const at = s.at(s.day(-p.started), "09:00");
-      return [await s.id("user:" + p.name), p.name, nameKey(p.name), username(p.name), p.role, s.state.hash!, s.state.salt!, 0, 1, at, "Sample data", at, username(p.name) + "@example.com", s.day(-p.started), "07700 9001" + String(20 + i), `${i + 1} Sample Terrace, Sampleton, ZZ1 1AE`];
+      return [await s.id("user:" + p.name), p.name, nameKey(p.name), username(p.name), p.role, s.env.STAGING_LOGIN_HASH!, s.env.STAGING_LOGIN_SALT!, 0, 1, at, "Sample data", at, username(p.name) + "@example.com", s.day(-p.started), "07700 9001" + String(20 + i), `${i + 1} Sample Terrace, Sampleton, ZZ1 1AE`];
     })));
   const now = s.at(s.today, "00:00");
   await s.insert("rota_people", ["user_id", "contract_hours", "contract_min", "contract_max", "primary_site", "sites", "pattern", "updated_at"],

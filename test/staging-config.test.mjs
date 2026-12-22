@@ -3,31 +3,50 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkStaging, readLink, readProduction, stagingConfig } from "../scripts/deploy-staging.mjs";
+import { checkRun, checkStaging, cleanEnvironment, readLogin, readProduction, STAGING_BRANCH, stagingConfig, waitForStaging } from "../scripts/deploy-staging.mjs";
 import { ROOT } from "./harness.mjs";
-import { bundleWorker, sha256 } from "./staging-fixture.mjs";
+import { bundleWorker, LOGIN, origins, pair, PASSWORD, startStaging } from "./staging-fixture.mjs";
 
 const production = await readProduction();
-const LINK_HASH = sha256("a made-up key");
-const make = (change = () => {}) => { const config = stagingConfig(production, LINK_HASH); change(config); return config; };
+const HOSTS = Object.values(origins).map((origin) => new URL(origin).hostname);
+const make = (change = () => {}) => { const config = stagingConfig(production, LOGIN.kept); change(config); return config; };
 const refused = (message, change, env) => assert.throws(() => checkStaging(make(change), production, env), message);
 const cli = (args, env = {}) => spawnSync(process.execPath, [ROOT + "/scripts/deploy-staging.mjs", ...args], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env } });
 
-/** The scripts and settings in a folder of their own, with a stand-in for Wrangler that says which Worker it was given. */
+const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=work", ...args], { stdio: "ignore" });
+/** The scripts and settings in a folder of their own, with stand-ins for Wrangler and the asset build that note what
+ *  they were given in seen.jsonl. */
 async function copy(t) {
   const folder = await mkdtemp(join(tmpdir(), "strangers-staging-deploy-")), app = join(folder, "app");
   t.after(() => rm(folder, { recursive: true, force: true }));
   await mkdir(join(app, "scripts"), { recursive: true }); await mkdir(join(app, "node_modules/wrangler/bin"), { recursive: true });
-  for (const file of ["scripts/deploy-staging.mjs", "scripts/staging-link.mjs", "wrangler.jsonc"]) await cp(join(ROOT, file), join(app, file));
-  await writeFile(join(app, "staging-link.json"), JSON.stringify({ sha256: LINK_HASH }));
+  for (const file of ["scripts/deploy-staging.mjs", "scripts/staging-login.mjs", "scripts/worker-branch-preview.mjs", "wrangler.jsonc"]) await cp(join(ROOT, file), join(app, file));
+  await writeFile(join(app, "staging-login.json"), JSON.stringify(LOGIN.kept));
   await symlink(join(ROOT, "node_modules/typescript"), join(app, "node_modules/typescript"));
-  await writeFile(join(app, "scripts/build-assets.mjs"), "");
-  await writeFile(join(app, "node_modules/wrangler/bin/wrangler.js"), 'console.log(process.env.WRANGLER_CI_OVERRIDE_NAME);');
+  const note = `const [, script, ...args] = process.argv, file = args[args.indexOf("--config") + 1];
+    fs.appendFileSync("seen.jsonl", JSON.stringify({ script: script.split("/").pop(), args, env: process.env, tty: !!process.stdout.isTTY, ...(args.includes("--config") ? { config: JSON.parse(fs.readFileSync(file, "utf8")) } : {}) }) + "\\n");`;
+  await writeFile(join(app, "scripts/build-assets.mjs"), 'import fs from "node:fs";' + note);
+  await writeFile(join(app, "node_modules/wrangler/bin/wrangler.js"), 'const fs = require("node:fs");' + note + 'const config = JSON.parse(fs.readFileSync(file, "utf8"));console.log("Uploaded", process.env.CLOUDFLARE_API_TOKEN, config.vars.STAGING_LOGIN_SALT, config.vars.STAGING_LOGIN_HASH.slice(0, 35) + "...");');
   return { folder, app };
 }
+/** A module that answers for the Cloudflare account and for staging's addresses, and refuses every other request. */
+const standIn = ({ api, sha }) => new URL("data:text/javascript," + encodeURIComponent(`
+  const answers = ${JSON.stringify(api)}, account = "https://api.cloudflare.com/client/v4/accounts/${"0".repeat(32)}/";
+  globalThis.fetch = async (url, options = {}) => {
+    url = String(url);
+    if (${JSON.stringify(HOSTS)}.some((host) => url === "https://" + host + "/")) return new Response('<meta name="sc-release" content="${sha}"><form action="/staging/door"><input name="password">', { status: 401 });
+    const path = url.slice(account.length);
+    if (!url.startsWith(account) || (options.method ?? "GET") !== "GET" || !(path in answers)) throw new Error("Unexpected request: " + path);
+    if (options.redirect !== "error" || options.headers.authorization !== "Bearer made-up-token-value") throw new Error("Unexpected credentials");
+    let answer = answers[path];
+    if (answer?.next) answer = answer.next.length > 1 ? answer.next.shift() : answer.next[0];
+    if (answer?.result_info) return Response.json({ success: true, ...answer });
+    return typeof answer === "number" ? Response.json({ success: false, errors: [{ code: 10000 }] }, { status: answer }) : Response.json({ success: true, result: answer });
+  };`)).href;
 
 test("staging has its own Worker, addresses, database and files, and nothing of the live site's", () => {
   const config = checkStaging(make(), production, {});
@@ -54,7 +73,7 @@ test("staging has its own Worker, addresses, database and files, and nothing of 
 
 test("a new setting in the live config isn't carried into staging", () => {
   const next = { ...production, ai: { binding: "AI" }, browser: { binding: "BROWSER" }, queues: { producers: [{ queue: "live" }] }, services: [{ binding: "X", service: "live" }], vars: { ...production.vars, NEW_PROVIDER_ID: "123456789" } };
-  assert.deepEqual(stagingConfig(next, LINK_HASH), stagingConfig(production, LINK_HASH));
+  assert.deepEqual(stagingConfig(next, LOGIN.kept), stagingConfig(production, LOGIN.kept));
 });
 
 test("it refuses anything that could touch the live site", () => {
@@ -79,10 +98,11 @@ test("it refuses anything that could touch the live site", () => {
   refused(/variable RESEND_API_KEY doesn't belong/, (c) => { c.vars.RESEND_API_KEY = "re_made_up"; });
 });
 
-test("it refuses a build set up for the live site, and works on the staging branch", () => {
-  const ci = { WORKERS_CI: "1", WORKERS_CI_BRANCH: "staging", WRANGLER_CI_OVERRIDE_NAME: "strangers-staging" };
+test("it refuses a build set up for the live site or on another branch, and works on staging's own", () => {
+  const ci = { WORKERS_CI: "1", WORKERS_CI_BRANCH: STAGING_BRANCH, WRANGLER_CI_OVERRIDE_NAME: "strangers-staging" };
   assert.doesNotThrow(() => checkStaging(make(), production, ci));
   refused(/main branch is the live site/, undefined, { ...ci, WORKERS_CI_BRANCH: "main" });
+  refused(/Only claude\/dazzling-gauss-7jzj6o updates staging/, undefined, { ...ci, WORKERS_CI_BRANCH: "staging" });
   refused(/which branch/, undefined, { ...ci, WORKERS_CI_BRANCH: "" });
   refused(/replace the live Worker/, undefined, { ...ci, WRANGLER_CI_OVERRIDE_NAME: production.name });
   refused(/must be called/, undefined, { ...ci, WRANGLER_CI_OVERRIDE_NAME: "another" });
@@ -95,88 +115,288 @@ test("it refuses a build set up for the live site, and works on the staging bran
 test("the command prints the config, and refuses other options and the main branch before building anything", async () => {
   const printed = cli(["--print"]);
   assert.equal(printed.status, 0, printed.stderr);
-  assert.deepEqual(JSON.parse(printed.stdout), stagingConfig(production, await readLink()));
+  assert.deepEqual(JSON.parse(printed.stdout), stagingConfig(production, await readLogin()));
   for (const [args, env, message] of [[["--name", "x"], {}, /Use only --dry-run or --print/], [["--env=production"], {}, /Use only/], [[], { WORKERS_CI: "1", WORKERS_CI_BRANCH: "main" }, /main branch is the live site/]]) {
     const run = cli(args, env);
     assert.equal(run.status, 1); assert.match(run.stderr, message); assert.doesNotMatch(run.stderr, /\n\s+at /);
   }
 });
 
-test("a settings file Wrangler reads by itself can't rename the Worker after the checks", async (t) => {
-  const { app: folder } = await copy(t);
-  const run = (env = {}) => spawnSync(process.execPath, [join(folder, "scripts/deploy-staging.mjs"), "--dry-run"], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
-  // Named here, so no file Wrangler reads can name another.
-  for (const env of [{}, { WORKERS_CI: "1", WORKERS_CI_BRANCH: "staging", WRANGLER_CI_OVERRIDE_NAME: "strangers-staging" }]) {
-    const { status, stdout, stderr } = run(env);
-    assert.equal(status, 0, stderr); assert.equal(stdout, "strangers-staging\n");
+const hands = { PATH: process.env.PATH, HOME: process.env.HOME };
+const run = (app, script, args = [], env = {}, answers) => spawnSync(process.execPath, [...(answers ? ["--import", standIn(answers)] : []), join(app, "scripts", script), ...args], { cwd: app, encoding: "utf8", timeout: 60_000, env: { ...hands, ...env } });
+const seen = async (app) => (await readFile(join(app, "seen.jsonl"), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+
+test("a settings file Wrangler reads by itself can't change anything after the checks", async (t) => {
+  const { app } = await copy(t), dry = (env) => run(app, "deploy-staging.mjs", ["--dry-run"], env);
+  const first = dry(); assert.equal(first.status, 0, first.stderr);
+  for (const [file, line] of [[".env", "WRANGLER_CI_OVERRIDE_NAME=strangers-kitchen-diary"], [".env.local", "export WRANGLER_CI_OVERRIDE_NAME = 'strangers-kitchen-diary'"], [".env.production", "A=1\nCLOUDFLARE_ENV=production"], [".env", "WRANGLER_CI_MATCH_TAG=abc"], [".env", "CLOUDFLARE_API_BASE_URL=https://example.com"]]) {
+    await writeFile(join(app, file), line + "\n");
+    const before = (await seen(app)).length, { status, stderr } = dry();
+    assert.equal(status, 1, file); assert.match(stderr, new RegExp(`Remove (?:WRANGLER|CLOUDFLARE)_\\w+ from ${file.replaceAll(".", "\\.")}\\.\n$`)); assert.doesNotMatch(stderr, /strangers-kitchen-diary/);
+    assert.equal((await seen(app)).length, before, "nothing was built");
+    await rm(join(app, file));
   }
-  for (const [file, line] of [[".env", "WRANGLER_CI_OVERRIDE_NAME=strangers-kitchen-diary"], [".env.local", "export WRANGLER_CI_OVERRIDE_NAME = 'strangers-kitchen-diary'"], [".env.production", "A=1\nCLOUDFLARE_ENV=production"]]) {
-    await writeFile(join(folder, file), line + "\n");
-    const { status, stdout, stderr } = run();
-    assert.equal(status, 1, file); assert.equal(stdout, ""); assert.match(stderr, new RegExp(`Remove (?:WRANGLER_CI_OVERRIDE_NAME|CLOUDFLARE_ENV) from ${file.replaceAll(".", "\\.")}\\.\n$`)); assert.doesNotMatch(stderr, /strangers-kitchen-diary/);
-    await rm(join(folder, file));
-  }
-  await writeFile(join(folder, ".env"), "CLOUDFLARE_ACCOUNT_ID=made-up\n# WRANGLER_CI_OVERRIDE_NAME=x\n");
-  assert.equal(run().status, 0, "anything else in one is fine");
+  await writeFile(join(app, ".env"), "CLOUDFLARE_ACCOUNT_ID=made-up\n# WRANGLER_CI_OVERRIDE_NAME=x\n");
+  assert.equal(dry().status, 0, "anything else in one is fine by hand");
 });
 
-test("the link's hash is the only new setting, and without a good one nothing is deployed", async (t) => {
-  assert.deepEqual(make().vars.STAGING_LINK_SHA256, LINK_HASH);
-  for (const bad of [undefined, null, "", "abc", LINK_HASH.toUpperCase(), LINK_HASH + "0", LINK_HASH.slice(1) + "g", LINK_HASH + "\n", [LINK_HASH]]) {
-    assert.throws(() => checkStaging(stagingConfig(production, bad), production, {}), /staging-link\.json must hold/, String(bad));
-  }
+test("the login is the only new setting, and without a good one nothing is deployed", async (t) => {
+  const { salt, hash } = LOGIN.kept;
+  assert.deepEqual([make().vars.STAGING_LOGIN_SALT, make().vars.STAGING_LOGIN_HASH], [salt, hash]);
+  const bad = [undefined, null, {}, { salt }, { hash }, { salt: salt + "0", hash }, { salt: "g" + salt.slice(1), hash }, { salt: salt + "\n", hash }, { salt: [salt], hash }, { salt, hash: hash.slice(7) }, { salt, hash: hash.replace("p10000", "p1") }, { salt, hash: hash + "0" }, { salt, hash: PASSWORD }];
+  for (const login of bad) assert.throws(() => checkStaging(stagingConfig(production, login), production, {}), /staging-login\.json must hold/, JSON.stringify(login));
   const { app } = await copy(t);
-  const run = () => spawnSync(process.execPath, [join(app, "scripts/deploy-staging.mjs"), "--dry-run"], { encoding: "utf8", env: { PATH: process.env.PATH } });
-  assert.equal(run().status, 0);
-  for (const text of [null, "", "{", "null", "{}", '{"sha256":"abc"}', `{"sha256":["${LINK_HASH}"]}`]) {
-    if (text === null) await rm(join(app, "staging-link.json")); else await writeFile(join(app, "staging-link.json"), text);
-    const { status, stdout, stderr } = run();
-    assert.equal(status, 1, String(text)); assert.equal(stdout, "", "nothing is built"); assert.match(stderr, /^Staging was not deployed\. staging-link\.json must hold/);
+  for (const text of [null, "", "{", "null", "[]", ...bad.slice(2, 4).map((login) => JSON.stringify(login))]) {
+    if (text === null) await rm(join(app, "staging-login.json")); else await writeFile(join(app, "staging-login.json"), text);
+    const { status, stdout, stderr } = run(app, "deploy-staging.mjs", ["--dry-run"]);
+    assert.equal(status, 1, String(text)); assert.equal(stdout, ""); assert.match(stderr, /^Staging was not deployed\. staging-login\.json must hold/); assert.deepEqual(await seen(app), [], "nothing is built");
   }
+  // The one in the repository is well formed.
+  assert.doesNotThrow(() => checkStaging(stagingConfig(production, JSON.parse(readFileSync(ROOT + "/staging-login.json", "utf8"))), production, {}));
 });
 
-test("a new link is saved privately outside the repository, never shown, and only its hash is kept", async (t) => {
-  const { folder, app } = await copy(t), file = join(folder, "link.txt"), kept = () => readFile(join(app, "staging-link.json"), "utf8");
-  const run = (...args) => spawnSync(process.execPath, [join(app, "scripts/staging-link.mjs"), ...args], { cwd: app, encoding: "utf8", env: { PATH: process.env.PATH } });
+test("a new password is saved privately outside the repository, never shown, only its salt and hash are kept, and it signs in", async (t) => {
+  const { folder, app } = await copy(t), file = join(folder, "login.txt"), kept = () => readFile(join(app, "staging-login.json"), "utf8");
+  const make = (...args) => run(app, "staging-login.mjs", args);
   const before = await kept();
   await symlink(app, join(folder, "way-in")); await symlink(join(folder, "elsewhere"), join(folder, "pointer"));
   // Another copy of the repository: a clone has a .git folder, and a second worktree a .git file.
-  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { stdio: "ignore" });
   git("init", join(folder, "clone")); git("-C", join(folder, "clone"), "commit", "--allow-empty", "-m", "x"); git("-C", join(folder, "clone"), "worktree", "add", join(folder, "worktree"));
   await mkdir(join(folder, "worktree/docs"));
-  for (const [args, message] of [[[], /Give one path/], [["--help"], /Give one path/], [[file, "x"], /Give one path/], [["link.txt"], /outside the repository/], [[join(app, "docs", "..", "link.txt")], /outside the repository|doesn't exist/],
-    [[join(app, "scripts", "link.txt")], /outside the repository/], [[join(folder, "way-in", "link.txt")], /outside the repository/], [[join(folder, "none", "link.txt")], /doesn't exist/],
-    ...["clone", "clone/.git", "worktree", "worktree/docs"].map((inside) => [[join(folder, inside, "link.txt")], /outside the repository/]),
+  for (const [args, message] of [[[], /Give one path/], [["--help"], /Give one path/], [[file, "x"], /Give one path/], [["login.txt"], /outside the repository/], [[join(app, "docs", "..", "login.txt")], /outside the repository|doesn't exist/],
+    [[join(app, "scripts", "login.txt")], /outside the repository/], [[join(folder, "way-in", "login.txt")], /outside the repository/], [[join(folder, "none", "login.txt")], /doesn't exist/],
+    ...["clone", "clone/.git", "worktree", "worktree/docs"].map((inside) => [[join(folder, inside, "login.txt")], /outside the repository/]),
     [[join(folder, "pointer")], /already a file/]]) {
-    const refused = run(...args);
+    const refused = make(...args);
     assert.equal(refused.status, 1, args.join()); assert.match(refused.stderr, message); assert.equal(refused.stdout, "");
     assert.equal(await kept(), before);
   }
-  const made = run(file);
+  const made = make(file);
   assert.equal(made.status, 0, made.stderr);
-  const [, key] = /^https:\/\/dev\.staffstrangerscoffee\.com\/staging\/open#([\w-]{32})\n$/.exec(await readFile(file, "utf8"));
+  const [, password] = /^Username: strangers\nPassword: ((?:[a-hjkmnp-z2-9]{5}-){2}[a-hjkmnp-z2-9]{5})\n$/.exec(await readFile(file, "utf8"));
   assert.equal((await stat(file)).mode & 0o777, 0o600);
-  assert.ok(!(made.stdout + made.stderr).includes(key)); assert.ok(made.stdout.includes(file));
-  assert.deepEqual(JSON.parse(await kept()), { sha256: sha256(key) });
-  assert.doesNotThrow(() => checkStaging(stagingConfig(production, sha256(key)), production, {}));
+  const said = made.stdout + made.stderr + await kept();
+  assert.ok(!said.includes(password) && !said.includes(password.replaceAll("-", ""))); assert.ok(made.stdout.includes(file));
+  const login = JSON.parse(await kept());
+  assert.deepEqual(Object.keys(login), ["salt", "hash"]);
+  assert.doesNotThrow(() => checkStaging(stagingConfig(production, login), production, {}));
+  // The site's own password check agrees, on the closed page and on Staff Login.
+  const site = await startStaging();
+  try {
+    await site.setLogin(login);
+    const opened = await site.enter(password); assert.equal(opened.status, 303);
+    const door = pair(opened, "dev_staging_door");
+    assert.equal((await site.json("POST", origins.diary + "/api/auth/login", { username: "strangers", password }, door)).status, 200);
+    assert.equal((await site.enter(PASSWORD)).status, 401);
+  } finally { await site.stop(); }
 
-  const after = await kept(), again = run(file);
-  assert.equal(again.status, 1); assert.match(again.stderr, /already a file/); assert.equal(await kept(), after); assert.ok((await readFile(file, "utf8")).includes(key));
-  assert.equal(run(join(folder, "second.txt")).status, 0); assert.notEqual(await kept(), after);
+  const after = await kept(), again = make(file);
+  assert.equal(again.status, 1); assert.match(again.stderr, /already a file/); assert.equal(await kept(), after); assert.ok((await readFile(file, "utf8")).includes(password));
+  assert.equal(make(join(folder, "second.txt")).status, 0); assert.notEqual(await kept(), after);
 });
 
-test("the guide gives the words a first run on main ends with", async (t) => {
-  const { app } = await copy(t);
-  await writeFile(join(app, "package.json"), "{}"); // main has no deploy:staging until this goes live
-  const { status, stderr } = spawnSync("npm", ["run", "deploy:staging"], { cwd: app, encoding: "utf8" }), words = 'Missing script: "deploy:staging"';
-  assert.equal(status, 1); assert.ok(stderr.includes(words), stderr);
-  assert.ok((await readFile(ROOT + "/docs/staging.md", "utf8")).includes(words));
-});
+/* ---------- the live project's branch build ---------- */
 
-test("no secret is asked for: the script, the site and the guides mention no passcode", async () => {
-  for (const file of ["scripts/deploy-staging.mjs", "scripts/go-live.mjs", "src/staging.ts", "src/stagingPages.ts", "src/http.ts", "docs/staging.md", "README-deploy.md", "CLAUDE.md"]) {
-    assert.doesNotMatch(await readFile(`${ROOT}/${file}`, "utf8"), /STAGING_PASSCODE|STAGING_SETUP_CODE|staging'?s? passcode/i, file);
+const ACCOUNT = "0".repeat(32), TOKEN = "made-up-token-value";
+// The build as Cloudflare runs it: everything is set up for the live Worker.
+const hostile = {
+  WORKERS_CI: "1", WORKERS_CI_BRANCH: STAGING_BRANCH, CI: "true", CLOUDFLARE_ACCOUNT_ID: ACCOUNT, CLOUDFLARE_API_TOKEN: TOKEN,
+  WRANGLER_CI_OVERRIDE_NAME: "strangersrepo", WRANGLER_CI_MATCH_TAG: "1234567890abcdef1234567890abcdef", WRANGLER_CI_OVERRIDE_NETWORK_MODE_HOST: "1", WRANGLER_OUTPUT_FILE_DIRECTORY: "/tmp/x", WRANGLER_API_ENVIRONMENT: "x",
+  CLOUDFLARE_ENV: "production", CLOUDFLARE_API_KEY: "k", CLOUDFLARE_EMAIL: "e", CF_API_TOKEN: "t", NODE_OPTIONS: "", STRANGERS_D1_DATABASE_ID: "live-db", STRANGERS_PREVIEW_WORKER_NAME: "strangersrepo", SETUP_CODE: "s", RESEND_API_KEY: "r",
+};
+/** The Cloudflare account before staging exists: live has its addresses, and nothing else is there. */
+const empty = {
+  "workers/domains?enabled=true&hostname=staffstrangerscoffee.com": [{ enabled: true, hostname: "staffstrangerscoffee.com", service: "strangersrepo" }],
+  ...Object.fromEntries(HOSTS.map((host) => ["workers/domains?hostname=" + host, []])),
+  "workers/scripts/strangersrepo/settings": { bindings: [{ type: "d1", name: "DB", id: "LIVE-DB" }, { type: "kv_namespace", name: "FILES", namespace_id: "live-files" }] },
+  "d1/database/strangers-staging": 404, "workers/scripts/strangers-staging/settings": 404, "storage/kv/namespaces?per_page=100": [{ id: "live-files", title: "strangersrepo-files" }],
+};
+/** And once it does. */
+const there = {
+  ...empty, ...Object.fromEntries(HOSTS.map((host) => ["workers/domains?hostname=" + host, [{ enabled: true, hostname: host, service: "strangers-staging" }]])),
+  "d1/database/strangers-staging": { uuid: "staging-db", name: "strangers-staging" },
+  "workers/scripts/strangers-staging/settings": { bindings: [{ type: "d1", name: "DB", id: "staging-db" }, { type: "kv_namespace", name: "FILES", namespace_id: "staging-files" }] },
+};
+/** A repository on staging's branch, as the build checks it out. */
+async function checkout(t) {
+  const made = await copy(t);
+  git("init", made.app); git("-C", made.app, "add", "scripts", "wrangler.jsonc", "staging-login.json"); git("-C", made.app, "commit", "-m", "x");
+  const sha = execFileSync("git", ["-C", made.app, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  return { ...made, sha, build: (answers, env = {}, args = []) => run(made.app, "worker-branch-preview.mjs", args, { ...hostile, WORKERS_CI_COMMIT_SHA: sha, ...env }, { api: answers, sha }) };
+}
+
+test("a push to staging's branch deploys strangers-staging and nothing else, however the live project's build is set up", async (t) => {
+  const { app, sha, build } = await checkout(t);
+  for (const answers of [empty, there]) {
+    await rm(join(app, "seen.jsonl"), { force: true });
+    const { status, stdout, stderr } = build(answers);
+    assert.equal(status, 0, stdout + stderr);
+    const [assets, wrangler, ...more] = await seen(app);
+    assert.deepEqual(more, []);
+    const kept = { PATH: hands.PATH, HOME: hands.HOME, CI: "1", WRANGLER_SEND_METRICS: "false", WORKERS_CI: "1", WORKERS_CI_BRANCH: STAGING_BRANCH, WORKERS_CI_COMMIT_SHA: sha, CLOUDFLARE_ACCOUNT_ID: ACCOUNT };
+    assert.deepEqual(assets, { script: "build-assets.mjs", args: [], env: kept, tty: false });
+    const { config, ...given } = wrangler, [, , file] = given.args;
+    assert.match(file, /^\.\/\.wrangler\.staging-\d+\.json$/);
+    assert.deepEqual(given, { script: "wrangler.js", args: ["deploy", "--config", file], env: { ...kept, CLOUDFLARE_API_TOKEN: TOKEN }, tty: false });
+    assert.deepEqual(config, JSON.parse(JSON.stringify(make())));
+    assert.equal(config.name, "strangers-staging"); assert.deepEqual(config.routes.map((route) => route.pattern).sort(), [...HOSTS].sort());
+    assert.match(stdout, new RegExp(`STAGING IS READY \\(${sha.slice(0, 8)}\\)\nhttps://dev\\.staffstrangerscoffee\\.com\n$`));
+    for (const secret of [TOKEN, ACCOUNT, LOGIN.kept.salt, LOGIN.kept.hash.slice(0, 20), LOGIN.kept.hash.slice(7, 20)]) assert.ok(!(stdout + stderr).includes(secret));
+    assert.equal(readdirSync(app).some((name) => name.startsWith(".wrangler.staging")), false, "cleared up");
   }
+  await rm(join(app, "seen.jsonl"));
+  const checked = build(there, {}, ["--check"]);
+  assert.equal(checked.status, 0, checked.stderr); assert.match(checked.stdout, /Nothing was deployed/); assert.deepEqual(await seen(app), []);
+});
+
+test("a file store left by a first run that didn't finish is used, not made again", async (t) => {
+  const { app, build } = await checkout(t);
+  const { status, stderr } = build({ ...empty, "storage/kv/namespaces?per_page=100": [{ id: "left-behind", title: "strangers-staging-files" }] });
+  assert.equal(status, 0, stderr);
+  assert.deepEqual((await seen(app))[1].config.kv_namespaces, [{ binding: "FILES", id: "left-behind" }]);
+
+  // The Worker was there, but had no file store yet.
+  const left = { "storage/kv/namespaces?per_page=100": [{ id: "left-behind", title: "strangers-staging-files" }] }, own = "workers/scripts/strangers-staging/settings";
+  for (const [bindings, stores] of [[[], [{ binding: "FILES", id: "left-behind" }]], [there[own].bindings, [{ binding: "FILES" }]]]) {
+    await rm(join(app, "seen.jsonl"));
+    const again = build({ ...there, ...left, [own]: { bindings } });
+    assert.equal(again.status, 0, again.stderr); assert.deepEqual((await seen(app))[1].config.kv_namespaces, stores);
+  }
+});
+
+test("other databases in the account don't stop a first run", async (t) => {
+  // However Cloudflare counts them: staging's is asked for by its own name.
+  const { app, build } = await checkout(t), others = { result: [], result_info: { total_count: 3 } };
+  const { status, stderr } = build({ ...empty, "d1/database?name=strangers-staging": others, "d1/database": others });
+  assert.equal(status, 0, stderr); assert.equal((await seen(app)).length, 2);
+});
+
+test("nothing is built or deployed if an address, database or file store is another Worker's, or Cloudflare can't say", async (t) => {
+  const { app, build } = await checkout(t);
+  const shop = "workers/domains?hostname=shop.dev.staffstrangerscoffee.com", live = "workers/scripts/strangersrepo/settings", d1 = "d1/database/strangers-staging", own = "workers/scripts/strangers-staging/settings";
+  const cases = [
+    [{ [shop]: [{ hostname: "shop.dev.staffstrangerscoffee.com", service: "strangersrepo" }] }, /shop\.dev\.staffstrangerscoffee\.com belongs to another Worker \(strangersrepo\)/],
+    [{ [shop]: [{ hostname: "Shop.dev.staffstrangerscoffee.com", service: "something-else", enabled: false }] }, /belongs to another Worker \(something-else\)/],
+    [{ "workers/domains?enabled=true&hostname=staffstrangerscoffee.com": [{ enabled: true, hostname: "staffstrangerscoffee.com", service: "strangers-staging" }] }, /has the live site's address/],
+    [{ "workers/domains?enabled=true&hostname=staffstrangerscoffee.com": [] }, /Could not identify the deployed production Worker/],
+    [{ [d1]: { uuid: "live-db", name: "strangers-staging" } }, /Staging's database is the live site's/],
+    [{ [d1]: { name: "strangers-staging" } }, /Staging's database/],
+    [{ [own]: { bindings: [{ type: "kv_namespace", name: "FILES", namespace_id: "LIVE-FILES" }] } }, /is the live site's/],
+    [{ [own]: 404, "storage/kv/namespaces?per_page=100": [{ id: "live-files", title: "strangers-staging-files" }] }, /Staging's file store is the live site's/],
+    [{ [live]: { bindings: [{ type: "d1", name: "DB", id: "live-db" }] } }, /which database and files the live site uses/],
+    [{ [d1]: 403 }, /edit the token strangersrepo builds with, and add: Account, D1, Edit/],
+    ...Object.keys(there).filter((path) => path !== d1).map((path) => [{ [path]: 403 }, /Cloudflare could not read .* \(HTTP 403/]),
+    [{ [live]: 404 }, /could not read the live site's database and files/], [{ [d1]: [] }, /Staging's database/], [{ [d1]: 500 }, /could not read staging's database/], [{ [shop]: null }, /which Worker has shop\.dev/],
+  ];
+  for (const [change, message] of cases) {
+    const base = "storage/kv/namespaces?per_page=100" in change ? empty : there;
+    const { status, stdout, stderr } = build({ ...base, ...change });
+    assert.equal(status, 1, JSON.stringify(change) + stdout); assert.match(stderr, message);
+    assert.match(stderr, /STAGING NEEDS ATTENTION\. The live site was not touched\./); assert.doesNotMatch(stderr, /\n\s+at /);
+    assert.deepEqual(await seen(app), [], JSON.stringify(change));
+  }
+});
+
+test("an address taken while the browser files were being built still stops it", async (t) => {
+  const { app, build } = await checkout(t), shop = "workers/domains?hostname=shop.dev.staffstrangerscoffee.com";
+  const { status, stderr } = build({ ...there, [shop]: { next: [there[shop], [{ hostname: "shop.dev.staffstrangerscoffee.com", service: "strangersrepo" }]] } });
+  assert.equal(status, 1); assert.match(stderr, /belongs to another Worker/);
+  assert.deepEqual((await seen(app)).map((one) => one.script), ["build-assets.mjs"]);
+});
+
+test("the last look refuses any other config, argument or setting", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "strangers-staging-run-")), file = join(folder, "config.json");
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const env = cleanEnvironment({ ...hands, ...hostile, WORKERS_CI_COMMIT_SHA: "0".repeat(40) }, { account: ACCOUNT, token: TOKEN });
+  const look = async ({ change = () => {}, args = ["deploy", "--config", file], extra = {}, files } = {}) => {
+    const config = make(); change(config); await writeFile(file, JSON.stringify(config));
+    return checkRun({ file, args, env: { ...env, ...extra } }, production, LOGIN.kept, files);
+  };
+  await look();
+  for (const change of [(c) => { c.name = "strangersrepo"; }, (c) => { c.routes.push({ pattern: "extra.dev.staffstrangerscoffee.com", custom_domain: true }); }, (c) => { c.vars.EXTRA = "1"; }, (c) => { c.kv_namespaces[0].id = "other"; }, (c) => { c.account_id = "x"; }]) await assert.rejects(look({ change }), /changed after they were checked/);
+  for (const args of [["deploy"], ["deploy", "--config", "wrangler.jsonc"], ["deploy", "--config", file, "--name", "strangersrepo"], ["versions", "upload", "--config", file], ["deploy", "--config", file, "--dry-run"]]) await assert.rejects(look({ args }), /something else to do/, args.join(" "));
+  for (const [name, value] of Object.entries({ WRANGLER_CI_OVERRIDE_NAME: "strangersrepo", WRANGLER_CI_MATCH_TAG: "x", CLOUDFLARE_ENV: "x", NODE_OPTIONS: "--import x", WRANGLER_SEND_METRICS: "true", SETUP_CODE: "s" })) await assert.rejects(look({ extra: { [name]: value } }), new RegExp("don't belong in staging's build: " + name), name);
+  await assert.rejects(look({ files: "left-behind" }), /changed after/);
+});
+
+test("a settings file in the repository stops a branch build, and so does a mistake in staging's login", async (t) => {
+  const { app, build } = await checkout(t);
+  await writeFile(join(app, ".env"), "A=1\n");
+  const first = build(there); assert.equal(first.status, 1); assert.match(first.stderr, /Remove \.env from the repository/);
+  await rm(join(app, ".env")); await writeFile(join(app, "staging-login.json"), "{}");
+  const second = build(there); assert.equal(second.status, 1); assert.match(second.stderr, /staging-login\.json must hold/);
+  assert.deepEqual(await seen(app), []);
+});
+
+test("main and every other branch never reach staging", async (t) => {
+  const { app, build } = await checkout(t);
+  const main = build(there, { WORKERS_CI_BRANCH: "main" });
+  assert.equal(main.status, 1); assert.match(main.stderr, /require a feature branch/);
+  for (const branch of ["review/example", STAGING_BRANCH + "x", STAGING_BRANCH.toUpperCase(), "staging", "claude"]) {
+    const { status, stderr, stdout } = build(there, { WORKERS_CI_BRANCH: branch });
+    assert.equal(status, 1); assert.match(stdout, /Checking isolated Preview settings for strangersrepo/); assert.match(stderr, /read the Preview base configuration for strangersrepo/, branch);
+  }
+  assert.deepEqual(await seen(app), []);
+  // By hand, on a computer that happens to be on the branch, preview:worker is still a branch preview.
+  assert.match(build(there, { WORKERS_CI: "" , WORKERS_CI_BRANCH: STAGING_BRANCH }).stdout, /Checking isolated Preview settings/);
+});
+
+test("when Wrangler fails, the last lines say what to do, without a secret", async (t) => {
+  const { app, build } = await checkout(t);
+  const fail = async (text) => { await writeFile(join(app, "node_modules/wrangler/bin/wrangler.js"), `console.log(process.env.CLOUDFLARE_API_TOKEN, process.env.CLOUDFLARE_ACCOUNT_ID); console.error(${JSON.stringify(text)}); process.exit(1);`); return build(empty); };
+  for (const [text, words] of [
+    ["A request to the Cloudflare API (/accounts/x/d1/database) failed.\n  Authentication error [code: 10000]", "Account, D1, Edit"],
+    ["A request to the Cloudflare API (/accounts/x/storage/kv/namespaces) failed.\n  Authentication error [code: 10000]", "Account, Workers KV Storage, Edit"],
+    ["A request to the Cloudflare API (/accounts/x/workers/scripts/strangers-staging/domains/records) failed.\n  Authentication error [code: 10000]", "Zone, Workers Routes, Edit"],
+    ["A request to the Cloudflare API (/accounts/x/workers/scripts/strangers-staging) failed.\n  Authentication error [code: 10000]", "Account, Workers Scripts, Edit"],
+    ["Uncaught SyntaxError", "The lines above say what went wrong. Show them to Claude."],
+  ]) {
+    const { status, stdout, stderr } = await fail(text);
+    assert.equal(status, 1); assert.ok(stdout.includes(text.split("\n")[0])); assert.ok(stderr.trim().split("\n").at(-1).includes(words), stderr);
+    assert.match(stderr, /STAGING NEEDS ATTENTION\. The live site was not touched\.\nStaging was not deployed\./);
+    assert.ok(!(stdout + stderr).includes(TOKEN) && !(stdout + stderr).includes(ACCOUNT)); assert.doesNotMatch(stderr, /\n\s+at /);
+  }
+  // It puts the version on staging first, and the addresses and schedule after.
+  const late = await fail("Uploaded 3 of 5 assets\nUploaded strangers-staging (4.08 sec)\nA request to the Cloudflare API (/accounts/x/workers/scripts/strangers-staging/domains/records) failed.\n  Authentication error [code: 10000]");
+  assert.equal(late.status, 1); assert.doesNotMatch(late.stderr, /was not deployed/);
+  assert.match(late.stderr, /not touched\.\nThe new version is on staging, but setting it up didn't finish\. .*Zone, Workers Routes, Edit/);
+  assert.match((await fail("Uploaded 3 of 5 assets\nfailed")).stderr, /Staging was not deployed/);
+});
+
+test("after deploying it waits for all five addresses to show this version's sign-in form", async () => {
+  const sha = "a".repeat(40), page = (release, status = 401) => new Response(`<meta name="sc-release" content="${release}"><form action="/staging/door"><input name="password">`, { status });
+  const wait = async (answer, tries = 3) => { const pauses = [], asked = []; const left = await waitForStaging(sha, { tries, pause: async (ms) => { pauses.push(ms); }, request: async (url) => { asked.push(url); return answer(new URL(url).hostname, pauses.length); } }); return { left, pauses, asked }; };
+  const at = await wait(() => page(sha));
+  assert.deepEqual([at.left, at.pauses, at.asked.sort()], [[], [], HOSTS.map((host) => `https://${host}/`).sort()]);
+  // The new version and a new certificate both take a moment.
+  const slow = await wait((host, turn) => { if (turn === 0) throw new Error("certificate"); return page(turn === 1 ? "b".repeat(40) : sha); });
+  assert.deepEqual([slow.left, slow.pauses.length], [[], 2]);
+  const never = await wait((host) => { if (host.startsWith("shop.")) throw new Error("certificate"); if (host.startsWith("rota.")) return new Response("", { status: 525 }); return page(sha); });
+  assert.deepEqual(never.left.map(({ host, waiting }) => [host, waiting]), [["rota.dev.staffstrangerscoffee.com", true], ["shop.dev.staffstrangerscoffee.com", true]]);
+  assert.match((await wait(() => page("b".repeat(40)))).left[0].why, /another version/);
+  assert.match((await wait(() => new Response("Staging is closed", { status: 503 }))).left[0].why, /answered 503 without the sign-in form/);
+});
+
+test("deploying by hand makes the same checks and gives Wrangler the same clean settings", async (t) => {
+  const { app, sha } = await checkout(t), env = { CLOUDFLARE_ACCOUNT_ID: ACCOUNT, CLOUDFLARE_API_TOKEN: TOKEN };
+  git("-C", app, "add", "-A"); git("-C", app, "commit", "-m", "all");
+  const head = execFileSync("git", ["-C", app, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(); assert.notEqual(head, sha);
+  await writeFile(join(app, ".git/info/exclude"), "seen.jsonl\n");
+  const done = run(app, "deploy-staging.mjs", [], env, { api: there, sha: head });
+  assert.equal(done.status, 0, done.stderr); assert.match(done.stdout, /STAGING IS READY/);
+  assert.deepEqual((await seen(app))[1].env, { ...hands, CI: "1", WRANGLER_SEND_METRICS: "false", ...env });
+  await rm(join(app, "seen.jsonl"));
+  assert.match(run(app, "deploy-staging.mjs", [], env, { api: { ...there, "workers/domains?hostname=dev.staffstrangerscoffee.com": [{ hostname: "dev.staffstrangerscoffee.com", service: "strangersrepo" }] }, sha: head }).stderr, /belongs to another Worker/);
+  assert.match(run(app, "deploy-staging.mjs", [], { ...env, WRANGLER_CI_OVERRIDE_NAME: "strangersrepo" }, { api: there, sha: head }).stderr, /must be called strangers-staging/);
+  await writeFile(join(app, "wrangler.jsonc"), "\n" + await readFile(join(app, "wrangler.jsonc"), "utf8"));
+  const dirty = run(app, "deploy-staging.mjs", [], env, { api: there, sha: head });
+  assert.equal(dirty.status, 1); assert.deepEqual(await seen(app), []);
+});
+
+test("no secret is asked for: the scripts, the site and the guides mention no passcode or private link", async () => {
+  const files = ["scripts/deploy-staging.mjs", "scripts/go-live.mjs", "src/staging.ts", "src/stagingPages.ts", "src/http.ts", "docs/staging.md", "README-deploy.md"];
+  for (const file of [...files, "CLAUDE.md"]) assert.doesNotMatch(await readFile(`${ROOT}/${file}`, "utf8"), /STAGING_PASSCODE|STAGING_SETUP_CODE|staging'?s? passcode/i, file);
+  for (const file of [...files, "CLAUDE.md", "scripts/worker-branch-preview.mjs", "package.json", "public/signin.html", "public/signin.js"]) assert.doesNotMatch(await readFile(`${ROOT}/${file}`, "utf8"), /STAGING_LINK|staging[-:]link|private link|staging\/open/i, file);
   assert.doesNotMatch(await readFile(ROOT + "/scripts/deploy-staging.mjs", "utf8"), /secrets-file/);
 });
 

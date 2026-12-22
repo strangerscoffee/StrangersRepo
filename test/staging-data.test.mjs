@@ -3,9 +3,9 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { SETUP_CODE, startServer } from "./harness.mjs";
-import { origins, pair, startStaging } from "./staging-fixture.mjs";
+import { LOGIN, origins, pair, PASSWORD, startStaging } from "./staging-fixture.mjs";
 
-const PAGE = origins.diary + "/staging/data", PASSWORD = "made-up-password-1", SECOND = "made-up-password-2";
+const PAGE = origins.diary + "/staging/data";
 // Workers Free allows 50 D1 queries a request; signing in and saving the place take a few of those.
 const MOST_QUERIES = 42;
 let site, db, admin, fresh;
@@ -36,60 +36,73 @@ async function finish() {
 before(async () => {
   site = await startStaging();
   await site.open();
-  const made = await site.json("POST", origins.diary + "/api/auth/setup", { name: "Staging Admin", username: "tester", password: "tester-password" });
-  assert.equal(made.status, 200, made.raw);
-  admin = site.door + "; " + pair(made.response, "dev_sfbb_session");
+  admin = site.admin;
   db = await site.db();
   fresh = Object.keys(await counts());
 });
 after(async () => { await site?.stop(); });
 
-test("only a signed-in staging admin, from the page itself, can fill it", async () => {
-  const signedOut = await site.fetchAt(PAGE);
-  assert.equal(signedOut.status, 302); assert.match(signedOut.headers.get("location"), /^\/signin\?next=%2Fstaging%2Fdata$/);
-  assert.equal((await post({ action: "start", password: PASSWORD }, site.door)).status, 403);
-  assert.equal((await site.json("POST", PAGE, { action: "start", password: PASSWORD }, admin.split("; ").pop())).status, 401, "the door still has to be open");
-  for (const origin of ["https://staffstrangerscoffee.com", origins.rota, "null"]) assert.equal((await post({ action: "start", password: PASSWORD }, admin, { origin })).status, 403, origin);
+test("only staging's own admin, from the page itself, can fill it", async () => {
+  // Anyone past the door may read who to sign in as.
+  const reads = async (cookie) => {
+    const r = await site.fetchAt(PAGE, { cookie }), html = await r.text();
+    assert.equal(r.status, 200); assert.match(html, /<strong>tilly\.marsh<\/strong>/); assert.match(html, /<strong>larkspur\.hotel<\/strong>/);
+    assert.match(html, /Staging has no sample data yet\. Sign in as <strong>strangers<\/strong> to add it\./); assert.doesNotMatch(html, /<script|<form|<progress/);
+  };
+  await reads(site.door);
+  assert.equal((await post({ action: "start" }, site.door)).status, 403);
+  assert.equal((await site.json("POST", PAGE, { action: "start" }, admin.split("; ").pop())).status, 401, "the door still has to be open");
+  for (const origin of ["https://staffstrangerscoffee.com", origins.rota, "null"]) assert.equal((await post({ action: "start" }, admin, { origin })).status, 403, origin);
 
-  for (const role of ["staff", "manager"]) {
+  for (const role of ["staff", "manager", "admin"]) {
     await site.json("POST", origins.diary + "/api/admin/users", { name: "Hand Made " + role, username: "hand." + role, role, password: "temporary-password" }, admin);
     const changed = await site.json("POST", origins.diary + "/api/auth/change", { username: "hand." + role, password: "temporary-password", newPassword: "hand-made-password" });
     const cookie = site.door + "; " + pair(changed.response, "dev_sfbb_session");
-    assert.equal((await site.fetchAt(PAGE, { cookie })).status, 403);
-    for (const body of [{ action: "start", password: PASSWORD }, { action: "step" }]) assert.equal((await post(body, cookie)).status, 403);
+    await reads(cookie);
+    for (const body of [{ action: "start" }, { action: "step" }]) assert.equal((await post(body, cookie)).status, 403);
   }
-  for (const body of [{ action: "start" }, { action: "start", password: "eleven-char" }, { action: "start", password: "x".repeat(129) }, { action: "step" }, { action: "clear" }, {}]) assert.equal((await post(body)).status, 400, JSON.stringify(body));
+  for (const body of [{ action: "step" }, { action: "clear" }, {}]) assert.equal((await post(body)).status, 400, JSON.stringify(body));
   assert.deepEqual(await rows("SELECT name FROM sqlite_master WHERE name='staging_seed' AND EXISTS (SELECT 1 FROM users WHERE username='tilly.marsh')"), [], "nothing was made");
 
   const page = await site.fetchAt(PAGE, { cookie: admin }), html = await page.text();
-  assert.equal(page.status, 200); assert.match(html, /Fill with sample data/); assert.doesNotMatch(html, /Start again/);
+  assert.equal(page.status, 200); assert.match(html, /data-next="https:\/\/dev\.staffstrangerscoffee\.com\/" data-start="start"/); assert.match(html, /<form id="again" hidden>/);
+  for (const name of ["tilly.marsh", "larkspur.hotel"]) assert.match(html, new RegExp(`<strong>${name.replace(".", "\\.")}</strong>`));
+  for (const next of ["https://evil.example/", "//evil.example", "https://staffstrangerscoffee.com/", "javascript:alert(1)"]) {
+    assert.match(await (await site.fetchAt(PAGE + "?next=" + encodeURIComponent(next), { cookie: admin })).text(), /data-next="https:\/\/dev\.staffstrangerscoffee\.com\/"/, next);
+  }
+  assert.match(await (await site.fetchAt(PAGE + "?next=" + encodeURIComponent(origins.shop + "/coffee"), { cookie: admin })).text(), /data-next="https:\/\/shop\.dev\.staffstrangerscoffee\.com\/coffee"/);
   assert.match(page.headers.get("content-security-policy"), /script-src 'self';/); assert.doesNotMatch(page.headers.get("content-security-policy"), /script-src[^;]*unsafe/);
 });
 
 let filled;
-test("it fills in small steps, one at a time, and never keeps the password", async () => {
-  const started = await post({ action: "start", password: PASSWORD });
+test("it fills in small steps, one at a time, and carries on from where it got to", async () => {
+  const started = await post({ action: "start" });
   assert.equal(started.status, 200, started.raw); assert.equal(started.data.phase, "filling");
-  assert.equal((await post({ action: "start", password: PASSWORD })).data.code, "seed_exists");
+  // Until it is finished, signing in leads back to it, and opening it carries on.
+  assert.equal((await site.enter(PASSWORD, { origin: origins.rota, next: "/?a=1" })).headers.get("location"), PAGE + "?next=" + encodeURIComponent(origins.rota + "/?a=1"));
+  assert.match(await (await site.fetchAt(PAGE, { cookie: admin })).text(), /data-start="step"/);
   // While one step is running, another page is told to wait; one that was cut off can be taken over after a minute.
   await db.prepare("UPDATE staging_seed SET lease=?").bind(Date.now() + 30_000).run();
-  for (const body of [{ action: "step" }, { action: "start", password: PASSWORD, again: true }]) assert.equal((await post(body)).data.code, "seed_busy");
+  for (const body of [{ action: "step" }, { action: "start", again: true }]) assert.equal((await post(body)).data.code, "seed_busy");
   await db.prepare("UPDATE staging_seed SET lease=?").bind(Date.now() - 1).run();
   const both = await Promise.all([post({ action: "step" }), post({ action: "step" })]);
   for (const r of both) assert.ok(r.status === 200 || r.data.code === "seed_busy", r.raw);
-  assert.ok(!(await rows("SELECT data FROM staging_seed"))[0].data.includes(PASSWORD));
+  const { unit } = JSON.parse((await rows("SELECT data FROM staging_seed"))[0].data);
+  assert.ok(unit > 0); assert.equal((await post({ action: "start" })).data.unit, unit, "started again by a reload, it keeps its place");
   assert.doesNotMatch(both.map((r) => r.raw).join(), /hash|salt/);
 
   const { most, steps } = await finish();
   assert.ok(most <= MOST_QUERIES, `the largest step ran ${most} queries`); assert.ok(steps > 20);
   const [{ data }] = await rows("SELECT data FROM staging_seed");
-  assert.doesNotMatch(data, /hash|salt|p\d+:/, "not even the hash, once it's done");
+  assert.doesNotMatch(data, /hash|salt|p\d+:/, "never the hash");
+  assert.equal((await site.enter(PASSWORD, { next: "/orders" })).headers.get("location"), "/orders");
   assert.deepEqual(site.outside, []); assert.deepEqual(site.logs.filter((l) => l.includes("staging_seed_failed") || l.includes("staging_outbound_refused")), []);
   filled = await counts();
-  assert.match(await (await site.fetchAt(PAGE, { cookie: admin })).text(), /Start again/);
+  assert.match(await (await site.fetchAt(PAGE, { cookie: admin })).text(), /data-start="" hidden>[\s\S]*<form id="again"><h2>Start again/);
+  assert.equal((await post({ action: "start" })).data.phase, "done", "a stale page fills nothing twice");
 });
 
-test("every sample person signs in with the chosen password, in their own role and with no quick PIN", async () => {
+test("every sample person signs in with the same password as staging, in their own role and with no quick PIN", async () => {
   const people = await rows("SELECT username, role, quick_hash, must_change FROM users WHERE created_by='Sample data' ORDER BY username");
   assert.equal(people.length, 10);
   assert.deepEqual([...new Set(people.map((p) => p.role))].sort(), ["admin", "manager", "staff"]);
@@ -157,35 +170,51 @@ test("it is all plainly made up", async () => {
 
 test("a step run twice changes nothing", async () => {
   // As if every answer had been lost: all of it again, over what is already there.
-  const [{ pin_hash, pin_salt }] = await rows("SELECT pin_hash, pin_salt FROM users WHERE username='tilly.marsh'");
-  await db.prepare("UPDATE staging_seed SET data=json_set(data,'$.phase','filling','$.unit',0,'$.hash',?,'$.salt',?)").bind(pin_hash, pin_salt).run();
+  await db.prepare("UPDATE staging_seed SET data=json_set(data,'$.phase','filling','$.unit',0)").run();
   await finish();
   const again = await counts();
   for (const name of ["audit_log", "rate_limits", "email_delivery_messages", "secrets", "wholesale_sessions"]) { delete again[name]; delete filled[name]; } // made by the requests and sign-ins themselves
   assert.deepEqual(again, filled);
 });
 
-test("Start again clears everything but accounts made by hand, then fills it afresh with the new password", async () => {
-  await site.json("POST", origins.diary + "/api/db/set", { path: "sites/cafe/handover/by-hand", data: { text: "Added by a tester", day: "2026-01-01", by: "web:Staging Admin", at: 1, cleared: null } }, admin);
+test("Start again clears everything but staging's admin and accounts made by hand, then fills it afresh", async () => {
+  await site.json("POST", origins.diary + "/api/db/set", { path: "sites/cafe/handover/by-hand", data: { text: "Added by a tester", day: "2026-01-01", by: "web:Staging admin", at: 1, cleared: null } }, admin);
   assert.equal((await rows("SELECT path FROM docs WHERE path LIKE '%by-hand' AND deleted=0")).length, 1);
-  const before = await counts(), started = await post({ action: "start", password: SECOND, again: true });
+  const before = await counts(), started = await post({ action: "start", again: true });
   assert.equal(started.status, 200, started.raw); assert.equal(started.data.phase, "clearing");
   let state; do { state = (await post({ action: "step" })).data; } while (state.phase === "clearing");
   const cleared = await counts();
   const { KEEP } = await keepList();
   assert.deepEqual(Object.keys(cleared).filter((name) => !KEEP.has(name)), []);
-  assert.deepEqual((await rows("SELECT username FROM users ORDER BY 1")).map((r) => r.username), ["hand.manager", "hand.staff", "tester"]);
+  assert.deepEqual((await rows("SELECT username FROM users ORDER BY 1")).map((r) => r.username), ["hand.admin", "hand.manager", "hand.staff", "strangers"]);
   assert.equal((await site.json("GET", origins.diary + "/api/auth/me", undefined, admin)).status, 200, "still signed in");
   assert.equal((await rows("SELECT data FROM docs WHERE path LIKE '%by-hand'"))[0].data, null, "a device that has it saved is told it's gone");
   await finish();
   const after = await counts();
   assert.equal(after.docs, before.docs - 1); assert.equal(after.users, before.users);
   for (const name of ["wholesale_preview", "wholesale_invoices", "rota_shifts", "rota_time_off", "crm_profiles", "sales_history", "shop_sales_days"]) assert.equal(after[name], before[name], name);
-  assert.equal((await signIn("tilly.marsh", PASSWORD)).status, 401); assert.equal((await signIn("tilly.marsh", SECOND)).status, 200);
+  assert.equal((await signIn("tilly.marsh", PASSWORD)).status, 200);
+  const [{ pin_hash, pin_salt }] = await rows("SELECT pin_hash, pin_salt FROM users WHERE username='tilly.marsh'");
+  assert.deepEqual([pin_salt, pin_hash], [LOGIN.kept.salt, LOGIN.kept.hash]);
   assert.deepEqual(site.outside, []);
 });
 
 // Read from the source: the module needs the Worker's own runtime.
+test("a problem part way lets the admin out to put it right, and trying again carries on", async () => {
+  const home = () => site.fetchAt(origins.diary + "/", { cookie: admin, headers: { accept: "text/html" } });
+  await post({ action: "start", again: true });
+  let state; do { state = (await post({ action: "step" })).data; } while (state.phase === "clearing");
+  await db.prepare("DELETE FROM users WHERE id LIKE '5a3b1e%'").run(); await db.prepare("UPDATE staging_seed SET data=json_set(data,'$.unit',0)").run();
+  await db.prepare("UPDATE users SET name='Tilly Marsh', name_key='tilly marsh' WHERE username='hand.staff'").run();
+  assert.equal((await home()).headers.get("location"), PAGE + "?next=" + encodeURIComponent(origins.diary + "/"));
+  const stopped = await post({ action: "step" });
+  assert.equal(stopped.status, 500); assert.match(stopped.data.message, /An account you made is also called Tilly Marsh\. Rename it in Admin/);
+  assert.equal((await home()).status, 200);
+  await db.prepare("UPDATE users SET name='Hand Made staff', name_key='hand made staff' WHERE username='hand.staff'").run();
+  assert.equal((await post({ action: "step" })).status, 200);
+  assert.equal((await home()).status, 302, "part way again");
+});
+
 async function keepList() {
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../src/stagingSeed.ts", import.meta.url), "utf8");
@@ -202,7 +231,7 @@ test("the live build has no such page", async () => {
     const made = await fetch(live.base + "/api/auth/setup", { method: "POST", headers: { origin: live.base, "content-type": "application/json" }, body: JSON.stringify({ name: "Owner", username: "owner", password: "owner-password", code: SETUP_CODE }) });
     assert.equal(made.status, 200); const cookie = pair(made, "sfbb_session");
     for (const method of ["GET", "POST"]) {
-      const r = await fetch(live.base + "/staging/data", { method, redirect: "manual", headers: { cookie, origin: live.base, "content-type": "application/json" }, ...(method === "POST" ? { body: JSON.stringify({ action: "start", password: PASSWORD }) } : {}) });
+      const r = await fetch(live.base + "/staging/data", { method, redirect: "manual", headers: { cookie, origin: live.base, "content-type": "application/json" }, ...(method === "POST" ? { body: JSON.stringify({ action: "start" }) } : {}) });
       assert.ok(r.status >= 400, `${method} ${r.status}`);
     }
     assert.deepEqual(live.sql("SELECT name FROM sqlite_master WHERE name LIKE 'staging%'"), []);
