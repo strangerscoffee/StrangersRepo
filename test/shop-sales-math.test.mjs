@@ -1,7 +1,7 @@
 // Shop sales from Zettle: the pure sums (src/shopSalesMath.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { aggregateDay, defaultRole, productName, ukMidnight, addDays, packOf } from "../src/shopSalesMath.ts";
+import { aggregateDay, defaultRole, productName, ukMidnight, addDays, packOf, wholesaleBagPrice } from "../src/shopSalesMath.ts";
 
 test("UK midnight is 00:00 GMT in winter and 23:00 UTC the day before in summer", () => {
   assert.equal(new Date(ukMidnight("2025-01-15")).toISOString(), "2025-01-15T00:00:00.000Z");
@@ -38,3 +38,17 @@ test("a day's receipts add up per shop and product, options name the bag, refund
   assert.deepEqual(sites.map(s => s.name).sort(), ["Dove Street", "No shop recorded", "Pottergate"]);
   assert.equal(packOf(500), "half");
 });
+
+test("wholesale bag prices: the coffee's own price, 500 g pro rata, past coffees at the range's average per kg", () => {
+  const price = wholesaleBagPrice([
+    { id: "a", prices: { quarter: 600, kilo: 2000 } },
+    { id: "b", prices: { quarter: 700, kilo: 2400 } },
+    { id: "mine", prices: { quarter: 9900, kilo: 9900 }, whiteLabel: ["x"] },
+  ]);
+  assert.equal(price("a", 250), 600);
+  assert.equal(price("a", 1000), 2000);
+  assert.equal(price("a", 500), 1000);
+  assert.equal(price(null, 1000), 2200, "average 1 kg price, white labels left out");
+  assert.equal(price("gone", 250), (600 * 4 + 700 * 4) / 2 / 4, "average 250 g price per kg, back to a bag");
+});
+

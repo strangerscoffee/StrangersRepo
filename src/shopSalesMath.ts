@@ -58,3 +58,22 @@ export function aggregateDay(purchases: ZettlePurchase[]) {
 }
 
 export const packOf = (grams: number) => grams === 250 ? "quarter" : grams === 500 ? "half" : grams === 1000 ? "kilo" : "other";
+
+/** Wholesale pence for one bag of a coffee (the owner's decision, 22 Dec 2026): today's catalogue price for its size
+ *  (500 g and other weights pro rata from the 1 kg price); a past coffee, or a size with no price, at the current
+ *  range's average £ per kg for that size. Retail till prices stay on the Shop sales page and in the retail figures. */
+export function wholesaleBagPrice(coffees: { id: string; prices?: { quarter?: number; kilo?: number }; customerOnly?: boolean; whiteLabel?: string[] }[]) {
+  const general = coffees.filter(c => !c.customerOnly && !c.whiteLabel?.length);
+  const avg = (perKg: (c: typeof coffees[number]) => number | undefined) => {
+    const v = general.map(perKg).filter((x): x is number => typeof x === "number" && x > 0);
+    return v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0;
+  };
+  const kiloAvg = avg(c => c.prices?.kilo), quarterAvg = avg(c => c.prices?.quarter ? c.prices.quarter * 4 : undefined) || kiloAvg;
+  const byId = new Map(coffees.map(c => [c.id, c.prices || {}]));
+  return (coffee: string | null, grams: number) => {
+    const p = coffee ? byId.get(coffee) : undefined;
+    if (grams === 250) return p?.quarter || (p?.kilo ? p.kilo / 4 : quarterAvg / 4);
+    const perKg = p?.kilo || (p?.quarter ? p.quarter * 4 : kiloAvg);
+    return perKg * grams / 1000;
+  };
+}
