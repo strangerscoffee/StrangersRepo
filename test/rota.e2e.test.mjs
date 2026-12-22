@@ -864,9 +864,13 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     // times before it; a finish before the start is refused until one of them is changed.
     const start = row2.locator("input.amtime").nth(0);
     assert.equal(await start.inputValue(), "00:30");
-    await finish.click();
-    await finish.press("Control+a");
-    await finish.pressSequentially("0015");
+    // The live update for that save redraws the day once more. If that lands between selecting the time and the
+    // first key, nothing is typed, so select it and type again; once something is typed the row is kept.
+    for (let tries = 0; tries < 5 && (await finish.inputValue()) !== "0015"; tries++) {
+      await finish.click();
+      await finish.press("Control+a");
+      await finish.pressSequentially("0015");
+    }
     assert.equal(await start.inputValue(), "00:30", "a finish before the start leaves the start alone");
     await row2.locator(".amsum", { hasText: "can’t finish before they start" }).waitFor();
     assert.equal(await row2.locator(".btn", { hasText: "Save" }).isDisabled(), true);
