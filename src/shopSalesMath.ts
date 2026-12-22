@@ -1,0 +1,60 @@
+// Shop sales from Zettle (the owner's request, 22 Dec 2026): the pure sums, no imports, so tests run them directly.
+// Each Zettle receipt carries the shop it came from (`site`); a day's receipts are added up per shop and product
+// name, and the day is replaced whole on every read, so reading a day again never counts a sale twice.
+
+export const SHOP_SALES_FROM = "2025-01-01"; // the owner's choice: history back to January 2025 only
+export type ShopRole = "demand" | "view" | "off";
+export const SHOP_ROLES: ShopRole[] = ["demand", "view", "off"];
+
+const ukDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" });
+export const ukDayOf = (ms: number) => ukDate.format(ms);
+export const addDays = (day: string, n: number) => new Date(Date.parse(day + "T12:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+
+/** The UTC time of midnight in London at the start of `day` (GMT or BST). */
+export function ukMidnight(day: string) {
+  const utc = Date.parse(day + "T00:00:00Z"), bst = utc - 3600000;
+  return ukDayOf(bst) === day ? bst : utc;
+}
+
+/** How a shop counts until an admin changes it: the Roastery shop (Dove Street) has no trade orders, so its sales
+ *  are demand; Pottergate and All Saints Green order through the trade site, so their shop sales are view only;
+ *  Ber Street (the Factory, not open yet) and Jarrolds (closed) are left out. */
+export function defaultRole(name: string): ShopRole {
+  const n = name.toLowerCase();
+  if (/dove street|roastery/.test(n)) return "demand";
+  if (/ber street|factory|jarrold/.test(n)) return "off";
+  return "view";
+}
+
+export interface ZettleLine { name?: unknown; variantName?: unknown; quantity?: unknown; unitPrice?: unknown }
+export interface ZettlePurchase { site?: { uuid?: unknown; displayName?: unknown } | null; products?: ZettleLine[] | null }
+export interface DayRow { site: string; product: string; qty: number; pence: number }
+export interface SiteSeen { uuid: string; name: string }
+
+/** A product's name as sold: its name, plus the option chosen (often the bag size) when there is one. */
+export function productName(line: ZettleLine) {
+  const name = typeof line.name === "string" && line.name.trim() ? line.name.trim() : "Custom amount";
+  const variant = typeof line.variantName === "string" ? line.variantName.trim() : "";
+  return (variant && variant.toLowerCase() !== name.toLowerCase() ? `${name} – ${variant}` : name).slice(0, 160);
+}
+
+/** One day's receipts → totals per shop and product. Refunds carry negative quantities, so they take sales back. */
+export function aggregateDay(purchases: ZettlePurchase[]) {
+  const rows = new Map<string, DayRow>(), sites = new Map<string, string>();
+  for (const p of purchases) {
+    const uuid = typeof p.site?.uuid === "string" && /^[\w-]{1,64}$/.test(p.site.uuid) ? p.site.uuid : "none";
+    const name = typeof p.site?.displayName === "string" && p.site.displayName.trim() ? p.site.displayName.trim().slice(0, 80) : "No shop recorded";
+    sites.set(uuid, name);
+    for (const line of p.products || []) {
+      const qty = Number(line.quantity), price = Number(line.unitPrice);
+      if (!Number.isFinite(qty) || qty === 0) continue;
+      const product = productName(line), key = uuid + "\u0000" + product;
+      const row = rows.get(key) || { site: uuid, product, qty: 0, pence: 0 };
+      row.qty += qty; row.pence += Number.isFinite(price) ? Math.round(qty * price) : 0;
+      rows.set(key, row);
+    }
+  }
+  return { rows: [...rows.values()].filter(r => r.qty !== 0 || r.pence !== 0), sites: [...sites].map(([uuid, name]): SiteSeen => ({ uuid, name })) };
+}
+
+export const packOf = (grams: number) => grams === 250 ? "quarter" : grams === 500 ? "half" : grams === 1000 ? "kilo" : "other";

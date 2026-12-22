@@ -529,3 +529,7 @@ Run `npm run package:branded-retail` to verify the storefront inventory. The pro
 For local review, run `npm run package:branded-retail -- --out /tmp/strangers-storefront-review`. Choose a new directory with an existing parent outside the repository. The export copies the storefront files and manifest byte for byte. For account and checkout flows, use the shared Worker and its retail APIs. Historical `--dist` and `--revision` imports are retired.
 
 The [standalone retail preview guide](docs/retail-dev-preview.md) covers the older local shop and its Instagram feed.
+
+## Shop sales from Zettle (migration 128)
+
+The shops' Zettle (PayPal Point of Sale) sales are read with a read-only API key. The host creates it at my.zettle.com → Integrations → API keys with only the read purchases permission (`READ:PURCHASE`), then adds two Worker secrets in Cloudflare (Workers & Pages → strangersrepo → Settings → Variables and secrets, type Secret): `ZETTLE_CLIENT_ID` and `ZETTLE_API_KEY`. Without them nothing is read. The five-minute job loads sales from 1 January 2025 twelve days at a time, then re-reads the last four days each hour. To stop it, delete either secret or the key in Zettle. Admin → Wholesale → Insights → Shop sales shows progress, each shop's role and the product checks.

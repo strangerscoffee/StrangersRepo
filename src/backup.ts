@@ -111,6 +111,8 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
     { key: "history.insightsForecasts", sql: "SELECT * FROM insights_forecast_decisions ORDER BY week" },
     { key: "history.forecastObservations", sql: "SELECT * FROM insights_forecast_observations ORDER BY week,coffee" },
     { key: "history.settings", sql: "SELECT * FROM insights_settings" },
+    { key: "shop.sites", sql: "SELECT * FROM shop_sales_sites ORDER BY uuid" },
+    { key: "shop.products", sql: "SELECT * FROM shop_sales_products ORDER BY product" },
     { key: "history.imports", sql: "SELECT * FROM sales_history_imports" },
     { key: "history.products", sql: "SELECT * FROM sales_history_products" },
     { key: "history.rows", sql: "SELECT * FROM sales_history ORDER BY date, id" },
@@ -218,6 +220,8 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
       products: rows("history.products"),
       rows: rows("history.rows"),
     },
+    // How each Zettle shop counts and which products are which coffee; the daily sales are read again from Zettle.
+    shopSales: { sites: rows("shop.sites"), products: rows("shop.products") },
   });
   const gz = await gzip(body);
   const id = new Date(at).toISOString().replace(/\.\d+Z$/, "Z").replace(/:/g, "-") + "-" + crypto.randomUUID();

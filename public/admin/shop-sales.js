@@ -1,0 +1,135 @@
+// Admin → Wholesale → Insights → Shop sales (the owner's request, 22 Dec 2026): sales from the Zettle tills in each
+// shop, read by the Worker (src/shopSales.ts). Each shop counts as demand (in the sales, forecast and roast plan, like a
+// customer), view only (shops that already order through the trade site) or is left out. Only products checked as a
+// coffee and bag weight count. Loaded by wholesale-insights.js when the view is opened.
+export function createShopSales({ api, html, raw, svg, put, openSheet, closeSheet, toast, rerender }) {
+  const root = "/api/admin/wholesale/insights/shops";
+  const ROLES = [["demand", "Counts as demand"], ["view", "View only"], ["off", "Left out"]];
+  const ROLE_TEXT = {
+    demand: "In Insights' sales, forecast and roast plan, like a customer.",
+    view: "Shown here only: this shop's coffee already counts through its trade orders.",
+    off: "Not shown or counted.",
+  };
+  let weeks = 13, syncing = false;
+  const n = v => new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 }).format(v);
+  const kg = g => `${n(g / 1000)} kg`;
+  const money = p => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP", maximumFractionDigits: 0 }).format(p / 100);
+  const day = iso => iso ? new Date(iso + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "";
+  const month = ym => new Date(ym + "-15T12:00:00Z").toLocaleDateString("en-GB", { month: "short", year: "2-digit", timeZone: "UTC" });
+  const time = ms => new Date(ms).toLocaleString("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const size = g => g === "250" ? "250 g" : g === "500" ? "500 g" : g === "1000" ? "1 kg" : `${g} g`;
+
+  function status(d) {
+    if (!d.configured) return html`<p class="ins-note">Zettle isn't connected. Add the ZETTLE_CLIENT_ID and ZETTLE_API_KEY secrets in Cloudflare.</p>`;
+    const s = d.sync;
+    const where = s.caughtUp ? `Up to date${s.refreshedAt ? `, last read ${time(s.refreshedAt)}` : ""}.`
+      : s.through ? `Loading sales from ${day(d.from)}: done up to ${day(s.through)}. The rest loads by itself every few minutes.`
+      : `Sales from ${day(d.from)} will start loading within a few minutes.`;
+    return html`<p class="hint">${where}</p>${s.error ? html`<p class="err" role="alert">${s.error}</p>` : ""}`;
+  }
+
+  function coffeeTable(site) {
+    if (!site.coffees.length) return html`<p class="hint">No checked coffee sold in this period.</p>`;
+    const sizes = [...new Set(site.coffees.flatMap(c => Object.keys(c.bags)))].sort((a, b) => Number(a) - Number(b));
+    const total = site.coffees.reduce((t, c) => t + c.grams, 0);
+    return html`<div class="ins-table-wrap" tabindex="0" role="region" aria-label="${site.name}: coffee sold"><table class="ins-table">
+      <thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Weight</th>${sizes.map(s => html`<th scope="col" class="num">${size(s)} bags</th>`)}<th scope="col" class="num">Sales</th></tr></thead>
+      <tbody>${site.coffees.map(c => html`<tr><th scope="row">${c.title}</th><td class="num">${kg(c.grams)}</td>${sizes.map(s => html`<td class="num">${c.bags[s] ? n(c.bags[s]) : "–"}</td>`)}<td class="num">${money(c.pence)}</td></tr>`)}</tbody>
+      <tfoot><tr><th scope="row">Total</th><td class="num">${kg(total)}</td>${sizes.map(() => html`<td></td>`)}<td class="num">${money(site.coffees.reduce((t, c) => t + c.pence, 0))}</td></tr></tfoot></table></div>`;
+  }
+
+  function months(site) {
+    if (!site.months.length) return "";
+    return html`<details class="shop-months"><summary>Coffee by month</summary><div class="ins-table-wrap" tabindex="0" role="region" aria-label="${site.name}: coffee by month"><table class="ins-table">
+      <thead><tr><th scope="col">Month</th><th scope="col" class="num">Weight</th></tr></thead>
+      <tbody>${[...site.months].reverse().map(m => html`<tr><th scope="row">${month(m.month)}</th><td class="num">${kg(m.grams)}</td></tr>`)}</tbody></table></div></details>`;
+  }
+
+  function roleButtons(site) {
+    return html`<div class="w-queue-controls" role="group" aria-label="How ${site.name} counts">${ROLES.map(([role, label]) =>
+      html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-role" data-id="${site.uuid}:${role}" aria-pressed="${site.role === role}">${label}</button>`)}</div>`;
+  }
+
+  async function view() {
+    let d;
+    try { d = await api("GET", `${root}?weeks=${weeks}`); }
+    catch (error) { return html`<p class="err" role="alert">${error.message}</p>`; }
+    const shown = d.sites.filter(s => s.role !== "off"), off = d.sites.filter(s => s.role === "off");
+    return html`<section class="ins-section glass shop-sales" aria-labelledby="shopSalesTitle">
+      <header class="ins-head"><h3 id="shopSalesTitle">Shop sales from Zettle</h3>
+        <div class="w-queue-controls" role="group" aria-label="Period">${[[4, "4 weeks"], [13, "13 weeks"], [52, "52 weeks"]].map(([w, label]) =>
+          html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-weeks" data-id="${w}" aria-pressed="${weeks === w}">${label}</button>`)}</div></header>
+      ${status(d)}
+      ${d.toCheck ? html`<div class="ins-note group"><p><b>${d.toCheck === 1 ? "1 product needs" : `${d.toCheck} products need`} checking.</b> Only checked coffee products count.</p><button class="btn sm soft" type="button" data-act="wh-ins-shop-products">Check products</button></div>` : ""}
+      <div class="row"><button class="btn soft" type="button" data-act="wh-ins-shop-products">Zettle products</button>${d.configured ? html`<button class="btn soft" type="button" data-act="wh-ins-shop-sync" ${syncing ? raw("disabled") : ""}>${svg("refresh")}${syncing ? "Reading…" : "Read from Zettle now"}</button>` : ""}</div>
+      <p class="hint">Bagged coffee from ${day(d.periodFrom)} to ${day(d.today)}. Drinks and anything set to Not coffee are left out.</p>
+      ${shown.length ? shown.map(site => html`<article class="shop-site"><h4>${site.name}</h4>${roleButtons(site)}<p class="hint">${ROLE_TEXT[site.role]}</p>${coffeeTable(site)}${months(site)}</article>`)
+        : html`<p class="hint">No shops yet. They appear once the first sales are read.</p>`}
+      ${off.length ? html`<details class="shop-off"><summary>Left out (${off.length})</summary>${off.map(site => html`<article class="shop-site"><h4>${site.name}</h4>${roleButtons(site)}</article>`)}</details>` : ""}
+    </section>`;
+  }
+
+  async function openProducts() {
+    let p;
+    try { p = await api("GET", root + "/products"); } catch (error) { toast(error.message); return; }
+    const coffees = p.coffees;
+    let showAll = false;
+    const visible = () => p.products.map((x, i) => [x, i]).filter(([x]) => showAll || x.mapping.coffee || !x.reviewed && x.mapping.pack !== "ignore");
+    const row = ([x, i]) => { const m = x.mapping, other = m.pack !== "ignore" && !m.coffee;
+      return html`<tr data-shop-row="${i}"><th scope="row">${x.product}<small>${n(x.qty)} sold${x.first ? ` · ${day(x.first)}–${day(x.last)}` : ""}</small>${!x.reviewed && m.coffee ? html`<span class="pill warn">Check</span>` : ""}</th>
+        <td><select data-map-coffee aria-label="Coffee for ${x.product}"><option value="">Not coffee</option>${coffees.map(c => html`<option value="${c.id}" ${m.coffee === c.id ? raw("selected") : ""}>${c.title}</option>`)}<option value="other" ${other ? raw("selected") : ""}>Another coffee…</option></select>
+          <input data-map-title type="text" maxlength="120" placeholder="Coffee name" value="${other ? m.title : ""}" aria-label="Coffee name for ${x.product}" ${other ? "" : raw("hidden")}></td>
+        <td><select data-map-pack aria-label="Bag size for ${x.product}">${[["quarter", "250 g bag"], ["half", "500 g bag"], ["kilo", "1 kg bag"], ["other", "Other weight"]].map(([v, l]) => html`<option value="${v}" ${m.pack === v ? raw("selected") : ""}>${l}</option>`)}</select>
+          <input data-map-grams type="number" min="1" max="100000" placeholder="g each" value="${m.pack === "other" ? m.grams : ""}" aria-label="Grams per bag for ${x.product}" ${m.pack === "other" ? "" : raw("hidden")}></td></tr>`; };
+    const body = () => html`<div class="ins-table-wrap"><table class="ins-table ins-map"><thead><tr><th scope="col">Zettle product</th><th scope="col">Coffee</th><th scope="col">Bag</th></tr></thead><tbody id="shopMapRows">${visible().map(row)}</tbody></table></div>`;
+    const draw = () => {
+      const holder = document.getElementById("shopMapHolder");
+      if (!holder) return;
+      put(holder, body());
+      document.querySelectorAll("[data-shop-row]").forEach(tr => { tr.querySelector("[data-map-pack]").disabled = !tr.querySelector("[data-map-coffee]").value; });
+    };
+    openSheet(html`<div class="w-sheet ins-products"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Zettle products</h2><p class="hint">Which coffee and bag size each product sold in the shops is. Drinks, food and anything else stay as Not coffee. Saving marks every product shown as checked.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
+      <label class="check"><input type="checkbox" id="shopShowAll"> Show every product (${p.products.length})</label>
+      <div id="shopMapHolder">${body()}</div>
+      <p class="err" id="shopMapErr" role="alert" hidden></p>
+      <div class="row w-actions"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="button" data-sheet="save">Save</button></div></div>`,
+    async action => {
+      const err = document.getElementById("shopMapErr"); err.hidden = true;
+      if (action !== "save") return;
+      const mappings = [...document.querySelectorAll("[data-shop-row]")].map(tr => {
+        const x = p.products[Number(tr.dataset.shopRow)], coffee = tr.querySelector("[data-map-coffee]").value, pack = tr.querySelector("[data-map-pack]").value;
+        if (!coffee) return { product: x.product, pack: "ignore" };
+        return { product: x.product, coffee: coffee === "other" ? null : coffee, title: coffee === "other" ? tr.querySelector("[data-map-title]").value : undefined,
+          pack, grams: pack === "other" ? Number(tr.querySelector("[data-map-grams]").value) : undefined };
+      });
+      try { await api("PUT", root + "/products", { mappings }); closeSheet(); toast("Products saved"); await rerender(); }
+      catch (error) { err.textContent = error.message; err.hidden = false; }
+    });
+    draw();
+    const sheet = document.getElementById("sheet");
+    sheet?.addEventListener("change", e => {
+      if (e.target.id === "shopShowAll") { showAll = e.target.checked; draw(); return; }
+      const tr = e.target.closest?.("[data-shop-row]"); if (!tr) return;
+      tr.querySelector("[data-map-title]").hidden = tr.querySelector("[data-map-coffee]").value !== "other";
+      tr.querySelector("[data-map-grams]").hidden = tr.querySelector("[data-map-pack]").value !== "other";
+      tr.querySelector("[data-map-pack]").disabled = !tr.querySelector("[data-map-coffee]").value;
+    });
+  }
+
+  async function act(name, id) {
+    if (name === "wh-ins-shop-weeks" && ["4", "13", "52"].includes(String(id))) { weeks = Number(id); await rerender(); }
+    if (name === "wh-ins-shop-products") await openProducts();
+    if (name === "wh-ins-shop-role") {
+      const [uuid, role] = String(id).split(":");
+      try { await api("PUT", `${root}/sites/${encodeURIComponent(uuid)}`, { role }); toast("Saved"); } catch (error) { toast(error.message); }
+      await rerender();
+    }
+    if (name === "wh-ins-shop-sync" && !syncing) {
+      syncing = true; await rerender();
+      try { const r = await api("POST", root + "/sync", {}); toast(r.error || `Read ${r.days} ${r.days === 1 ? "day" : "days"} from Zettle`); }
+      catch (error) { toast(error.message); }
+      finally { syncing = false; await rerender(); }
+    }
+  }
+  return { view, act };
+}

@@ -1,0 +1,205 @@
+// Shop sales from Zettle (the owner's request, 22 Dec 2026; sums in the import-free src/shopSalesMath.ts).
+// The Worker reads Zettle receipts with the host's read-only key (ZETTLE_CLIENT_ID / ZETTLE_API_KEY, READ:PURCHASE)
+// from 1 January 2025, a day at a time, and keeps one total per day, shop and product name. Each day is replaced
+// whole when it's read again, so nothing is counted twice. Admins choose how each shop counts (demand: in Insights'
+// sales, forecast and roast plan, like a customer; view only; or left out) and which products are which coffee and
+// bag weight. Only checked coffee products count. Nothing is sent to Zettle or QuickBooks.
+import { ApiError, invalid, json, readJson, type Env } from "./http";
+import { catalogue } from "./wholesaleCatalogue";
+import { suggestMapping, type Mapping, type SaleLine } from "./insightsMath";
+import { zettleBases, zettleConfigured, zettleToken } from "./zettle";
+import {
+  SHOP_ROLES, SHOP_SALES_FROM, addDays, aggregateDay, defaultRole, packOf, ukDayOf, ukMidnight,
+  type ShopRole, type ZettlePurchase,
+} from "./shopSalesMath";
+
+const HOUR = 3600000, LEASE = 4 * 60000;
+
+export async function migrateShopSales(env: Env) {
+  const sql = [
+    "CREATE TABLE IF NOT EXISTS shop_sales_days (day TEXT NOT NULL, site TEXT NOT NULL, product TEXT NOT NULL, qty REAL NOT NULL, pence INTEGER NOT NULL, PRIMARY KEY(day, site, product))",
+    "CREATE INDEX IF NOT EXISTS shop_sales_days_product ON shop_sales_days(product, day)",
+    "CREATE TABLE IF NOT EXISTS shop_sales_sites (uuid TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, updated_at INTEGER, updated_by TEXT)",
+    "CREATE TABLE IF NOT EXISTS shop_sales_products (product TEXT PRIMARY KEY, data TEXT NOT NULL, reviewed INTEGER NOT NULL DEFAULT 0, updated_at INTEGER)",
+    "CREATE TABLE IF NOT EXISTS shop_sales_sync (id INTEGER PRIMARY KEY CHECK(id=1), next_day TEXT, refreshed_at INTEGER, last_run INTEGER, last_error TEXT, lease INTEGER NOT NULL DEFAULT 0)",
+    "INSERT OR IGNORE INTO shop_sales_sync (id, lease) VALUES (1, 0)",
+  ];
+  // Insights keeps a snapshot; any change to shop sales, shops or products makes it work the report out again.
+  for (const op of ["INSERT", "UPDATE", "DELETE"]) for (const table of ["shop_sales_days", "shop_sales_sites", "shop_sales_products"])
+    sql.push(`CREATE TRIGGER IF NOT EXISTS reporting_${table}_${op} AFTER ${op} ON ${table} BEGIN UPDATE reporting_revision SET revision=revision+1 WHERE id=1; END`);
+  await env.DB.batch(sql.map(s => env.DB.prepare(s)));
+}
+
+const firstDay = (env: Env) =>
+  env.SLACK_TEST_HOOKS === "1" && env.ZETTLE_SALES_FROM && /^\d{4}-\d{2}-\d{2}$/.test(env.ZETTLE_SALES_FROM) ? env.ZETTLE_SALES_FROM : SHOP_SALES_FROM;
+const at = (ms: number) => new Date(ms).toISOString().slice(0, 16);
+
+async function readDay(env: Env, token: string, day: string): Promise<ZettlePurchase[]> {
+  const base = `${zettleBases(env).purchases}/purchases/v2?startDate=${encodeURIComponent(at(ukMidnight(day)))}&endDate=${encodeURIComponent(at(ukMidnight(addDays(day, 1))))}&limit=1000`;
+  const out: ZettlePurchase[] = [];
+  let hash = "";
+  for (let page = 0; page < 40; page++) {
+    const res = await fetch(base + (hash ? "&lastPurchaseHash=" + encodeURIComponent(hash) : ""), { headers: { authorization: "Bearer " + token } });
+    if (!res.ok) throw new ApiError(502, "zettle_refused", `Zettle refused to list sales for ${day} (${res.status}).`);
+    const data = await res.json<{ purchases?: ZettlePurchase[]; lastPurchaseHash?: string }>();
+    const list = Array.isArray(data.purchases) ? data.purchases : [];
+    out.push(...list);
+    if (list.length < 1000 || !data.lastPurchaseHash || data.lastPurchaseHash === hash) return out;
+    hash = data.lastPurchaseHash;
+  }
+  throw new ApiError(502, "zettle_too_many", `More sales than expected on ${day}; it wasn't saved.`);
+}
+
+async function saveDay(env: Env, day: string, purchases: ZettlePurchase[], coffees: { id: string; name: string; title: string }[]) {
+  const { rows, sites } = aggregateDay(purchases), now = Date.now();
+  const stmts = [env.DB.prepare("DELETE FROM shop_sales_days WHERE day=?").bind(day)];
+  for (const r of rows) stmts.push(env.DB.prepare("INSERT INTO shop_sales_days (day, site, product, qty, pence) VALUES (?, ?, ?, ?, ?)").bind(day, r.site, r.product, r.qty, r.pence));
+  for (const s of sites) stmts.push(env.DB.prepare(`INSERT INTO shop_sales_sites (uuid, name, role) VALUES (?, ?, ?)
+    ON CONFLICT(uuid) DO UPDATE SET name=excluded.name WHERE name<>excluded.name`).bind(s.uuid, s.name, defaultRole(s.name)));
+  for (const product of new Set(rows.map(r => r.product))) {
+    const guess = suggestMapping(product, coffees);
+    const mapping: Mapping = guess.coffee ? { ...guess, pack: packOf(guess.grams) as Mapping["pack"] } : guess;
+    stmts.push(env.DB.prepare("INSERT OR IGNORE INTO shop_sales_products (product, data, reviewed, updated_at) VALUES (?, ?, 0, ?)").bind(product, JSON.stringify(mapping), now));
+  }
+  await env.DB.batch(stmts);
+}
+
+/** One step of reading Zettle: older days first (up to `maxDays`), then, once caught up, the last four days again
+ *  each hour (late and offline sales, refunds). Claimed first, so two runs never read at once. */
+export async function syncShopSales(env: Env, now = Date.now(), { maxDays = 12, force = false } = {}) {
+  if (!zettleConfigured(env)) return { configured: false };
+  const claim = await env.DB.prepare("UPDATE shop_sales_sync SET lease=? WHERE id=1 AND lease<?").bind(now + LEASE, now).run();
+  if (!claim.meta.changes) return { configured: true, busy: true };
+  let error: string | null = null, days = 0;
+  try {
+    const state = await env.DB.prepare("SELECT next_day, refreshed_at FROM shop_sales_sync WHERE id=1").first<{ next_day: string | null; refreshed_at: number | null }>();
+    const today = ukDayOf(now), recent = addDays(today, -3);
+    let next = state?.next_day && state.next_day > firstDay(env) ? state.next_day : firstDay(env);
+    const token = await zettleToken(env), coffees = await catalogue(env, true);
+    while (next < recent && days < maxDays) {
+      await saveDay(env, next, await readDay(env, token, next), coffees);
+      next = addDays(next, 1); days++;
+      await env.DB.prepare("UPDATE shop_sales_sync SET next_day=? WHERE id=1").bind(next).run();
+    }
+    if (next >= recent && (force || !state?.refreshed_at || now - state.refreshed_at > HOUR - 5 * 60000)) {
+      for (let day = recent; day <= today; day = addDays(day, 1)) { await saveDay(env, day, await readDay(env, token, day), coffees); days++; }
+      await env.DB.prepare("UPDATE shop_sales_sync SET next_day=?, refreshed_at=? WHERE id=1").bind(recent, now).run();
+    }
+  } catch (e) {
+    error = e instanceof ApiError ? e.message : "Couldn't read sales from Zettle. It will try again.";
+    if (!(e instanceof ApiError)) console.warn("Zettle shop sales", e);
+  } finally {
+    await env.DB.prepare("UPDATE shop_sales_sync SET lease=0, last_run=?, last_error=? WHERE id=1").bind(now, error).run();
+  }
+  return { configured: true, days, error };
+}
+
+type ProductRow = { product: string; data: string; reviewed: number };
+const coffeeKey = (m: Mapping) => m.coffee || "other:" + m.title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+/** Sales lines for Insights from the shops that count as demand: checked coffee products only. */
+export async function shopLines(env: Env): Promise<SaleLine[]> {
+  const rows = await env.DB.prepare(`SELECT d.day, d.site, s.name, d.product, d.qty, d.pence, p.data
+    FROM shop_sales_days d JOIN shop_sales_sites s ON s.uuid=d.site AND s.role='demand'
+    JOIN shop_sales_products p ON p.product=d.product AND p.reviewed=1 AND json_extract(p.data,'$.grams')>0`)
+    .all<{ day: string; site: string; name: string; product: string; qty: number; pence: number; data: string }>()
+    .catch(() => ({ results: [] as never[] })); // before the migration has run
+  const lines: SaleLine[] = [];
+  for (const r of rows.results) {
+    let m: Mapping; try { m = JSON.parse(r.data); } catch { continue; }
+    lines.push({ day: r.day, customer: `${r.name} shop`, coffee: coffeeKey(m), title: m.title, pack: packOf(m.grams) as SaleLine["pack"],
+      bags: r.qty, grams: Math.round(r.qty * m.grams), pence: r.pence, source: "shop", order: `shop:${r.site}:${r.day}`, identity: `shop:${r.site}` });
+  }
+  return lines;
+}
+
+async function overview(env: Env, weeks: number) {
+  const today = ukDayOf(Date.now()), from = addDays(today, -7 * weeks + 1), monthsFrom = addDays(today, -365).slice(0, 7) + "-01";
+  const [sync, sites, check, sold, monthly] = await env.DB.batch([
+    env.DB.prepare("SELECT next_day, refreshed_at, last_run, last_error FROM shop_sales_sync WHERE id=1"),
+    env.DB.prepare("SELECT uuid, name, role FROM shop_sales_sites ORDER BY role='off', name"),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM shop_sales_products WHERE reviewed=0 AND json_extract(data,'$.coffee') IS NOT NULL"),
+    env.DB.prepare(`SELECT d.site, p.data, SUM(d.qty) AS qty, SUM(d.pence) AS pence FROM shop_sales_days d
+      JOIN shop_sales_products p ON p.product=d.product AND p.reviewed=1 AND json_extract(p.data,'$.grams')>0
+      WHERE d.day>=? GROUP BY d.site, d.product`).bind(from),
+    env.DB.prepare(`SELECT d.site, substr(d.day,1,7) AS month, SUM(d.qty*json_extract(p.data,'$.grams')) AS grams FROM shop_sales_days d
+      JOIN shop_sales_products p ON p.product=d.product AND p.reviewed=1 AND json_extract(p.data,'$.grams')>0
+      WHERE d.day>=? GROUP BY d.site, month ORDER BY month`).bind(monthsFrom),
+  ]);
+  const state = sync.results[0] as { next_day: string | null; refreshed_at: number | null; last_run: number | null; last_error: string | null } | undefined;
+  type Coffee = { key: string; title: string; grams: number; pence: number; bags: Record<string, number> };
+  const bySite = new Map<string, Map<string, Coffee>>();
+  for (const r of sold.results as { site: string; data: string; qty: number; pence: number }[]) {
+    let m: Mapping; try { m = JSON.parse(r.data); } catch { continue; }
+    const coffees = bySite.get(r.site) || new Map<string, Coffee>(), key = coffeeKey(m);
+    const c = coffees.get(key) || { key, title: m.title, grams: 0, pence: 0, bags: {} };
+    c.grams += Math.round(r.qty * m.grams); c.pence += r.pence; c.bags[String(m.grams)] = (c.bags[String(m.grams)] || 0) + r.qty;
+    coffees.set(key, c); bySite.set(r.site, coffees);
+  }
+  const months = new Map<string, { month: string; grams: number }[]>();
+  for (const r of monthly.results as { site: string; month: string; grams: number }[])
+    months.set(r.site, [...(months.get(r.site) || []), { month: r.month, grams: Math.round(r.grams) }]);
+  const recent = addDays(today, -3), first = firstDay(env);
+  return {
+    configured: zettleConfigured(env), from: first, weeks, periodFrom: from, today,
+    sync: { through: state?.next_day && state.next_day > first ? addDays(state.next_day, -1) : null, caughtUp: !!state?.next_day && state.next_day >= recent && !!state.refreshed_at,
+      refreshedAt: state?.refreshed_at || null, lastRun: state?.last_run || null, error: state?.last_error || null },
+    toCheck: (check.results[0] as { n: number } | undefined)?.n || 0,
+    sites: (sites.results as { uuid: string; name: string; role: ShopRole }[]).map(s => ({
+      ...s, coffees: [...(bySite.get(s.uuid)?.values() || [])].sort((a, b) => b.grams - a.grams), months: months.get(s.uuid) || [] })),
+  };
+}
+
+export async function handleShopSales(req: Request, env: Env, route: string, actor: string): Promise<Response | null> {
+  if (route === "insights/shops" && req.method === "GET") {
+    const weeks = Number(new URL(req.url).searchParams.get("weeks")) || 13;
+    if (![4, 13, 52].includes(weeks)) throw invalid("Choose 4, 13 or 52 weeks.");
+    return json(await overview(env, weeks));
+  }
+  if (route === "insights/shops/sync" && req.method === "POST") {
+    if (!zettleConfigured(env)) throw new ApiError(409, "zettle_not_configured", "Add the ZETTLE_CLIENT_ID and ZETTLE_API_KEY secrets in Cloudflare first.");
+    const result = await syncShopSales(env, Date.now(), { maxDays: 12, force: true });
+    if ("busy" in result && result.busy) throw new ApiError(409, "busy", "Sales are being read from Zettle right now. Try again in a few minutes.");
+    return json(result);
+  }
+  const site = route.match(/^insights\/shops\/sites\/([\w-]{1,64})$/);
+  if (site && req.method === "PUT") {
+    const body = await readJson<{ role?: unknown }>(req, 1000);
+    if (!SHOP_ROLES.includes(body.role as ShopRole)) throw invalid("Choose how this shop counts.");
+    const r = await env.DB.prepare("UPDATE shop_sales_sites SET role=?, updated_at=?, updated_by=? WHERE uuid=?").bind(body.role, Date.now(), actor, site[1]).run();
+    if (!r.meta.changes) throw new ApiError(404, "not_found", "That shop isn't in the Zettle sales yet.");
+    return json({ saved: true });
+  }
+  if (route === "insights/shops/products" && req.method === "GET") {
+    const [products, coffees] = await Promise.all([
+      env.DB.prepare(`SELECT p.product, p.data, p.reviewed, COALESCE(SUM(d.qty),0) AS qty, MIN(d.day) AS first, MAX(d.day) AS last
+        FROM shop_sales_products p LEFT JOIN shop_sales_days d ON d.product=p.product GROUP BY p.product ORDER BY p.product`)
+        .all<ProductRow & { qty: number; first: string | null; last: string | null }>(),
+      catalogue(env, true),
+    ]);
+    return json({
+      coffees: coffees.map((c: any) => ({ id: c.id, title: c.title })),
+      products: products.results.map(p => ({ product: p.product, qty: p.qty, first: p.first, last: p.last, reviewed: !!p.reviewed, mapping: JSON.parse(p.data) })),
+    });
+  }
+  if (route === "insights/shops/products" && req.method === "PUT") {
+    const body = await readJson<Record<string, any>>(req, 500_000);
+    if (!Array.isArray(body.mappings) || body.mappings.length > 2000) throw invalid("Send the product mappings as a list.");
+    const ids = new Map((await catalogue(env, true)).map((c: any) => [c.id, c.title as string])), stmts = [];
+    for (const m of body.mappings) {
+      if (!m || typeof m.product !== "string" || !m.product || m.product.length > 200) throw invalid("Each mapping needs its product.");
+      const pack = m.pack;
+      if (!["quarter", "kilo", "half", "other", "ignore"].includes(pack)) throw invalid("Choose a bag size, or Not coffee.");
+      const coffee = pack === "ignore" ? null : typeof m.coffee === "string" && ids.has(m.coffee) ? m.coffee : null;
+      const title = pack === "ignore" ? m.product : coffee ? ids.get(coffee)! : String(m.title || "").trim().slice(0, 120);
+      const grams = pack === "ignore" ? 0 : pack === "other" ? Number(m.grams) : { quarter: 250, kilo: 1000, half: 500 }[pack as "quarter"];
+      if (pack !== "ignore" && (!Number.isSafeInteger(grams) || grams <= 0 || grams > 100000)) throw invalid(`Give the weight in grams for ${m.product}.`);
+      if (pack !== "ignore" && !title) throw invalid(`Name the coffee for ${m.product}.`);
+      stmts.push(env.DB.prepare("UPDATE shop_sales_products SET data=?, reviewed=1, updated_at=? WHERE product=?")
+        .bind(JSON.stringify({ coffee, title, pack: pack === "ignore" ? "ignore" : packOf(grams), grams }), Date.now(), m.product));
+    }
+    if (stmts.length) await env.DB.batch(stmts);
+    return json({ saved: stmts.length });
+  }
+  return null;
+}

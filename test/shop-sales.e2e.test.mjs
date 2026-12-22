@@ -1,0 +1,83 @@
+// Admin → Wholesale → Insights → Shop sales (22 Dec 2026), on a phone and an iPad in light and dark: shops read from a
+// Zettle stand-in, products checked in the sheet, a shop's role changed, nothing wider than the screen.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { createServer } from "node:http";
+import { startServer, SETUP_CODE } from "./harness.mjs";
+
+const require = createRequire(import.meta.url);
+let chromium;
+try { ({ chromium } = require("playwright")); } catch { ({ chromium } = await import("playwright")); }
+let srv, b, mock, ADMIN;
+const ukDay = ms => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
+const today = ukDay(Date.now()), from = ukDay(Date.parse(today + "T12:00:00Z") - 4 * 86400000);
+const cookieOf = r => (r.headers.getSetCookie().find(v => /^sfbb_session=[\w-]/.test(v)) || "").split(";")[0];
+
+before(async () => {
+  mock = createServer((rq, rs) => {
+    rs.setHeader("content-type", "application/json");
+    if (rq.url === "/token") return rs.end(JSON.stringify({ access_token: "tok" }));
+    if (rq.url.startsWith("/purchases/v2")) return rs.end(JSON.stringify({ purchases: [
+      { site: { uuid: "dove", displayName: "Dove Street" }, products: [{ name: "Bom Jesus", variantName: "500g", quantity: "1", unitPrice: 1600 }, { name: "Flat White", quantity: "2", unitPrice: 350 }] },
+      { site: { uuid: "pot", displayName: "Pottergate" }, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "2", unitPrice: 900 }] },
+      { site: { uuid: "jar", displayName: "Jarrolds" }, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "1", unitPrice: 900 }] },
+    ] }));
+    rs.statusCode = 404; rs.end("{}");
+  });
+  await new Promise(r => mock.listen(0, "127.0.0.1", r));
+  srv = await startServer({ vars: { SLACK_TEST_HOOKS: "1", ZETTLE_TEST_URL: `http://127.0.0.1:${mock.address().port}`, ZETTLE_CLIENT_ID: "c", ZETTLE_API_KEY: "k", ZETTLE_SALES_FROM: from } });
+  b = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  const r = await fetch(srv.base + "/api/auth/setup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Owner", username: "owner", password: "owner-password", code: SETUP_CODE }) });
+  ADMIN = cookieOf(r);
+  const sync = await fetch(srv.base + "/api/admin/wholesale/insights/shops/sync", { method: "POST", headers: { "content-type": "application/json", cookie: ADMIN }, body: "{}" });
+  assert.equal(sync.status, 200, await sync.text());
+});
+after(async () => { await b?.close(); await srv?.stop(); mock?.close(); });
+
+async function openShops(viewport, colorScheme) {
+  const ctx = await b.newContext({ viewport, colorScheme });
+  const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
+  const p = await ctx.newPage(), errors = []; p.on("pageerror", e => errors.push(String(e)));
+  await p.goto(srv.base + "/admin#wholesale/insights");
+  await p.locator(".ins-workspace").waitFor();
+  await p.locator('[data-act="wh-ins-view"][data-id="shops"]').click();
+  await p.getByRole("heading", { name: "Shop sales from Zettle" }).waitFor();
+  return { ctx, p, errors };
+}
+const noOverflow = async p => assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "nothing wider than the screen");
+
+test("check products, see the Roastery shop's 500 g bags and move a shop, on a phone in light", async () => {
+  const { ctx, p, errors } = await openShops({ width: 390, height: 844 }, "light");
+  await p.getByText("2 products need checking.").waitFor();
+  assert.equal(await p.locator(".shop-off summary").innerText(), "Left out (1)", "Jarrolds starts left out");
+  await p.getByRole("button", { name: "Check products" }).click();
+  await p.getByRole("heading", { name: "Zettle products" }).waitFor();
+  assert.equal(await p.locator("[data-shop-row]").count(), 2, "only the coffee-looking products until Show every product");
+  await p.locator("#shopShowAll").check();
+  assert.equal(await p.locator("[data-shop-row]").count(), 3);
+  await noOverflow(p);
+  await p.locator('[data-sheet="save"]').click();
+  await p.getByText("Products saved").waitFor();
+  const dove = p.locator(".shop-site", { has: p.getByRole("heading", { name: "Dove Street" }) });
+  await dove.getByRole("columnheader", { name: "500 g bags" }).waitFor();
+  assert.match(await dove.locator("tbody tr").first().innerText(), /Brazil Fazenda Bom Jesus Natural/);
+  assert.equal(await dove.locator('[aria-pressed="true"]').innerText(), "Counts as demand");
+  const pot = p.locator(".shop-site", { has: p.getByRole("heading", { name: "Pottergate" }) });
+  await pot.getByRole("button", { name: "Left out" }).click();
+  await p.locator(".shop-off summary", { hasText: "Left out (2)" }).waitFor();
+  await noOverflow(p);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
+
+for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 844 }, "dark"], ["iPad, light", { width: 820, height: 1180 }, "light"], ["iPad, dark", { width: 820, height: 1180 }, "dark"]]) {
+  test(`the Shop sales view fits on an ${name}`, async () => {
+    const { ctx, p, errors } = await openShops(viewport, scheme);
+    await p.getByRole("button", { name: "52 weeks" }).click();
+    await p.locator('[data-act="wh-ins-shop-weeks"][data-id="52"][aria-pressed="true"]').waitFor();
+    await noOverflow(p);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  });
+}

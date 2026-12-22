@@ -135,7 +135,9 @@ async function calculateInsights(env: Env, today: string, only: string | null) {
   const [s, site] = await Promise.all([settings(env), siteOrders(env, today)]);
   const until = s.historyUntil && site.first && s.historyUntil > site.first ? site.first : s.historyUntil || site.first;
   const { lines: history, span, unreviewed } = await historyLines(env, until);
-  const all = [...history, ...site.lines];
+  // Shops whose Zettle sales count as demand (the Roastery shop by default), like a customer.
+  const shop = await (await import("./shopSales")).shopLines(env);
+  const all = [...history, ...site.lines, ...shop];
   // One customer: their own sales, forecast and share of the roast plan; the customer list stays whole for choosing.
   const customers = only ? buildCustomerSummaries({ today, lines: all, open: site.open }) : undefined;
   const customer = customers?.find((c) => c.key === only) || null;
@@ -152,7 +154,7 @@ async function calculateInsights(env: Env, today: string, only: string | null) {
   const proposal = forecastProposal(dispatch);
   const fingerprint = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(proposal)));
   const dispatchForecastKey = Array.from(new Uint8Array(fingerprint), byte => byte.toString(16).padStart(2, "0")).join("");
-  return { ...result, dispatch, dispatchForecastKey, customer, palette, settings: s, sources: { siteOrders: site.count, firstSiteOrder: site.first, historyRows: span?.n || 0, historyFirst: span?.first || null, historyLast: span?.last || null, historyUntil: until, historyUsed: history.length, unreviewedProducts: unreviewed } };
+  return { ...result, dispatch, dispatchForecastKey, customer, palette, settings: s, sources: { siteOrders: site.count, firstSiteOrder: site.first, historyRows: span?.n || 0, historyFirst: span?.first || null, historyLast: span?.last || null, historyUntil: until, historyUsed: history.length, shopLines: shop.length, unreviewedProducts: unreviewed } };
 }
 
 function forecastProposal(dispatch: ReturnType<typeof dispatchEvidence>) {
@@ -188,6 +190,11 @@ async function rowId(r: ReturnType<typeof cleanRow>) {
 
 export async function handleInsights(req: Request, env: Env, route: string, actor: string): Promise<Response | null> {
   if (!route.startsWith("insights")) return null;
+  if (route.startsWith("insights/shops")) {
+    const { handleShopSales } = await import("./shopSales");
+    const response = await handleShopSales(req, env, route, actor);
+    if (response) return response;
+  }
   if (route.startsWith("insights/zettle")) {
     const { handleZettle } = await import("./zettle");
     return handleZettle(req, env, route);

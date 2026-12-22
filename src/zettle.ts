@@ -9,7 +9,7 @@ const OAUTH = "https://oauth.zettle.com";
 const PURCHASES = "https://purchase.izettle.com";
 const SITE_WORDS = /site|location|store|shop|unit|register|device|terminal|organi[sz]ation|venue|branch/i;
 
-function bases(env: Env) {
+export function zettleBases(env: Env) {
   const test = env.SLACK_TEST_HOOKS === "1" && env.ZETTLE_TEST_URL;
   return test ? { oauth: env.ZETTLE_TEST_URL!, purchases: env.ZETTLE_TEST_URL! } : { oauth: OAUTH, purchases: PURCHASES };
 }
@@ -18,12 +18,12 @@ export function zettleConfigured(env: Env) {
   return !!(env.ZETTLE_CLIENT_ID && env.ZETTLE_API_KEY);
 }
 
-async function token(env: Env): Promise<string> {
+export async function zettleToken(env: Env): Promise<string> {
   const body = new URLSearchParams({
     grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
     client_id: env.ZETTLE_CLIENT_ID!, assertion: env.ZETTLE_API_KEY!,
   });
-  const res = await fetch(bases(env).oauth + "/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body });
+  const res = await fetch(zettleBases(env).oauth + "/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body });
   if (!res.ok) throw new ApiError(502, "zettle_refused", `Zettle refused the API key (${res.status}). Check the client ID and API key in Cloudflare.`);
   const data = await res.json<{ access_token?: string }>().catch(() => ({} as { access_token?: string }));
   if (!data.access_token) throw new ApiError(502, "zettle_refused", "Zettle gave no access token.");
@@ -58,11 +58,11 @@ export function siteClues(purchases: Record<string, unknown>[]) {
 
 export async function zettleCheck(env: Env, now = Date.now()) {
   if (!zettleConfigured(env)) throw new ApiError(409, "zettle_not_configured", "Add the ZETTLE_CLIENT_ID and ZETTLE_API_KEY secrets in Cloudflare first.");
-  const access = await token(env);
+  const access = await zettleToken(env);
   const auth = { authorization: "Bearer " + access };
-  const self = await fetch(bases(env).oauth + "/users/self", { headers: auth }).then(r => r.ok ? r.json<Record<string, unknown>>() : null).catch(() => null);
+  const self = await fetch(zettleBases(env).oauth + "/users/self", { headers: auth }).then(r => r.ok ? r.json<Record<string, unknown>>() : null).catch(() => null);
   const startDate = new Date(now - 3 * 86400000).toISOString().slice(0, 16);
-  const res = await fetch(`${bases(env).purchases}/purchases/v2?startDate=${encodeURIComponent(startDate)}&limit=1000&descending=true`, { headers: auth });
+  const res = await fetch(`${zettleBases(env).purchases}/purchases/v2?startDate=${encodeURIComponent(startDate)}&limit=1000&descending=true`, { headers: auth });
   if (!res.ok) throw new ApiError(502, "zettle_refused", `Zettle refused to list purchases (${res.status}). Check the key can read purchases.`);
   const data = await res.json<{ purchases?: Record<string, unknown>[] }>();
   const purchases = data.purchases || [];

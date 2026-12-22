@@ -1,0 +1,95 @@
+// Shop sales from Zettle (22 Dec 2026): read a day at a time, replaced whole so nothing counts twice; shops count
+// as demand, view only or are left out; only checked coffee products count; demand shops join Insights.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { startServer, SETUP_CODE } from "./harness.mjs";
+
+let srv, mock, ADMIN;
+const reads = [];
+const ukDay = ms => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
+const today = ukDay(Date.now());
+const back = n => ukDay(Date.parse(today + "T12:00:00Z") - n * 86400000);
+const dove = { uuid: "site-dove", displayName: "Dove Street" }, pot = { uuid: "site-pot", displayName: "Pottergate" }, ber = { uuid: "site-ber", displayName: "Ber Street" };
+const dayOfSales = () => [
+  { site: dove, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "2", unitPrice: 900 }, { name: "Flat White", quantity: "1", unitPrice: 350 }] },
+  { site: dove, products: [{ name: "Bom Jesus 500g", quantity: "1", unitPrice: 1600 }] },
+  { site: pot, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "3", unitPrice: 900 }] },
+  { site: ber, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "5", unitPrice: 900 }] },
+];
+const cookieOf = r => (r.headers.getSetCookie().find(v => /^sfbb_session=[\w-]/.test(v)) || "").split(";")[0];
+async function call(method, path, body, cookie = ADMIN) {
+  const r = await fetch(srv.base + path, { method, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await r.text(); let data; try { data = JSON.parse(text); } catch {}
+  return { status: r.status, body: data, text, cookie: cookieOf(r) };
+}
+async function ok(method, path, body) { const r = await call(method, path, body); assert.ok(r.status < 300, `${method} ${path}: ${r.status} ${r.text}`); return r.body; }
+
+before(async () => {
+  mock = createServer((rq, rs) => { let b = ""; rq.on("data", d => (b += d)); rq.on("end", () => {
+    rs.setHeader("content-type", "application/json");
+    if (rq.url === "/token") return rs.end(JSON.stringify({ access_token: "tok" }));
+    if (rq.url.startsWith("/purchases/v2")) {
+      const q = new URL(rq.url, "http://x").searchParams, start = Date.parse(q.get("startDate") + "Z");
+      reads.push(ukDay(start + 2 * 3600000));
+      return rs.end(JSON.stringify({ purchases: dayOfSales() }));
+    }
+    rs.statusCode = 404; rs.end("{}");
+  }); });
+  await new Promise(r => mock.listen(0, "127.0.0.1", r));
+  srv = await startServer({ vars: { SLACK_TEST_HOOKS: "1", ZETTLE_TEST_URL: `http://127.0.0.1:${mock.address().port}`, ZETTLE_CLIENT_ID: "c", ZETTLE_API_KEY: "k", ZETTLE_SALES_FROM: back(6) } });
+  ADMIN = (await call("POST", "/api/auth/setup", { name: "Owner", username: "owner", password: "owner-password", code: SETUP_CODE }, null)).cookie;
+});
+after(async () => { await srv?.stop(); mock?.close(); });
+
+const shops = async () => ok("GET", "/api/admin/wholesale/insights/shops?weeks=4");
+const site = (d, uuid) => d.sites.find(s => s.uuid === uuid);
+
+test("reads every day once, sets each shop's default and asks for coffee products to be checked", async () => {
+  const r = await ok("POST", "/api/admin/wholesale/insights/shops/sync", {});
+  assert.equal(r.error, null);
+  assert.deepEqual([...new Set(reads)].sort(), [6, 5, 4, 3, 2, 1, 0].map(back));
+  const d = await shops();
+  assert.equal(d.sync.caughtUp, true);
+  assert.equal(site(d, "site-dove").role, "demand");
+  assert.equal(site(d, "site-pot").role, "view");
+  assert.equal(site(d, "site-ber").role, "off");
+  assert.equal(d.toCheck, 2, "the two bean products are guessed as coffee and wait to be checked");
+  assert.deepEqual(site(d, "site-dove").coffees, [], "nothing counts until checked");
+  assert.equal((await ok("GET", "/api/admin/wholesale/insights")).sources.shopLines, 0);
+});
+
+test("checked products count by weight, 500 g bags included; drinks stay out; reading again never doubles", async () => {
+  const p = await ok("GET", "/api/admin/wholesale/insights/shops/products");
+  const guess = Object.fromEntries(p.products.map(x => [x.product, x.mapping]));
+  assert.equal(guess["Bom Jesus – 250g"].coffee, "brazil");
+  assert.equal(guess["Bom Jesus 500g"].pack, "half");
+  assert.equal(guess["Flat White"].pack, "ignore");
+  await ok("PUT", "/api/admin/wholesale/insights/shops/products", { mappings: [
+    { product: "Bom Jesus – 250g", coffee: "brazil", pack: "quarter" },
+    { product: "Bom Jesus 500g", coffee: "brazil", pack: "half" },
+    { product: "Flat White", pack: "ignore" },
+  ] });
+  const check = async () => {
+    const d = await shops(), c = site(d, "site-dove").coffees[0];
+    assert.equal(d.toCheck, 0);
+    assert.equal(c.title, "Brazil Fazenda Bom Jesus Natural");
+    assert.equal(c.grams, 7 * (2 * 250 + 500));
+    assert.deepEqual(c.bags, { 250: 14, 500: 7 });
+    assert.equal(c.pence, 7 * (1800 + 1600));
+    assert.equal(site(d, "site-pot").coffees[0].grams, 7 * 3 * 250, "view-only shops still show");
+  };
+  await check();
+  await ok("POST", "/api/admin/wholesale/insights/shops/sync", {});
+  await check();
+});
+
+test("only demand shops join Insights, and changing a shop's role follows at once", async () => {
+  assert.equal((await ok("GET", "/api/admin/wholesale/insights")).sources.shopLines, 14);
+  await ok("PUT", "/api/admin/wholesale/insights/shops/sites/site-dove", { role: "view" });
+  assert.equal((await ok("GET", "/api/admin/wholesale/insights")).sources.shopLines, 0);
+  await ok("PUT", "/api/admin/wholesale/insights/shops/sites/site-ber", { role: "demand" });
+  assert.equal((await ok("GET", "/api/admin/wholesale/insights")).sources.shopLines, 7);
+  assert.equal((await call("PUT", "/api/admin/wholesale/insights/shops/sites/site-ber", { role: "everything" })).status, 400);
+  assert.equal((await call("PUT", "/api/admin/wholesale/insights/shops/sites/nowhere", { role: "view" })).status, 404);
+});

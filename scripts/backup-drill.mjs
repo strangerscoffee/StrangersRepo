@@ -219,8 +219,10 @@ function validate(backup) {
   const hasRoasting = Object.hasOwn(backup, 'roasting');
   // Exports made before migration 127 have no email orders section.
   const hasEmailOrders = Object.hasOwn(backup, 'emailOrders');
+  // Exports made before migration 128 have no shop sales section.
+  const hasShopSales = Object.hasOwn(backup, 'shopSales');
   group('', backup, 'docs users wholesalePreview wholesaleAccounts staffOrderAccess wholesaleOrderEmails royalMailShipments royalMailBoxPlans royalMailCustody wholesaleAnnouncement wholesaleTabs wholesaleEmailOutbox slackOrderDelivery',
-    ['kind','version','at','by','documentSequence','staffAuthenticationRestorePolicy','rota','quickbooks','wholesaleInvoices','royalMailSettings','emailDelivery','notificationRestorePolicy','salesHistory', ...(hasRoasting ? ['roasting'] : []), ...(hasEmailOrders ? ['emailOrders'] : [])]);
+    ['kind','version','at','by','documentSequence','staffAuthenticationRestorePolicy','rota','quickbooks','wholesaleInvoices','royalMailSettings','emailDelivery','notificationRestorePolicy','salesHistory', ...(hasRoasting ? ['roasting'] : []), ...(hasEmailOrders ? ['emailOrders'] : []), ...(hasShopSales ? ['shopSales'] : [])]);
   requireValid(backup.kind === 'strangers-kitchen-diary-backup' && backup.version === 1 &&
     count(backup.at) && backup.at > 0 && backup.at <= Date.now() + 300_000 && text(backup.by) && count(backup.documentSequence) &&
     text(backup.staffAuthenticationRestorePolicy) && text(backup.notificationRestorePolicy));
@@ -234,6 +236,7 @@ function validate(backup) {
     group('emailOrders.', backup.emailOrders, 'emails senders', ['settings']);
     requireValid(backup.emailOrders.settings === null || object(backup.emailOrders.settings));
   }
+  if (hasShopSales) group('shopSales.', backup.shopSales, 'sites products');
   group('email.', backup.emailDelivery, 'messages events suppressions staffJobs', ['weeklyRun']);
   const qb = backup.quickbooks, ledger = backup.wholesaleInvoices;
   group('qb.', qb, 'installation mappings companies exports historyLinks historyAliases observations paymentLinks paymentVoids internalShopCustomers paymentReservations paymentReservationAudit paymentApplications paymentSplits paymentEvidenceHolds paymentCapabilityAudit paymentLiveApprovalAudit verifications events reconciliation productItems',

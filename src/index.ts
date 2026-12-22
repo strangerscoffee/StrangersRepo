@@ -208,6 +208,12 @@ function scheduledTasks(env: Env, event: Tick): JobTask[] {
         const { runHistoryAutomation } = await import("./quickbooks/historyAutomation");
         await runHistoryAutomation(env);
       }],
+      ["shop-sales", async () => {
+        const { zettleConfigured } = await import("./zettle");
+        if (!zettleConfigured(env)) return false;
+        const { syncShopSales } = await import("./shopSales");
+        await syncShopSales(env);
+      }],
       ["standing-recovery", () => repairStandingRuns(env)],
       ["wholesale-slack", () => runOrderNotifications(env, "slack")],
       ["royal-mail-dispatch", () => retryScannedRoyalMailOrders(env)],
