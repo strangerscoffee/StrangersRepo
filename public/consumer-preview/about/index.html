@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en-GB">
+<html lang="en-GB" data-site="shop">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -13,6 +13,8 @@
 <link rel="preload" href="/consumer-preview/assets/sansita-700.woff2" as="font" type="font/woff2" crossorigin>
 <script src="/consumer-preview/assets/storefront-head.js"></script>
 <link rel="stylesheet" href="/consumer-preview/assets/norwich-shop.css">
+<link rel="stylesheet" href="/shared/tokens.css">
+<link rel="stylesheet" href="/shared/parts.css">
 <link rel="stylesheet" href="/consumer-preview/assets/norwich-pages.css">
 <link rel="stylesheet" href="/consumer-preview/assets/norwich.css">
 <link rel="stylesheet" href="/consumer-preview/assets/style.css">
@@ -104,15 +106,13 @@
   </div>
 </footer>
 
-<dialog id="dialog" aria-labelledby="dialog-title">
-  <div class="panel">
-    <header class="panel-header">
-      <h2 id="dialog-title"></h2>
-      <button type="button" class="close-button" id="close-dialog" aria-label="Close"><span aria-hidden="true">×</span></button>
-    </header>
-    <div id="panel-body" class="panel-body"></div>
-    <div id="panel-actions" class="panel-actions" hidden></div>
-  </div>
+<dialog id="dialog" class="sc-sheet" aria-labelledby="dialog-title">
+  <header class="sc-sheet-head">
+    <h2 class="sc-title" id="dialog-title"></h2>
+    <button type="button" class="sc-button" data-kind="plain" data-shape="icon" id="close-dialog" aria-label="Close"><svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </header>
+  <div id="panel-body" class="sc-sheet-body panel-body"></div>
+  <div id="panel-actions" class="sc-sheet-foot" hidden></div>
 </dialog>
 <template id="empty-shelf">
   <div class="empty-shelf">

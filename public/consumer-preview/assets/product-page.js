@@ -60,7 +60,7 @@ function productPhotos(product, details, catalogue) {
 function breadcrumb(name, gift, filters) {
   const query = filters?.size ? `?${filters}` : '';
   return `<nav class="retail-product-crumb" aria-label="Breadcrumb" data-edit="product.section-crumb">
-    <a href="/coffee/${gift ? '#gifts' : html(query + '#coffee')}">${gift ? 'Gifts &amp; accessories' : query ? 'Back to results' : 'Shop coffee'}</a>
+    <a class="sc-button" data-kind="quiet" data-size="small" href="/coffee/${gift ? '#gifts' : html(query + '#coffee')}">${gift ? 'Gifts &amp; accessories' : query ? 'Back to results' : 'Shop coffee'}</a>
     <span aria-hidden="true">/</span><span aria-current="page" data-edit="product.product-title@crumb">${html(name)}</span>
   </nav>`;
 }
@@ -72,33 +72,33 @@ function productOptions(product, initialGrind) {
   return `<form class="retail-product-form" id="retail-product-options">
     ${accessory && sizes.length === 1 ? `<input type="hidden" name="size" value="${html(firstSize)}">` : `
       <fieldset>
-        <legend data-edit="product.size-label">${product.category === 'flight' ? 'Pack size' : accessory ? 'Size' : 'Bag size'}</legend>
-        <div class="retail-product-sizes">
+        <legend class="sc-label" data-edit="product.size-label">${product.category === 'flight' ? 'Pack size' : accessory ? 'Size' : 'Bag size'}</legend>
+        <div class="retail-product-sizes sc-choice" data-kind="boxes">
           ${sizes.map((size, index) => `<label><input type="radio" name="size" value="${html(size)}"${index === 0 ? ' checked' : ''}><span><b>${html(sizeLabel(size))}</b><small>${money(product.prices[size])}</small></span></label>`).join('')}
         </div>
       </fieldset>`}
     <div class="retail-product-fields">
-      ${product.grinds.length > 1 ? `<div class="field"><label for="retail-product-grind" data-edit="product.grind-label">Grind</label><select name="grind" id="retail-product-grind">
+      ${product.grinds.length > 1 ? `<div class="field sc-field"><label class="sc-label" for="retail-product-grind" data-edit="product.grind-label">Grind</label><span class="sc-select"><select class="sc-input" name="grind" id="retail-product-grind">
         ${product.grinds.map(grind => `<option value="${html(grind)}"${grind === initialGrind ? ' selected' : ''}>${html(grind)}</option>`).join('')}
-      </select></div>` : `<input type="hidden" name="grind" value="${html(initialGrind)}">${product.category === 'flight' ? `<p class="retail-product-fixed-grind">${html(grindLabel(initialGrind))}</p>` : ''}`}
-      <div class="field retail-product-quantity"><label for="retail-product-quantity" data-edit="product.quantity-label">Quantity</label>
-        <div class="retail-quantity-controls">
+      </select></span></div>` : `<input type="hidden" name="grind" value="${html(initialGrind)}">${product.category === 'flight' ? `<p class="retail-product-fixed-grind">${html(grindLabel(initialGrind))}</p>` : ''}`}
+      <div class="field sc-field retail-product-quantity"><label class="sc-label" for="retail-product-quantity" data-edit="product.quantity-label">Quantity</label>
+        <div class="retail-quantity-controls sc-stepper">
           <button type="button" data-quantity-step="-1" aria-label="Decrease item count" aria-disabled="true">−</button>
-          <input type="number" inputmode="numeric" min="1" max="99" step="1" required name="quantity" id="retail-product-quantity" value="1">
+          <span class="sc-stepper-box"><input type="number" inputmode="numeric" min="1" max="99" step="1" required name="quantity" id="retail-product-quantity" value="1"></span>
           <button type="button" data-quantity-step="1" aria-label="Increase item count">+</button>
         </div>
       </div>
     </div>
-    <label class="retail-product-replacement" hidden><input type="checkbox" name="replacement" disabled required><span></span></label>
+    <label class="retail-product-replacement sc-tick" hidden><input type="checkbox" name="replacement" disabled required><span></span></label>
     <div class="retail-product-purchase">
       <div class="retail-product-price">
-        <output aria-live="polite" for="retail-product-quantity" data-product-total>${money(product.prices[firstSize])}</output>
+        <output class="sc-figure" aria-live="polite" for="retail-product-quantity" data-product-total>${money(product.prices[firstSize])}</output>
         ${product.category ? '' : `<span data-product-selection>${html(sizeLabel(firstSize))} · ${html(initialGrind)}</span>`}
       </div>
-      <button class="button primary" type="submit" data-edit="product.add-to-cart">Add to cart</button>
+      <button class="sc-button" type="submit" data-edit="product.add-to-cart">Add to cart</button>
     </div>
-    <p class="form-error retail-product-error" role="alert" hidden></p>
-    ${product.category ? '' : `${coffeePreferenceControls()}<p class="retail-product-restock"><a href="/coffee/#coffee-restock" data-product-restock>Set a restock reminder</a></p>`}
+    <p class="retail-product-error sc-notice" data-tone="bad" data-plain role="alert" hidden></p>
+    ${product.category ? '' : `${coffeePreferenceControls()}<p class="retail-product-restock"><a class="shop-link sc-link" href="/coffee/#coffee-restock" data-product-restock>Set a restock reminder</a></p>`}
   </form>`;
 }
 
@@ -144,13 +144,13 @@ function tastingMarkup(product) {
   if (!product.notes.length) return '';
   const first = product.notes[0];
   const [tone, family, tip] = tastingFamily(first);
-  return `<section class="retail-product-tasting" id="tasting-profile" aria-labelledby="retail-tasting-heading">
+  return `<section class="retail-product-tasting sc-panel" id="tasting-profile" aria-labelledby="retail-tasting-heading">
     <div class="retail-taste-picker">
       ${product.profile ? `<p class="eyebrow">${html(product.profile)}</p>` : ''}
       <h2 id="retail-tasting-heading">Tasting profile</h2>
       <p>Let the cup cool a little, then choose a note to see what to look for.</p>
       <ul class="retail-product-notes" aria-label="Tasting notes">${product.notes.map((note, index) =>
-        `<li><button type="button" data-taste-note="${index}" data-taste-tone="${tastingFamily(note)[0]}" aria-pressed="${index === 0}" aria-controls="retail-taste-result" data-edit="product.note-${index + 1}">${html(note)}</button></li>`).join('')}</ul>
+        `<li><button class="sc-button" data-kind="quiet" data-size="small" type="button" data-taste-note="${index}" data-taste-tone="${tastingFamily(note)[0]}" aria-pressed="${index === 0}" aria-controls="retail-taste-result" data-edit="product.note-${index + 1}">${html(note)}</button></li>`).join('')}</ul>
     </div>
     <div class="retail-taste-result" id="retail-taste-result" data-taste-tone="${tone}" aria-live="polite" aria-atomic="true">
       ${tastingArt(first, tone)}
@@ -169,7 +169,7 @@ function originMarkup(product, details, photos) {
   const photo = photos.find(({ src, key }) => key.startsWith('detail:') && Object.hasOwn(originPhotoAlts, src.split('/').pop()));
   const lead = paragraphs.length > 0 && originLeadTitles.has(product.id);
   const storyCopy = lead ? paragraphs.slice(1) : paragraphs;
-  return `<section class="retail-product-origin${photo ? ' has-origin-photo' : ''}" id="coffee-origin" aria-labelledby="retail-origin-heading">
+  return `<section class="retail-product-origin sc-panel${photo ? ' has-origin-photo' : ''}" id="coffee-origin" aria-labelledby="retail-origin-heading">
     ${photo ? `<figure class="retail-origin-photo"><img src="${html(photo.src)}" alt="${html(productPhotoLabel(photo))}" width="750" height="560" loading="lazy" decoding="async" data-origin-photo="${photos.indexOf(photo)}" data-edit="${photoPlace(photos.indexOf(photo))}@origin"></figure>` : ''}
     <div class="retail-origin-copy">
       <p class="eyebrow" data-edit="product.producer-label">From the producer</p>
@@ -177,7 +177,7 @@ function originMarkup(product, details, photos) {
       ${intro ? `<p${lead ? ' class="retail-origin-lead-title"' : ''} data-edit="product.producer-intro">${html(intro)}</p>` : ''}
       ${lead ? `<p data-producer-paragraph="1" data-edit="product.producer-paragraph-1">${html(paragraphs[0])}</p>` : ''}
       ${provenance.length ? `<dl>${provenance.map(([label, value], index) => `<div><dt data-edit="product.provenance-label-${index + 1}">${html(label)}</dt><dd data-edit="product.provenance-value-${index + 1}">${html(value)}</dd></div>`).join('')}</dl>` : ''}
-      ${storyCopy.length ? `<details><summary>Read the producer story</summary><div class="retail-origin-long">${storyCopy.map((paragraph, index) =>
+      ${storyCopy.length ? `<details class="sc-fold"><summary>Read the producer story</summary><div class="retail-origin-long">${storyCopy.map((paragraph, index) =>
         `<p data-producer-paragraph="${index + (lead ? 2 : 1)}" data-edit="product.producer-paragraph-${index + (lead ? 2 : 1)}">${html(paragraph)}</p>`).join('')}</div></details>` : ''}
     </div>
   </section>`;
@@ -189,14 +189,14 @@ function brewStats(recipe) {
 
 function recipeMarkup(product) {
   const recommendation = brewRecommendation(product);
-  return `<section class="retail-product-brew" id="coffee-recipe" aria-labelledby="retail-brew-heading">
+  return `<section class="retail-product-brew sc-panel" id="coffee-recipe" aria-labelledby="retail-brew-heading">
     <div class="retail-brew-copy">
       <p class="eyebrow" data-edit="product.brew-label">Brew at home</p>
       <h2 id="retail-brew-heading" data-edit="product.brew-title">${brewTitle}</h2>
       <p data-edit="product.brew-copy">${recommendation.description}</p>
       <div class="retail-brew-choices" role="group" aria-label="Brew method">
         ${Object.entries(brewRecipes).map(([method, recipe]) =>
-          `<button type="button" data-brew-method="${method}"${method === recommendation.method ? ' data-brew-recommended' : ''} aria-pressed="${method === recommendation.method}" aria-controls="retail-brew-recipe">${recipe.name}</button>`).join('')}
+          `<button class="sc-button" data-kind="quiet" data-size="small" type="button" data-brew-method="${method}"${method === recommendation.method ? ' data-brew-recommended' : ''} aria-pressed="${method === recommendation.method}" aria-controls="retail-brew-recipe">${recipe.name}</button>`).join('')}
       </div>
       <div class="retail-brew-recipe" id="retail-brew-recipe">
         <div class="retail-brew-instructions" aria-atomic="true" aria-live="polite">
@@ -204,7 +204,7 @@ function recipeMarkup(product) {
           <dl data-brew-stats>${brewStats(recommendation)}</dl>
           <p data-brew-instructions>${recommendation.instructions}</p>
         </div>
-        <a href="/brewguides/#${recommendation.method}" data-brew-guide data-edit="product.brew-guide">${brewLinkLabel}</a>
+        <a class="shop-link sc-link" href="/brewguides/#${recommendation.method}" data-brew-guide data-edit="product.brew-guide">${brewLinkLabel}</a>
       </div>
     </div>
     <figure class="retail-brew-photo"><img src="${assets + recommendation.image}" alt="${recommendation.alt}" width="${recommendation.width}" height="${recommendation.height}" loading="lazy" decoding="async" data-brew-photo data-edit="product.brew-image"></figure>
@@ -225,7 +225,7 @@ function productStory(product, origin, catalogue, filters) {
 
 function relatedMarkup(product, filters) {
   const query = filters?.size ? `?${filters}` : '';
-  return `<a class="retail-related-card" data-catalogue-id="${html(product.id)}" href="${html(productPath(product) + query)}">
+  return `<a class="retail-related-card sc-panel" data-catalogue-id="${html(product.id)}" href="${html(productPath(product) + query)}">
     <img src="${html(product.image)}" alt="" width="420" height="298" loading="lazy">
     <span><strong>${html(product.name)}</strong><span>${html(product.shortCopy)}</span></span>
   </a>`;
@@ -240,8 +240,8 @@ function relatedProducts(product, catalogue) {
 
 function voucherMarkup(id, voucher) {
   // Gift cards are sold on the current online shop. The staging site, the only one with this attribute, mustn't lead there.
-  const buy = globalThis.document?.documentElement?.dataset?.shopOrigin ? '<button type="button" class="button primary" disabled>Gift cards aren’t sold on staging</button>'
-    : `<a class="button primary" href="https://strangerscoffee.com/coffee/p/${id}" data-edit="product.voucher-buy">Buy on the Strangers shop</a>`;
+  const buy = globalThis.document?.documentElement?.dataset?.shopOrigin ? '<button type="button" class="sc-button" disabled>Gift cards aren’t sold on staging</button>'
+    : `<a class="sc-button" href="https://strangerscoffee.com/coffee/p/${id}" data-edit="product.voucher-buy">Buy on the Strangers shop</a>`;
   return `${breadcrumb(voucher.name, true)}
     <div class="retail-product-intro" data-edit="product.section-intro">
       ${galleryMarkup([{ src: voucher.image, label: voucher.name }], voucher.name, 'Strangers Coffee')}
@@ -252,7 +252,7 @@ function voucherMarkup(id, voucher) {
         <p class="retail-voucher-price">From £10.00</p>
         <div class="retail-voucher-actions">
           ${buy}
-          <a href="/terms-conditions/" data-edit="product.voucher-terms-label">Gift voucher terms</a>
+          <a class="shop-link sc-link" href="/terms-conditions/" data-edit="product.voucher-terms-label">Gift voucher terms</a>
         </div>
       </div>
     </div>`;
@@ -290,19 +290,19 @@ export function productPageView(id, suggestedGrind, stockKnown, catalogue = prod
         <p class="retail-product-lede" data-edit="product.product-description">${html(intro)}</p>
         ${gift ? product.notes.length ? `<ul class="retail-product-notes" aria-label="Tasting notes">${product.notes.map(note => `<li>${html(note)}</li>`).join('')}</ul>` : ''
           : `<nav class="retail-product-jumps" aria-label="About this coffee">
-            ${product.notes.length ? '<a href="#tasting-profile">Tasting notes</a>' : ''}
-            ${producer ? '<a href="#coffee-origin">Origin</a>' : ''}
-            <a href="#coffee-recipe">Brew recipe</a>
+            ${product.notes.length ? '<a class="shop-link sc-link" href="#tasting-profile">Tasting notes</a>' : ''}
+            ${producer ? '<a class="shop-link sc-link" href="#coffee-origin">Origin</a>' : ''}
+            <a class="shop-link sc-link" href="#coffee-recipe">Brew recipe</a>
           </nav>`}
       </div>
       ${galleryMarkup(photos, product.name, product.region || product.country || 'Strangers Coffee', !gift && product.available !== false)}
       <div class="retail-product-order">
-        ${stockKnown ? `<div class="retail-product-config">
+        ${stockKnown ? `<div class="retail-product-config sc-panel" data-kind="inset">
           ${product.available === false
-            ? '<p class="retail-product-stock retail-product-unavailable" role="status">Currently unavailable</p><a class="button outline" href="/coffee/?inStock=1#coffee">Browse in-stock coffees</a>'
-            : `<p class="retail-product-stock">In stock</p>${productOptions(product, initialGrind)}`}
+            ? '<p class="retail-product-stock sc-status" data-tone="bad" role="status">Currently unavailable</p><a class="sc-button" data-kind="quiet" href="/coffee/?inStock=1#coffee">Browse in-stock coffees</a>'
+            : `<p class="retail-product-stock sc-status" data-tone="info">In stock</p>${productOptions(product, initialGrind)}`}
         </div>` : ''}
-        <p class="retail-product-delivery"><a href="/shipping/" data-edit="product.delivery-label">UK delivery and returns</a><span aria-hidden="true">·</span><a href="/location/" data-edit="product.collection-label">Free Norwich collection</a></p>
+        <p class="retail-product-delivery"><a class="shop-link sc-link" href="/shipping/" data-edit="product.delivery-label">UK delivery and returns</a><span aria-hidden="true">·</span><a class="shop-link sc-link" href="/location/" data-edit="product.collection-label">Free Norwich collection</a></p>
       </div>
     </article>
     ${productStory(product, producer, catalogue, filters)}
@@ -411,7 +411,7 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
   page.removeAttribute('aria-busy');
   if (!view) {
     document.body.classList.remove('has-retail-purchase');
-    page.innerHTML = '<div class="retail-product-missing"><h1>Coffee not found</h1><p>This coffee may have rotated out of the range.</p><a class="button outline" href="/coffee/#coffee">Shop our current coffees</a></div>';
+    page.innerHTML = '<div class="retail-product-missing sc-panel"><h1 class="sc-page-title">Coffee not found</h1><p>This coffee may have rotated out of the range.</p><a class="sc-button" data-kind="quiet" href="/coffee/#coffee">Shop our current coffees</a></div>';
     if (focused || focusedPhoto || previousLink || focusedStory || focusedNote || focusedRecipe) page.querySelector('a').focus({ preventScroll: true });
     return;
   }

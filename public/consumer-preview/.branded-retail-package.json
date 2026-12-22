@@ -172,5 +172,9 @@
     "product/index.html",
     "shipping/index.html",
     "terms-conditions/index.html"
+  ],
+  "shared": [
+    "parts.css",
+    "tokens.css"
   ]
 }

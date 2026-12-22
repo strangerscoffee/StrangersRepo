@@ -128,7 +128,10 @@ The look all the sites are moving to is written in one place, `scripts/design/so
 ### Rearranging a shop page
 
 Every word, link and photo an admin can edit in the shop preview has a fixed name (`data-edit`), and saved edits follow the name. Keep it on the element when moving, wrapping or restyling. `docs/shop-editor.md` covers adding, renaming and removing places.
-- The wholesale address serves `tokens.css`, `parts.css` and `parts.js` before sign-in (`WHOLESALE_SHARED` in `src/index.ts`). The shop's own file list doesn't have them yet.
+- The wholesale address serves `tokens.css`, `parts.css` and `parts.js` before sign-in (`WHOLESALE_SHARED` in `src/index.ts`). The shop's address serves `tokens.css` and `parts.css` only: they're on its own list (`src/retailPreview.ts`, `src/brandedRetail.ts`) and in its signed package (`scripts/retail-preview-assets.mjs`). Nothing else in `public/shared/` can be reached there.
+- The shop's coffees, coffee page, finder, basket, checkout and order confirmation use the shared parts. Its own names (`--ink`, `--paper`, `--rule`) point at the shared colours in `unified.css`, so the pages still to move match.
+- Every shop stylesheet starts with `@layer reset, tokens, old, parts, layout, site;`. `old` holds the shop's earlier rules and the drawings (bags, scenes, hero), which the shared parts win over. New shop layout goes in `site`, which wins over the parts. The home, story, café, help and account pages still use `old`; take a rule out of it when its page moves over.
+- Link the two shared files straight after the page's first shop stylesheet. A server style that must win over everything (a saved page's section styles) stays outside the layers.
 - `test/shared-parts.e2e.test.mjs` tries each part by keyboard and touch, made all three ways, under a stricter content policy than any site has.
 
 ## Keeping the look tidy

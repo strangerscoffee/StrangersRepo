@@ -242,9 +242,9 @@
       "colours": { "#9a5d38": 1, "#e8eddc": 1 }
     },
     "public/consumer-preview/assets/checkout.css": {
-      "textSizes": { ".72rem": 1, ".73rem": 1, ".74rem": 1, ".76rem": 1, ".77rem": 1, ".79rem": 1, ".81rem": 2, ".82rem": 1, ".83rem": 3, ".84rem": 2, ".85rem": 2, ".86rem": 2, ".87rem": 2, ".88rem": 2, ".89rem": 1, ".91rem": 2, ".97rem": 1, ".9rem": 2, "1.15rem": 1, "clamp(1.18rem, 2vw, 1.42rem)": 1, "clamp(1.55rem, 7vw, 2rem)": 1, "clamp(1.75rem, 4.3vw, 2.55rem)": 1, "clamp(2.25rem, 5vw, 3.55rem)": 1, "clamp(2.65rem, 5vw, 4.35rem)": 1 },
-      "corners": { "0 8px 8px 0": 1, "10px": 5, "11px": 2, "12px": 4, "13px": 1, "14px": 1, "15px": 1, "16px": 1, "17px": 1, "3px": 1, "6px": 1, "8px": 3, "9px": 1 },
-      "shadows": { "0 -6px 18px color-mix(in srgb, var(--foot) 8%, transparent)": 1, "inset 0 -2px var(--accent)": 1 }
+      "textSizes": { "clamp(1.75rem, 4.3vw, 2.55rem)": 1, "clamp(2.65rem, 5vw, 4.35rem)": 1 },
+      "corners": { "3px": 1 },
+      "shadows": { "inset 0 -2px var(--accent)": 1 }
     },
     "public/consumer-preview/assets/editor-render.css": {
       "colours": { "#047659": 1, "#05765a": 1, "#103d2e": 1, "#112e24": 1, "#1b2c23": 1, "#203727": 1, "#241a17": 1, "#263c2c": 1, "#285544": 1, "#29211e": 1, "#314e37": 1, "#352b22": 1, "#382d28": 1, "#392b21": 1, "#445f47": 1, "#4b6050": 1, "#516057": 1, "#543b31": 1, "#5a362a": 1, "#624433": 1, "#665648": 1, "#745645": 1, "#776252": 1, "#b8c5b2": 1, "#ccc1aa": 1, "#d7d7c8": 1, "#dee9a3": 1, "#dfc9b1": 1, "#e5eadf": 1, "#e5f679": 1, "#f0e6d4": 1, "#f1d396": 1, "#f6f8ed": 1, "#f7f3e9": 1, "#fac78c": 1, "#fcf5e7": 1, "#fff6e9": 1, "#fff9ee": 1, "#fffcf5": 3 },
@@ -266,14 +266,11 @@
       "corners": { "999px": 1, "calc(var(--radius) * 1.5)": 2 }
     },
     "public/consumer-preview/assets/norwich-pages.css": {
-      "textSizes": { ".9rem": 1, "clamp(1.7rem, 3vw, 3rem)": 1, "clamp(2.35rem, 5vw, 5.1rem)": 1, "clamp(2.35rem, 9.5vw, 4rem)": 1, "clamp(2.65rem, 10.8vw, 4rem)": 1, "clamp(3rem, 5.7vw, 7.25rem)": 1 },
-      "colours": { "#fff": 1 }
+      "textSizes": { ".9rem": 1, "clamp(1.7rem, 3vw, 3rem)": 1, "clamp(2.35rem, 5vw, 5.1rem)": 1, "clamp(2.35rem, 9.5vw, 4rem)": 1, "clamp(2.65rem, 10.8vw, 4rem)": 1, "clamp(3rem, 5.7vw, 7.25rem)": 1 }
     },
     "public/consumer-preview/assets/norwich-shop.css": {
-      "corners": { "10px": 1, "11px": 3, "12px": 4, "13px": 1, "14px": 1, "18px": 1, "18px 0 0 18px": 1, "50%": 1, "5px": 1, "8px": 1, "99px": 4, "9px": 5 },
-      "colours": { "#0a102277": 1, "#152133": 2, "#1728390a": 1, "#182c37": 1, "#1d2935": 1, "#253754": 1, "#28483e": 1, "#3a5957": 1, "#492939": 1, "#526c66": 1, "#586788": 1, "#5d805c": 1, "#5e7367": 1, "#628e7a": 1, "#647781": 1, "#659272": 1, "#686883": 1, "#829c76": 1, "#8f2947": 1, "#9197ae": 1, "#95ac7b": 1, "#9ba59b": 1, "#a0616d": 1, "#a3b7a0": 1, "#a65457": 1, "#a6ad79": 1, "#adb979": 1, "#b2a881": 1, "#b3a676": 1, "#bc7c79": 1, "#bd812e": 2, "#cadfe3": 1, "#cb675e": 1, "#db9d8c": 1, "#e48d75": 1, "#edf3ed": 1, "#f4dba6": 1, "#f6c064": 1, "#fcebf0": 1, "#ffbbc9": 1, "#ffcebb": 1, "#ffdac0": 1, "#ffdc88": 1, "#ffdda4": 1, "#fff9df": 1, "#fffae0": 1 },
-      "textSizes": { ".76rem": 1, ".78rem": 4, ".79rem": 1, ".81rem": 3, ".82rem": 3, ".83rem": 2, ".84rem": 1, ".85rem": 1, ".87rem": 1, ".88rem": 2, ".89rem": 1, ".8rem": 1, ".91rem": 1, ".92rem": 1, ".95rem": 2, ".9rem": 1, "1.25rem": 1, "1.2rem": 1, "1rem": 1, "700 .76rem/1.3 var(--body)": 1, "700 1.48rem/1.12 var(--display)": 1, "700 1.5rem/1.06 var(--display)": 1, "700 clamp(1.06rem, 4.3vw, 1.42rem)/1.15 var(--display)": 1, "700 clamp(1.35rem, 5vw, 1.9rem)/1.08 var(--display)": 1, "700 clamp(1.72rem, 4vw, 2.25rem)/1.05 var(--display)": 1, "700 clamp(1.9rem, 6.2vw, 2.75rem)/1.05 var(--display)": 1, "700 clamp(1.9rem, 7vw, 2.5rem)/1.12 var(--display)": 1, "770 1rem/1.2 var(--body)": 1, "clamp(1.5rem, 5vw, 2rem)": 1 },
-      "shadows": { "0 -6px 20px #1728390a": 1, "inset 0 0 0 .5px var(--accent)": 2, "inset 0 0 0 1px var(--rule)": 1 }
+      "corners": { "5px": 1, "9px": 1 },
+      "colours": { "#182c37": 1, "#1d2935": 1, "#253754": 1, "#28483e": 1, "#3a5957": 1, "#526c66": 1, "#586788": 1, "#5d805c": 1, "#5e7367": 1, "#628e7a": 1, "#647781": 1, "#659272": 1, "#686883": 1, "#829c76": 1, "#9197ae": 1, "#95ac7b": 1, "#9ba59b": 1, "#a0616d": 1, "#a3b7a0": 1, "#a65457": 1, "#a6ad79": 1, "#adb979": 1, "#b2a881": 1, "#b3a676": 1, "#bc7c79": 1, "#cadfe3": 1, "#cb675e": 1, "#db9d8c": 1, "#e48d75": 1, "#edf3ed": 1, "#f4dba6": 1, "#f6c064": 1, "#ffcebb": 1, "#ffdac0": 1, "#ffdda4": 1, "#fff9df": 1, "#fffae0": 1 }
     },
     "public/consumer-preview/assets/norwich.css": {
       "colours": { "#090f1a": 1, "#0a132d33": 1, "#0a132d38": 1, "#111622": 2, "#121b2b": 1, "#151d2a": 1, "#152035": 1, "#152133": 1, "#17283933": 1, "#1822340c": 1, "#192232": 1, "#202b3b": 1, "#20384d": 1, "#213b53": 2, "#243954": 2, "#2d6382": 2, "#425780": 1, "#47596a": 1, "#94cdef": 1, "#b21c47": 1, "#b5c6dc40": 1, "#b6e1ff": 1, "#bcc9dc": 1, "#d7e9f1": 1, "#dbe5f4": 1, "#dcecf5": 1, "#dceeff16": 1, "#e0efff3b": 1, "#edf2f8": 1, "#f5f7fd": 1, "#fcfdff": 1, "#ff8dad": 1, "#ffcb59": 1, "#fff": 1, "#ffffff": 1, "white": 3 },
@@ -282,9 +279,8 @@
       "shadows": { "0 14px 36px #0a132d38": 1 }
     },
     "public/consumer-preview/assets/order-confirmation.css": {
-      "textSizes": { ".73rem": 1, ".81rem": 1, ".82rem": 1, ".83rem": 1, ".87rem": 2, ".88rem": 1, ".91rem": 1, ".9rem": 3, "740 .9rem/1.3 var(--body)": 1, "clamp(1.26rem, 2.3vw, 1.65rem)": 1, "clamp(1.5rem, 3.5vw, 2.25rem)": 1, "clamp(1.8rem, 5.6vw, 2.7rem)": 1, "clamp(1.95rem, 4.2vw, 3.15rem)": 1 },
-      "corners": { "10px": 1, "11px": 2, "17px": 1, "19px": 1, "20px": 1, "2px": 1, "50%": 3 },
-      "colours": { "#151d2a": 1, "#e8f1f9": 1, "#ebf3ff17": 1, "#ebf3ff4d": 1, "#fff": 3 },
+      "textSizes": { "clamp(1.5rem, 3.5vw, 2.25rem)": 1, "clamp(1.8rem, 5.6vw, 2.7rem)": 1, "clamp(1.95rem, 4.2vw, 3.15rem)": 1 },
+      "colours": { "#fff": 3 },
       "shadows": { "-8px 0, 8px 0": 1, "0 0 0 2px var(--accent-bg)": 1 }
     },
     "public/consumer-preview/assets/pages.css": {
@@ -293,10 +289,10 @@
       "textSizes": { ".78rem": 1, ".88rem": 1, ".91rem": 1, ".92rem": 1, ".94rem": 1, ".9rem": 1, "1rem": 2, "700 .95rem/1.35 var(--retail-font)": 1, "clamp(1.38rem, 2.3vw, 1.85rem)": 1, "clamp(1.52rem, 2.6vw, 2.1rem)": 1, "clamp(1.65rem, 8vw, 2.95rem)": 1, "clamp(1rem, 1.6vw, 1.2rem)": 1, "clamp(2.3rem, 4vw, 4rem)": 1, "clamp(2.55rem, 5vw, 4.7rem)": 1, "clamp(2rem, 3.2vw, 3rem)": 1, "clamp(2rem, 4vw, 3.15rem)": 1 }
     },
     "public/consumer-preview/assets/product-page.css": {
-      "textSizes": { ".74rem": 1, ".77rem": 1, ".78rem": 3, ".79rem": 1, ".82rem": 4, ".83rem": 1, ".875rem": 2, ".89rem": 1, ".91rem": 1, ".93rem": 1, ".94rem": 2, ".9rem": 1, "1.05rem": 1, "1.25rem": 1, "1.2rem": 1, "1.36rem": 1, "1.62rem": 1, "1.6rem": 1, "1rem": 1, "700 clamp(1.13rem, 2.2vw, 1.65rem)/1.14 var(--display)": 1, "700 clamp(2.25rem, 4.15vw, 4.65rem)/1.04 var(--display)": 1, "clamp(.96rem, 1.4vw, 1.12rem)": 1, "clamp(2.15rem, 4vw, 4.4rem)": 1, "clamp(2rem, 4vw, 4.15rem)": 1, "clamp(2rem, 9.4vw, 3.6rem)": 1 },
-      "corners": { "48%": 1, "50%": 2, "5px": 1, "7px": 2, "8px": 2, "99px": 2, "9px": 4 },
-      "shadows": { "0 -8px 24px #121b2b17": 1, "inset 0 0 0 1px var(--accent)": 2, "inset 0 0 0 1px var(--ink)": 1 },
-      "colours": { "#121b2b17": 1, "#1c1210": 1, "#39324d": 1, "#40291f": 1, "#463927": 1, "#473c25": 1, "#48342d": 1, "#4b2c42": 1, "#4b3330": 1, "#755596": 1, "#785518": 1, "#8f5035": 1, "#946509": 1, "#a94731": 1, "#d4b8ff": 1, "#ded7ed": 1, "#e2b273": 1, "#e5cdb9": 1, "#e9ae90": 1, "#efcbd9": 1, "#f0deb7": 1, "#f4c564": 1, "#f5cbbd": 1, "#f9e4ad": 1, "#ffa991": 1 },
+      "textSizes": { "700 clamp(1.13rem, 2.2vw, 1.65rem)/1.14 var(--display)": 1, "700 clamp(2.25rem, 4.15vw, 4.65rem)/1.04 var(--display)": 1, "clamp(.96rem, 1.4vw, 1.12rem)": 1, "clamp(2.15rem, 4vw, 4.4rem)": 1, "clamp(2rem, 4vw, 4.15rem)": 1, "clamp(2rem, 9.4vw, 3.6rem)": 1 },
+      "corners": { "48%": 1, "5px": 1 },
+      "shadows": { "inset 0 0 0 1px var(--accent)": 2 },
+      "colours": { "#1c1210": 1, "#39324d": 1, "#40291f": 1, "#463927": 1, "#473c25": 1, "#48342d": 1, "#4b2c42": 1, "#4b3330": 1, "#755596": 1, "#785518": 1, "#8f5035": 1, "#946509": 1, "#a94731": 1, "#d4b8ff": 1, "#ded7ed": 1, "#e2b273": 1, "#e5cdb9": 1, "#e9ae90": 1, "#efcbd9": 1, "#f0deb7": 1, "#f4c564": 1, "#f5cbbd": 1, "#f9e4ad": 1, "#ffa991": 1 },
       "purple": { "#39324d": 1, "#755596": 1, "#d4b8ff": 1, "#ded7ed": 1 }
     },
     "public/consumer-preview/assets/receipt.css": {
@@ -305,29 +301,26 @@
       "corners": { "12px": 2, "20px": 1, "20px 20px 0 0": 1, "9px": 1 }
     },
     "public/consumer-preview/assets/shop.css": {
-      "textSizes": { ".73rem": 1, ".74rem": 1, ".75rem": 1, ".76rem": 1, ".77rem": 1, ".78rem": 1, ".81rem": 1, ".82rem": 2, ".83rem": 1, ".85rem": 1, ".875rem": 7, ".8rem": 2, ".93rem": 1, ".9rem": 2, "1.2rem": 2, "1.88rem": 1, "700 clamp(1.16rem, 1.75vw, 1.78rem)/1.12 var(--display)": 1, "700 clamp(1.6rem, 3vw, 2.3rem)/1.12 var(--display)": 1, "700 clamp(2.05rem, 3.65vw, 4.9rem)/1.1 var(--display)": 1, "700 clamp(2.7rem, 5.8vw, 7rem)/1.01 var(--display)": 1, "clamp(.77rem, 1.05vw, .88rem)": 1, "clamp(.91rem, 1.25vw, 1.08rem)": 1, "clamp(1.16rem, 2.2vw, 1.6rem)": 1, "clamp(1.38rem, 2.05vw, 2.2rem)": 1, "clamp(1.9rem, 4.3vw, 3.5rem)": 1, "clamp(2.1rem, 9.4vw, 4.15rem)": 1 },
-      "colours": { "#0004": 1, "#151d2a": 1, "#17283914": 1, "#ffe195": 1 },
-      "corners": { "10px": 7, "12px": 1, "14px": 1, "22px": 1, "4px": 1, "7px": 1, "8px": 3, "9px": 1 },
-      "shadows": { "0 2px 8px light-dark(#17283914, #0004)": 1 }
+      "textSizes": { "700 clamp(1.16rem, 1.75vw, 1.78rem)/1.12 var(--display)": 1, "700 clamp(2.05rem, 3.65vw, 4.9rem)/1.1 var(--display)": 1, "700 clamp(2.7rem, 5.8vw, 7rem)/1.01 var(--display)": 1, "clamp(.91rem, 1.25vw, 1.08rem)": 1, "clamp(1.16rem, 2.2vw, 1.6rem)": 1, "clamp(1.38rem, 2.05vw, 2.2rem)": 1, "clamp(1.9rem, 4.3vw, 3.5rem)": 1, "clamp(2.1rem, 9.4vw, 4.15rem)": 1 },
+      "corners": { "4px": 1 }
     },
     "public/consumer-preview/assets/storefront-head.js": {
       "colours": { "#05070b": 1, "#111622": 1, "#dcecf5": 1, "#edf1f6": 1, "#fcfdff": 1 }
     },
     "public/consumer-preview/assets/style.css": {
-      "colours": { "#061d2d3d": 1, "#0d2418a3": 1, "#103d2e": 1, "#112e24": 1, "#132d2424": 1, "#1b2c23": 1, "#23704e": 4, "#255543": 1, "#285544": 1, "#3d5346": 2, "#3e5027": 1, "#426354": 2, "#516057": 1, "#799381": 2, "#879987": 1, "#8ca697": 1, "#8d9e88": 1, "#9a2a22": 1, "#a3b099": 1, "#a7b8a4": 1, "#aeb7a7": 1, "#b8c2ac": 1, "#c9daca": 1, "#cbd5c4": 2, "#cfd5bf": 1, "#d7d7c8": 1, "#d8dacc": 1, "#dce5c9": 1, "#dedfd0": 1, "#e1e9dd": 1, "#e2edcc": 1, "#e4e1d4": 1, "#e4e9d7": 2, "#e4efb5": 1, "#e5f679": 1, "#e6ebd9": 3, "#e6eee5": 1, "#e8e9d7": 3, "#e8ebdc": 1, "#e9e9d9": 1, "#e9edd9": 1, "#e9eddf": 2, "#f4ffa6": 1, "#f7f3e9": 1, "#f9f4e8": 1, "#fff": 1, "#fffcf5": 2, "#fffcf7": 1, "#ffffff33": 2, "white": 3 },
-      "textSizes": { ".68rem": 1, ".72rem": 1, ".74rem": 1, ".75rem": 2, ".76rem": 2, ".78rem": 2, ".79rem": 1, ".81rem": 1, ".83rem": 2, ".85rem": 3, ".86rem": 2, ".88rem": 4, ".91rem": 6, ".92rem": 1, ".93rem": 1, ".94rem": 1, "1.08rem": 1, "1.12rem": 1, "1.1rem": 1, "1.55rem": 1, "1.65rem": 1, "16px": 2, "16px/1.5 var(--retail-font)": 1, "1rem": 2, "2rem": 2, "630 clamp(2.25rem, 4vw, 3.8rem)/1 var(--retail-font)": 1, "700 .7rem/1.4 var(--retail-font)": 1, "clamp(.99rem,1.45vw,1.18rem)": 1, "clamp(1.4rem,5.6vw,2.05rem)": 1, "clamp(1.65rem, 7vw, 2.6rem)": 1, "clamp(1.65rem,8vw,2.95rem)": 1, "clamp(1.75rem,3vw,2.75rem)": 1, "clamp(1.9rem,3.5vw,2.75rem)": 1, "clamp(1.9rem,3.6vw,2.75rem)": 1, "clamp(2.4rem,4vw,4rem)": 1, "clamp(2.6rem,13.6vw,3.1rem)": 1, "clamp(2.75rem,5.4vw,5.25rem)": 1, "clamp(2.7rem,4.5vw,4.5rem)": 1, "clamp(3.1rem,10.8vw,5.1rem)": 1, "clamp(3.1rem,5.2vw,5.8rem)": 1, "clamp(3.1rem,5.5vw,5.6rem)": 1 },
-      "corners": { "0 12px 12px 0": 1, "10px": 2, "11px": 1, "12px": 4, "12px 0 0 12px": 1, "14px": 3, "16px": 1, "16px 16px 0 0": 1, "18px": 1, "18px 0 0 18px": 1, "20px": 1, "50%": 2, "50px": 1, "8px": 2, "99px": 9, "9px": 1 },
-      "shadows": { "0 12px 24px #132d2424": 1, "0 20px 80px #061d2d3d": 1 }
+      "colours": { "#103d2e": 1, "#112e24": 1, "#132d2424": 1, "#1b2c23": 1, "#23704e": 1, "#255543": 1, "#285544": 1, "#3d5346": 2, "#3e5027": 1, "#426354": 2, "#516057": 1, "#8ca697": 1, "#a7b8a4": 1, "#aeb7a7": 1, "#b8c2ac": 1, "#c9daca": 1, "#cfd5bf": 1, "#d7d7c8": 1, "#dce5c9": 1, "#e1e9dd": 1, "#e4e9d7": 1, "#e4efb5": 1, "#e5f679": 1, "#e6ebd9": 3, "#e6eee5": 1, "#e8e9d7": 1, "#e9e9d9": 1, "#f4ffa6": 1, "#f7f3e9": 1, "#f9f4e8": 1, "#fffcf5": 2, "#fffcf7": 1, "#ffffff33": 2, "white": 3 },
+      "textSizes": { ".72rem": 1, ".75rem": 1, ".76rem": 1, ".79rem": 1, ".86rem": 2, ".88rem": 1, ".91rem": 3, ".93rem": 1, ".94rem": 1, "1.08rem": 1, "16px": 1, "16px/1.5 var(--retail-font)": 1, "1rem": 1, "2rem": 1, "630 clamp(2.25rem, 4vw, 3.8rem)/1 var(--retail-font)": 1, "700 .7rem/1.4 var(--retail-font)": 1, "clamp(.99rem,1.45vw,1.18rem)": 1, "clamp(1.65rem, 7vw, 2.6rem)": 1, "clamp(1.9rem,3.5vw,2.75rem)": 1, "clamp(2.4rem,4vw,4rem)": 1, "clamp(2.6rem,13.6vw,3.1rem)": 1, "clamp(2.75rem,5.4vw,5.25rem)": 1, "clamp(2.7rem,4.5vw,4.5rem)": 1, "clamp(3.1rem,10.8vw,5.1rem)": 1, "clamp(3.1rem,5.2vw,5.8rem)": 1, "clamp(3.1rem,5.5vw,5.6rem)": 1 },
+      "corners": { "12px": 2, "14px": 3, "16px": 1, "20px": 1, "50px": 1, "99px": 3, "9px": 1 },
+      "shadows": { "0 12px 24px #132d2424": 1 }
     },
     "public/consumer-preview/assets/support.css": {
       "textSizes": { ".81rem": 1, ".84rem": 1, ".89rem": 1, ".91rem": 1, ".92rem": 3, ".93rem": 1, ".94rem": 1, "1.015rem": 1, "700 clamp(1.04rem, 2.2vw, 1.9rem)/1.13 var(--display)": 1, "800 1.05rem/1.35 var(--body)": 1, "clamp(1.35rem, 2.3vw, 2rem)": 1, "clamp(1.45rem, 2.4vw, 2.1rem)": 1, "clamp(1.48rem, 2.35vw, 2.3rem)": 1, "clamp(1rem, 1.4vw, 1.15rem)": 1 },
       "corners": { "10px": 1, "8px": 1, "99px": 1, "9px": 3 }
     },
     "public/consumer-preview/assets/unified.css": {
-      "corners": { "0 0 24px 24px": 1, "14px": 1, "16px": 2, "22px": 2, "24px": 1, "999px": 1 },
-      "colours": { "#000000": 1, "#0052ad": 1, "#0062cc": 2, "#03101f": 1, "#05070b": 3, "#0b1220": 6, "#1a1f27": 1, "#4ea4ff": 4, "#545f70": 1, "#6cb4ff": 1, "#7dbbff": 1, "#a2acba": 1, "#a2c8ff": 1, "#c0261b": 1, "#dcecf5": 1, "#edf1f6": 1, "#f2f5f9": 3, "#ff7a70": 1, "#fff": 13, "#ffffff": 3, "rgba(0, 0, 0, .3)": 1, "rgba(0, 0, 0, .6)": 1, "rgba(0, 122, 255, .18)": 1, "rgba(0, 98, 204, .10)": 1, "rgba(10, 132, 255, .26)": 1, "rgba(10, 132, 255, .35)": 1, "rgba(118, 128, 148, .12)": 2, "rgba(118, 128, 148, .2)": 1, "rgba(16, 24, 40, .05)": 1, "rgba(16, 24, 40, .12)": 1, "rgba(175, 82, 222, .08)": 1, "rgba(191, 90, 242, .14)": 1, "rgba(22, 26, 34, .93)": 1, "rgba(255, 159, 10, .08)": 1, "rgba(255, 159, 10, .12)": 1, "rgba(255, 255, 255, .07)": 2, "rgba(255, 255, 255, .08)": 1, "rgba(255, 255, 255, .12)": 2, "rgba(255, 255, 255, .13)": 2, "rgba(255, 255, 255, .14)": 1, "rgba(255, 255, 255, .62)": 1, "rgba(255, 255, 255, .82)": 1, "rgba(255, 255, 255, .85)": 1, "rgba(255, 255, 255, .95)": 1, "rgba(30, 35, 44, .84)": 1, "rgba(36, 42, 52, .55)": 1, "rgba(48, 209, 178, .13)": 1, "rgba(48, 209, 178, .14)": 1, "rgba(48, 209, 178, .18)": 1, "rgba(60, 72, 92, .15)": 1, "rgba(78, 164, 255, .16)": 1 },
-      "shadows": { "0 1px 2px light-dark(rgba(16, 24, 40, .05), rgba(0, 0, 0, .3)), 0 10px 30px -8px light-dark(rgba(16, 24, 40, .12), rgba(0, 0, 0, .6))": 1, "inset 0 -1px light-dark(transparent, rgba(255, 255, 255, .07))": 1 },
-      "purple": { "rgba(175, 82, 222, .08)": 1, "rgba(191, 90, 242, .14)": 1 },
+      "corners": { "0 0 24px 24px": 1, "16px": 2, "22px": 2, "24px": 1 },
+      "colours": { "#000000": 1, "#05070b": 1, "#0b1220": 5, "#4ea4ff": 2, "#6cb4ff": 1, "#a2c8ff": 1, "#dcecf5": 1, "#f2f5f9": 2, "#fff": 10, "rgba(10, 132, 255, .35)": 1, "rgba(22, 26, 34, .93)": 1, "rgba(255, 255, 255, .07)": 1, "rgba(255, 255, 255, .14)": 1, "rgba(48, 209, 178, .18)": 1 },
+      "shadows": { "inset 0 -1px light-dark(transparent, rgba(255, 255, 255, .07))": 1 },
       "textSizes": { "12px": 1, "13px": 1, "14px": 1, "15px": 2, "650 15px/1.2 var(--body)": 1, "clamp(2.5rem, 13vw, 5rem)": 1, "min(5.6vw, 6.6rem)": 1 }
     },
     "public/diary/allergen-report.js": {

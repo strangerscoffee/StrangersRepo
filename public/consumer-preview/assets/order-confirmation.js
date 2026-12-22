@@ -60,7 +60,7 @@ function orderTimeline(order, status) {
   const current = steps.indexOf(status);
   return `<ol class="retail-confirmation-timeline" aria-label="Order progress">${steps.map((step, index) => {
     const at = dateFormat(recorded.get(step), orderDate);
-    return `<li${index === current ? ' aria-current="step"' : index < current ? ' class="is-complete"' : ''}><span>${statusLabel(step, collecting)}</span>${at ? `<small>${at}</small>` : ''}</li>`;
+    return `<li${index === current ? ' aria-current="step"' : index < current ? ' class="is-complete"' : ''}><span>${statusLabel(step, collecting)}</span>${at ? `<small class="sc-hint">${at}</small>` : ''}</li>`;
   }).join('')}</ol>`;
 }
 
@@ -76,8 +76,8 @@ function directionsUrl(address) {
 function collectionDetails(cafe) {
   const date = dateFormat(cafe.date, collectionDate);
   const hours = /^\d{2}:\d{2}$/.test(cafe.opens) && /^\d{2}:\d{2}$/.test(cafe.closes) ? `${cafe.opens}–${cafe.closes}` : '';
-  return `<div class="retail-confirmation-destination">
-    <h3 data-receipt-method="collection" data-edit="checkout.receipt-collection">Collection location</h3>
+  return `<div class="retail-confirmation-destination sc-panel" data-kind="inset">
+    <h3 class="sc-heading" data-receipt-method="collection" data-edit="checkout.receipt-collection">Collection location</h3>
     <address><strong>${html(cafe.name)}</strong><br>${html(cafe.address)}</address>
     ${date ? `<p>${html([date, hours].filter(Boolean).join(' · '))}</p>` : ''}
   </div>`;
@@ -85,18 +85,18 @@ function collectionDetails(cafe) {
 
 function deliveryDetails(contact) {
   const address = [contact?.address, contact?.town, contact?.postcode].filter(Boolean);
-  return `<div class="retail-confirmation-destination">
-    <h3 data-receipt-method="delivery" data-edit="checkout.receipt-delivery">Delivery address</h3>
+  return `<div class="retail-confirmation-destination sc-panel" data-kind="inset">
+    <h3 class="sc-heading" data-receipt-method="delivery" data-edit="checkout.receipt-delivery">Delivery address</h3>
     <address>${address.map(html).join('<br>')}</address>
   </div>`;
 }
 
 function guestLinkActions(link) {
-  return `<section class="retail-confirmation-private" aria-labelledby="retail-confirmation-private-title">
-    <div><h2 id="retail-confirmation-private-title">Your private order link</h2><p>Save this link to check your order and view your receipt later.</p></div>
-    <button type="button" class="button outline" data-copy-tracking data-edit="checkout.tracking-copy">Copy private order link</button>
-    <div hidden data-tracking-fallback class="field"><label for="retail-tracking-link">Private order link</label><input id="retail-tracking-link" readonly value="${html(link)}"></div>
-    <p role="status" data-tracking-copied class="retail-checkout-feedback"></p>
+  return `<section class="retail-confirmation-private sc-panel" aria-labelledby="retail-confirmation-private-title">
+    <div><h2 class="sc-title" id="retail-confirmation-private-title">Your private order link</h2><p class="sc-quiet">Save this link to check your order and view your receipt later.</p></div>
+    <button type="button" class="sc-button" data-kind="quiet" data-copy-tracking data-edit="checkout.tracking-copy">Copy private order link</button>
+    <div hidden data-tracking-fallback class="field sc-field"><label class="sc-label" for="retail-tracking-link">Private order link</label><input class="sc-input" id="retail-tracking-link" readonly value="${html(link)}"></div>
+    <p role="status" data-tracking-copied class="retail-checkout-feedback sc-hint"></p>
   </section>`;
 }
 
@@ -115,8 +115,8 @@ export function receiptMarkup(order, { confirmed, trackingLink: privateLink, gue
   const fulfilmentAction = tracking || directions;
   const fulfilmentPrimary = Boolean(fulfilmentAction) && (status === 'dispatched' && !collecting || status === 'ready' && collecting || !receipt);
   const route = fulfilmentAction
-    ? `<a class="button${fulfilmentPrimary ? '' : ' outline'}" href="${html(fulfilmentAction)}" target="_blank" rel="noopener noreferrer">${tracking ? 'Track with Royal Mail' : 'Collection directions'}</a>` : '';
-  const receiptAction = receipt ? `<a class="button${fulfilmentPrimary ? ' outline' : ''}" href="${html(receipt)}">View receipt</a>` : '';
+    ? `<a class="sc-button"${fulfilmentPrimary ? '' : ' data-kind="quiet"'} href="${html(fulfilmentAction)}" target="_blank" rel="noopener noreferrer">${tracking ? 'Track with Royal Mail' : 'Collection directions'}</a>` : '';
+  const receiptAction = receipt ? `<a class="sc-button"${fulfilmentPrimary ? ' data-kind="quiet"' : ''} href="${html(receipt)}">View receipt</a>` : '';
   return `${confirmed ? progress(2) : ''}
     <section class="retail-confirmation" aria-labelledby="retail-receipt-title">
       <header class="retail-confirmation-banner">
@@ -129,28 +129,28 @@ export function receiptMarkup(order, { confirmed, trackingLink: privateLink, gue
         <span class="retail-confirmation-mark" data-status-icon="${icon}" aria-hidden="true"></span>
       </header>
       <div class="retail-checkout-layout retail-confirmation-layout">
-        <section class="retail-confirmation-progress" aria-labelledby="retail-confirmation-progress-title">
+        <section class="retail-confirmation-progress sc-panel" aria-labelledby="retail-confirmation-progress-title">
           <header>
-            <h2 data-updates-heading id="retail-confirmation-progress-title" data-edit="checkout.updates-heading">${collecting ? 'Collection progress' : 'Delivery progress'}</h2>
-            ${!collecting ? `<p>${html(service)}</p>` : ''}
+            <h2 class="sc-title" data-updates-heading id="retail-confirmation-progress-title" data-edit="checkout.updates-heading">${collecting ? 'Collection progress' : 'Delivery progress'}</h2>
+            ${!collecting ? `<p class="sc-quiet">${html(service)}</p>` : ''}
           </header>
           ${orderTimeline(order, status)}
           ${cafe ? collectionDetails(cafe) : !collecting && order.contact?.address ? deliveryDetails(order.contact) : ''}
-          <div class="retail-checkout-receipt-actions">
+          <div class="retail-checkout-receipt-actions sc-buttons">
             ${fulfilmentPrimary ? route + receiptAction : receiptAction + route}
-            <a class="text-button" href="${html(help)}">Get order help</a>
+            <a class="shop-link sc-link" href="${html(help)}">Get order help</a>
           </div>
           <div class="retail-confirmation-refresh">
-            <button type="button" class="text-button" data-checkout-refresh data-edit="checkout.refresh-action">Refresh order status</button>
-            <p role="status" class="retail-checkout-feedback" data-track-feedback></p>
+            <button type="button" class="sc-button" data-kind="plain" data-checkout-refresh data-edit="checkout.refresh-action">Refresh order status</button>
+            <p role="status" class="retail-checkout-feedback sc-hint" data-track-feedback></p>
           </div>
         </section>
         ${summary(lines, pricing, method, '', { showEstimate: false, showProgress: false, deliveryLabel: service })}
       </div>
       ${guest && privateLink ? guestLinkActions(privateLink) : ''}
       <nav class="retail-confirmation-footer" aria-label="After your order">
-        ${!guest ? '<a class="text-button" href="/account/#orders" data-edit="checkout.account-action">View My account</a>' : ''}
-        <a class="text-button" href="/coffee/" data-edit="checkout.continue-shopping">Continue shopping</a>
+        ${!guest ? '<a class="shop-link sc-link" href="/account/#orders" data-edit="checkout.account-action">View My account</a>' : ''}
+        <a class="shop-link sc-link" href="/coffee/" data-edit="checkout.continue-shopping">Continue shopping</a>
       </nav>
     </section>`;
 }
@@ -160,24 +160,24 @@ export function guestReceiptMarkup(order, back) {
   const date = dateFormat(createdAt, orderDate);
   return `<div class="retail-guest-receipt">
     <nav class="retail-guest-receipt-actions" aria-label="Receipt actions">
-      <a class="button outline" href="${html(back)}">Back to order</a>
-      <button type="button" class="button" data-download-guest-receipt>Download PDF</button>
-      <p data-guest-pdf-feedback role="status" hidden></p>
+      <a class="sc-button" data-kind="quiet" href="${html(back)}">Back to order</a>
+      <button type="button" class="sc-button" data-download-guest-receipt>Download PDF</button>
+      <p class="sc-hint" data-guest-pdf-feedback role="status" hidden></p>
     </nav>
-    <section class="retail-guest-receipt-paper" aria-labelledby="retail-receipt-title">
+    <section class="retail-guest-receipt-paper sc-panel" data-kind="solid" aria-labelledby="retail-receipt-title">
       <header>
         <p><img src="/consumer-preview/assets/mark.svg" alt="" width="28" height="28">Strangers Coffee Company</p>
         <h2 id="retail-receipt-title" tabindex="-1">Order receipt</h2>
       </header>
       <div class="retail-guest-receipt-body">
-        <dl class="retail-guest-receipt-meta">
-          <div><dt>Order number</dt><dd>${html(reference)}</dd></div>
-          ${date ? `<div><dt>Order date</dt><dd>${date}</dd></div>` : ''}
+        <dl class="retail-guest-receipt-meta sc-panel" data-kind="inset">
+          <div><dt class="sc-quiet">Order number</dt><dd>${html(reference)}</dd></div>
+          ${date ? `<div><dt class="sc-quiet">Order date</dt><dd>${date}</dd></div>` : ''}
         </dl>
-        ${isTestOrder(order) ? '<p>No payment was taken for this test order.</p>' : ''}
-        <table aria-label="Order items">
-          <thead><tr><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Amount</th></tr></thead>
-          <tbody>${lines.map(line => `<tr><th scope="row"><strong>${html(line.product?.name ?? line.id)}</strong><small>${html(lineOptions(line))}</small></th><td>${html(line.qty)}</td><td>${money(line.unitPrice * line.qty)}</td></tr>`).join('')}</tbody>
+        ${isTestOrder(order) ? '<p class="sc-notice" data-plain>No payment was taken for this test order.</p>' : ''}
+        <table class="sc-table" aria-label="Order items">
+          <thead><tr><th scope="col">Item</th><th scope="col">Qty</th><th scope="col" data-number>Amount</th></tr></thead>
+          <tbody>${lines.map(line => `<tr><th scope="row"><strong>${html(line.product?.name ?? line.id)}</strong><small class="sc-hint">${html(lineOptions(line))}</small></th><td>${html(line.qty)}</td><td data-number>${money(line.unitPrice * line.qty)}</td></tr>`).join('')}</tbody>
         </table>
         ${orderTotals(pricing, method, deliveryServiceLabel(order.deliveryService) || 'Delivery')}
       </div>

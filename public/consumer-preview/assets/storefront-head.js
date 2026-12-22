@@ -54,6 +54,8 @@
     const dark = manualScheme ? manualScheme === 'dark' : deviceScheme.matches;
     const paused = deviceMotion.matches || connection?.saveData || root.hasAttribute('data-consumer-canvas');
     root.dataset.scheme = dark ? 'dark' : 'light';
+    // The shared colours (/shared/tokens.css) follow data-theme. The spare themes are each only light or only dark.
+    root.dataset.theme = { espresso: 'dark', sage: 'light', oat: 'light' }[root.dataset.consumerTheme] || root.dataset.scheme;
     root.dataset.motion = paused ? 'paused' : 'running';
     const animateNavigation = !paused && !privatePage(location.pathname);
     if (transitionSheet && transitionsEnabled !== animateNavigation) {

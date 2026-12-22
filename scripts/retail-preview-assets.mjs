@@ -7,11 +7,11 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const source = join(root, 'public');
 const output = join(root, 'dist', 'retail-preview');
-const assets = new Set(['shop', 'theme.css', 'logo.svg', 'mark.svg']);
+const assets = ['shop', 'theme.css', 'logo.svg', 'mark.svg', 'shared/tokens.css', 'shared/parts.css'];
 
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
-await Promise.all([...assets].map(path => cp(join(source, path), join(output, path), { recursive: true })));
+await Promise.all(assets.map(path => cp(join(source, path), join(output, path), { recursive: true })));
 
 if (process.argv[2] === '--dev') {
   const child = spawn(process.execPath, [
@@ -20,7 +20,8 @@ if (process.argv[2] === '--dev') {
   ], { cwd: root, stdio: 'inherit' });
   let changes = Promise.resolve();
   const watcher = watch(source, { recursive: true }, (_event, path) => {
-    if (!path || !assets.has(path.split(sep)[0])) return;
+    const changed = path?.split(sep).join('/');
+    if (!changed || !assets.some(asset => changed === asset || changed.startsWith(asset + '/'))) return;
     changes = changes.then(async () => {
       const target = join(output, path);
       await mkdir(dirname(target), { recursive: true });

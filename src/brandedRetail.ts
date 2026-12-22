@@ -27,6 +27,8 @@ const AUTH_ROUTE = /^\/consumer-auth\/(register|setup|login|forgot|reset|logout)
 const ORDER_ROUTE = /^\/api\/retail\/orders(?:\/(SC-[A-F0-9]{8}))?$/;
 const GUEST_PDF_ROUTE = /^\/api\/retail\/orders\/(SC-[A-F0-9]{8})\/pdf$/;
 const ASSET = /^(?:\/_releases\/[0-9a-f]{20})?\/consumer-preview\/assets\/[a-z0-9][a-z0-9_.-]{0,110}\.(?:css|js|svg|webp|woff2|txt)$/i;
+// The shared look (docs/design.md). These two stylesheets are the only files of the other sites the shop's address serves.
+const SHARED_ASSET = /^(?:\/_releases\/[0-9a-f]{20})?\/shared\/(?:tokens|parts)\.css$/;
 const PAGES = new Set([
   "/", "/coffee/", "/checkout/", "/account/", "/location/", "/about/", "/brewguides/", "/contact/",
   "/shipping/", "/privacy-policy/", "/terms-conditions/",
@@ -515,7 +517,7 @@ export async function handleBrandedRetail(req: Request, env: Env, url: URL, ctx?
     return ctx ? retailInstagram(req, env, ctx, url, instagramPhoto)
       : json({ error: "feed_unavailable" }, 503);
   }
-  if (ASSET.test(path)) {
+  if (ASSET.test(path) || SHARED_ASSET.test(path)) {
     if (!reading) return methodNotAllowed("GET, HEAD");
     const conditionals = new Headers();
     for (const name of ["if-none-match", "if-modified-since"]) {

@@ -1,3 +1,5 @@
+@layer reset, tokens, old, parts, layout, site;
+@layer old {
 main.norwich-home {
   --home-width: 1660px;
   --space: clamp(52px, 5vw, 96px);
@@ -826,4 +828,5 @@ html[data-motion="paused"] .norwich-home *::after {
     animation: none !important;
     transition: none !important;
   }
+}
 }

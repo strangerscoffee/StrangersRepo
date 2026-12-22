@@ -3,7 +3,7 @@
 
 @layer tokens{
   /* Colours and depth, light and dark. */
-  :root{
+  :root,[data-theme="light"]{
     --sc-page:#edf1f6; /* behind everything */
     --sc-surface:#ffffff; /* solid boxes, windows and rows */
     --sc-sunk:rgba(118,128,148,.12); /* tracks, insets and fields that can’t be changed, over any other fill */
@@ -81,7 +81,7 @@
       --sc-scrim-blur:blur(6px);
     }
   }
-  :root[data-theme="dark"]{
+  :root[data-theme="dark"],[data-theme="dark"]{
     --sc-page:#05070b;
     --sc-surface:#1a1f27;
     --sc-sunk:rgba(255,255,255,.07);
@@ -119,7 +119,7 @@
     --sc-blur:blur(24px) saturate(180%);
     --sc-scrim-blur:blur(6px);
   }
-  :root ::backdrop{
+  :root ::backdrop,[data-theme="light"] ::backdrop{
     --sc-scrim:rgba(0,0,0,.3);
     --sc-scrim-blur:blur(6px);
   }
@@ -129,7 +129,7 @@
       --sc-scrim-blur:blur(6px);
     }
   }
-  :root[data-theme="dark"] ::backdrop{
+  :root[data-theme="dark"] ::backdrop,[data-theme="dark"] ::backdrop{
     --sc-scrim:rgba(0,0,0,.3);
     --sc-scrim-blur:blur(6px);
   }
@@ -301,7 +301,7 @@
     }
   }
   @media (prefers-contrast: more){
-    :root{
+    :root,[data-theme="light"]{
       --sc-glass:#ffffff;
       --sc-glass-thick:#ffffff;
       --sc-quiet:#333a46;
@@ -325,7 +325,7 @@
     }
   }
   @media (prefers-contrast: more){
-    :root[data-theme="dark"]{
+    :root[data-theme="dark"],[data-theme="dark"]{
       --sc-glass:#1a1f27;
       --sc-glass-thick:#1a1f27;
       --sc-quiet:#c7cace;
@@ -337,19 +337,19 @@
     }
   }
   @media (prefers-reduced-transparency: reduce){
-    :root,:root:not([data-theme="light"]),:root[data-theme="dark"]{
+    :root,:root:not([data-theme="light"]),:root[data-theme="dark"],[data-theme]{
       --sc-glass:var(--sc-surface);
       --sc-glass-thick:var(--sc-surface);
       --sc-ambient:none;
       --sc-blur:none;
       --sc-scrim-blur:none;
     }
-    :root ::backdrop,:root:not([data-theme="light"]) ::backdrop,:root[data-theme="dark"] ::backdrop{
+    :root ::backdrop,:root:not([data-theme="light"]) ::backdrop,:root[data-theme="dark"] ::backdrop,[data-theme] ::backdrop{
       --sc-scrim-blur:none;
     }
   }
   @media (forced-colors: active){
-    :root,:root:not([data-theme="light"]),:root[data-theme="dark"]{
+    :root,:root:not([data-theme="light"]),:root[data-theme="dark"],[data-theme]{
       --sc-line:CanvasText;
       --sc-glass-edge:CanvasText;
       --sc-control-line:ButtonText;
@@ -358,7 +358,7 @@
     }
   }
   @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
-    :root,:root:not([data-theme="light"]),:root[data-theme="dark"]{
+    :root,:root:not([data-theme="light"]),:root[data-theme="dark"],[data-theme]{
       --sc-glass:var(--sc-surface);
       --sc-glass-thick:var(--sc-surface);
     }
@@ -366,7 +366,7 @@
 
   /* Paper is always light and flat. */
   @media print{
-    :root,:root:not([data-theme="light"]),:root[data-theme="dark"]{
+    :root,:root:not([data-theme="light"]),:root[data-theme="dark"],[data-theme]{
       --sc-page:#ffffff;
       --sc-surface:#ffffff;
       --sc-sunk:rgba(118,128,148,.12);

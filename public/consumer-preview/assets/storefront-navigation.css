@@ -1,3 +1,5 @@
+@layer reset, tokens, old, parts, layout, site;
+@layer old {
 @media (prefers-reduced-motion: no-preference) {
   html:active-view-transition {
     --page-turn: 260ms;
@@ -158,4 +160,5 @@
 @keyframes storefront-product-arrival {
   from { opacity: .62; transform: translateY(8px); }
   to { opacity: 1; transform: none; }
+}
 }

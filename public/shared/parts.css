@@ -217,9 +217,9 @@
   .sc-tab-row>button{flex:1 0 auto;white-space:nowrap}
   .sc-choice>label>input:checked+span,.sc-choice>[aria-pressed=true],.sc-tab-row>[aria-selected=true]{border-color:var(--sc-glass-edge);background:var(--sc-chosen);color:var(--sc-accent-text);box-shadow:var(--sc-nudge)}
   /* Each option in a box of its own, for a choice inside a form. */
-  .sc-choice[data-kind=boxes]{gap:var(--sc-space-4);width:100%;padding:0;border-radius:0;background:none}
-  .sc-choice[data-kind=boxes]>label{display:flex;flex:1 1 0}
-  .sc-choice[data-kind=boxes]>label>span{min-height:var(--sc-control-size);padding:var(--sc-space-4) var(--sc-space-5);border-radius:var(--sc-field-size);background:var(--sc-sunk);color:var(--sc-text)}
+  .sc-choice[data-kind=boxes]{flex-wrap:wrap;gap:var(--sc-space-4);width:100%;padding:0;border-radius:0;background:none}
+  .sc-choice[data-kind=boxes]>label{display:flex;flex:1 1 0;min-width:min-content;max-width:100%}
+  .sc-choice[data-kind=boxes]>label>span{overflow-wrap:break-word;min-height:var(--sc-control-size);padding:var(--sc-space-4) var(--sc-space-5);border-radius:var(--sc-field-size);background:var(--sc-sunk);color:var(--sc-text)}
   .sc-choice[data-kind=boxes]>label>input:checked+span{border-color:var(--sc-accent);background:var(--sc-accent-soft);color:var(--sc-accent-text);box-shadow:none}
   .sc-choice>label>input:focus-visible+span{outline:var(--sc-ring-shown,var(--sc-ring-width)) solid var(--sc-focus);outline-offset:var(--sc-ring-gap)}
   :is(.sc-ui,.sc-page,.sc-sheet) .sc-tab-row>button:focus-visible{outline-offset:0}
@@ -439,7 +439,7 @@
   .sc-line-picture{grid-area:picture;align-self:start;width:64px;height:76px;object-fit:cover;border-radius:var(--sc-corner-small);background:var(--sc-sunk)}
   .sc-line-words{grid-area:words;display:grid;gap:var(--sc-space-1);min-width:0}
   .sc-line-words>:first-child{font-weight:var(--sc-weight-firm)}
-  .sc-line-price{grid-area:price;align-self:start;font-weight:var(--sc-weight-firm);font-variant-numeric:tabular-nums}
+  .sc-line-price{grid-area:price;align-self:start;font-weight:var(--sc-weight-firm);font-variant-numeric:tabular-nums;white-space:nowrap}
   .sc-line>:is(sc-stepper,.sc-stepper){grid-area:count;justify-self:start}
   .sc-line>.sc-button{grid-area:remove;justify-self:end;margin-inline-end:calc(var(--sc-space-5) * -1);color:var(--sc-quiet)}
   @container (min-width:600px){
@@ -452,7 +452,8 @@
   .sc-sums{display:grid;gap:var(--sc-space-4);line-height:var(--sc-leading-snug);font-variant-numeric:tabular-nums}
   .sc-sums>div{display:flex;justify-content:space-between;gap:var(--sc-space-7)}
   .sc-sums dt{color:var(--sc-quiet)}
-  .sc-sums dd{font-weight:var(--sc-weight-strong);text-align:end}
+  /* An amount never splits: it's as wide as its longest word, and the label beside it wraps instead. */
+  .sc-sums dd{min-width:min-content;overflow-wrap:break-word;font-weight:var(--sc-weight-strong);text-align:end}
   .sc-sums>.sc-sums-total{align-items:baseline;padding-block-start:var(--sc-space-6);border-block-start:1px solid var(--sc-line)}
   .sc-sums-total>*,.sc-sums .sc-sums-total>dt{color:var(--sc-text);font-weight:var(--sc-weight-title)}
   .sc-total-bar{position:sticky;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);z-index:2;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--sc-space-5) var(--sc-space-7);padding:var(--sc-space-6) var(--sc-space-6) var(--sc-space-6) var(--sc-space-8);border-radius:var(--sc-corner-window)}

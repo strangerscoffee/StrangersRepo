@@ -18,24 +18,24 @@ export function collectionHoursLabel(slot) {
 }
 
 export function collectionPickerMarkup(cafes, cafe, date) {
-  return `<div class="field retail-collection-date">
-    <label for="retail-checkout-collection-date">Collection date</label>
-    <input type="date" name="collectionDate" id="retail-checkout-collection-date" value="${html(date ?? '')}" required>
+  return `<div class="field retail-collection-date sc-field">
+    <label class="sc-label" for="retail-checkout-collection-date">Collection date</label>
+    <input class="sc-input" type="date" name="collectionDate" id="retail-checkout-collection-date" value="${html(date ?? '')}" required>
   </div>
   <fieldset id="retail-checkout-cafe" class="retail-collection-locations">
-    <legend data-edit="checkout.cafe-label">Choose a café</legend>
-    ${cafes.map(place => `<label class="retail-collection-location" data-collection-cafe="${html(place.id)}">
+    <legend class="sc-label" data-edit="checkout.cafe-label">Choose a café</legend>
+    ${cafes.map(place => `<label class="retail-collection-location sc-tick" data-card data-collection-cafe="${html(place.id)}">
     <input type="radio" name="cafe" value="${html(place.id)}"${place.id === cafe ? ' checked' : ''} required>
-    <span><strong>${html(place.name)}</strong><small>${html(place.address)}</small></span>
-    <small class="retail-collection-hours" data-collection-hours></small>
+    <span><strong>${html(place.name)}</strong><small class="sc-hint">${html(place.address)}</small></span>
+    <small class="retail-collection-hours sc-hint" data-collection-hours></small>
   </label>`).join('')}
   </fieldset>
-  <p class="retail-checkout-hint" data-collection-address aria-live="polite"></p>
-  <button class="text-button" type="button" data-retry-collection hidden>Try again</button>
-  <div class="retail-collection-summary" data-collection-preview hidden>
+  <p class="retail-checkout-hint sc-quiet" data-collection-address aria-live="polite"></p>
+  <button class="sc-button retail-collection-retry" data-kind="quiet" data-size="small" type="button" data-retry-collection hidden>Try again</button>
+  <div class="retail-collection-summary sc-panel" data-kind="inset" data-collection-preview hidden>
     <img src="/consumer-preview/assets/mark.svg" alt="" width="480" height="200" decoding="async">
-    <div><strong></strong><small data-collection-preview-hours></small>
-      <a class="text-button" href="/location/" target="_blank" rel="noopener noreferrer">Directions <span aria-hidden="true">↗</span></a>
+    <div><strong></strong><small class="sc-hint" data-collection-preview-hours></small>
+      <a class="shop-link sc-link" href="/location/" target="_blank" rel="noopener noreferrer">Directions <span aria-hidden="true">↗</span></a>
     </div>
   </div>`;
 }

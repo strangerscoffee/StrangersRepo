@@ -293,6 +293,12 @@ test('public preview serves read-only retail assets within the shop', async () =
   const theme = await request('/shop/theme.css');
   assert.equal(theme.status, 200);
   assert.match(theme.headers.get('content-type'), /text\/css/);
+  for (const file of ['tokens.css', 'parts.css']) {
+    const shared = await request('/shop/shared/' + file);
+    assert.equal(shared.status, 200, file);
+    assert.match(shared.headers.get('content-type'), /text\/css/, file);
+  }
+  for (const path of ['/shop/shared/core.js', '/shop/shared/parts.js', '/shop/shared/', '/shared/tokens.css']) assert.equal((await request(path)).status, 404, path);
   const orb = await request('/shop/home-orb.js');
   assert.equal(orb.status, 200);
   assert.match(orb.headers.get('content-type'), /javascript/);

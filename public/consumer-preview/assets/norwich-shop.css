@@ -1,3 +1,5 @@
+@layer reset, tokens, old, parts, layout, site;
+@layer old {
 /* Catalogue artwork is decorative. The original image keeps its text and
    editor bindings. Label inks are independent of the scene colours. */
 .norwich-tone-sage { --tint: #ccd9c6; --shade: #2a403c; --label-ink: #91aa86; }
@@ -527,575 +529,6 @@ html[data-motion=paused] .norwich-shop-art .shop-art-motion { animation: none; }
   html .norwich-shop-art > :is(.norwich-shop-sun, .norwich-shop-moon) { display: none; }
 }
 
-/* Shopping drawers */
-html:has(#dialog[open]) { overflow: hidden; }
-
-#dialog:is([data-view=bag], [data-view=product], [data-view=finder], [data-view=stock], [data-view=comparison], [data-view=reorder]) {
-  --drawer-edge: clamp(16px, 5vw, 28px);
-  --drawer-gap: 8px;
-  --drawer-control: 44px;
-  --drawer-danger: light-dark(#8f2947, #ffbbc9);
-  --drawer-danger-bg: light-dark(#fcebf0, #492939);
-  inset: 0 0 0 auto;
-  margin: 0;
-  width: min(100%, 530px);
-  max-width: none;
-  height: 100dvh;
-  max-height: none;
-  border: 0;
-  border-radius: 18px 0 0 18px;
-  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) 0;
-  color: var(--ink);
-  background: var(--paper);
-}
-#dialog:is([data-view=bag], [data-view=product], [data-view=finder], [data-view=stock], [data-view=comparison], [data-view=reorder])[open] {
-  animation: norwich-drawer-in .36s var(--ease) both;
-}
-#dialog:is([data-view=bag], [data-view=product], [data-view=finder], [data-view=stock], [data-view=comparison], [data-view=reorder])[open].is-closing {
-  animation: norwich-drawer-out .19s var(--ease) both;
-}
-@keyframes norwich-drawer-in { from { transform: translateX(100%); } }
-@keyframes norwich-drawer-out { to { transform: translateX(100%); } }
-
-#dialog::backdrop { background: #0a102277; backdrop-filter: blur(5px); }
-#dialog .panel-header {
-  min-height: 68px;
-  padding: 10px var(--drawer-edge, 18px);
-  background: var(--paper);
-  color: var(--ink);
-  border-color: var(--rule);
-}
-#dialog .panel-header h2 { font: 700 clamp(1.72rem, 4vw, 2.25rem)/1.05 var(--display); overflow-wrap: anywhere; }
-#dialog .close-button { background: var(--fill); color: var(--ink); border-color: var(--rule); }
-#dialog .close-button > span { display: grid; place-items: center; width: 100%; height: 100%; transform: translateY(-1px); }
-#dialog .close-button:hover { background: var(--ink); color: var(--paper); }
-#dialog .panel-body { flex: 1; scroll-padding-block: 12px; }
-#dialog .panel-actions {
-  flex: none;
-  display: grid;
-  gap: var(--drawer-gap);
-  padding: 12px var(--drawer-edge);
-  border-top: 1px solid var(--rule);
-  background: var(--paper);
-  box-shadow: 0 -6px 20px #1728390a;
-}
-#dialog :focus-visible { outline-color: var(--accent); outline-offset: 3px; }
-#dialog :is(.choice, .finder-option, .fulfilment-choice):has(input:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-#dialog .button {
-  min-height: var(--drawer-control, 44px);
-  padding: 8px 13px;
-  border-color: var(--ink);
-  border-radius: 99px;
-  background: var(--ink);
-  color: var(--paper);
-  font-size: .89rem;
-}
-#dialog .button:hover:not(:disabled, [aria-disabled=true]) { border-color: var(--accent); background: var(--accent); color: var(--contrast); }
-#dialog .button.outline { border-color: var(--rule); background: transparent; color: var(--ink); }
-#dialog .button.outline:hover:not(:disabled) { border-color: var(--accent); background: var(--hover); color: var(--ink); }
-#dialog :is(#add-to-bag, [data-checkout], .finder-best-actions button) { border-color: #bd812e; background: var(--butter); color: #152133; }
-#dialog :is(#add-to-bag, [data-checkout], .finder-best-actions button):hover:not(:disabled) { border-color: #bd812e; background: #ffdc88; color: #152133; }
-#dialog .button:disabled { opacity: 1; border-color: var(--rule); background: var(--fill); color: var(--muted); }
-#dialog :is(.drawer-actions, .finder-best-actions, .finder-actions:has(.finder-back)) {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--drawer-gap);
-}
-#dialog .finder-actions { display: grid; }
-#dialog :is(.drawer-error, .cart-notice) {
-  padding: 9px 12px;
-  border-radius: 9px;
-  background: var(--drawer-danger-bg);
-  color: var(--drawer-danger);
-  font-size: .88rem;
-  line-height: 1.35;
-}
-#dialog .cart-notice { background: var(--accent-bg); color: var(--ink); }
-
-#dialog .product-detail {
-  display: grid;
-  grid-template-columns: clamp(96px, 28%, 134px) minmax(0, 1fr);
-  align-items: center;
-  gap: 18px 14px;
-  padding: 18px var(--drawer-edge) 24px;
-}
-#dialog .detail-media { overflow: hidden; border-radius: 12px; background: var(--fill); }
-#dialog .detail-media img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; }
-#dialog .detail-copy .eyebrow { color: var(--accent); }
-#dialog .detail-notes {
-  margin-block: 4px;
-  color: var(--ink);
-  font: 700 clamp(1.35rem, 5vw, 1.9rem)/1.08 var(--display);
-  overflow-wrap: anywhere;
-}
-#dialog :is(.detail-origin, .detail-story) { color: var(--muted); font-size: .88rem; }
-#dialog .product-detail > :is(.finder-product-back, .detail-story, .detail-form, .drawer-error) { grid-column: 1 / -1; }
-#dialog .finder-product-back { justify-self: start; }
-#dialog .detail-story { display: grid; gap: 10px; justify-items: start; line-height: 1.5; }
-#dialog .detail-form { display: grid; gap: 12px; padding-block: 14px; border-block: 1px solid var(--rule); }
-#dialog .detail-form :is(legend, label) { color: var(--ink); }
-#dialog .detail-form .choices { gap: var(--drawer-gap); }
-#dialog .detail-form .choice {
-  flex: 1;
-  min-height: var(--drawer-control);
-  padding: 6px 8px;
-  border: 1px solid var(--rule);
-  border-radius: 11px;
-  background: var(--base);
-  color: var(--ink);
-}
-#dialog .detail-form .choice:has(input:checked) { border-color: var(--accent); background: var(--accent-bg); box-shadow: inset 0 0 0 .5px var(--accent); }
-#dialog .detail-form .choice-copy { display: grid; gap: 2px; text-align: center; line-height: 1.25; }
-#dialog .detail-form .choice-copy small { color: var(--muted); font-size: .78rem; font-variant-numeric: tabular-nums; }
-#dialog .field select {
-  min-height: var(--drawer-control);
-  appearance: auto;
-  padding-inline-end: 10px;
-  border-color: var(--rule);
-  border-radius: 11px;
-  background: var(--base);
-  color: var(--ink);
-}
-#dialog .form-submit { display: flex; align-items: stretch; gap: var(--drawer-gap); }
-#dialog .qty {
-  grid-template-columns: 44px minmax(24px, auto) 44px;
-  border: 0;
-  background: var(--base);
-  box-shadow: inset 0 0 0 1px var(--rule);
-}
-#dialog .qty button:hover:not(:disabled) { background: var(--hover); }
-
-#dialog .drawer-content { display: grid; gap: 14px; padding: 16px var(--drawer-edge) 20px; }
-#dialog .cart-lines { margin: 0; padding: 0; list-style: none; }
-#dialog .cart-line {
-  --cart-thumb: clamp(58px, 16vw, 76px);
-  display: grid;
-  grid-template-columns: var(--cart-thumb) minmax(0, 1fr);
-  align-items: start;
-  gap: 10px;
-  padding-block: 12px;
-  border-bottom: 1px solid var(--rule);
-}
-#dialog .cart-line:first-child { padding-block-start: 0; }
-#dialog .cart-line:last-child { padding-block-end: 0; border: 0; }
-#dialog .cart-line > img { width: var(--cart-thumb); height: var(--cart-thumb); object-fit: cover; border-radius: 9px; }
-#dialog .cart-line-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; }
-#dialog .cart-line h3 { font: 770 1rem/1.2 var(--body); letter-spacing: 0; }
-#dialog .cart-line p { margin-top: 3px; color: var(--muted); font-size: .83rem; }
-#dialog .cart-line .cart-line-unavailable { color: var(--drawer-danger); font-weight: 770; }
-#dialog .cart-line .line-price { color: var(--ink); font-size: .95rem; font-variant-numeric: tabular-nums; }
-#dialog .cart-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 7px; }
-#dialog .remove {
-  min-height: var(--drawer-control);
-  padding-inline: 8px;
-  border: 0;
-  border-radius: 99px;
-  background: transparent;
-  color: var(--muted);
-  font-size: .82rem;
-  font-weight: 710;
-}
-#dialog .remove:hover { color: var(--drawer-danger); background: var(--drawer-danger-bg); }
-#dialog .cart-summary {
-  display: grid;
-  gap: 10px;
-  padding: 13px;
-  border: 1px solid var(--rule);
-  border-radius: 13px;
-  background: var(--fill);
-}
-#dialog .cart-summary h3 { font: 700 1.48rem/1.12 var(--display); }
-#dialog .cart-summary .totals { padding-block-start: 8px; border-block-start: 1px solid var(--rule); font-size: .9rem; }
-#dialog .cart-summary .grand-total { border-color: var(--rule); padding-block-start: 8px; font-size: 1rem; }
-#dialog .cart-summary .fulfilment-choice { min-height: 52px; border-color: var(--rule); background: var(--base); color: var(--ink); }
-#dialog .cart-summary .fulfilment-choice:has(input:checked) { border-color: var(--accent); background: var(--accent-bg); }
-#dialog .cart-summary .fulfilment-choice input { accent-color: var(--accent); }
-#dialog .fulfilment-estimate { padding: 0; border: 0; color: var(--muted); }
-#dialog .shipping-progress { padding: 9px 10px; background: var(--accent-bg); color: var(--ink); }
-#dialog .shipping-progress progress { background: var(--base); }
-#dialog .shipping-progress progress::-webkit-progress-bar { background: var(--base); }
-#dialog .shipping-progress progress::-webkit-progress-value { background: var(--accent); }
-#dialog .shipping-progress progress::-moz-progress-bar { background: var(--accent); }
-#dialog .cart-dock-total {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  font-weight: 780;
-  font-variant-numeric: tabular-nums;
-}
-#dialog .cart-dock-total strong { font-size: 1.2rem; }
-
-#dialog :is(.empty-bag, .stock-drawer) {
-  display: grid;
-  justify-items: center;
-  gap: 11px;
-  max-width: 430px;
-  margin: 0 auto;
-  padding: clamp(22px, 11dvh, 88px) var(--drawer-edge) 24px;
-  text-align: center;
-}
-#dialog .empty-bag h3 { margin: 0; font: 700 clamp(1.9rem, 7vw, 2.5rem)/1.12 var(--display); }
-#dialog :is(.empty-bag, .stock-drawer) > p:not(.cart-notice) { max-width: 32ch; margin: 0; color: var(--muted); font-size: .95rem; }
-#dialog .empty-bag .drawer-actions { width: 100%; margin-top: 6px; }
-#dialog .drawer-state-icon {
-  display: grid;
-  place-items: center;
-  width: 62px;
-  height: 62px;
-  border: 1px solid var(--rule);
-  border-radius: 18px;
-  background: var(--accent-bg);
-  color: var(--accent);
-}
-
-#dialog .finder-stage { animation: finder-in .31s var(--ease) both; }
-@keyframes finder-in { from { opacity: 0; transform: translateY(6px); } }
-#dialog .finder-visual {
-  position: relative;
-  overflow: hidden;
-  height: clamp(76px, 16dvh, 148px);
-  margin: 0;
-  background: var(--sky);
-}
-#dialog .finder-visual img { width: 100%; height: 100%; object-fit: cover; object-position: center 50%; }
-#dialog .finder-visual-detail {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  color: #fff9df;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2.1;
-  stroke-linecap: round;
-  pointer-events: none;
-  opacity: 0;
-}
-@media (prefers-reduced-motion: no-preference) {
-  html:not([data-motion=paused], [data-consumer-canvas]) #dialog[open] .finder-steam {
-    animation: norwich-finder-steam 4.2s .18s ease-in-out infinite;
-  }
-  html:not([data-motion=paused], [data-consumer-canvas]) #dialog[open] .finder-cherry-light {
-    animation: norwich-finder-cherry-light 5.2s ease-in-out infinite;
-  }
-}
-@keyframes norwich-finder-steam {
-  0%, 100% { opacity: 0; transform: translateY(6px); }
-  32% { opacity: .65; }
-  73% { opacity: 0; transform: translate(-4px, -13px); }
-}
-@keyframes norwich-finder-cherry-light {
-  0%, 12%, 69%, 100% { opacity: 0; }
-  39% { opacity: .65; }
-}
-#dialog :is(.finder-content, .finder-result) { padding: 16px var(--drawer-edge) 20px; }
-#dialog .finder-progress {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--drawer-gap);
-  margin: 0 0 14px;
-  padding: 0;
-  list-style: none;
-}
-#dialog .finder-progress li {
-  display: grid;
-  gap: 6px;
-  color: var(--muted);
-  font-size: .78rem;
-  font-weight: 730;
-  line-height: 1.2;
-}
-#dialog .finder-progress li::before { height: 3px; border-radius: 99px; background: var(--rule); content: ""; }
-#dialog .finder-progress li.is-complete::before { background: var(--accent); }
-#dialog .finder-progress li[aria-current=step] { color: var(--ink); font-weight: 850; }
-#dialog .finder-progress li[aria-current=step]::before { background: var(--accent); }
-#dialog .finder-heading { font: 700 clamp(1.9rem, 6.2vw, 2.75rem)/1.05 var(--display); letter-spacing: -.018em; }
-#dialog .finder-heading:focus { outline: none; }
-#dialog .finder-intro { margin: 5px 0 12px; color: var(--muted); font-size: .91rem; }
-#dialog .finder-options { display: grid; gap: var(--drawer-gap); }
-#dialog .finder-brews { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-#dialog .finder-brews .finder-option:last-child { grid-column: 1 / -1; }
-#dialog .finder-option {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 16px;
-  align-items: center;
-  gap: 7px;
-  min-height: 55px;
-  padding: 7px 10px;
-  border: 1px solid var(--rule);
-  border-radius: 11px;
-  background: var(--base);
-  color: var(--ink);
-  cursor: pointer;
-  transition: background .18s, border-color .18s;
-}
-#dialog .finder-option input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0; cursor: inherit; }
-#dialog .finder-option:has(input:checked) { border-color: var(--accent); background: var(--accent-bg); box-shadow: inset 0 0 0 .5px var(--accent); }
-@media (hover: hover) {
-  #dialog .finder-option:hover:not(:has(input:checked)) { background: var(--hover); border-color: var(--accent); }
-}
-#dialog .finder-option-copy { display: grid; gap: 2px; line-height: 1.2; }
-#dialog .finder-option strong { font-size: .92rem; font-weight: 790; }
-#dialog .finder-option small { color: var(--muted); font-size: .78rem; }
-#dialog .finder-tick {
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  border: 1px solid var(--muted);
-  border-radius: 50%;
-}
-#dialog .finder-option:has(input:checked) .finder-tick { background: var(--accent); border-color: var(--accent); color: var(--contrast); }
-#dialog .finder-option:has(input:checked) .finder-tick::before {
-  width: 7px;
-  height: 4px;
-  transform: translateY(-1px) rotate(-45deg);
-  border-left: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  content: "";
-}
-#dialog .finder-caffeine { margin-top: 12px; }
-#dialog .finder-caffeine legend { color: var(--ink); }
-#dialog .finder-caffeine .finder-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-#dialog .finder-caffeine .finder-option { min-height: var(--drawer-control); column-gap: 4px; padding-inline: 6px; }
-#dialog .finder-caffeine strong { font-size: .82rem; }
-
-#dialog .finder-result-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-#dialog .finder-result-head .finder-heading { flex-basis: 100%; }
-#dialog .finder-result-head ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-#dialog .finder-result-head li {
-  padding: 4px 8px;
-  border: 1px solid var(--rule);
-  border-radius: 99px;
-  background: var(--fill);
-  color: var(--ink);
-  font-size: .78rem;
-}
-#dialog .finder-best {
-  display: grid;
-  grid-template-columns: clamp(78px, 23%, 113px) minmax(0, 1fr);
-  align-items: center;
-  gap: 12px;
-  padding: 12px;
-  border: 1px solid var(--rule);
-  border-radius: 14px;
-  background: var(--fill);
-  color: var(--ink);
-}
-#dialog .finder-best-photo { overflow: hidden; border-radius: 9px; background: var(--sky); }
-#dialog .finder-best-photo img { height: auto; width: 100%; aspect-ratio: 1; object-fit: contain; }
-#dialog .finder-best-head { display: grid; gap: 4px; }
-#dialog .finder-best-tag { color: var(--accent); font-size: .76rem; font-weight: 820; }
-#dialog :is(.finder-best-origin, .finder-best-notes) { color: var(--muted); font-size: .81rem; }
-#dialog :is(.finder-best h4, .finder-alternatives h4, .finder-alternative h5) { margin: 0; font: 700 1.5rem/1.06 var(--display); }
-#dialog .finder-best h4 { font-size: clamp(1.5rem, 5vw, 2rem); }
-#dialog .finder-best-copy { grid-column: 1 / -1; display: grid; gap: 8px; }
-#dialog .finder-best-reason { color: var(--muted); font-size: .87rem; line-height: 1.4; }
-#dialog .finder-best-grind {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0 8px;
-  padding-block: 3px;
-  border-block: 1px solid var(--rule);
-  color: var(--muted);
-  font-size: .81rem;
-}
-#dialog .finder-best-grind strong { display: block; color: var(--ink); }
-#dialog .finder-best-grind a { display: inline-flex; align-items: center; min-height: var(--drawer-control); color: var(--accent); text-underline-offset: 3px; }
-#dialog .finder-alternatives { margin-top: 16px; }
-#dialog .finder-alternative-grid { display: grid; gap: 8px; margin-top: 9px; }
-#dialog .finder-alternative {
-  display: grid;
-  grid-template-columns: clamp(64px, 19%, 84px) minmax(0, 1fr);
-  align-items: start;
-  gap: 10px;
-  padding: 10px;
-  border: 1px solid var(--rule);
-  border-radius: 12px;
-  background: var(--base);
-}
-#dialog .finder-alternative img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 9px; }
-#dialog .finder-alternative h5 { font-size: 1.25rem; overflow-wrap: anywhere; }
-#dialog .finder-alternative h5 a { color: var(--ink); text-underline-offset: 3px; text-decoration-color: var(--rule); }
-#dialog .finder-alternative h5 a:hover { text-decoration-color: var(--accent); }
-#dialog .finder-alternative p:not(.drawer-error) { color: var(--muted); font-size: .82rem; }
-#dialog .finder-alternative .eyebrow { margin-bottom: 3px; }
-#dialog .finder-alternative .text-button { gap: .25em; color: var(--accent); font-size: .83rem; font-weight: 760; text-decoration: underline; text-underline-offset: 3px; }
-#dialog .finder-no-match { padding: 13px; border: 1px solid var(--rule); border-radius: 12px; background: var(--fill); color: var(--ink); }
-
-@media (max-width: 550px) {
-  #dialog:is([data-view=bag], [data-view=product], [data-view=finder], [data-view=stock], [data-view=comparison], [data-view=reorder]) {
-    --drawer-edge: clamp(14px, 4.2vw, 21px);
-    padding-inline-start: var(--safe-left);
-    border-radius: 0;
-  }
-  #dialog .panel-body { padding-bottom: 0; }
-  #dialog .panel-header { min-height: 62px; }
-}
-
-@media (max-width: 420px) {
-}
-html[data-motion=paused] :is(#main #products .product, #main .retail-product-figure, .norwich-pouch, #dialog[open], #dialog[open].is-closing, #dialog .finder-stage) {
-  animation: none;
-  transition: none;
-}
-html[data-motion=paused] #dialog::backdrop { animation: none; }
-html[data-storefront-arrival] #main .retail-product-figure { animation: none; }
-@media (prefers-reduced-motion: reduce) {
-  :is(#main #products .product, #main .retail-product-figure, .norwich-pouch, #dialog[open], #dialog[open].is-closing, #dialog .finder-stage) {
-    animation: none;
-    transition: none;
-  }
-  #dialog::backdrop { animation: none; }
-}
-
-.coffee-preference {
-  display: grid;
-  gap: 3px;
-  margin-block: 10px 0;
-  padding: 5px 10px 9px;
-  border: 1px solid var(--rule);
-  border-radius: 10px;
-  background: var(--fill);
-  color: var(--ink);
-}
-
-.coffee-preference label {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: 44px;
-  font-size: .84rem;
-  font-weight: 720;
-  cursor: pointer;
-}
-
-.coffee-preference input {
-  flex: none;
-  width: 17px;
-  height: 17px;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
-.coffee-preference p,
-.coffee-option-notice {
-  margin: 0;
-  color: var(--muted);
-  font-size: .79rem;
-  line-height: 1.35;
-}
-
-.coffee-preference [role="status"]:empty { display: none; }
-
-#dialog .finder-result-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-#dialog .finder-grind-unavailable {
-  color: var(--muted);
-  font-size: .81rem;
-}
-
-#dialog[data-view=comparison] .panel-body {
-  padding: 12px var(--drawer-edge) 0;
-}
-
-#dialog .coffee-comparison {
-  display: grid;
-  gap: 12px;
-  padding-block-end: 18px;
-}
-
-.coffee-comparison table {
-  width: 100%;
-  table-layout: fixed;
-  overflow: hidden;
-  border-spacing: 0;
-  border: 1px solid var(--rule);
-  border-radius: 12px;
-  background: var(--paper);
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-
-.coffee-comparison :is(th, td) {
-  padding: 8px clamp(7px, 2vw, 13px);
-  vertical-align: top;
-  text-align: start;
-  line-height: 1.35;
-}
-
-.coffee-comparison tbody th {
-  border-block: 1px solid var(--rule);
-  background: var(--fill);
-  color: var(--ink);
-  font-size: .8rem;
-}
-
-.coffee-comparison thead th {
-  font: 700 clamp(1.06rem, 4.3vw, 1.42rem)/1.15 var(--display);
-}
-
-.coffee-comparison thead small {
-  display: block;
-  margin-block-start: 4px;
-  color: var(--muted);
-  font: 700 .76rem/1.3 var(--body);
-}
-
-.coffee-comparison :is(thead, tbody) tr > :nth-child(2) {
-  border-inline-start: 1px solid var(--rule);
-}
-
-.coffee-comparison td {
-  color: var(--muted);
-  font-size: .85rem;
-}
-
-.coffee-comparison td ul {
-  display: grid;
-  gap: 3px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-variant-numeric: tabular-nums;
-}
-
-.coffee-comparison td .button { width: 100%; }
-.coffee-comparison > .button { justify-self: start; }
-
-.comparison-photo {
-  position: relative;
-  overflow: hidden;
-  margin-block: 0 8px;
-  aspect-ratio: 1.3;
-  border-radius: 8px;
-  background: var(--fill);
-}
-
 .comparison-photo > :is(img, .norwich-pack) {
   position: absolute;
   inset: 0;
@@ -1106,15 +539,216 @@ html[data-storefront-arrival] #main .retail-product-figure { animation: none; }
 
 .comparison-photo .norwich-pouch { width: 45%; }
 
-@media (prefers-reduced-motion: no-preference) {
-  html:not([data-motion=paused], [data-consumer-canvas]) #dialog[open] .empty-bag .drawer-state-icon path + path {
-    transform-origin: center bottom;
-    transform-box: fill-box;
-    animation: norwich-cart-handle 1.05s .2s var(--ease) both;
-  }
+/* The products and bags stop moving when the visitor asks for that. */
+html[data-motion=paused] :is(#main #products .product, #main .retail-product-figure, .norwich-pouch) { animation: none; transition: none; }
+html[data-storefront-arrival] #main .retail-product-figure { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  :is(#main #products .product, #main .retail-product-figure, .norwich-pouch) { animation: none; transition: none; }
 }
-@keyframes norwich-cart-handle {
-  0% { scale: 1 .54; }
-  54% { scale: 1 1.12; }
-  100% { scale: 1; }
+}
+
+/* ---------- the drawer: basket, coffee finder, quick view and comparison ---------- */
+
+@layer site {
+  /* The drawer is narrow, so its controls are the smaller of the two finger sizes. */
+  #dialog :is(.sc-button, .sc-input, .sc-stepper) { min-height: var(--sc-touch-target); }
+  #dialog :is(.sc-stepper > button, .sc-button[data-shape=icon]) { width: var(--sc-touch-target); min-width: var(--sc-touch-target); }
+  #dialog :is(.sc-stepper > button, .sc-stepper-box > input) { height: var(--sc-touch-target); }
+  #dialog .sc-choice[data-kind=boxes] > label > span { min-height: var(--sc-touch-target); }
+
+  /* The shared window, kept at the right-hand edge and as tall as the screen. It slides, so the shared fade is off. */
+  #dialog {
+    --drawer-edge: clamp(14px, 5vw, 28px);
+    inset: 0 0 0 auto;
+    width: min(100%, 530px);
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom) 0;
+    border: 0;
+    border-start-end-radius: 0;
+    border-end-end-radius: 0;
+    opacity: 1;
+    translate: none;
+    transition: none;
+  }
+  #dialog::backdrop { opacity: 1; transition: none; animation: drawer-fade .22s ease both; }
+  #dialog[open] { animation: drawer-in .36s var(--ease) both; }
+  #dialog[open].is-closing { animation: drawer-out .19s var(--ease) both; }
+  #dialog.is-closing::backdrop { animation: drawer-fade .18s ease reverse both; }
+  @keyframes drawer-in { from { transform: translateX(100%); } }
+  @keyframes drawer-out { to { transform: translateX(100%); } }
+  @keyframes drawer-fade { from { opacity: 0; } }
+
+  #dialog .sc-sheet-head { align-items: center; padding: var(--sc-space-5) var(--drawer-edge); border-block-end: 1px solid var(--sc-line); }
+  #dialog .sc-sheet-head > h2 { overflow-wrap: anywhere; }
+  #dialog .sc-sheet-head > .sc-button { margin-inline-end: calc(var(--sc-space-5) * -1); }
+  #dialog .sc-sheet-body { flex: 1; padding: var(--sc-space-7) var(--drawer-edge) var(--sc-space-8); scroll-padding-block: var(--sc-space-6); }
+  #dialog .sc-sheet-foot { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sc-space-4); padding: var(--sc-space-6) var(--drawer-edge); }
+  #dialog[data-view=finder] .sc-sheet-body:has(> .finder > .finder-stage) { padding: 0; }
+  #dialog h3:focus { outline: none; }
+  @media (max-width: 550px) {
+    #dialog { padding-inline-start: var(--safe-left); border-radius: 0; }
+  }
+
+  /* Two choices share a row, and one on its own fills it. */
+  :is(.drawer-actions, .finder-best-actions, .finder-actions) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: var(--sc-space-4); }
+  .form-submit { display: flex; gap: var(--sc-space-4); }
+  .form-submit > .sc-button { flex: 1; }
+  #dialog .sc-button > span { white-space: nowrap; }
+
+  /* The number between − and + can't be typed in the drawer, so it has no box. */
+  .qty > output { min-width: 1.6em; font-variant-numeric: tabular-nums; text-align: center; }
+
+  /* Basket */
+  .drawer-content { display: grid; gap: var(--sc-space-7); }
+  .cart-line {
+    --cart-thumb: clamp(58px, 16vw, 76px);
+    display: grid;
+    grid-template-columns: var(--cart-thumb) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--sc-space-5);
+    padding-block: var(--sc-space-6);
+    border-block-end: 1px solid var(--sc-line);
+    line-height: var(--sc-leading-snug);
+  }
+  .cart-line:first-child { padding-block-start: 0; }
+  .cart-line:last-child { padding-block-end: 0; border: 0; }
+  .cart-line > img { width: var(--cart-thumb); height: var(--cart-thumb); object-fit: cover; border-radius: var(--sc-corner-small); }
+  .cart-line > div { min-width: 0; overflow-wrap: anywhere; }
+  .cart-line-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: var(--sc-space-4); }
+  .cart-line .sc-quiet { margin-block-start: var(--sc-space-1); }
+  .cart-line .line-price { font-weight: var(--sc-weight-firm); font-variant-numeric: tabular-nums; }
+  .cart-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sc-space-2) var(--sc-space-4); margin-block-start: var(--sc-space-4); }
+  .cart-controls > .sc-button { color: var(--sc-quiet); }
+  #dialog .cart-summary { gap: var(--sc-space-6); padding: var(--sc-space-7); }
+  #dialog .fulfilment-options { gap: var(--sc-space-4); }
+  .cart-summary .sc-tick { background: var(--sc-surface); border-radius: var(--sc-field-size); }
+  .cart-summary .totals { padding-block-start: var(--sc-space-6); border-block-start: 1px solid var(--sc-line); }
+  .cart-dock-total { display: flex; align-items: baseline; justify-content: space-between; font-weight: var(--sc-weight-title); font-variant-numeric: tabular-nums; }
+  #dialog .empty-bag { padding: clamp(22px, 11dvh, 88px) 0 var(--sc-space-9); }
+  .empty-bag .drawer-actions { width: 100%; margin-block-start: var(--sc-space-4); }
+  .empty-bag > .sc-icon, .stock-drawer > .sc-icon { stroke-width: 1.5; }
+
+  /* Delivery or collection: the price sits at the far end of its card, in the drawer and at checkout. */
+  .fulfilment-choice, .retail-collection-location { align-items: center; }
+  .fulfilment-choice > b { margin-inline-start: auto; font-weight: var(--sc-weight-firm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  :is(.fulfilment-choice, .finder-option) strong { font-size: var(--sc-type-detail); font-weight: var(--sc-weight-firm); }
+
+  /* Quick view */
+  .product-detail { display: grid; grid-template-columns: clamp(96px, 28%, 134px) minmax(0, 1fr); align-items: center; gap: var(--sc-gap-size) var(--sc-space-6); }
+  .detail-media { overflow: hidden; border-radius: var(--sc-corner-inner); background: var(--sc-sunk); }
+  .detail-media img { width: 100%; aspect-ratio: 1; object-fit: contain; }
+  .detail-copy { min-width: 0; overflow-wrap: anywhere; }
+  .detail-notes { margin-block: var(--sc-space-2); font-size: var(--sc-type-section); text-wrap: pretty; }
+  .product-detail > :is(.finder-product-back, .detail-story, .detail-form, .sc-notice) { grid-column: 1 / -1; }
+  .finder-product-back { justify-self: start; }
+  .detail-story { display: grid; justify-items: start; gap: var(--sc-space-5); }
+  .detail-form { display: grid; gap: var(--sc-space-6); padding-block: var(--sc-space-6); border-block: 1px solid var(--sc-line); }
+  .choices > label > span { flex-direction: column; gap: 0; }
+  .choices > label > input:checked + span { font-weight: var(--sc-weight-firm); }
+  .choices small { font-size: var(--sc-small-size); font-variant-numeric: tabular-nums; }
+
+  /* Remembering a shopper's choices */
+  .coffee-preference { gap: var(--sc-space-1); padding: var(--sc-space-3) var(--sc-space-6) var(--sc-space-5); }
+  .coffee-preference .sc-tick { align-items: center; font-size: var(--sc-type-detail); font-weight: var(--sc-weight-strong); }
+  .coffee-preference [role=status]:empty { display: none; }
+
+  /* Coffee finder */
+  .finder-stage { animation: finder-in .31s var(--ease) both; }
+  @keyframes finder-in { from { opacity: 0; transform: translateY(6px); } }
+  .finder-visual { position: relative; overflow: hidden; height: clamp(76px, 16dvh, 148px); background: var(--sc-accent-soft); }
+  .finder-visual img { width: 100%; height: 100%; object-fit: cover; }
+  .finder-visual-detail {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    color: #fff9df; /* light in the photo */
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.1;
+    stroke-linecap: round;
+    pointer-events: none;
+    opacity: 0;
+  }
+  .finder-content { padding: var(--sc-space-7) var(--drawer-edge) var(--sc-space-8); }
+  .finder-progress { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sc-space-4); margin-block-end: var(--sc-space-7); }
+  .finder-progress li { display: grid; gap: var(--sc-space-3); color: var(--sc-quiet); font-size: var(--sc-small-size); font-weight: var(--sc-weight-strong); line-height: var(--sc-leading-snug); }
+  .finder-progress li::before { content: ""; height: 4px; border-radius: var(--sc-corner-pill); background: var(--sc-line); }
+  .finder-progress li:is(.is-complete, [aria-current=step])::before { background: var(--sc-accent); }
+  .finder-progress li[aria-current=step] { color: var(--sc-text); }
+  @media (forced-colors: active) {
+    .finder-progress li::before { forced-color-adjust: none; background: GrayText; }
+    .finder-progress li:is(.is-complete, [aria-current=step])::before { background: Highlight; }
+  }
+  .finder-intro { margin-block: var(--sc-space-2) var(--sc-space-6); }
+  .finder-options { display: grid; gap: var(--sc-space-4); }
+  .finder-brews { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .finder-brews > :last-child { grid-column: 1 / -1; }
+  .finder-option.sc-tick { border-radius: var(--sc-field-size); background: var(--sc-surface); flex-direction: row-reverse; justify-content: space-between; align-items: center; gap: var(--sc-space-4); padding: var(--sc-space-4) var(--sc-space-5); }
+  .finder-caffeine { margin-block-start: var(--sc-space-6); }
+  .finder-caffeine > .sc-choice > label > span { padding-inline: var(--sc-space-2); }
+  .finder-form > .coffee-preference { margin-block-start: var(--sc-space-6); }
+
+  .finder-result-head { display: grid; gap: var(--sc-space-5); margin-block-end: var(--sc-space-6); }
+  .finder-result-head ul, .finder-result-actions { display: flex; flex-wrap: wrap; gap: var(--sc-space-3); }
+  #dialog .finder-best { grid-template-columns: clamp(78px, 23%, 113px) minmax(0, 1fr); align-items: center; gap: var(--sc-space-6); padding: var(--sc-space-6); }
+  .finder-best-photo { overflow: hidden; border-radius: var(--sc-corner-small); background: var(--sc-accent-soft); }
+  .finder-best-photo img { width: 100%; height: auto; aspect-ratio: 1; object-fit: contain; }
+  .finder-best-head { display: grid; justify-items: start; gap: var(--sc-space-2); min-width: 0; overflow-wrap: anywhere; }
+  .finder-best-copy { grid-column: 1 / -1; display: grid; gap: var(--sc-space-5); min-width: 0; overflow-wrap: anywhere; }
+  .finder-best-actions .sc-button { gap: var(--sc-space-2); padding-inline: var(--sc-space-4); }
+  .finder-best-reason { font-size: var(--sc-type-detail); line-height: var(--sc-leading-normal); }
+  .finder-best-grind { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--sc-space-4); border-block: 1px solid var(--sc-line); color: var(--sc-quiet); font-size: var(--sc-small-size); }
+  .finder-best-grind strong { display: block; color: var(--sc-text); }
+  .finder-best-grind a { display: inline-flex; align-items: center; min-height: var(--sc-touch-target); }
+  .finder-alternatives { margin-block-start: var(--sc-space-7); }
+  .finder-alternative-grid { display: grid; gap: var(--sc-space-4); margin-block-start: var(--sc-space-5); }
+  #dialog .finder-alternative { grid-template-columns: clamp(64px, 19%, 84px) minmax(0, 1fr); align-items: start; gap: var(--sc-space-6); padding: var(--sc-space-6); border-radius: var(--sc-corner-inner); }
+  .finder-alternative > img { width: 100%; height: auto; aspect-ratio: 1; object-fit: cover; border-radius: var(--sc-corner-small); }
+  .finder-alternative > div { display: grid; justify-items: start; gap: var(--sc-space-1); min-width: 0; overflow-wrap: anywhere; }
+  .finder-alternative h5 a { display: inline-flex; align-items: center; min-height: var(--sc-touch-target); color: inherit; text-decoration-color: var(--sc-control-line); text-decoration-thickness: 1px; text-underline-offset: .2em; }
+  .finder-alternative .sc-button { margin-block-start: var(--sc-space-3); }
+
+  /* Two coffees side by side, on a phone too */
+  .coffee-comparison { display: grid; justify-items: start; gap: var(--sc-space-6); }
+  .coffee-comparison table { width: 100%; table-layout: fixed; overflow: hidden; border: 1px solid var(--sc-line); border-spacing: 0; border-radius: var(--sc-corner-inner); font-size: var(--sc-type-detail); line-height: var(--sc-leading-snug); overflow-wrap: anywhere; }
+  .coffee-comparison :is(th, td) { padding: var(--sc-space-4) clamp(8px, 2vw, 14px); text-align: start; vertical-align: top; }
+  .coffee-comparison thead th { font-size: var(--sc-text-size); font-weight: var(--sc-weight-title); }
+  .coffee-comparison thead small { display: block; color: var(--sc-quiet); font-size: var(--sc-small-size); }
+  .coffee-comparison tbody th { border-block: 1px solid var(--sc-line); background: var(--sc-sunk); font-size: var(--sc-small-size); font-weight: var(--sc-weight-strong); }
+  .coffee-comparison tr > :nth-child(2) { border-inline-start: 1px solid var(--sc-line); }
+  .coffee-comparison td ul { display: grid; gap: var(--sc-space-1); font-variant-numeric: tabular-nums; }
+  .coffee-comparison td .sc-button { width: 100%; padding-inline: var(--sc-space-4); }
+  .comparison-photo { position: relative; overflow: hidden; margin-block-end: var(--sc-space-4); aspect-ratio: 1.3; border-radius: var(--sc-corner-small); background: var(--sc-sunk); }
+
+  html[data-motion=paused] :is(#dialog, #dialog[open], #dialog[open].is-closing, #dialog::backdrop, .finder-stage) { animation: none; }
+  @media (prefers-reduced-motion: reduce) {
+    #dialog, #dialog[open], #dialog[open].is-closing, #dialog::backdrop, .finder-stage { animation: none; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    html:not([data-motion=paused], [data-consumer-canvas]) #dialog[open] .finder-steam { animation: norwich-finder-steam 4.2s .18s ease-in-out infinite; }
+    html:not([data-motion=paused], [data-consumer-canvas]) #dialog[open] .finder-cherry-light { animation: norwich-finder-cherry-light 5.2s ease-in-out infinite; }
+    html:not([data-motion=paused], [data-consumer-canvas]) #dialog[open] .empty-bag > .sc-icon path + path {
+      transform-origin: center bottom;
+      transform-box: fill-box;
+      animation: norwich-cart-handle 1.05s .2s var(--ease) both;
+    }
+  }
+  @keyframes norwich-finder-steam {
+    0%, 100% { opacity: 0; transform: translateY(6px); }
+    32% { opacity: .65; }
+    73% { opacity: 0; transform: translate(-4px, -13px); }
+  }
+  @keyframes norwich-finder-cherry-light {
+    0%, 12%, 69%, 100% { opacity: 0; }
+    39% { opacity: .65; }
+  }
+  @keyframes norwich-cart-handle {
+    0% { scale: 1 .54; }
+    54% { scale: 1 1.12; }
+    100% { scale: 1; }
+  }
 }

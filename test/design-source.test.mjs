@@ -101,8 +101,16 @@ test('the new names never clash with ones already in use', () => {
   assert.deepEqual([...mine].filter(name => !name.startsWith('--sc-')), []);
   const files = globSync('public/**/*.{css,html,js}', { cwd: ROOT }).filter(file => !/public\/\.?_releases|shared\/tokens\.css$/.test(file));
   assert.ok(files.some(file => file.endsWith('theme.css')) && files.some(file => file.includes('consumer-preview/')));
+  // The page editor's spare shop themes give the shared parts their colours on purpose, in one rule for those themes only.
+  const THEMES = /^\[data-consumer-theme\]:is\(\[data-consumer-theme="espresso"\],.*?\n\}$/gms;
   const clashes = files.flatMap(file => {
-    const text = readFileSync(ROOT + '/' + file, 'utf8');
+    let text = readFileSync(ROOT + '/' + file, 'utf8');
+    if (file.endsWith('consumer-preview/assets/editor-render.css')) {
+      const themes = text.match(THEMES);
+      assert.equal(themes?.length, 1);
+      assert.ok(declared(themes[0]).every(name => /^--sc-(?:page|surface|chosen|glass|text|quiet|line|control-line|focus|sunk|ambient|accent|on-accent)/.test(name)));
+      text = text.replace(THEMES, '');
+    }
     const used = [...declared(text), ...[...text.matchAll(/setProperty\(\s*["'`](--[\w-]+)/g)].map(match => match[1])];
     return [...new Set(used)].filter(name => mine.has(name)).map(name => `${file} also sets ${name}`);
   });

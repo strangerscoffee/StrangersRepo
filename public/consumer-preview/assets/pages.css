@@ -1,3 +1,5 @@
+@layer reset, tokens, old, parts, layout, site;
+@layer old {
 .page-hero {
   padding-block-start: clamp(6px, 1.5vw, 24px);
 }
@@ -540,36 +542,6 @@ ol.brew-directions {
   }
 }
 
-.page-section-title {
-  margin-bottom: clamp(14px, 2vw, 22px);
-  color: var(--deep);
-  font-size: clamp(2.3rem, 4vw, 4rem);
-}
-
-.shop-information {
-  padding-block-start: 12px;
-}
-
-.shop-faqs details {
-  border-bottom: 1px solid var(--border);
-}
-
-.shop-faqs summary {
-  min-height: 44px;
-  padding-block: 10px;
-  cursor: pointer;
-  color: var(--forest);
-  font-weight: 700;
-}
-
-.shop-faqs details p {
-  margin: 0 0 14px;
-}
-
-.gift-price {
-  font-weight: 700;
-}
-
 .contact-fields {
   display: grid;
   gap: 14px;
@@ -589,8 +561,10 @@ ol.brew-directions {
   background: var(--deep);
 }
 
-@media (max-width: 710px) {
-  .section.coffee-shelf h1#shelf-title {
-    font-size: clamp(1.65rem, 8vw, 2.95rem);
-  }
+}
+
+@layer site {
+  /* The coffee page's section headings */
+  .page-section-title { margin-block-end: clamp(14px, 2vw, 22px); font-size: min(clamp(2.3rem, 4vw, 4rem), 15vw); }
+  @media (max-width: 710px) { .coffee-shelf h1#shelf-title { font-size: clamp(1.65rem, 8vw, 2.95rem); } }
 }

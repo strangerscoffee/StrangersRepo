@@ -14,6 +14,8 @@ const assetAliases = new Map([
   ["/shop/theme.css", "/theme.css"],
   ["/shop/logo.svg", "/logo.svg"],
   ["/shop/mark.svg", "/mark.svg"],
+  ["/shop/shared/tokens.css", "/shared/tokens.css"],
+  ["/shop/shared/parts.css", "/shared/parts.css"],
 ]);
 
 export function isRetailShopPath(path: string): boolean {

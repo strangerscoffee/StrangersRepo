@@ -1,3 +1,5 @@
+@layer reset, tokens, old, parts, layout, site;
+@layer old {
 html:root {
   --base: var(--paper);
   background: var(--fill);
@@ -272,4 +274,5 @@ tbody td.amount { font-weight: 670; }
   tr, .receipt-header, .receipt-meta, .settlement, .receipt-footer { break-inside: avoid; }
   tbody th, tbody td { padding-block: 2.5mm; }
   .total { background: white; }
+}
 }

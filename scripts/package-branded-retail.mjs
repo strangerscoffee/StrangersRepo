@@ -11,6 +11,9 @@ const storefrontDirectory = /^(?:assets|[a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const storefrontPage = /^(?:(?!assets\/)[a-z0-9]+(?:-[a-z0-9]+)*\/)?index\.html$/;
 const storefrontAsset = /^assets\/[a-z0-9][a-z0-9_.-]{0,110}\.(?:css|js|svg|webp|woff2|txt)$/i;
 const storefrontTypes = 'assets/product-paths.d.ts';
+// The shared look the shop's pages link to (docs/design.md). The shop's address serves these and no other shared file.
+const sharedDirectory = join(repository, 'public', 'shared');
+const sharedAssets = ['parts.css', 'tokens.css'];
 
 if (process.argv.slice(2).some(arg => /^--(?:dist|revision)(?:=|$)/.test(arg))) {
   throw new Error('Historical retail imports are retired. Verify the current storefront with npm run package:branded-retail.');
@@ -40,7 +43,15 @@ for (const entry of await readdir(source, { recursive: true, withFileTypes: true
   if (path !== marker) files.push(path);
 }
 files.sort();
-const manifest = JSON.stringify({ files }, null, 2) + '\n';
+const shared = new Set();
+for (const path of files.filter(path => storefrontPage.test(path))) {
+  for (const [, name] of (await readFile(join(source, path), 'utf8')).matchAll(/(?:href|src)="\/shared\/([^"]*)"/g)) {
+    if (!sharedAssets.includes(name)) throw new Error(`public/consumer-preview/${path} links to /shared/${name}, which the shop's address doesn't serve.`);
+    if (!(await lstat(join(sharedDirectory, name))).isFile()) throw new Error(`Expected a regular file at public/shared/${name}.`);
+    shared.add(name);
+  }
+}
+const manifest = JSON.stringify({ files, ...(shared.size ? { shared: [...shared].sort() } : {}) }, null, 2) + '\n';
 const manifestPath = join(source, marker);
 if (update) {
   if (!(await lstat(manifestPath)).isFile()) throw new Error('Expected a regular storefront manifest.');
@@ -64,11 +75,15 @@ if (update) {
         await mkdir(dirname(target), { recursive: true });
         await copyFile(join(source, path), target);
       }
+      for (const name of shared) {
+        await mkdir(join(destination, 'shared'), { recursive: true });
+        await copyFile(join(sharedDirectory, name), join(destination, 'shared', name));
+      }
     } catch (error) {
       await rm(destination, { recursive: true, force: true });
       throw error;
     }
-    console.log(`Exported ${files.length} storefront files to ${destination}.`);
+    console.log(`Exported ${files.length} storefront files and ${shared.size} shared styles to ${destination}.`);
   } else {
     console.log(`Verified storefront manifest (${files.length} files).`);
   }

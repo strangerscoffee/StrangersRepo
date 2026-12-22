@@ -78,6 +78,7 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
   const baseScope = ['shared','finder','cart'].includes(scope) ? 'home' : scope;
   let design = initial;
   const mobileScreen = doc.defaultView?.matchMedia?.(MOBILE_QUERY);
+  const darkDevice = doc.defaultView?.matchMedia?.('(prefers-color-scheme: dark)');
   let layoutStyle = doc.getElementById('consumer-section-styles');
   let stylesDirty = true;
   function refreshStyles(key) {
@@ -378,6 +379,16 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
       if (scroll) node.scrollIntoView?.({block:'nearest', behavior:'instant'});
     }
   }
+  // As storefront-head.js: the spare themes are each only light or only dark, and heritage follows the visitor.
+  function tone(theme) {
+    return {espresso:'dark',sage:'light',oat:'light'}[theme] || doc.documentElement.dataset.scheme || (darkDevice?.matches ? 'dark' : 'light');
+  }
+  /** Gives one part of the page a theme of its own, or puts it back to the page's. */
+  function themePart(node, theme) {
+    if (!theme) { node.removeAttribute('data-consumer-theme'); node.removeAttribute('data-theme'); return; }
+    node.dataset.consumerTheme = theme;
+    node.dataset.theme = tone(theme);
+  }
   function paint() {
     if (dead) return;
     observer?.disconnect();
@@ -392,11 +403,10 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
         const summary = doc.querySelector('meta[name="description"]');
         if (settings.meta?.description && summary?.content !== settings.meta.description) summary?.setAttribute('content', settings.meta.description);
       }
-      doc.documentElement.dataset.consumerTheme = settings.theme || design.theme || 'heritage';
-      for (const node of doc.querySelectorAll('.notice, .site-header, .site-footer')) {
-        if (shared.theme) node.dataset.consumerTheme = shared.theme;
-        else node.removeAttribute('data-consumer-theme');
-      }
+      const root = doc.documentElement;
+      root.dataset.consumerTheme = settings.theme || design.theme || 'heritage';
+      root.dataset.theme = tone(root.dataset.consumerTheme);
+      for (const node of doc.querySelectorAll('.notice, .site-header, .site-footer')) themePart(node, shared.theme);
       doc.documentElement.dataset.consumerLayout = settings.layout || 'standard';
       const hasMerchandising = Object.keys(design.productFields || {}).length ||
         settings.widgets?.some(widget => ['coffee-shelf','locations-list'].includes(widget.type));
@@ -433,10 +443,9 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
       const dialogueScope = ({bag:'cart',finder:'finder'})[dialog?.dataset.view];
       if (dialog && dialogueScope) {
         const overlay = design.pages[dialogueScope] || {};
-        if (overlay.theme) dialog.dataset.consumerTheme = overlay.theme;
-        else dialog.removeAttribute('data-consumer-theme');
+        themePart(dialog, overlay.theme);
         markFields(dialogueScope,overlay,desired);
-      } else dialog?.removeAttribute('data-consumer-theme');
+      } else if (dialog) themePart(dialog);
       applyFields(desired);
       // Gift link text and titles are independently editable. Follow both on edit and undo.
       if (baseScope === 'shop') for (const link of doc.querySelectorAll('.shop-gift-copy a[aria-label]')) {
@@ -451,6 +460,7 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
     } finally {
       if (observer && !dead) observer.observe(doc.body, {subtree:true, childList:true, characterData:true, attributes:true,
         attributeFilter:['data-edit','src','srcset','alt','data-view','open','aria-pressed','data-gallery-current','data-auth-mode','hidden']});
+      if (observer && !dead) observer.observe(doc.documentElement, {attributes:true, attributeFilter:['data-scheme']});
     }
   }
   function schedule() {
@@ -544,6 +554,7 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
     doc.addEventListener('dragstart', prevent, true);
   }
   mobileScreen?.addEventListener('change',schedule);
+  darkDevice?.addEventListener('change',schedule);
   doc.addEventListener('retail-catalogue-updated', schedule);
   const Observer = doc.defaultView?.MutationObserver;
   if (Observer) observer = new Observer(schedule);
@@ -562,6 +573,7 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
     destroy() {
       dead = true;
       mobileScreen?.removeEventListener('change',schedule);
+      darkDevice?.removeEventListener('change',schedule);
       doc.removeEventListener('retail-catalogue-updated',schedule);
       observer?.disconnect(); activeNodes.clear(); widgets.clear(); anchors.clear(); blocks.clear();
       for (const node of targets.keys()) unmark(node);

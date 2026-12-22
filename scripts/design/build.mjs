@@ -103,8 +103,10 @@ export function check(design = source) {
 /* ---------- tokens.css ---------- */
 
 const DARK_CHOSEN = ':root[data-theme="dark"]', DARK_DEVICE = ':root:not([data-theme="light"])';
+// A part of the page can keep its own light or dark whatever the page is, with data-theme on the part.
+const PART = { light: '[data-theme="light"]', dark: '[data-theme="dark"]' };
 // As strong as both dark blocks, so a later rule wins in either theme.
-const ANY_THEME = `:root,${DARK_DEVICE},${DARK_CHOSEN}`;
+const ANY_THEME = `:root,${DARK_DEVICE},${DARK_CHOSEN},[data-theme]`;
 const indent = text => text.replace(/^(?=.)/gm, '  ');
 const block = (selector, lines) => `${selector}{\n${indent(lines.join('\n'))}\n}`;
 const media = (query, body) => `@media ${query}{\n${indent(body)}\n}`;
@@ -129,7 +131,7 @@ function firmLines(design, dark) {
 /** Light, then the device's dark setting, then dark chosen on the page. inside: a part of the page, not the page itself. */
 function themed(lines, query = '', inside = '') {
   const and = query && ' and ' + query;
-  const chosen = [block(':root' + inside, lines(false)), block(DARK_CHOSEN + inside, lines(true))].map(text => query ? media(query, text) : text);
+  const chosen = [block(`:root${inside},${PART.light}${inside}`, lines(false)), block(`${DARK_CHOSEN}${inside},${PART.dark}${inside}`, lines(true))].map(text => query ? media(query, text) : text);
   return [chosen[0], media('(prefers-color-scheme: dark)' + and, block(DARK_DEVICE + inside, lines(true))), chosen[1]];
 }
 /** What dims the page behind a window. Older browsers don't hand the page's own values down to it. */

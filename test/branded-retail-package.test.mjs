@@ -29,10 +29,14 @@ test('packages every production storefront file byte for byte into a fresh direc
   run('--out', second);
 
   const paths = await inventory(source);
-  assert.deepEqual(await inventory(first), paths);
-  assert.deepEqual(await inventory(second), paths);
+  // The two shared stylesheets the pages link to go with the storefront, and nothing else from the other sites.
+  const shared = ['shared/parts.css', 'shared/tokens.css'];
+  assert.deepEqual(await inventory(first), [...paths, ...shared].sort());
+  assert.deepEqual(await inventory(second), [...paths, ...shared].sort());
   const manifest = JSON.parse(await readFile(join(first, marker), 'utf8'));
   assert.deepEqual(manifest.files, paths.filter(path => path !== marker));
+  assert.deepEqual(manifest.shared, ['parts.css', 'tokens.css']);
+  for (const path of shared) assert.deepEqual(await readFile(join(first, path)), await readFile(join(repository, 'public', path)), path);
   for (const path of [
     'account/index.html', 'checkout/index.html', 'coffee/index.html', 'product/index.html',
     'assets/account-page.js', 'assets/account.js', 'assets/app.js', 'assets/availability.js', 'assets/beta-orders.js',
@@ -104,6 +108,10 @@ test('rejects unsupported and untracked storefront entries on update and direct 
   await symlink(join(tree, 'assets'), linkedPage, 'dir');
   verifyRejected(build(), /Unsupported storefront entry/);
   await rm(linkedPage);
+  await writeFile(join(tree, 'index.html'), '<script src="/shared/core.js"></script>');
+  verifyRejected(update(), /links to \/shared\/core\.js, which the shop's address doesn't serve/);
+  verifyRejected(build(), /links to \/shared\/core\.js/);
+  await writeFile(join(tree, 'index.html'), '<main>Storefront</main>');
   const manifestPath = join(tree, marker);
   assert.equal(await readFile(manifestPath, 'utf8'), canonicalManifest);
   const outsideManifest = join(workspace, 'outside-manifest.json');

@@ -244,6 +244,8 @@ function showPanel(view, label, markup, opener, actions = '') {
   body.innerHTML = markup;
   setPanelActions(actions);
   body.scrollTop = 0;
+  // On a very short screen the whole drawer scrolls, not just its middle.
+  dialog.scrollTop = 0;
   if (!dialog.open) dialog.showModal();
   const focusTarget = body.querySelector('[data-panel-focus], .finder-heading') ?? closeButton;
   focusTarget.focus({ preventScroll: true });
@@ -311,8 +313,8 @@ function showProduct(id, opener, { grind: suggestedGrind, size: suggestedSize, q
   const product = currentProduct(id);
   if (!product) {
     quickView = null;
-    showPanel('product', 'Coffee unavailable', `<div class="stock-drawer"><p role="status">This coffee has left the range.</p>
-      <button type="button" class="button" data-keep-shopping>Browse coffees</button></div>`, opener);
+    showPanel('product', 'Coffee unavailable', `<div class="stock-drawer sc-empty"><p role="status">This coffee has left the range.</p>
+      <button type="button" class="sc-button" data-keep-shopping>Browse coffees</button></div>`, opener);
     return;
   }
   quickView = { product, fromFinder, fromShelf };
@@ -331,28 +333,28 @@ function showProduct(id, opener, { grind: suggestedGrind, size: suggestedSize, q
   const savedOptionMissing = saved && !suggestedSize && (saved.size !== firstSize || (!suggestedGrind && saved.grind !== firstGrind));
   const canPurchase = product.available !== false && firstSize !== undefined && firstGrind !== undefined;
   const actions = canPurchase ? `<div class="form-submit">${quantityMarkup(productQty, product.name)}
-    <button class="button" id="add-to-bag" type="submit" form="product-form">Add to cart · ${money(product.prices[firstSize])}</button></div>
-    <p class="drawer-error" id="product-error" role="alert" hidden></p>` : '';
+    <button class="sc-button" id="add-to-bag" type="submit" form="product-form">Add to cart · ${money(product.prices[firstSize])}</button></div>
+    <p class="sc-problem" id="product-error" role="alert" hidden></p>` : '';
   showPanel('product', product.name, `<div class="product-detail" data-catalogue-id="${html(id)}">
-    ${fromFinder ? '<button class="button outline finder-product-back" type="button" data-finder-back="match">Back to my match</button>' : ''}
+    ${fromFinder ? '<button class="sc-button finder-product-back" data-kind="quiet" data-size="small" type="button" data-finder-back="match">Back to my match</button>' : ''}
     <div class="detail-media"><img src="${html(product.image)}" width="580" height="580" alt=""></div>
     <div class="detail-copy">
-      <p class="eyebrow">${[product.country, product.profile].filter(Boolean).map(html).join(' · ')}</p>
-      <p class="detail-notes">${html(product.shortCopy)}</p>
-      ${details.length ? `<p class="detail-origin">${details.join(' · ')}</p>` : ''}
+      <p class="sc-caption">${[product.country, product.profile].filter(Boolean).map(html).join(' · ')}</p>
+      <p class="detail-notes sc-title">${html(product.shortCopy)}</p>
+      ${details.length ? `<p class="sc-quiet">${details.join(' · ')}</p>` : ''}
     </div>
     ${canPurchase ? `<form class="detail-form" id="product-form" data-id="${html(id)}">
-      <fieldset><legend>Weight</legend><div class="choices">${Object.entries(product.prices).map(([size, price], index) =>
-        `<label class="choice"><input type="radio" name="size" value="${html(size)}" aria-labelledby="quick-view-size-${index}" aria-describedby="quick-view-price-${index}"${size === firstSize ? ' checked' : ''}>
-          <span class="choice-copy"><span id="quick-view-size-${index}">${html(sizeNames[size] ?? size)}</span><small id="quick-view-price-${index}">${money(price)}</small></span></label>`).join('')}</div></fieldset>
-      <div class="field"><label for="grind">Grind</label><select id="grind" name="grind">${product.grinds.map(grind =>
-        `<option value="${html(grind)}" ${grind === firstGrind ? 'selected' : ''}>${html(grindLabel(grind))}</option>`).join('')}</select></div>
-      ${savedOptionMissing ? '<p class="coffee-option-notice">A saved option is unavailable. Review the current weight and grind before adding.</p>' : ''}
+      <fieldset><legend class="sc-label">Weight</legend><div class="choices sc-choice" data-kind="boxes">${Object.entries(product.prices).map(([size, price], index) =>
+        `<label><input type="radio" name="size" value="${html(size)}" aria-labelledby="quick-view-size-${index}" aria-describedby="quick-view-price-${index}"${size === firstSize ? ' checked' : ''}>
+          <span><span id="quick-view-size-${index}">${html(sizeNames[size] ?? size)}</span><small id="quick-view-price-${index}">${money(price)}</small></span></label>`).join('')}</div></fieldset>
+      <div class="field sc-field"><label class="sc-label" for="grind">Grind</label><span class="sc-select"><select class="sc-input" id="grind" name="grind">${product.grinds.map(grind =>
+        `<option value="${html(grind)}" ${grind === firstGrind ? 'selected' : ''}>${html(grindLabel(grind))}</option>`).join('')}</select></span></div>
+      ${savedOptionMissing ? '<p class="sc-notice" data-plain>A saved option is unavailable. Review the current weight and grind before adding.</p>' : ''}
       ${product.category ? '' : coffeePreferenceControls()}
-      </form>` : '<p class="drawer-error">This coffee is currently unavailable.</p>'}
-    <div class="detail-story">
+      </form>` : '<p class="sc-notice" data-tone="bad" data-plain>This coffee is currently unavailable.</p>'}
+    <div class="detail-story sc-quiet">
       ${product.story ? `<p>${html(product.story)}</p>` : ''}
-      <a class="button outline" data-product-details href="${html(detailsUrl.pathname + detailsUrl.search)}">View the coffee</a>
+      <a class="sc-button" data-kind="quiet" data-product-details href="${html(detailsUrl.pathname + detailsUrl.search)}">View the coffee</a>
     </div>
   </div>`, opener, actions);
   if (canPurchase) {
@@ -395,8 +397,8 @@ function refreshQuickView() {
   if (form && fresh && fresh.available !== false && (!Object.hasOwn(fresh.prices, size) || !fresh.grinds.includes(grind))) {
     // Don't quietly substitute a different bag size or grind.
     quickView = { product: fresh, fromFinder, fromShelf };
-    showPanel('product', fresh.name, `<div class="stock-drawer"><p role="status">Your selected size or grind is no longer available.</p>
-      <button class="button" type="button" data-choose-options>Choose new options</button></div>`);
+    showPanel('product', fresh.name, `<div class="stock-drawer sc-empty"><p role="status">Your selected size or grind is no longer available.</p>
+      <button class="sc-button" type="button" data-choose-options>Choose new options</button></div>`);
     return;
   }
   const offset = body.scrollTop;
@@ -434,10 +436,10 @@ function updateProductPrice(form) {
 }
 
 function checkDrawerStock(opener, onSuccess, { force = false } = {}) {
-  showPanel('stock', 'Coffee availability', `<section class="stock-drawer">
-    <div class="drawer-state-icon" aria-hidden="true"><svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="16" cy="16" r="10"/><path d="M16 10v6l4 2"/></svg></div>
+  showPanel('stock', 'Coffee availability', `<section class="stock-drawer sc-empty">
+    <svg class="sc-icon" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="10"/><path d="M16 10v6l4 2"/></svg>
     <p role="status">Checking coffee availability…</p>
-    <button class="button" type="button" data-retry-drawer-stock hidden>Try again</button>
+    <button class="sc-button" type="button" data-retry-drawer-stock hidden>Try again</button>
   </section>`, opener);
   const sequence = dialogCloseSequence;
   const isCurrent = () => dialog.open && dialog.dataset.view === 'stock' && sequence === dialogCloseSequence;
@@ -671,10 +673,10 @@ export function reorderAccountOrder(order, opener, isCurrentAccount) {
     }
     const { added, skipped } = store.addMany(order.lines);
     if (!added) {
-      showPanel('reorder', 'Order again', `<div class="stock-drawer">
-        <h3 data-panel-focus tabindex="-1">No items added</h3>
+      showPanel('reorder', 'Order again', `<div class="stock-drawer sc-empty">
+        <h3 class="sc-heading" data-panel-focus tabindex="-1">No items added</h3>
         <p>These options are unavailable or would exceed the cart’s limit of 99 per option.</p>
-        <a class="button outline" href="/coffee/">Browse coffees</a>
+        <a class="sc-button" data-kind="quiet" href="/coffee/">Browse coffees</a>
       </div>`);
       return;
     }
@@ -723,11 +725,12 @@ document.addEventListener('keydown', event => {
 if (shelf) {
   search.maxLength = coffeeSearchLength;
   comparisonBar = document.createElement('div');
-  comparisonBar.className = 'shelf-comparison';
+  comparisonBar.className = 'shelf-comparison sc-ui sc-panel';
+  comparisonBar.dataset.kind = 'inset';
   comparisonBar.hidden = true;
   comparisonBar.innerHTML = `<p role="status"></p><div class="shelf-comparison-actions">
-    <button class="text-button" type="button" data-compare-clear hidden>Clear comparison</button>
-    <button class="button outline" type="button" data-compare-open disabled>Compare coffees</button>
+    <button class="sc-button" data-kind="plain" data-size="small" type="button" data-compare-clear hidden>Clear comparison</button>
+    <button class="sc-button" data-kind="quiet" data-size="small" type="button" data-compare-open disabled>Compare coffees</button>
   </div>`;
   shelf.before(comparisonBar);
   restoreShelfFilters();
@@ -911,12 +914,15 @@ async function checkStock(force = false) {
   }
   if (stockSurface && !stockNotice?.isConnected) {
     stockNotice = document.createElement('p');
-    stockNotice.className = 'container checkout-note';
+    stockNotice.className = 'container checkout-note sc-notice';
+    stockNotice.dataset.plain = '';
     const status = document.createElement('span');
     status.setAttribute('role', 'status');
     const retry = document.createElement('button');
     retry.type = 'button';
-    retry.className = 'text-button';
+    retry.className = 'sc-button';
+    retry.dataset.kind = 'plain';
+    retry.dataset.size = 'small';
     retry.textContent = 'Try again';
     retry.hidden = true;
     retry.addEventListener('click', () => {

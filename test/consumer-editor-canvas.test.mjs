@@ -64,7 +64,7 @@ describe('consumer editor sample canvases', () => {
       assert.doesNotMatch(output, /data-retail-product aria-busy="true"/);
     }
     const shop = await render('shop', 'coffee');
-    assert.match(shop, /class="product-quick-view"/);
+    assert.match(shop, /class="product-quick-view\b/);
     assert.match(shop, /aria-label="View coffee · Brazil Fazenda Bom Jesus Natural"/);
   });
 

@@ -1,3 +1,5 @@
+@layer reset, tokens, old, parts, layout, site;
+@layer old {
 .brew-photo-frame {
   display: block;
   position: relative;
@@ -62,4 +64,5 @@
   0%, 18% { opacity: 0; stroke-dashoffset: .27; }
   36% { opacity: .68; }
   68%, 100% { opacity: 0; stroke-dashoffset: -.7; }
+}
 }

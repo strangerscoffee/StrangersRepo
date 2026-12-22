@@ -1,381 +1,93 @@
-.retail-confirmation,
-.retail-guest-receipt {
-  display: grid;
-  gap: clamp(13px, 2.4vw, 22px);
-}
+@layer reset, tokens, old, parts, layout, site;
 
-main#main.retail-checkout-page:has(.retail-confirmation, .retail-guest-receipt, .retail-tracking-refresh) .retail-checkout-heading h1 {
-  font-size: clamp(1.5rem, 3.5vw, 2.25rem);
-  letter-spacing: -.035em;
-}
+/* Order confirmation, tracking and the receipt without an account. The panels, buttons, sums and table are the shared
+   parts. This file lays them out and draws the dark banner, its mark and the order's progress. */
 
-.retail-confirmation-banner {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 14px;
-  padding: clamp(19px, 4vw, 40px);
-  border-radius: 20px;
-  background: var(--forest);
-  color: var(--base);
-}
+@layer site {
+  :is(.retail-confirmation, .retail-guest-receipt) { display: grid; gap: clamp(13px, 2.4vw, 22px); }
+  .retail-checkout-page:has(.retail-confirmation, .retail-guest-receipt, .retail-tracking-refresh) .retail-checkout-heading h1 { font-size: clamp(1.5rem, 3.5vw, 2.25rem); }
 
-.retail-confirmation-banner > div {
-  display: grid;
-  min-width: 0;
-  gap: 8px;
-}
+  /* Dark in both modes, like the footer. */
+  :is(.retail-confirmation-banner, .retail-guest-receipt-paper > header) { background: var(--leaf); color: #fff; }
+  .retail-confirmation-banner { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sc-space-6); padding: clamp(19px, 4vw, 40px); border-radius: var(--sc-panel-size); }
+  .retail-confirmation-banner > div { display: grid; gap: var(--sc-space-4); min-width: 0; }
+  .retail-confirmation-banner :is(h2, .retail-confirmation-status) { font-family: var(--sc-font-title); font-size: clamp(1.95rem, 4.2vw, 3.15rem); font-weight: var(--sc-weight-title); line-height: var(--sc-leading-tight); letter-spacing: var(--sc-tracking-title); overflow-wrap: anywhere; text-wrap: balance; }
+  .retail-confirmation-reference { color: var(--butter); font-size: var(--sc-type-label); font-weight: var(--sc-weight-strong); font-variant-numeric: tabular-nums; }
+  .retail-confirmation-note { max-width: 48ch; font-size: var(--sc-type-label); }
+  .retail-confirmation-mark { position: relative; display: grid; place-items: center; width: clamp(45px, 8vw, 75px); aspect-ratio: 1; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: var(--sc-corner-round); background: color-mix(in srgb, currentColor 9%, transparent); color: var(--butter); }
+  .retail-confirmation-mark::before { content: ""; display: block; }
+  .retail-confirmation-mark[data-status-icon=check]::before { width: 11px; height: 19px; margin-top: -4px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(43deg); }
+  .retail-confirmation-mark[data-status-icon=preparing]::before { width: 4px; height: 4px; border-radius: var(--sc-corner-round); background: currentColor; box-shadow: -8px 0, 8px 0; }
+  .retail-confirmation-mark[data-status-icon=ready]::before { width: 12px; height: 12px; border: solid currentColor; border-width: 2px 2px 0 0; transform: translate(4px, -4px); }
+  .retail-confirmation-mark[data-status-icon=ready]::after,
+  .retail-confirmation-mark[data-status-icon=cancelled]::before,
+  .retail-confirmation-mark[data-status-icon=cancelled]::after { content: ""; position: absolute; width: 20px; height: 2px; background: currentColor; transform: rotate(-45deg); }
+  .retail-confirmation-mark[data-status-icon=cancelled]::after { transform: rotate(45deg); }
 
-.retail-confirmation-banner h2,
-.retail-confirmation-banner .retail-confirmation-status {
-  margin: 0;
-  color: inherit;
-  font-size: clamp(1.95rem, 4.2vw, 3.15rem);
-  font-weight: 650;
-  line-height: 1.08;
-  letter-spacing: -.044em;
-  overflow-wrap: anywhere;
-}
+  /* Where the order has got to: along on a wide screen, down on a phone. */
+  .retail-confirmation-timeline { display: flex; align-items: stretch; }
+  .retail-confirmation-timeline li { position: relative; flex: 1 1 auto; min-width: 0; padding: 22px var(--sc-space-4) 0 0; color: var(--sc-quiet); font-size: var(--sc-type-note); line-height: var(--sc-leading-snug); overflow-wrap: anywhere; }
+  .retail-confirmation-timeline li > * { display: block; }
+  .retail-confirmation-timeline li > small { font-size: var(--sc-type-caption); margin-block-start: var(--sc-space-1); font-weight: var(--sc-weight-normal); }
+  .retail-confirmation-timeline li::before,
+  .retail-confirmation-timeline li:not(:last-child)::after { content: ""; position: absolute; }
+  .retail-confirmation-timeline li::before { z-index: 1; inset: 1px auto auto 1px; width: 11px; height: 11px; border: 1.5px solid var(--sc-control-line); border-radius: var(--sc-corner-round); background: var(--sc-surface); }
+  .retail-confirmation-timeline li:not(:last-child)::after { inset: 6px 0 auto 3px; height: 1px; background: var(--sc-control-line); }
+  .retail-confirmation-timeline li:is(.is-complete, [aria-current]) { color: var(--sc-text); font-weight: var(--sc-weight-firm); }
+  .retail-confirmation-timeline li:is(.is-complete, [aria-current])::before { border-color: var(--sc-accent); background: var(--sc-accent); }
+  .retail-confirmation-timeline li[aria-current]::before { box-shadow: 0 0 0 2px var(--accent-bg); }
+  .retail-confirmation-timeline li.is-complete::after { background: var(--sc-accent); }
 
-.retail-confirmation-reference {
-  margin: 0;
-  color: var(--butter);
-  font-size: .88rem;
-  font-weight: 680;
-  font-variant-numeric: tabular-nums;
-}
+  .retail-confirmation-destination { justify-items: start; gap: var(--sc-space-2); padding: var(--sc-space-6); border-radius: var(--sc-field-size); }
+  .retail-confirmation-destination address { font-size: var(--sc-type-detail); font-style: normal; overflow-wrap: anywhere; }
+  .retail-confirmation-progress .shop-link { padding-inline: var(--sc-space-4); }
+  .retail-confirmation-refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sc-space-5); padding-block-start: var(--sc-space-2); border-block-start: 1px solid var(--sc-line); }
+  .retail-tracking-refresh { padding-inline: clamp(17px, 3vw, 28px); }
+  .retail-confirmation-layout .retail-checkout-summary { position: static; }
+  .retail-confirmation-private { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .retail-confirmation-private > :is(.field, [data-tracking-copied]) { grid-column: 1 / -1; }
+  .retail-confirmation-footer { display: flex; flex-wrap: wrap; gap: var(--sc-space-2) var(--sc-space-8); }
 
-.retail-confirmation-note {
-  max-width: 48ch;
-  margin: 0;
-  color: #e8f1f9;
-  font-size: .91rem;
-}
+  .retail-guest-receipt { width: min(100%, 640px); margin-inline: auto; }
+  .retail-guest-receipt-actions { display: flex; flex-wrap: wrap; gap: var(--sc-space-4) var(--sc-space-6); }
+  .retail-guest-receipt-actions > .sc-button { flex: 1 0 0; }
+  .retail-guest-receipt-actions > p { flex: 1 1 100%; }
+  .retail-guest-receipt-paper { gap: 0; overflow: hidden; padding: 0; }
+  .retail-guest-receipt-paper > header { display: grid; gap: var(--sc-space-6); padding: clamp(18px, 4vw, 30px); }
+  .retail-guest-receipt-paper > header p { display: flex; align-items: center; gap: var(--sc-space-4); font-size: var(--sc-type-label); font-weight: var(--sc-weight-strong); }
+  .retail-guest-receipt-paper > header img { width: 28px; height: 28px; object-fit: contain; filter: invert(1); }
+  .retail-guest-receipt-paper h2 { font-family: var(--sc-font-title); font-size: clamp(1.8rem, 5.6vw, 2.7rem); font-weight: var(--sc-weight-title); line-height: var(--sc-leading-tight); letter-spacing: var(--sc-tracking-title); }
+  .retail-guest-receipt-body { display: grid; gap: var(--sc-space-7); padding: clamp(17px, 4vw, 28px); }
+  /* Always a table, on a phone too, so the paper and the screen match. */
+  .retail-guest-receipt-body .sc-table :is(th, td) { padding: var(--sc-space-5) var(--sc-space-4); }
+  .retail-guest-receipt-body .sc-table th:first-child { overflow-wrap: anywhere; }
+  .retail-guest-receipt-body .sc-table small { display: block; }
+  .retail-guest-receipt-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sc-space-6); padding: var(--sc-space-6); border-radius: var(--sc-field-size); }
+  .retail-guest-receipt-meta dd { font-weight: var(--sc-weight-firm); overflow-wrap: anywhere; }
 
-.retail-confirmation-mark {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: clamp(45px, 8vw, 75px);
-  aspect-ratio: 1;
-  border: 1px solid #ebf3ff4d;
-  border-radius: 50%;
-  background: #ebf3ff17;
-  color: var(--butter);
-}
-
-.retail-confirmation-mark::before {
-  content: '';
-  display: block;
-}
-
-.retail-confirmation-mark[data-status-icon='check']::before {
-  width: 11px;
-  height: 19px;
-  margin-top: -4px;
-  border: solid currentColor;
-  border-width: 0 2px 2px 0;
-  transform: rotate(43deg);
-}
-
-.retail-confirmation-mark[data-status-icon='preparing']::before {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: -8px 0, 8px 0;
-}
-
-.retail-confirmation-mark[data-status-icon='ready']::before {
-  width: 12px;
-  height: 12px;
-  border: solid currentColor;
-  border-width: 2px 2px 0 0;
-  transform: translate(4px, -4px);
-}
-
-.retail-confirmation-mark[data-status-icon='ready']::after,
-.retail-confirmation-mark[data-status-icon='cancelled']::before,
-.retail-confirmation-mark[data-status-icon='cancelled']::after {
-  content: '';
-  position: absolute;
-  width: 20px;
-  height: 2px;
-  border-radius: 2px;
-  background: currentColor;
-  transform: rotate(-45deg);
-}
-
-.retail-confirmation-mark[data-status-icon='cancelled']::after { transform: rotate(45deg); }
-
-.retail-confirmation-progress,
-.retail-confirmation-private {
-  display: grid;
-  gap: clamp(13px, 2.5vw, 21px);
-  min-width: 0;
-  padding: clamp(17px, 3vw, 28px);
-  border: 1px solid var(--border);
-  border-radius: 17px;
-  background: var(--base);
-}
-
-.retail-confirmation-progress h2,
-.retail-confirmation-private h2 {
-  margin: 0 0 4px;
-  color: var(--deep);
-  font-size: clamp(1.26rem, 2.3vw, 1.65rem);
-  letter-spacing: -.02em;
-}
-
-.retail-confirmation-progress p,
-.retail-confirmation-private p {
-  margin: 0;
-  color: var(--soft);
-  font-size: .9rem;
-}
-
-.retail-confirmation-timeline {
-  display: flex;
-  align-items: stretch;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.retail-confirmation-timeline li {
-  position: relative;
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 22px 8px 0 0;
-  color: var(--soft);
-  font-size: .82rem;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-
-.retail-confirmation-timeline li span,
-.retail-confirmation-timeline li small { display: block; }
-.retail-confirmation-timeline li small { margin-top: 4px; color: var(--soft); font-size: .73rem; font-weight: 450; }
-
-.retail-confirmation-timeline li::before,
-.retail-confirmation-timeline li:not(:last-child)::after {
-  content: '';
-  position: absolute;
-}
-
-.retail-confirmation-timeline li::before {
-  z-index: 1;
-  inset: 1px auto auto 1px;
-  width: 11px;
-  height: 11px;
-  border: 1.5px solid var(--muted);
-  border-radius: 50%;
-  background: var(--base);
-}
-
-.retail-confirmation-timeline li:not(:last-child)::after {
-  inset: 6px 0 auto 3px;
-  height: 1px;
-  background: var(--border);
-}
-
-.retail-confirmation-timeline li.is-complete,
-.retail-confirmation-timeline li[aria-current] { color: var(--deep); font-weight: 700; }
-.retail-confirmation-timeline li.is-complete::before { border-color: var(--accent); background: var(--accent); }
-.retail-confirmation-timeline li.is-complete::after { background: var(--accent); }
-.retail-confirmation-timeline li[aria-current]::before {
-  border-color: var(--ink);
-  background: var(--butter);
-  box-shadow: 0 0 0 2px var(--accent-bg);
-}
-
-.retail-confirmation-destination {
-  display: grid;
-  justify-items: start;
-  gap: 5px;
-  padding: 12px 14px;
-  border: 1px solid var(--rule);
-  border-radius: 11px;
-  background: var(--fill);
-  color: var(--deep);
-}
-
-.retail-confirmation-destination h3 {
-  margin: 0;
-  color: var(--deep);
-  font: 740 .9rem/1.3 var(--body);
-}
-
-.retail-confirmation-destination address {
-  font-size: .9rem;
-  font-style: normal;
-  overflow-wrap: anywhere;
-}
-
-.retail-confirmation .text-button {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-}
-
-.retail-confirmation-refresh {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 10px;
-  padding-top: 2px;
-  border-top: 1px solid var(--border);
-}
-
-.retail-tracking-refresh {
-  padding-inline: clamp(17px, 3vw, 28px);
-}
-
-.retail-tracking-refresh p {
-  margin: 0;
-  color: var(--soft);
-}
-
-.retail-confirmation-layout .retail-checkout-summary {
-  position: static;
-}
-
-.retail-confirmation-layout .retail-checkout-summary-mobile {
-  display: none;
-}
-
-.retail-confirmation-layout .retail-checkout-summary-title {
-  display: flex;
-}
-.retail-confirmation-private { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-.retail-confirmation-private .field,
-.retail-confirmation-private [data-tracking-copied] { grid-column: 1 / -1; }
-.retail-confirmation-footer { display: flex; flex-wrap: wrap; gap: 5px 18px; }
-
-.retail-guest-receipt { width: min(100%, 640px); margin-inline: auto; }
-
-.retail-guest-receipt-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-}
-
-.retail-guest-receipt-actions > :is(a, button) {
-  flex: 1 0 0;
-  min-height: 48px;
-}
-
-.retail-guest-receipt-actions > p {
-  flex: 1 1 100%;
-  margin: 0;
-  color: var(--soft);
-  font-size: .87rem;
-}
-
-.retail-guest-receipt-paper {
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 19px;
-  background: var(--base);
-}
-
-.retail-guest-receipt-paper header {
-  display: grid;
-  gap: 12px;
-  padding: clamp(18px, 4vw, 30px);
-  background: var(--forest);
-  color: var(--base);
-}
-
-.retail-guest-receipt-paper header p { display: flex; align-items: center; gap: 9px; margin: 0; font-size: .9rem; font-weight: 680; }
-.retail-guest-receipt-paper header img { width: 28px; height: 28px; object-fit: contain; filter: invert(1); }
-.retail-guest-receipt-paper h2 { margin: 0; color: inherit; font-size: clamp(1.8rem, 5.6vw, 2.7rem); letter-spacing: -.04em; }
-
-.retail-guest-receipt-body {
-  display: grid;
-  gap: 14px;
-  padding: clamp(17px, 4vw, 28px);
-}
-
-.retail-guest-receipt-body p {
-  margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--checkout-note-rule);
-  border-radius: 10px;
-  background: var(--checkout-note-wash);
-  color: var(--ink);
-  font-size: .87rem;
-}
-.retail-guest-receipt-body table { width: 100%; border-collapse: collapse; text-align: start; }
-.retail-guest-receipt-body th,
-.retail-guest-receipt-body td { padding: 8px 4px; border-bottom: 1px solid var(--border); text-align: start; font-weight: 450; }
-.retail-guest-receipt-body th:first-child { padding-left: 0; overflow-wrap: anywhere; }
-.retail-guest-receipt-body th:last-child,
-.retail-guest-receipt-body td:last-child { padding-right: 0; text-align: end; white-space: nowrap; }
-.retail-guest-receipt-body tbody small { display: block; color: var(--soft); }
-.retail-guest-receipt-body thead { color: var(--soft); font-size: .83rem; }
-.retail-guest-receipt-body .totals { margin: 0; }
-.retail-guest-receipt-meta {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin: 0;
-  padding: 11px 13px;
-  border: 1px solid var(--rule);
-  border-radius: 11px;
-  background: var(--fill);
-}
-
-.retail-guest-receipt-meta dt { color: var(--soft); font-size: .81rem; }
-.retail-guest-receipt-meta dd { margin: 2px 0 0; font-weight: 680; overflow-wrap: anywhere; }
-
-@media (max-width: 680px) {
-  .retail-confirmation-layout .retail-checkout-summary {
-    order: 0;
-    gap: 13px;
-    padding: 15px;
+  @media (max-width: 680px) {
+    .retail-checkout-page .retail-confirmation-layout .retail-checkout-summary { order: 0; gap: var(--sc-space-6); padding: var(--sc-pad-size); border-radius: var(--sc-panel-size); }
+    .retail-confirmation-layout .retail-checkout-summary-mobile { display: none; }
+    .retail-confirmation-layout .retail-checkout-summary-title { display: flex; }
+    .retail-confirmation-layout .retail-checkout-summary-body { display: grid; padding: 0; }
+  }
+  @media (max-width: 480px) {
+    .retail-confirmation-mark { align-self: start; }
+    .retail-confirmation-private { grid-template-columns: minmax(0, 1fr); }
+    .retail-confirmation-timeline { flex-direction: column; }
+    .retail-confirmation-timeline li { flex: none; padding: 0 0 13px 22px; }
+    .retail-confirmation-timeline li::before { inset: 3px auto auto 1px; }
+    .retail-confirmation-timeline li:not(:last-child)::after { inset: 9px auto -6px 6px; width: 1px; height: auto; }
+    .retail-confirmation-timeline li:last-child { padding-block-end: 0; }
   }
 
-  .retail-confirmation-layout .retail-checkout-summary-body {
-    display: grid;
-    padding: 0;
+  @media print {
+    html:root:has(.retail-guest-receipt) { color-scheme: light; background: #fff; }
+    .retail-checkout-page:has(.retail-guest-receipt) { width: auto; padding: 0; }
+    body:has(.retail-guest-receipt) :is(.storefront-header, .site-footer, .retail-checkout-heading, .retail-guest-receipt-actions, .checkout-diagnostics) { display: none; }
+    .retail-guest-receipt-paper { color-scheme: light; background: #fff; box-shadow: none; print-color-adjust: exact; }
+    .retail-guest-receipt-paper > header { border-block-end: 1px solid var(--sc-line); background: none; color: var(--sc-text); }
+    .retail-guest-receipt-paper > header img { filter: none; }
+    .retail-guest-receipt-paper tr { break-inside: avoid; }
   }
-}
-
-@media (max-width: 480px) {
-  .retail-confirmation-mark { align-self: start; }
-  .retail-confirmation-private { grid-template-columns: minmax(0, 1fr); justify-items: start; }
-  .retail-confirmation-private :is(.field, .button) { width: 100%; }
-  .retail-confirmation-progress .retail-checkout-receipt-actions > .button { flex: 1 1 9rem; }
-  .retail-confirmation-progress .retail-checkout-receipt-actions > .text-button { flex: 0 0 auto; }
-  .retail-confirmation-timeline { flex-direction: column; }
-  .retail-confirmation-timeline li { flex: none; padding: 0 0 13px 22px; }
-  .retail-confirmation-timeline li::before { inset: 3px auto auto 1px; }
-  .retail-confirmation-timeline li:not(:last-child)::after { inset: 9px auto -6px 6px; width: 1px; height: auto; }
-  .retail-confirmation-timeline li:last-child { min-height: 0; padding-bottom: 0; }
-}
-
-@media print {
-  html:root:has(.retail-guest-receipt) {
-    color-scheme: light;
-    background: #fff;
-  }
-
-  .retail-checkout-page:has(.retail-guest-receipt) { width: auto; padding: 0; }
-  body:has(.retail-guest-receipt) :is(.storefront-header, .site-footer, .retail-checkout-heading, .retail-guest-receipt-actions) { display: none; }
-  .retail-guest-receipt-paper {
-    color-scheme: light;
-    --paper: #fff;
-    --ink: #151d2a;
-    print-color-adjust: exact;
-  }
-
-  #main .retail-guest-receipt-paper header {
-    background: #fff;
-    color: var(--ink);
-    border-bottom: 1px solid var(--rule);
-  }
-
-  .retail-guest-receipt-paper header img { filter: none; }
-  .retail-guest-receipt-paper tr { break-inside: avoid; }
 }

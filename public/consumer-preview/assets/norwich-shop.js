@@ -429,7 +429,8 @@ if (shelf) {
     search.dispatchEvent(new Event('input', { bubbles: true }));
   });
   const sortLabel = document.createElement('label');
-  sortLabel.className = 'norwich-sort';
+  sortLabel.className = 'norwich-sort sc-select';
+  shelfSort.className = 'sc-input';
   sortLabel.append(shelfSort);
   shelfSort.setAttribute('aria-label', 'Sort products');
   for (const [value, label] of coffeeSortModes) shelfSort.add(new Option(label, value));

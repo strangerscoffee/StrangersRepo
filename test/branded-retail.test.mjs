@@ -95,6 +95,29 @@ describe("branded retail routes on the Worker", () => {
     }
   });
 
+  test("the shop serves the two shared stylesheets its pages link to and nothing else of the staff sites", async () => {
+    const page = await (await request(branded.base, "/checkout/")).text();
+    const links = [...page.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map(([, href]) => href);
+    const shared = links.filter(href => /\/shared\//.test(href));
+    assert.deepEqual(shared.map(href => href.replace(/^\/_releases\/[a-f0-9]{20}|\?.*$/g, "")), ["/shared/tokens.css", "/shared/parts.css"]);
+    for (const path of [...shared, "/shared/tokens.css", "/shared/parts.css"]) {
+      const response = await request(branded.base, path);
+      assert.equal(response.status, 200, path);
+      assert.match(response.headers.get("content-type"), /text\/css/, path);
+      assert.match(await response.text(), /@layer reset, tokens, parts, layout, site;/, path);
+      assert.equal((await request(branded.base, path, { method: "POST" })).status, 405, path);
+    }
+    // The first stylesheet says what order the layers go in, so the shop's older rules always give way to the parts.
+    assert.match(await (await request(branded.base, links[0])).text(), /^@layer reset, tokens, old, parts, layout, site;/);
+    for (const path of ["/shared/core.js", "/shared/parts.js", "/shared/focus.js", "/shared/wholesale-packing.css", "/shared/tokens.css/", "/shared/../shared/core.js",
+      "/shared/%74okens.css", "/shared/", "/shared/tokens.css.map", "/_releases/" + "a".repeat(20) + "/shared/core.js", "/theme.css", "/app.css", "/ui.css", "/admin/admin.js", "/admin/admin.css",
+      "/diary/core.js", "/rota/rota.js", "/orders/orders.js", "/wholesale/wholesale.css", "/consumer-preview/shared/tokens.css", "/shop/shared/tokens.css"]) {
+      const response = await request(branded.base, path);
+      assert.equal(response.status, 404, path);
+      await response.body?.cancel();
+    }
+  });
+
   test("wholesale delivery issues stay off the consumer and trade hosts", async () => {
     for (const base of [branded.base, wholesale.base]) {
       const response = await request(base, "/api/admin/wholesale/royal-mail/attention");

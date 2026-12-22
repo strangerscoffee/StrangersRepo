@@ -1,3 +1,5 @@
+@layer reset, tokens, old, parts, layout, site;
+@layer old {
 .editorial-intro,
 .editorial-masthead {
   margin-block-start: var(--reading-start);
@@ -636,4 +638,5 @@
     column-gap: 7px;
     padding: 7px;
   }
+}
 }

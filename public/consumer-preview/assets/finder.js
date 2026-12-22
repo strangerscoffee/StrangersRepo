@@ -14,9 +14,9 @@ const brews = [
 ];
 
 const tastes = [
-  { value: 'Chocolatey', label: 'Chocolate & nuts', detail: 'Rounded and familiar', tone: 'chocolate' },
-  { value: 'Fruity', label: 'Bright & fruity', detail: 'Berries, citrus and tropical fruit', tone: 'fruit' },
-  { value: 'Any', label: 'Surprise me', detail: 'A little variety to explore', tone: 'brew' },
+  { value: 'Chocolatey', label: 'Chocolate & nuts', detail: 'Rounded and familiar' },
+  { value: 'Fruity', label: 'Bright & fruity', detail: 'Berries, citrus and tropical fruit' },
+  { value: 'Any', label: 'Surprise me', detail: 'A little variety to explore' },
 ];
 
 const caffeineOptions = [
@@ -104,11 +104,12 @@ export function updateFinderAnswers(form, answers) {
 }
 
 function choices(name, answers) {
-  return finderOptions[name].map(({ value, label, detail, tone = 'brew' }) => `<label class="finder-option" data-tone="${tone}">
-    <input type="radio" name="${name}" value="${html(value)}" required ${value === answers[name] ? 'checked' : ''}>
-    <span class="finder-option-copy"><strong data-edit="finder.${finderOptionName(name, value)}-label">${html(label)}</strong>${detail ? `<small data-edit="finder.${finderOptionName(name, value)}-detail">${html(detail)}</small>` : ''}</span>
-    <span class="finder-tick" aria-hidden="true"></span>
-  </label>`).join('');
+  return finderOptions[name].map(({ value, label, detail }) => {
+    const input = `<input type="radio" name="${name}" value="${html(value)}" required ${value === answers[name] ? 'checked' : ''}>`;
+    const copy = `<strong data-edit="finder.${finderOptionName(name, value)}-label">${html(label)}</strong>`;
+    if (!detail) return `<label class="finder-option">${input}<span>${copy}</span></label>`;
+    return `<label class="finder-option sc-tick" data-card>${input}<span>${copy}<small class="sc-hint" data-edit="finder.${finderOptionName(name, value)}-detail">${html(detail)}</small></span></label>`;
+  }).join('');
 }
 
 const steps = ['Brew', 'Taste', 'Match'];
@@ -134,11 +135,11 @@ function question(step, answers) {
     <figure class="finder-visual"><img src="/consumer-preview/assets/${brew ? 'finder-brew' : 'finder-taste'}.webp" alt="" width="620" height="420" data-edit="finder.${step}-image">${finderArt[step]}</figure>
     <div class="finder-content">
       ${progress(step)}
-      <h3 class="finder-heading" id="finder-heading" tabindex="-1" data-edit="finder.${step}-title">${heading}</h3>
-      <p class="finder-intro" data-edit="finder.${step}-intro">${brew ? 'We’ll suggest a grind for your setup.' : 'Pick the flavours you’d like in your cup.'}</p>
+      <h3 class="finder-heading sc-title" id="finder-heading" tabindex="-1" data-edit="finder.${step}-title">${heading}</h3>
+      <p class="finder-intro sc-quiet" data-edit="finder.${step}-intro">${brew ? 'We’ll suggest a grind for your setup.' : 'Pick the flavours you’d like in your cup.'}</p>
       <form class="finder-form" id="finder-form" data-step="${step}">
         <fieldset aria-labelledby="finder-heading"><div class="finder-options ${brew ? 'finder-brews' : 'finder-tastes'}">${choices(step, answers)}</div></fieldset>
-        ${brew ? coffeePreferenceControls() : `<fieldset class="finder-caffeine"><legend data-edit="finder.caffeine-legend">Caffeine preference</legend><div class="finder-options">${choices('caffeine', answers)}</div></fieldset>`}
+        ${brew ? coffeePreferenceControls() : `<fieldset class="finder-caffeine"><legend class="sc-label" data-edit="finder.caffeine-legend">Caffeine preference</legend><div class="sc-choice" data-kind="boxes">${choices('caffeine', answers)}</div></fieldset>`}
       </form>
     </div>
   </div></div>`;
@@ -148,8 +149,8 @@ export function finderActions(step, answers) {
   if (step === 'match') return '';
   const brew = step === 'brew';
   return `<div class="finder-actions" data-step="${step}">
-    ${brew ? '' : '<button class="button outline finder-back" type="button" data-finder-back="brew" data-edit="finder.taste-back">Back</button>'}
-    <button class="button finder-next" form="finder-form" name="finder-next" type="submit" ${answers[step] ? '' : 'disabled'} data-edit="finder.${step}-next">${brew ? 'Continue to taste' : 'Find my match'}</button>
+    ${brew ? '' : '<button class="sc-button finder-back" data-kind="quiet" type="button" data-finder-back="brew" data-edit="finder.taste-back">Back</button>'}
+    <button class="sc-button finder-next" form="finder-form" name="finder-next" type="submit" ${answers[step] ? '' : 'disabled'} data-edit="finder.${step}-next">${brew ? 'Continue to taste' : 'Find my match'}</button>
   </div>`;
 }
 
@@ -170,23 +171,23 @@ function match(product, brew, originLabel) {
     && product.country === original.country && product.process === original.process;
   const reason = sameNotes ? reasons[product.id]?.[1] ?? product.shortCopy : product.shortCopy;
   const suitableGrind = grind === brew.value;
-  return `<article class="finder-best">
+  return `<article class="finder-best sc-panel" data-kind="inset">
     <div class="finder-best-photo"><img src="${html(product.image)}" width="580" height="580" alt=""></div>
     <div class="finder-best-head">
-      ${originLabel ? `<p class="finder-best-tag">${originLabel}</p>` : ''}
-      ${origin ? `<p class="finder-best-origin">${origin}</p>` : ''}
-      <h4>${html(product.name)}</h4>
-      <p class="finder-best-notes">${html(product.notes.join(', '))}</p>
+      ${originLabel ? `<p class="sc-status finder-best-tag" data-tone="info">${originLabel}</p>` : ''}
+      ${origin ? `<p class="sc-quiet">${origin}</p>` : ''}
+      <h4 class="sc-title">${html(product.name)}</h4>
+      <p class="sc-quiet">${html(product.notes.join(', '))}</p>
     </div>
     <div class="finder-best-copy">
       <p class="finder-best-reason">${html(reason)}</p>
-      <div class="finder-best-grind"><span>${suitableGrind ? 'Suggested grind' : 'Available grind'} <strong>${html(grindLabel(grind))}</strong></span>${brew.guide ? `<a data-finder-guide href="/brewguides/#${brew.guide[0]}">${brew.guide[1]}</a>` : '<a href="/brewguides/">Brew guides</a>'}</div>
-      ${suitableGrind ? '' : '<p class="finder-grind-unavailable">Your preferred grind is unavailable for this coffee.</p>'}
+      <div class="finder-best-grind"><span>${suitableGrind ? 'Suggested grind' : 'Available grind'} <strong>${html(grindLabel(grind))}</strong></span>${brew.guide ? `<a class="sc-link" data-finder-guide href="/brewguides/#${brew.guide[0]}">${brew.guide[1]}</a>` : '<a class="sc-link" href="/brewguides/">Brew guides</a>'}</div>
+      ${suitableGrind ? '' : '<p class="sc-hint">Your preferred grind is unavailable for this coffee.</p>'}
       <div class="finder-best-actions">
-        ${suitableGrind ? `<button class="button" type="button" ${addAttributes(product, variant)}><span data-finder-add-label data-edit="finder.add-label@${html(product.id)}">Add</span> ${html(sizeNames[size] ?? size)} · ${money(price)}</button>` : ''}
-        <a class="button outline" data-finder-product="${html(product.id)}" href="${html(finderProductPath(product, variant))}" data-edit="finder.details-link">Coffee details</a>
+        ${suitableGrind ? `<button class="sc-button" type="button" ${addAttributes(product, variant)}><span data-finder-add-label data-edit="finder.add-label@${html(product.id)}">Add</span> ${html(sizeNames[size] ?? size)} · ${money(price)}</button>` : ''}
+        <a class="sc-button" data-kind="quiet" data-finder-product="${html(product.id)}" href="${html(finderProductPath(product, variant))}" data-edit="finder.details-link">Coffee details</a>
       </div>
-      <p class="finder-add-error drawer-error" role="alert" hidden></p>
+      <p class="finder-add-error sc-problem" role="alert" hidden></p>
     </div>
   </article>`;
 }
@@ -195,24 +196,24 @@ function alternative(product, brew) {
   const variant = finderVariant(product, brew.value);
   const original = originalProduct(product.id);
   const difference = original && original.notes.join() === product.notes.join() ? reasons[product.id]?.[0] ?? product.country : product.country;
-  return `<article class="finder-alternative">
+  return `<article class="finder-alternative sc-panel" data-kind="solid">
     <img src="${html(product.image)}" width="300" height="240" alt="" loading="lazy">
-    <div><p class="eyebrow">${html(difference)}</p><h5><a data-finder-product="${html(product.id)}" href="${html(finderProductPath(product, variant))}">${html(product.name)}</a></h5>
-    <p>${html(product.notes.join(', '))}</p>
+    <div><p class="sc-caption">${html(difference)}</p><h5 class="sc-heading"><a data-finder-product="${html(product.id)}" href="${html(finderProductPath(product, variant))}">${html(product.name)}</a></h5>
+    <p class="sc-quiet">${html(product.notes.join(', '))}</p>
     ${variant.grind === brew.value
-      ? `<button type="button" class="text-button" ${addAttributes(product, variant)}><span data-finder-add-label data-edit="finder.add-label@${html(product.id)}">Add</span> ${html(sizeNames[variant.size] ?? variant.size)} · ${money(variant.price)}</button>`
-      : `<p>Your preferred grind is unavailable. <a data-finder-product="${html(product.id)}" href="${html(finderProductPath(product, variant))}">Review options</a></p>`}<p class="finder-add-error drawer-error" role="alert" hidden></p></div>
+      ? `<button type="button" class="sc-button" data-kind="quiet" data-size="small" ${addAttributes(product, variant)}><span data-finder-add-label data-edit="finder.add-label@${html(product.id)}">Add</span> ${html(sizeNames[variant.size] ?? variant.size)} · ${money(variant.price)}</button>`
+      : `<p class="sc-hint">Your preferred grind is unavailable. <a class="sc-link" data-finder-product="${html(product.id)}" href="${html(finderProductPath(product, variant))}">Review options</a></p>`}<p class="finder-add-error sc-problem" role="alert" hidden></p></div>
   </article>`;
 }
 
 function tastingFlight(product) {
   const variant = finderVariant(product, '');
   const { price, grind, size } = variant;
-  return `<article class="finder-alternative finder-flight">
+  return `<article class="finder-alternative finder-flight sc-panel" data-kind="solid">
     <img src="${html(product.image)}" width="300" height="300" alt="" loading="lazy">
-    <div><p class="eyebrow">${html(sizeNames[size] ?? size)} · ${html(grindLabel(grind))}</p><h5><a data-finder-product="${html(product.id)}" href="${html(productPath(product))}">${html(product.name)}</a></h5>
-      <p data-edit="finder.flight-copy">${html(product.shortCopy)}</p>
-      <button type="button" class="text-button" ${addAttributes(product, variant)}><span data-finder-flight-label data-edit="finder.add-flight">Add flight</span> · ${money(price)}</button><p class="finder-add-error drawer-error" role="alert" hidden></p></div>
+    <div><p class="sc-caption">${html(sizeNames[size] ?? size)} · ${html(grindLabel(grind))}</p><h5 class="sc-heading"><a data-finder-product="${html(product.id)}" href="${html(productPath(product))}">${html(product.name)}</a></h5>
+      <p class="sc-quiet" data-edit="finder.flight-copy">${html(product.shortCopy)}</p>
+      <button type="button" class="sc-button" data-kind="quiet" data-size="small" ${addAttributes(product, variant)}><span data-finder-flight-label data-edit="finder.add-flight">Add flight</span> · ${money(price)}</button><p class="finder-add-error sc-problem" role="alert" hidden></p></div>
   </article>`;
 }
 
@@ -227,16 +228,16 @@ export function finderMarkup(step, products, answers) {
   return `<div class="finder finder-result" id="finder-result">
     ${progress(step)}
     <div class="finder-result-head">
-      <h3 class="finder-heading" tabindex="-1" data-edit="finder.match-title">Your coffee match</h3>
+      <h3 class="finder-heading sc-title" tabindex="-1" data-edit="finder.match-title">Your coffee match</h3>
       <ul aria-label="Your answers">${[['brew',brew],['taste',taste],['caffeine',caff]].map(([group,option])=>
-        `<li data-finder-answer="${group}" data-value="${html(option.value)}" data-edit="finder.${finderOptionName(group, option.value)}-label@answer">${html(option.label)}</li>`).join('')}</ul>
-      <div class="finder-result-actions"><button class="button outline finder-change" type="button" data-finder-back="brew" data-edit="finder.change">Change answers</button>
-      ${others.length ? '<button class="button outline" type="button" data-compare-matches>Compare top two</button>' : ''}</div>
+        `<li class="sc-status" data-finder-answer="${group}" data-value="${html(option.value)}" data-edit="finder.${finderOptionName(group, option.value)}-label@answer">${html(option.label)}</li>`).join('')}</ul>
+      <div class="finder-result-actions"><button class="sc-button finder-change" data-kind="quiet" data-size="small" type="button" data-finder-back="brew" data-edit="finder.change">Change answers</button>
+      ${others.length ? '<button class="sc-button" data-kind="quiet" data-size="small" type="button" data-compare-matches>Compare top two</button>' : ''}</div>
     </div>
     ${product ? match(product, brew, exactMatch ? '' : 'Closest available match')
-      : '<p class="finder-no-match">There isn’t an available coffee for these choices at the moment. Change your answers to explore the current range.</p>'}
+      : '<p class="sc-notice">There isn’t an available coffee for these choices at the moment. Change your answers to explore the current range.</p>'}
     ${others.length || flight ? `<section class="finder-alternatives" aria-labelledby="finder-others">
-      <h4 id="finder-others" data-edit="finder.alternatives">Also worth trying</h4><div class="finder-alternative-grid">
+      <h4 class="sc-heading" id="finder-others" data-edit="finder.alternatives">Also worth trying</h4><div class="finder-alternative-grid">
       ${others.map(candidate => alternative(candidate, brew)).join('')}${flight ? tastingFlight(flight) : ''}</div></section>` : ''}
   </div>`;
 }

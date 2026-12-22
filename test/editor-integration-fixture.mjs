@@ -112,8 +112,8 @@ export async function startEditorFixture({ retailWorker, root = ROOT, assetsDire
   }
 }
 
-export async function openLocalBrowser(fixture, browser, viewport, signedIn = false, {hasTouch = false} = {}) {
-  const context = await browser.newContext({viewport, hasTouch, serviceWorkers: "block"});
+export async function openLocalBrowser(fixture, browser, viewport, signedIn = false, {hasTouch = false, isMobile = false} = {}) {
+  const context = await browser.newContext({viewport, hasTouch, isMobile, serviceWorkers: "block"});
   if (signedIn) {
     const [name, value] = fixture.cookie.split("=");
     await context.addCookies([{name, value, url: admin, httpOnly: true, secure: true, sameSite: "Lax"}]);

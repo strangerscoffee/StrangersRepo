@@ -58,10 +58,10 @@ export function rememberCoffeeSelection(product, size, grind) {
 }
 
 export function coffeePreferenceControls() {
-  return `<div class="coffee-preference" data-coffee-preference>
-    <label><input type="checkbox" ${read().enabled ? 'checked' : ''}> Remember my coffee choices on this device</label>
-    <p data-coffee-preference-help>Finder answers and bag options you add are saved here when enabled. Untick to clear them.</p>
-    <p data-coffee-preference-status role="status"></p>
+  return `<div class="coffee-preference sc-panel" data-kind="inset" data-coffee-preference>
+    <label class="sc-tick"><input type="checkbox" ${read().enabled ? 'checked' : ''}><span>Remember my coffee choices on this device</span></label>
+    <p class="sc-hint" data-coffee-preference-help>Finder answers and bag options you add are saved here when enabled. Untick to clear them.</p>
+    <p class="sc-hint" data-coffee-preference-status role="status"></p>
   </div>`;
 }
 

@@ -166,6 +166,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
       const signIn = document.createElement('a');
       signIn.href = '/account/?return_to=%2Fcheckout%2F';
       signIn.dataset.checkoutSignin = '';
+      signIn.className = 'shop-link sc-link';
       signIn.textContent = 'Sign in';
       hint.append(' ', signIn);
     }
@@ -328,10 +329,10 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     phase = 'session';
     setTitle('Checkout', 'checkout-heading');
     root.hidden = false;
-    root.innerHTML = `<div class="retail-checkout-message"><h2 tabindex="-1">Check your checkout session</h2><p>${html(message)}</p>
-      <div class="retail-checkout-receipt-actions"><button class="button outline" type="button" data-checkout-recheck>Check again</button>
-      <a class="button" href="/account/?mode=login&amp;return_to=%2Fcheckout%2F">Sign in</a>
-      <button class="button outline" type="button" data-checkout-guest>Continue as a guest</button></div></div>`;
+    root.innerHTML = `<div class="retail-checkout-message sc-panel"><h2 class="sc-title" tabindex="-1">Check your checkout session</h2><p class="sc-quiet">${html(message)}</p>
+      <div class="retail-checkout-receipt-actions sc-buttons"><button class="sc-button" data-kind="quiet" type="button" data-checkout-recheck>Check again</button>
+      <a class="sc-button" href="/account/?mode=login&amp;return_to=%2Fcheckout%2F">Sign in</a>
+      <button class="sc-button" data-kind="quiet" type="button" data-checkout-guest>Continue as a guest</button></div></div>`;
   }
 
   function renderReview() {
@@ -405,7 +406,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     pending.className = 'retail-tracking-refresh';
     pending.style.minBlockSize = `${bounds.height}px`;
     pending.style.paddingBlockStart = `${Math.max(0, Math.min(action.top - bounds.top, bounds.height - action.height))}px`;
-    pending.innerHTML = '<p role="status" tabindex="-1" data-tracking-refresh>Refreshing order status…</p>';
+    pending.innerHTML = '<p class="sc-quiet" role="status" tabindex="-1" data-tracking-refresh>Refreshing order status…</p>';
     // Keep the reader's place while the previous order details are removed.
     root.replaceChildren(pending);
     if (focused) trackingRefreshStatus().focus({ preventScroll: true });
@@ -421,9 +422,9 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     const reference = receiptReference || requestedOrder;
     const guest = trackingToken || requestedToken;
     const help = guest && reference ? '/contact/?' + new URLSearchParams({ order: reference }) : '';
-    root.innerHTML = `<div class="retail-checkout-message"><h2 tabindex="-1">Order unavailable</h2><p>${html(message)}</p>
-      <div class="retail-checkout-receipt-actions"><button type="button" class="button" data-retry-retail-tracking>Try again</button>
-      ${help ? `<a class="button outline" href="${html(help)}">Get order help</a>` : '<a class="button outline" href="/account/#orders">My account</a>'}</div></div>`;
+    root.innerHTML = `<div class="retail-checkout-message sc-panel"><h2 class="sc-title" tabindex="-1">Order unavailable</h2><p class="sc-quiet">${html(message)}</p>
+      <div class="retail-checkout-receipt-actions sc-buttons"><button type="button" class="sc-button" data-retry-retail-tracking>Try again</button>
+      ${help ? `<a class="sc-button" data-kind="quiet" href="${html(help)}">Get order help</a>` : '<a class="sc-button" data-kind="quiet" href="/account/#orders">My account</a>'}</div></div>`;
     if (focus) focusHeading(root);
   }
 
@@ -435,7 +436,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     root.hidden = false;
     if (!pending) {
       setTitle('Track your order');
-      root.innerHTML = '<p class="retail-checkout-message" role="status">Opening your order…</p>';
+      root.innerHTML = '<p class="retail-checkout-message sc-panel" role="status">Opening your order…</p>';
     }
     try {
       const result = await loadRetailOrder(reference, token, identity?.session);
@@ -464,10 +465,10 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
   function renderLegacyRecovery() {
     phase = 'recovery';
     root.hidden = false;
-    root.innerHTML = `<div class="retail-checkout-message"><h2 tabindex="-1">Check for your test order</h2>
-      <p>Open your order history under the account that started this checkout. If the order is absent, you can start a new checkout.</p>
-      <div class="retail-checkout-receipt-actions"><a class="button" href="/account/#orders">My account</a>
-      <button class="button outline" type="button" data-checkout-reset-attempt>Start a new checkout</button></div></div>`;
+    root.innerHTML = `<div class="retail-checkout-message sc-panel"><h2 class="sc-title" tabindex="-1">Check for your test order</h2>
+      <p class="sc-quiet">Open your order history under the account that started this checkout. If the order is absent, you can start a new checkout.</p>
+      <div class="retail-checkout-receipt-actions sc-buttons"><a class="sc-button" href="/account/#orders">My account</a>
+      <button class="sc-button" data-kind="quiet" type="button" data-checkout-reset-attempt>Start a new checkout</button></div></div>`;
   }
 
   async function submit(currentAttempt, firstSubmission = false, gesture = performance.now()) {
@@ -825,7 +826,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
 
   if (requestedOrder && !orderReferencePattern.test(requestedOrder)) {
     setTitle('Track your order');
-    root.innerHTML = '<div class="retail-checkout-message"><h2 tabindex="-1">Invalid tracking link</h2><p>Check the link or open your order from My account.</p><a class="button" href="/account/#orders">My account</a></div>';
+    root.innerHTML = '<div class="retail-checkout-message sc-panel"><h2 class="sc-title" tabindex="-1">Invalid tracking link</h2><p class="sc-quiet">Check the link or open your order from My account.</p><a class="sc-button" href="/account/#orders">My account</a></div>';
     return refreshCart;
   }
 
@@ -844,7 +845,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     restoreDraft(returnDraft ?? (sameTabDraft?.owner === 'guest' ? sameTabDraft : null));
     renderDetails();
   } else {
-    root.innerHTML = '<p role="status">Checking your checkout session…</p>';
+    root.innerHTML = '<p class="sc-panel" role="status">Checking your checkout session…</p>';
     void verifySession();
   }
   window.addEventListener('pagehide', () => {

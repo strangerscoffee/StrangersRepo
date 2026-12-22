@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en-GB">
+<html lang="en-GB" data-site="shop">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -13,6 +13,8 @@
 <link rel="preload" href="/consumer-preview/assets/sansita-700.woff2" as="font" type="font/woff2" crossorigin>
 <script src="/consumer-preview/assets/storefront-head.js"></script>
 <link rel="stylesheet" href="/consumer-preview/assets/norwich-shop.css">
+<link rel="stylesheet" href="/shared/tokens.css">
+<link rel="stylesheet" href="/shared/parts.css">
 <link rel="stylesheet" href="/consumer-preview/assets/norwich.css">
 <link rel="stylesheet" href="/consumer-preview/assets/style.css">
 <link rel="stylesheet" href="/consumer-preview/assets/storefront-navigation.css">
@@ -55,13 +57,13 @@
   </nav>
 </header>
 </div>
-<main id="main">
+<main id="main" class="sc-ui">
 <section class="container shop-hero" data-edit="shop.section-hero">
-  <div class="shop-hero-frame">
+  <div class="shop-hero-frame sc-panel">
     <div class="shop-hero-copy">
       <h1 data-edit="shop.hero-title">Shop <em>coffee</em></h1>
       <p data-edit="shop.hero-text">Great coffee, freshly roasted in Norwich using 100% arabica coffee beans, sent straight to your door by Strangers Coffee Roasters.</p>
-      <button type="button" class="button primary" data-find data-edit="shop.hero-find">Find my coffee</button>
+      <button type="button" class="sc-button" data-find data-edit="shop.hero-find">Find my coffee</button>
     </div>
     <img class="shop-hero-image" src="/consumer-preview/assets/finder-brew.webp" alt="" width="620" height="349" fetchpriority="high" data-edit="shop.hero-photo">
   </div>
@@ -76,9 +78,9 @@
     <a href="/location/" data-edit="shop.hero-collection"><strong>Free Norwich collection</strong></a>
   </div>
 </section>
-  <section class="container coffee-picks" data-shop-recommendations aria-labelledby="coffee-picks-title" hidden>
+  <section class="container coffee-picks sc-panel" data-shop-recommendations aria-labelledby="coffee-picks-title" hidden>
     <div class="coffee-picks-head"><h2 id="coffee-picks-title">What to brew next</h2>
-      <div><p data-pick-help></p><button class="text-button" type="button" data-find data-pick-finder>Get a personal match</button></div>
+      <div><p class="sc-hint" data-pick-help></p><button class="sc-button" data-kind="plain" data-size="small" type="button" data-find data-pick-finder>Get a personal match</button></div>
     </div>
     <div class="coffee-picks-grid" data-coffee-picks></div>
   </section>
@@ -86,66 +88,66 @@
     <div class="section-heading shelf-heading">
       <h2 id="shelf-title" tabindex="-1" data-edit="shop.shelf-title">Find your coffee</h2>
     </div>
-    <div class="shelf-tools">
-      <div class="search" role="search">
-        <label for="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.7" cy="10.7" r="5.8"/><path d="m15 15 4.5 4.5"/></svg><span class="sr-only">Search coffees</span></label>
-        <input id="search" type="search" placeholder="Coffee, origin or tasting notes" autocomplete="off">
-        <button class="shelf-search-clear" type="button" aria-label="Clear search">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>
+    <div class="shelf-tools sc-panel" data-kind="inset">
+      <div class="search sc-search" role="search">
+        <label for="search"><span class="sr-only">Search coffees</span></label>
+        <input class="sc-input" id="search" type="search" placeholder="Coffee, origin or tasting notes" autocomplete="off">
+        <button class="shelf-search-clear sc-button" data-kind="plain" data-shape="icon" data-size="small" type="button" aria-label="Clear search">
+          <svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17"/></svg>
         </button>
       </div>
-      <div class="pills" id="filters" role="group" aria-label="Filter by taste">
+      <div class="pills sc-choice" id="filters" role="group" aria-label="Filter by taste">
         <button type="button" data-filter="All" aria-pressed="true" data-edit="shop.filter-all">All coffees</button>
         <button type="button" data-filter="Chocolatey" aria-pressed="false" data-edit="shop.filter-chocolatey">Chocolatey</button>
         <button type="button" data-filter="Fruity" aria-pressed="false" data-edit="shop.filter-fruity">Fruity</button>
         <button type="button" data-filter="Decaf" aria-pressed="false" data-edit="shop.filter-decaf">Decaf</button>
       </div>
-      <label class="shelf-stock"><input id="shelf-stock" type="checkbox"> In stock only</label>
+      <label class="shelf-stock sc-tick"><input id="shelf-stock" type="checkbox"><span>In stock only</span></label>
     </div>
     <div class="shelf-results">
       <p id="shelf-status" class="shelf-count" role="status"></p>
-      <button class="text-button" type="button" data-shelf-clear data-reset hidden data-edit="shop.filter-clear">Clear filters</button>
+      <button class="sc-button" data-kind="plain" data-size="small" type="button" data-shelf-clear data-reset hidden data-edit="shop.filter-clear">Clear filters</button>
     </div>
     <div class="product-grid" id="products"></div>
     <noscript><p>Enable JavaScript to try the catalogue and demo checkout.</p></noscript>
   </section>
-<section class="container coffee-restock" id="coffee-restock" aria-labelledby="coffee-restock-title" hidden>
+<section class="container coffee-restock sc-panel" id="coffee-restock" aria-labelledby="coffee-restock-title" hidden>
   <div class="restock-intro"><h2 id="coffee-restock-title">Keep your coffee stocked</h2>
     <p>Save a repeat reminder on this device. Check it here or download it for your calendar. Every order starts with your cart review.</p>
   </div>
   <div class="restock-current">
     <div data-restock-summary></div>
     <div class="restock-actions" data-restock-actions hidden>
-      <button type="button" class="button primary" data-restock-action="add">Add to cart</button>
-      <button type="button" class="button outline" data-restock-action="restocked">Mark as restocked</button>
-      <button type="button" class="text-button" data-restock-action="skip">Skip this reminder</button>
-      <button type="button" class="text-button" data-restock-action="pause">Pause reminders</button>
-      <button type="button" class="text-button" data-restock-action="calendar">Download calendar reminder</button>
-      <button type="button" class="text-button" data-restock-action="repeat">Download repeating calendar reminder</button>
-      <button type="button" class="text-button" data-restock-action="remove">Remove plan</button>
+      <button type="button" class="sc-button" data-restock-action="add">Add to cart</button>
+      <button type="button" class="sc-button" data-kind="quiet" data-restock-action="restocked">Mark as restocked</button>
+      <button type="button" class="sc-button" data-kind="plain" data-size="small" data-restock-action="skip">Skip this reminder</button>
+      <button type="button" class="sc-button" data-kind="plain" data-size="small" data-restock-action="pause">Pause reminders</button>
+      <button type="button" class="sc-button" data-kind="plain" data-size="small" data-restock-action="calendar">Download calendar reminder</button>
+      <button type="button" class="sc-button" data-kind="plain" data-size="small" data-restock-action="repeat">Download repeating calendar reminder</button>
+      <button type="button" class="sc-button" data-kind="plain" data-size="small" data-restock-action="remove">Remove plan</button>
     </div>
-    <details class="restock-settings"><summary>Set up restock reminders</summary>
+    <details class="restock-settings sc-fold"><summary>Set up restock reminders</summary>
       <form class="restock-form">
         <div class="restock-fields">
-          <label>Coffee<select name="id" required></select></label>
-          <label>Bag size<select name="size" required></select></label>
-          <label>Grind<select name="grind" required></select></label>
-          <label>Bags<input type="number" name="qty" inputmode="numeric" min="1" max="99" required></label>
-          <label>Reminder schedule<select name="mode"><option value="estimate">Estimate when I’ll run out</option><option value="interval">Repeat every few weeks</option></select></label>
-          <label>Started on<input type="date" name="started" min="2000-01-01" max="2099-12-31" required></label>
+          <label class="sc-field"><span class="sc-label">Coffee</span><span class="sc-select"><select class="sc-input" name="id" required></select></span></label>
+          <label class="sc-field"><span class="sc-label">Bag size</span><span class="sc-select"><select class="sc-input" name="size" required></select></span></label>
+          <label class="sc-field"><span class="sc-label">Grind</span><span class="sc-select"><select class="sc-input" name="grind" required></select></span></label>
+          <label class="sc-field"><span class="sc-label">Bags</span><input class="sc-input" type="number" name="qty" inputmode="numeric" min="1" max="99" required></label>
+          <label class="sc-field"><span class="sc-label">Reminder schedule</span><span class="sc-select"><select class="sc-input" name="mode"><option value="estimate">Estimate when I’ll run out</option><option value="interval">Repeat every few weeks</option></select></span></label>
+          <label class="sc-field"><span class="sc-label">Started on</span><input class="sc-input" type="date" name="started" min="2000-01-01" max="2099-12-31" required></label>
         </div>
-        <p class="restock-warning" data-restock-replacement hidden>Your previous bag or grind is unavailable. Review the available options before saving.</p>
-        <fieldset class="restock-fields" data-estimate-fields><legend>Coffee use</legend>
-          <label>Cups per day<input type="number" name="cups" inputmode="numeric" min="1" max="20" required></label>
-          <label>Grams per cup<input type="number" name="dose" inputmode="numeric" min="5" max="50" required></label>
-          <label>Remind me this many days early<input type="number" name="lead" inputmode="numeric" min="0" max="14" required></label>
+        <p class="restock-warning sc-notice" data-tone="warn" data-plain data-restock-replacement hidden>Your previous bag or grind is unavailable. Review the available options before saving.</p>
+        <fieldset class="restock-group restock-fields sc-panel" data-kind="inset" data-estimate-fields><legend class="sc-heading">Coffee use</legend>
+          <label class="sc-field"><span class="sc-label">Cups per day</span><input class="sc-input" type="number" name="cups" inputmode="numeric" min="1" max="20" required></label>
+          <label class="sc-field"><span class="sc-label">Grams per cup</span><input class="sc-input" type="number" name="dose" inputmode="numeric" min="5" max="50" required></label>
+          <label class="sc-field"><span class="sc-label">Remind me this many days early</span><input class="sc-input" type="number" name="lead" inputmode="numeric" min="0" max="14" required></label>
         </fieldset>
-        <fieldset data-interval-fields hidden><legend>Repeat interval</legend>
-          <label>Days between reminders<input type="number" name="interval" inputmode="numeric" min="7" max="84" required></label>
+        <fieldset class="restock-group sc-panel" data-kind="inset" data-interval-fields hidden><legend class="sc-heading">Repeat interval</legend>
+          <label class="sc-field"><span class="sc-label">Days between reminders</span><input class="sc-input" type="number" name="interval" inputmode="numeric" min="7" max="84" required></label>
         </fieldset>
-        <label>Choose a different next reminder date <input type="date" name="next" min="2000-01-01" max="2099-12-31"></label>
-        <p data-restock-preview></p>
-        <button class="button primary" type="submit">Save restock plan</button>
+        <label class="sc-field"><span class="sc-label">Choose a different next reminder date</span><input class="sc-input" type="date" name="next" min="2000-01-01" max="2099-12-31"></label>
+        <p class="sc-hint" data-restock-preview></p>
+        <button class="sc-button" type="submit">Save restock plan</button>
       </form>
     </details>
     <p class="restock-status" data-restock-status role="status"></p>
@@ -154,49 +156,49 @@
 <div class="page-main container content-stack shop-information" data-edit="shop.section-information">
     <section class="shop-gifts" id="gifts" aria-labelledby="gift-title">
       <h2 class="page-section-title" id="gift-title" data-edit="shop.gift-title">Gifts &amp; accessories</h2>
-      <div class="shop-gift-grid" data-catalogue-gifts><article class="shop-gift">
+      <div class="shop-gift-grid" data-catalogue-gifts><article class="shop-gift sc-panel">
     <img src="/consumer-preview/assets/in-store-gift-card.webp" alt="In-store Gift Card" width="640" height="480" loading="lazy" data-edit="shop.gift-in-store-gift-card-photo">
     <div class="shop-gift-copy">
       <h3 data-edit="shop.gift-in-store-gift-card-title">In-store Gift Card</h3>
       <p class="gift-price">From £10.00</p>
       <div class="shop-gift-description"><p data-edit="shop.gift-in-store-gift-card-text-1">This gift card can be used in any of our high street shops, but it cannot be redeemed for online purchases on our website.</p><p data-edit="shop.gift-in-store-gift-card-text-2">It is a physical gift card and will be posted to the recipient at the shipping address provided at checkout.</p></div>
-      <a class="button outline" href="/coffee/p/in-store-gift-card/" aria-label="View details · In-store Gift Card" data-edit="shop.gift-in-store-gift-card-action">View details</a>
+      <a class="sc-button" data-kind="quiet" href="/coffee/p/in-store-gift-card/" aria-label="View details · In-store Gift Card" data-edit="shop.gift-in-store-gift-card-action">View details</a>
     </div>
-  </article><article class="shop-gift">
+  </article><article class="shop-gift sc-panel">
     <img src="/consumer-preview/assets/online-gift-card.webp" alt="Online Gift Card" width="640" height="480" loading="lazy" data-edit="shop.gift-online-gift-card-photo">
     <div class="shop-gift-copy">
       <h3 data-edit="shop.gift-online-gift-card-title">Online Gift Card</h3>
       <p class="gift-price">From £10.00</p>
       <div class="shop-gift-description"><p data-edit="shop.gift-online-gift-card-text-1">When you purchase this digital gift card, a unique code is created. The recipient can enter this code at checkout to deduct the gift card amount from their order total.</p><p data-edit="shop.gift-online-gift-card-text-2">This gift card never expires and cannot be used in our high street shops.</p></div>
-      <a class="button outline" href="/coffee/p/online-gift-card/" aria-label="View details · Online Gift Card" data-edit="shop.gift-online-gift-card-action">View details</a>
+      <a class="sc-button" data-kind="quiet" href="/coffee/p/online-gift-card/" aria-label="View details · Online Gift Card" data-edit="shop.gift-online-gift-card-action">View details</a>
     </div>
-  </article><article class="shop-gift" data-catalogue-id="strangers-coffee-tea-towel">
+  </article><article class="shop-gift sc-panel" data-catalogue-id="strangers-coffee-tea-towel">
     <img src="/consumer-preview/assets/strangers-coffee-tea-towel.webp" alt="Strangers Coffee Tea Towel" width="640" height="480" loading="lazy" data-edit="shop.gift-strangers-coffee-tea-towel-photo">
     <div class="shop-gift-copy">
       <h3 data-edit="shop.gift-strangers-coffee-tea-towel-title">Strangers Coffee Tea Towel</h3>
       <p class="gift-price">£10.00</p>
       <div class="shop-gift-description"><p data-edit="shop.gift-strangers-coffee-tea-towel-text">A mash up of new and old designs used through the history of Strangers Coffee.</p></div>
-      <a class="button outline" href="/coffee/p/strangers-coffee-tea-towel/" aria-label="View details · Strangers Coffee Tea Towel" data-edit="shop.gift-strangers-coffee-tea-towel-action">View details</a>
+      <a class="sc-button" data-kind="quiet" href="/coffee/p/strangers-coffee-tea-towel/" aria-label="View details · Strangers Coffee Tea Towel" data-edit="shop.gift-strangers-coffee-tea-towel-action">View details</a>
     </div>
-  </article><article class="shop-gift" data-catalogue-id="roasters-tasting-flight">
+  </article><article class="shop-gift sc-panel" data-catalogue-id="roasters-tasting-flight">
     <img src="/consumer-preview/assets/roastery.webp" alt="Strangers Coffee Roastery" width="640" height="480" loading="lazy" data-edit="shop.gift-roasters-tasting-flight-photo">
     <div class="shop-gift-copy">
       <h3 data-edit="shop.gift-roasters-tasting-flight-title">Roaster’s Tasting Flight</h3>
       <p class="gift-price">£16.50</p>
       <div class="shop-gift-description"><p data-edit="shop.gift-roasters-tasting-flight-text">Try Brazil Fazenda Bom Jesus, Ethiopia Rocko Mountain and Colombia Anserma side by side. Three 100 g bags of whole beans.</p></div>
-      <a class="button outline" href="/coffee/p/roasters-tasting-flight/" aria-label="View details · Roaster’s Tasting Flight" data-edit="shop.gift-roasters-tasting-flight-action">View details</a>
+      <a class="sc-button" data-kind="quiet" href="/coffee/p/roasters-tasting-flight/" aria-label="View details · Roaster’s Tasting Flight" data-edit="shop.gift-roasters-tasting-flight-action">View details</a>
     </div>
   </article></div>
     </section>
-    <div class="shop-reading">
+    <div class="shop-reading sc-panel" data-kind="inset">
       <section class="article-copy" aria-labelledby="shop-information-title">
         <h2 id="shop-information-title" data-edit="shop.shop-information-title">Strangers Coffee Co: Exceptional Speciality Coffee from Around the World</h2>
         <p data-edit="shop.shop-information-text-1">At Strangers Coffee Roasters, we’re passionate about showcasing the finest coffee beans from around the world. We celebrate the distinctive flavours of each origin, honouring the skill and dedication of the farmers and producers who make exceptional coffee possible.</p><p data-edit="shop.shop-information-text-2">Our coffee is freshly roasted and dispatched five days a week (Monday to Friday). We aim to ship all orders placed before 6am on the same day, excluding Bank Holidays.</p>
       </section>
-      <section class="shop-questions article-copy" aria-labelledby="shop-faq-title">
+      <section class="shop-questions article-copy sc-panel" data-kind="solid" aria-labelledby="shop-faq-title">
         <h2 id="shop-faq-title" data-edit="shop.shop-faq-title">FAQs</h2>
         <div class="shop-faqs">
-          <details><summary data-edit="shop.faq-roasting-question">How often are you roasting?</summary><p data-edit="shop.faq-roasting-answer">Our coffee is freshly roasted and dispatched five days a week, from Monday to Friday. We aim to send all orders placed before 6am on the same working day, excluding Bank Holidays, so your coffee arrives as fresh as possible.</p></details><details><summary data-edit="shop.faq-shipping-time-question">How long does shipping take?</summary><p data-edit="shop.faq-shipping-time-answer">Royal Mail Tracked 48 usually arrives within 2–3 working days after dispatch. Delivery starts at £3 and the price is shown in your cart before you enter your details. You can also choose free Norwich collection.</p></details><details><summary data-edit="shop.faq-free-shipping-question">Do you offer free shipping?</summary><p data-edit="shop.faq-free-shipping-answer">Yes! We offer complimentary Royal Mail Tracked 48 delivery on all UK orders over £45, so you can enjoy your coffee with reliable, fully tracked shipping at no extra cost.</p></details><details><summary data-edit="shop.faq-coffee-type-question">What type of coffee do you use?</summary><p data-edit="shop.faq-coffee-type-answer">We source exceptional coffee from around the world, selecting only 100% Arabica beans that achieve an SCA quality score of 80 points or higher.</p></details>
+          <details class="sc-fold"><summary data-edit="shop.faq-roasting-question">How often are you roasting?</summary><p data-edit="shop.faq-roasting-answer">Our coffee is freshly roasted and dispatched five days a week, from Monday to Friday. We aim to send all orders placed before 6am on the same working day, excluding Bank Holidays, so your coffee arrives as fresh as possible.</p></details><details class="sc-fold"><summary data-edit="shop.faq-shipping-time-question">How long does shipping take?</summary><p data-edit="shop.faq-shipping-time-answer">Royal Mail Tracked 48 usually arrives within 2–3 working days after dispatch. Delivery starts at £3 and the price is shown in your cart before you enter your details. You can also choose free Norwich collection.</p></details><details class="sc-fold"><summary data-edit="shop.faq-free-shipping-question">Do you offer free shipping?</summary><p data-edit="shop.faq-free-shipping-answer">Yes! We offer complimentary Royal Mail Tracked 48 delivery on all UK orders over £45, so you can enjoy your coffee with reliable, fully tracked shipping at no extra cost.</p></details><details class="sc-fold"><summary data-edit="shop.faq-coffee-type-question">What type of coffee do you use?</summary><p data-edit="shop.faq-coffee-type-answer">We source exceptional coffee from around the world, selecting only 100% Arabica beans that achieve an SCA quality score of 80 points or higher.</p></details>
         </div>
         <div class="shop-related">
           <a href="/shipping/" data-edit="shop.faq-more-shipping">Shipping &amp; returns</a><a href="/contact/" data-edit="shop.faq-more-contact">Contact</a>
@@ -216,21 +218,20 @@
   </div>
 </footer>
 
-<dialog id="dialog" aria-labelledby="dialog-title">
-  <div class="panel">
-    <header class="panel-header">
-      <h2 id="dialog-title"></h2>
-      <button type="button" class="close-button" id="close-dialog" aria-label="Close"><span aria-hidden="true">×</span></button>
-    </header>
-    <div id="panel-body" class="panel-body"></div>
-    <div id="panel-actions" class="panel-actions" hidden></div>
-  </div>
+<dialog id="dialog" class="sc-sheet" aria-labelledby="dialog-title">
+  <header class="sc-sheet-head">
+    <h2 class="sc-title" id="dialog-title"></h2>
+    <button type="button" class="sc-button" data-kind="plain" data-shape="icon" id="close-dialog" aria-label="Close"><svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </header>
+  <div id="panel-body" class="sc-sheet-body panel-body"></div>
+  <div id="panel-actions" class="sc-sheet-foot" hidden></div>
 </dialog>
 <template id="empty-shelf">
-  <div class="empty-shelf">
-    <h3>No matching coffees</h3>
+  <div class="empty-shelf sc-empty">
+    <svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>
+    <h3 class="sc-heading">No matching coffees</h3>
     <p>Try another name, origin or tasting note, or clear the filters to see the full range.</p>
-    <button class="button outline" type="button" data-reset>Clear filters</button>
+    <button class="sc-button" data-kind="quiet" type="button" data-reset>Clear filters</button>
   </div>
 </template>
 </body>

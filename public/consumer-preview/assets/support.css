@@ -1,3 +1,5 @@
+@layer reset, tokens, old, parts, layout, site;
+@layer old {
 .support-page {
   padding-block: var(--reading-start) var(--reading-end);
 }
@@ -514,4 +516,5 @@
   .support-related a {
     padding-inline: 5px;
   }
+}
 }

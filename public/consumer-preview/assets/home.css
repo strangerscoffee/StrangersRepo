@@ -1,3 +1,5 @@
+@layer reset, tokens, old, parts, layout, site;
+@layer old {
 .retail-home {
   --home-width: 1192px;
   padding-block: 8px clamp(42px, 7vw, 92px);
@@ -358,4 +360,5 @@
     border-radius: 8px;
     aspect-ratio: 1;
   }
+}
 }

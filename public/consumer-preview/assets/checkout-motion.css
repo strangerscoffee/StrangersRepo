@@ -1,3 +1,5 @@
+@layer reset, tokens, old, parts, layout, site;
+@layer old {
 .coffee-tamping {
   --tamping-duration: 860ms;
   position: relative;
@@ -88,4 +90,5 @@
   .coffee-tamping__grounds {
     animation: none;
   }
+}
 }

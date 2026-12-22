@@ -22,7 +22,7 @@ test('historical retail tracking and receipts show the recorded service and disp
     tracking:{carrier:'royal-mail',number:'AB123456789GB',shippedAt:'2026-11-27T16:00:00Z'},
   };
   const tracking = receiptMarkup(order,{guest:true});
-  assert.match(tracking, /<span>Dispatched<\/span><small>27 Nov 2026<\/small>/);
+  assert.match(tracking, /<span>Dispatched<\/span><small[^>]*>27 Nov 2026<\/small>/);
   for (const view of [tracking,guestReceiptMarkup(order,'/checkout/')]) {
     assert.match(view,/Royal Mail Tracked 24/);
     assert.doesNotMatch(view,/Royal Mail Tracked 48/);

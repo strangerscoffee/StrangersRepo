@@ -1,7 +1,8 @@
+@layer reset, tokens, old, parts, layout, site;
+@layer old {
 /* Shared storefront typography, navigation and surfaces. */
 #main.storefront-reading,
-#main .account-page,
-main#main.retail-checkout-page {
+#main .account-page {
   --base: var(--paper);
   --border: var(--rule);
   --forest: var(--leaf);
@@ -25,8 +26,7 @@ main#main.retail-checkout-page {
 }
 
 .storefront-reading :is(h1, h2, h3),
-#main .account-page :is(h1, h2, h3),
-main#main.retail-checkout-page :is(h1, h2, h3) {
+#main .account-page :is(h1, h2, h3) {
   font-family: var(--display);
   font-weight: 700;
   letter-spacing: -.02em;
@@ -103,11 +103,9 @@ main#main.retail-checkout-page :is(h1, h2, h3) {
   content: "↑" / "";
 }
 
-#main .account-page :is(h1, h2, h3),
-main#main.retail-checkout-page :is(h1, h2, h3) { text-wrap: balance }
+#main .account-page :is(h1, h2, h3) { text-wrap: balance }
 
-#main .account-access h1,
-main#main .retail-checkout-heading h1 {
+#main .account-access h1 {
   color: var(--ink);
   font-size: clamp(3rem, 5.7vw, 7.25rem);
 }
@@ -117,46 +115,7 @@ main#main .retail-checkout-heading h1 {
   --account-rule: var(--rule);
 }
 
-#main :is(.retail-confirmation-banner, .retail-guest-receipt-paper header) {
-  background: var(--leaf);
-  color: #fff;
-}
-
-#main .retail-checkout-progress,
-#main .retail-checkout-summary {
-  background: var(--fill);
-  color: var(--ink);
-}
-#main .retail-checkout-summary { border: 1px solid var(--rule) }
-
-#main .retail-checkout-fields :is(.fulfilment-choice, .retail-collection-location):has(input:checked) {
-  background: var(--accent-bg);
-  color: var(--ink);
-  border-color: var(--accent);
-}
-
-#main .retail-checkout-fields :is(.fulfilment-choice, .retail-collection-location):has(input:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-#main .retail-checkout-fields :is(.fulfilment-choice, .retail-collection-location) input {
-  accent-color: var(--accent);
-}
-
-#main .retail-checkout-fields .retail-collection-location input:disabled ~ [data-collection-hours] {
-  color: var(--muted);
-}
-
-#main .retail-checkout-stage .fulfilment-estimate { border-color: var(--rule) }
 #main .coffee-tamping { background: var(--accent-bg); color: var(--accent) }
-#main .retail-checkout-summary :is(p, small, dt, .text-button, .retail-checkout-summary-title span) {
-  color: var(--muted);
-}
-#main .retail-checkout-summary :is(.retail-checkout-lines li, .totals .grand-total) { border-color: var(--rule) }
-#main .retail-checkout-progress li[aria-current],
-#main .retail-checkout-progress li.is-complete { color: var(--ink) }
-
 #main .account-order-record[open] > .account-order-summary,
 #main .account-order-summary:hover,
 #main :is(.account-order-activity, .account-reorder-options, .account-order-status:not([data-status="cancelled"])) {
@@ -165,29 +124,26 @@ main#main .retail-checkout-heading h1 {
 #main .account-order-status:not([data-status="cancelled"])::before { background: var(--accent) }
 #main .account-login-espresso { --espresso-sage: var(--accent-bg) }
 
-#main :is(.account-profile, .account-auth, .retail-checkout-fields) :is(
+#main :is(.account-profile, .account-auth) :is(
   input:not([type="radio"], [type="checkbox"]), textarea, select
 ) {
   background-color: var(--paper);
   color: var(--ink);
 }
 
-#main .account-page .button:not(.outline, .light-outline, .primary),
-main#main.retail-checkout-page .button:not(.outline, .light-outline, .primary) {
+#main .account-page .button:not(.outline, .light-outline, .primary) {
   background: var(--ink);
   border-color: var(--ink);
   color: var(--paper);
 }
 
-#main .account-page .button:hover:not(:disabled, .outline, .light-outline, .primary),
-main#main.retail-checkout-page .button:hover:not(:disabled, .outline, .light-outline, .primary) {
+#main .account-page .button:hover:not(:disabled, .outline, .light-outline, .primary) {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--contrast);
 }
 
-html[data-scheme="dark"] #main .account-page,
-html[data-scheme="dark"] main#main.retail-checkout-page {
+html[data-scheme="dark"] #main .account-page {
   --forest: var(--accent);
   --sage: var(--accent-bg);
 }
@@ -196,11 +152,7 @@ html[data-scheme="dark"] main#main.retail-checkout-page {
 
 @media (max-width: 760px) {
   .storefront-reading h1 { font-size: clamp(2.35rem, 9.5vw, 4rem) }
-  #main .account-access h1,
-  main#main .retail-checkout-heading h1 { font-size: clamp(2.65rem, 10.8vw, 4rem) }
-  #main.retail-checkout-page:has(.retail-checkout-stage) .retail-checkout-action {
-    background: color-mix(in srgb, var(--paper) 95%, transparent);
-  }
+  #main .account-access h1 { font-size: clamp(2.65rem, 10.8vw, 4rem) }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -215,7 +167,6 @@ html[data-scheme="dark"] main#main.retail-checkout-page {
   to { opacity: 1; transform: translateY(0) }
 }
 
-html[data-motion="paused"] #main :is(.retail-checkout-stage, .retail-checkout-processing),
 html[data-motion="paused"] #main :is(.account-login-animation, .account-login-animation *) {
   animation: none;
   transition-duration: 0s;
@@ -319,4 +270,5 @@ html[data-motion="paused"] .storefront-reading .recipe-timer progress::-webkit-p
   0% { opacity: 0; transform: scale(.42) }
   18% { opacity: .66 }
   75%, 100% { opacity: 0; transform: scale(1.24) }
+}
 }

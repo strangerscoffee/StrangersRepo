@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en-GB">
+<html lang="en-GB" data-site="shop">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -14,6 +14,8 @@
 <link rel="preload" href="/consumer-preview/assets/sansita-700.woff2" as="font" type="font/woff2" crossorigin>
 <script src="/consumer-preview/assets/storefront-head.js"></script>
 <link rel="stylesheet" href="/consumer-preview/assets/norwich-shop.css">
+<link rel="stylesheet" href="/shared/tokens.css">
+<link rel="stylesheet" href="/shared/parts.css">
 <link rel="stylesheet" href="/consumer-preview/assets/norwich-pages.css">
 <link rel="stylesheet" href="/consumer-preview/assets/norwich.css">
 <link rel="stylesheet" href="/consumer-preview/assets/style.css">
@@ -58,21 +60,21 @@
   </nav>
 </header>
 </div>
-<main id="main" class="container retail-checkout-page">
+<main id="main" class="container retail-checkout-page sc-ui">
   <header class="retail-checkout-heading" data-edit="checkout.section-heading">
-    <a class="text-button retail-checkout-shop" href="/coffee/" data-edit="checkout.back-to-shop">Back to the shop</a>
+    <a class="shop-link sc-link retail-checkout-shop" href="/coffee/" data-edit="checkout.back-to-shop">Back to the shop</a>
     <h1 id="retail-checkout-heading" data-edit="checkout.checkout-heading">Checkout</h1>
   </header>
   <div id="retail-checkout" aria-labelledby="retail-checkout-heading" data-edit="checkout.section-checkout">
-    <p role="status">Loading your checkout…</p>
+    <p class="sc-panel" role="status">Loading your checkout…</p>
     <noscript><p>Checkout needs JavaScript. <a href="/coffee/">Return to the online shop</a>.</p></noscript>
   </div>
-  <details class="checkout-diagnostics" id="checkout-diagnostics" hidden>
+  <details class="checkout-diagnostics sc-fold" id="checkout-diagnostics" hidden>
     <summary>Optional checkout diagnostics</summary>
     <p>See the steps reached and approximate response times in this tab. Your checkout details stay out of this report.</p>
-    <label><input type="checkbox" data-inspect-checkout> Inspect checkout activity in this tab</label>
+    <label class="sc-tick"><input type="checkbox" data-inspect-checkout><span>Inspect checkout activity in this tab</span></label>
     <div data-checkout-sharing hidden>
-      <label><input type="checkbox" data-share-checkout> Share anonymous checkout statistics with Strangers</label>
+      <label class="sc-tick"><input type="checkbox" data-share-checkout><span>Share anonymous checkout statistics with Strangers</span></label>
       <p>Sharing sends a random checkout reference, the steps reached and timing bands. Shared statistics are kept for seven days. Untick to stop sharing from this tab.</p>
     </div>
     <div data-checkout-diagnostics-report hidden>
@@ -93,15 +95,13 @@
   </div>
 </footer>
 
-<dialog id="dialog" aria-labelledby="dialog-title">
-  <div class="panel">
-    <header class="panel-header">
-      <h2 id="dialog-title"></h2>
-      <button type="button" class="close-button" id="close-dialog" aria-label="Close"><span aria-hidden="true">×</span></button>
-    </header>
-    <div id="panel-body" class="panel-body"></div>
-    <div id="panel-actions" class="panel-actions" hidden></div>
-  </div>
+<dialog id="dialog" class="sc-sheet" aria-labelledby="dialog-title">
+  <header class="sc-sheet-head">
+    <h2 class="sc-title" id="dialog-title"></h2>
+    <button type="button" class="sc-button" data-kind="plain" data-shape="icon" id="close-dialog" aria-label="Close"><svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </header>
+  <div id="panel-body" class="sc-sheet-body panel-body"></div>
+  <div id="panel-actions" class="sc-sheet-foot" hidden></div>
 </dialog>
 <template id="empty-shelf">
   <div class="empty-shelf">

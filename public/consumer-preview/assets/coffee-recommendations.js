@@ -43,11 +43,11 @@ export function recommendCoffees(products, { month, answers, selections = [] }) 
 function card({ product, variant, title, cue }) {
   const { size, grind, price } = variant;
   const link = productPath(product) + '?' + new URLSearchParams({ size, grind });
-  return `<article class="coffee-pick">
+  return `<article class="coffee-pick sc-panel" data-kind="solid">
     <img src="${html(product.image)}" alt="" loading="lazy" width="112" height="112">
-    <div><p class="eyebrow">${html(title)}</p><h3><a href="${html(link)}">${html(product.name)}</a></h3>
+    <div><p class="eyebrow">${html(title)}</p><h3><a class="sc-link" href="${html(link)}">${html(product.name)}</a></h3>
       <p>${html(product.notes.join(', '))}</p><p>${html(sizeNames[size] ?? size)} · ${html(grindLabel(grind))} · ${money(price)}</p>
-      <p class="coffee-pick-cue">${html(cue)}</p></div>
+      <p class="coffee-pick-cue sc-hint">${html(cue)}</p></div>
   </article>`;
 }
 
