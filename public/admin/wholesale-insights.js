@@ -1220,6 +1220,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     restore(saved) { if (saved) ({ operationsView = "roast", followupFilter = "all", period, measure, customer, accountingYear = "", accountingAccount = "", accountingMonth = "",
       salesSelection = "overview", salesCoffee = "", salesDetailOpen = false } = saved); },
     openRoastPlan() { operationsView = "roast"; customer = null; dispatchDay = ""; },
+    openView(id) { if (["roast", "forecast", "followups", "drivers", "shops"].includes(id)) { operationsView = id; customer = null; } },
     clear() { shopSales = undefined; generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = operationsView = "roast"; followupFilter = "all"; period = "13"; measure = "pence"; accountingYear = accountingAccount = accountingMonth = salesCoffee = ""; salesSelection = "overview"; salesDetailOpen = false; roastExpanded.clear(); counts = []; stockVersions = new Map(); dispatchDay = ""; scenario = { kind: "expected" }; evidence = followups = salesDrivers = null; salesFilters = { channel: "external", coffee: "", branch: "" }; },
     async act(name, id) {
       if (name.startsWith("wh-ins-shop-")) { await shopSales?.act(name, id); return; }

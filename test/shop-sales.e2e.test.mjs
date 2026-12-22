@@ -81,3 +81,21 @@ for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 84
     await ctx.close();
   });
 }
+
+test("Reports → Shop sales opens straight on the Zettle figures, and the link works on its own", async () => {
+  const ctx = await b.newContext({ viewport: { width: 1280, height: 900 } });
+  const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
+  const p = await ctx.newPage(), errors = []; p.on("pageerror", e => errors.push(String(e)));
+  await p.goto(srv.base + "/admin#overview");
+  await p.locator('#main[aria-busy="false"]').waitFor();
+  await p.locator('[data-act="admin-reports"]:visible').first().click();
+  await p.locator(".admin-reports").getByRole("link", { name: "Shop sales" }).click();
+  await p.getByRole("heading", { name: "Shop sales from Zettle" }).waitFor();
+  assert.equal(await p.locator('[data-act="wh-ins-view"][data-id="shops"]').getAttribute("aria-pressed"), "true");
+  await p.goto(srv.base + "/admin#overview");
+  await p.locator('#main[aria-busy="false"]').waitFor();
+  await p.goto(srv.base + "/admin#wholesale/insights/shops");
+  await p.getByRole("heading", { name: "Shop sales from Zettle" }).waitFor();
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
