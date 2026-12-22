@@ -15,7 +15,7 @@ window.WholesaleAdmin = function ({ install, isActive, getAccount, getSheetVersi
     if (group === "wh-checks") setupChecks ??= install(window.WholesaleRoyalMailChecks, featureOptions);
     return true;
   }
-  let pendingRoastPlan = false, pendingNewCustomer = false;
+  let pendingRoastPlan = false, pendingNewCustomer = false, pendingInsightsView = "";
   let customerTools = false;
 
   // Picking orders to print: while on, tapping an order ticks it instead of opening it.
@@ -353,6 +353,7 @@ window.WholesaleAdmin = function ({ install, isActive, getAccount, getSheetVersi
     const feature = featureForRoute(section, shippingView);
     if (feature && (!await loadFeature(feature) || current !== sequence)) return html``;
     if (section === "insights" && pendingRoastPlan) { trade.insights?.openRoastPlan(); pendingRoastPlan = false; }
+    if (section === "insights" && pendingInsightsView) { trade.insights?.openView?.(pendingInsightsView); pendingInsightsView = ""; }
     if ((!preparation && ["orders", "customers", "custom", "catalogue"].includes(section)) || (!packing && section === "orders")) {
       return workspace(section, unavailable(sections.find(([id]) => id === section)[1]));
     }
@@ -3006,7 +3007,7 @@ window.WholesaleAdmin = function ({ install, isActive, getAccount, getSheetVersi
     // A live echo of a status change can arrive between the explicit reload
     // and opening the shipping form. Defer background draws, never navigation.
     canAutoRefresh: () => !quickBusy.size && !openingShipping && !$(".w-print-menu[open]"),
-    clear() { openingShipping = 0; customerTools = false; pendingRoastPlan = pendingNewCustomer = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); batch = null; picked.clear(); picking = false; clearTimeout(timer); },
+    clear() { openingShipping = 0; customerTools = false; pendingRoastPlan = pendingNewCustomer = false; pendingInsightsView = ""; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); batch = null; picked.clear(); picking = false; clearTimeout(timer); },
     view,
     navigation,
     settingsView, mountSettingsChecks, syncNavigation,
@@ -3021,6 +3022,7 @@ window.WholesaleAdmin = function ({ install, isActive, getAccount, getSheetVersi
     currentShippingView: () => shippingView,
     workspaceState, restoreWorkspace,
     openRoastPlan: () => { pendingRoastPlan = true; },
+    openInsightsView: id => { pendingInsightsView = id; },
     openCustomerTool,
     openNewCustomer: () => { pendingNewCustomer = true; },
     pendingAccounts(count) {
