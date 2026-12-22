@@ -71,6 +71,7 @@ for (const [name, options] of layouts) {
   const barShown = name !== "desktop";
   test(`${name}: basket progress, Place order in view and a short order number`, { timeout: 120000 }, async () => {
     const { context, page, errors, home } = await customerPage(name, options);
+    const title = name === "small-phone" ? "20px" : "22px"; // every pop-up title is one size on a screen
     try {
       await home();
       const bar = page.locator("#mobile-basket"), text = page.locator("#mobile-progress-text"), track = page.locator("#mobile-progress-track");
@@ -100,11 +101,11 @@ for (const [name, options] of layouts) {
       assert.equal(await text.textContent(), "Free delivery");
       assert.equal(await track.isHidden(), true);
       if (barShown) { await shot(page, `${name}-3-free`); await bar.getByRole("button", { name: "View basket" }).click(); } else await openWholesaleBasket(page);
-      assert.equal(await titleSize(page, "#order-title"), "22px");
+      assert.equal(await titleSize(page, "#order-title"), title);
       await page.locator("#review-order").click();
       const review = page.getByRole("dialog", { name: "Review your order" });
       await review.waitFor();
-      assert.equal(await titleSize(page, "#review-title"), "22px");
+      assert.equal(await titleSize(page, "#review-title"), title);
       const place = page.getByRole("button", { name: "Place order" });
       assert.ok(await inView(place), "Place order is in view as the review opens");
       assert.equal(await page.locator("#review-bar-total").textContent(), "£288.00");
