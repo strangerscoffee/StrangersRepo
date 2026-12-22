@@ -10,6 +10,7 @@
     "deploy": "wrangler deploy",
     "deploy:production": "node scripts/deploy-production.mjs",
     "deploy:staging": "node scripts/deploy-staging.mjs",
+    "staging:link": "node scripts/staging-link.mjs",
     "go-live:check": "node scripts/go-live.mjs",
     "migrations:apply": "node scripts/migrate-d1.mjs",
     "package:branded-retail": "node scripts/package-branded-retail.mjs",

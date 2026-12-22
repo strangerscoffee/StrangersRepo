@@ -6,8 +6,9 @@
 //   npm run go-live:check -- --staging-release=abcdef12   or say it: the Build in staging's Admin → Settings
 //   npm run go-live:check -- --expect=vars.NEW_SETTING    a change to the live settings that was meant (repeatable)
 //
-// --url reads https://dev.staffstrangerscoffee.com only, and needs its passcode in STAGING_PASSCODE.
+// --url reads https://dev.staffstrangerscoffee.com only, from outside: it needs no link, password or key.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -75,20 +76,16 @@ export function checkMain(root, commit) {
 
 /* ---------- staging ---------- */
 
-/** The commit staging says it is serving, read through its passcode page. */
-export async function readStagingRelease(address, passcode, request = fetch) {
+/** The commit staging says it is serving, read from the page anyone without its private link gets. */
+export async function readStagingRelease(address, request = fetch) {
   const url = new URL(address);
   if (url.protocol !== 'https:' || url.port || url.username || (url.hostname !== STAGING && !url.hostname.endsWith('.' + STAGING))) throw new Error(`--url only reads https://${STAGING}.`);
-  if (!passcode) throw new Error('Put staging\'s passcode in STAGING_PASSCODE to use --url, or give --staging-release instead.');
-  const get = (path, init) => request(new URL(path, url.origin), { redirect: 'manual', signal: AbortSignal.timeout(20000), ...init });
-  const door = await get('/staging/door', { method: 'POST', headers: { origin: url.origin, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ passcode, next: '/signin' }).toString() });
-  const pass = door.headers.getSetCookie().map(cookie => cookie.split(';')[0]).find(cookie => /^dev_staging_door=./.test(cookie));
-  await door.body?.cancel();
-  if (door.status !== 303 || !pass) throw new Error(door.status === 401 ? 'Staging didn\'t accept the passcode.' : `Staging didn't open (it answered ${door.status}).`);
-  // On an address without a sign-in page of its own this is a redirect, so ask the diary's.
-  const page = await request(new URL('/signin', `https://${STAGING}`), { redirect: 'manual', signal: AbortSignal.timeout(20000), headers: { cookie: pass, accept: 'text/html' } });
-  const found = page.status === 200 ? [...(await page.text()).matchAll(/<meta name="sc-release" content="([a-f0-9]{40})">/g)] : [];
-  if (found.length !== 1) throw new Error('Staging\'s sign-in page doesn\'t say which version it is.');
+  const page = await request(new URL('/', url), { redirect: 'manual', signal: AbortSignal.timeout(20000), headers: { accept: 'text/html' } });
+  const html = await page.text();
+  if (page.status === 503) throw new Error('Staging is closed or unavailable (it answered 503).');
+  if (page.status !== 401) throw new Error(`Staging didn't ask for its private link (it answered ${page.status}).`);
+  const found = [...html.matchAll(/<meta name="sc-release" content="([a-f0-9]{40})">/g)];
+  if (found.length !== 1) throw new Error('Staging doesn\'t say which version it is.');
   return found[0][1];
 }
 
@@ -251,7 +248,7 @@ export function stagingInCode({ code, config }, hasStaging) {
 export async function stagingInUse({ code, config }) {
   const { Miniflare } = await import('miniflare');
   const text = value => ({ type: 'text', value: String(value) }), objects = config.durable_objects.bindings;
-  const site = config.vars.COOKIE_DOMAIN;
+  const site = config.vars.COOKIE_DOMAIN, key = 'made-up-key-for-the-go-live-check';
   const runtime = new Miniflare({
     host: '127.0.0.1', port: 0, cf: false, telemetry: { enabled: false }, handleStructuredLogs() {},
     workers: [{
@@ -262,7 +259,7 @@ export async function stagingInUse({ code, config }) {
         env: {
           DB: { type: 'd1', name: 'go-live-check' }, FILES: { type: 'kv', id: 'go-live-check' },
           ...Object.fromEntries(objects.map(({ name, class_name }) => [name, { type: 'durable-object', worker: config.name, exportName: class_name }])),
-          ...Object.fromEntries(Object.entries({ ...config.vars, STRANGERS_STAGING: 'true', STAGING_PASSCODE: 'made-up-staging-passcode' }).map(([name, value]) => [name, text(value)])),
+          ...Object.fromEntries(Object.entries({ ...config.vars, STRANGERS_STAGING: 'true', STAGING_LINK_SHA256: createHash('sha256').update(key).digest('hex') }).map(([name, value]) => [name, text(value)])),
         },
       },
       dev: { outboundService: { type: 'fetcher', handler() { throw new Error('The go-live check reaches nothing outside.'); } } },
@@ -271,10 +268,13 @@ export async function stagingInUse({ code, config }) {
   try {
     const get = (path, init) => runtime.dispatchFetch(`https://${site}${path}`, { redirect: 'manual', ...init });
     const api = await get('/api/auth/me'), body = await api.text();
-    const door = await get('/staging/door', { method: 'POST', headers: { origin: `https://${site}`, 'content-type': 'application/x-www-form-urlencoded' }, body: 'passcode=made-up-staging-passcode' });
+    const door = await get('/staging/door', { method: 'POST', headers: { origin: `https://${site}`, 'content-type': 'application/x-www-form-urlencoded' }, body: 'link=' + key });
     await door.arrayBuffer();
-    if (/staging/i.test(body) || !(api.headers.get('content-type') || '').includes('json')) return 'The live build asked for staging\'s passcode.';
+    const setup = await get('/api/auth/setup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Made Up', username: 'made.up', password: 'made-up-password' }) });
+    await setup.arrayBuffer();
+    if (/staging/i.test(body) || !(api.headers.get('content-type') || '').includes('json')) return 'The live build asked for staging\'s private link.';
     if (door.status === 303 || door.headers.getSetCookie().some(cookie => cookie.startsWith('dev_'))) return 'The live build answered at staging\'s door.';
+    if (setup.ok) return 'The live build made an admin account without a setup code.';
     return null;
   } finally { await runtime.dispose(); }
 }
@@ -318,7 +318,7 @@ export function printReport({ commit, results, ready }) {
   return lines.join('\n');
 }
 
-export function readOptions(args, env = {}) {
+export function readOptions(args) {
   const options = { expect: [] };
   for (const arg of args) {
     const [, name, value] = /^--([a-z-]+)(?:=(.+))?$/s.exec(arg) ?? [];
@@ -328,13 +328,13 @@ export function readOptions(args, env = {}) {
     else throw new Error(`Use only --url, --staging-release=… or --expect=…, not ${arg}. This check can't merge, push or deploy.`);
   }
   if (options.url && options.release) throw new Error('Use --url or --staging-release, not both.');
-  return { ...options, passcode: env.STAGING_PASSCODE };
+  return options;
 }
 
 async function main(args) {
-  const { url, release, expect, passcode } = readOptions(args, process.env);
+  const { url, release, expect } = readOptions(args);
   const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
-  const serving = url ? await readStagingRelease(url, passcode).catch(error => ({ error: error.message })) : release;
+  const serving = url ? await readStagingRelease(url).catch(error => ({ error: error.message })) : release;
   const report = await goLiveReport(root, { release: serving, expect });
   console.log(printReport(report));
   if (!report.ready) process.exitCode = 1;

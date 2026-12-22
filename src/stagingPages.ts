@@ -1,5 +1,6 @@
-// The staging site's own pages and marker (src/staging.ts): the passcode form, saved emails, scheduled jobs and sample
-// data. Plain server-made HTML, with no scripts but the sample data page's own; every value goes through esc. Kept free of imports, like src/hosts.ts.
+// The staging site's own pages and marker (src/staging.ts): the box for the private link, saved emails, scheduled jobs
+// and sample data. Plain server-made HTML, with scripts only on the link's page and the sample data page; every value
+// goes through esc. Kept free of imports, like src/hosts.ts.
 export interface SavedEmail {
   id: string; at: number; from: string; to: string[]; subject: string; replyTo?: string; html?: string; text?: string; attachments: string[];
 }
@@ -26,6 +27,7 @@ progress{width:100%;max-width:360px;height:12px;accent-color:light-dark(#1d4f91,
 .check input{flex:none;width:22px;min-height:22px;height:22px;margin:1px 0 0}
 [hidden]{display:none!important}
 .problem{color:light-dark(#a3221b,#ffa39c);font-weight:600}
+input+.problem{margin:6px 0 0}
 ul{list-style:none;margin:20px 0;padding:0;border-top:1px solid light-dark(#d5dae2,#2a313d)}
 li{border-bottom:1px solid light-dark(#d5dae2,#2a313d);padding:12px 0;overflow-wrap:anywhere}
 li a{display:block;font-weight:600}
@@ -34,18 +36,39 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:0 0 20
 dd{margin:0;overflow-wrap:anywhere}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:0;padding:16px;border-radius:10px;background:light-dark(#fff,#141922)}`;
 
-const shell = (title: string, body: string) => `<!DOCTYPE html>
+const shell = (title: string, body: string, head = "") => `<!DOCTYPE html>
 <html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow">
-<title>${esc(title)} · Strangers staging</title><style>${style}</style></head><body><main><h1>${esc(title)}</h1>${body}</main></body></html>`;
+${head}<title>${esc(title)} · Strangers staging</title><style>${style}</style></head><body><main><h1>${esc(title)}</h1>${body}</main></body></html>`;
 
 export const noticePage = (title: string, message: string) => shell(title, message ? `<p>${esc(message)}</p>` : "");
 
-export const passcodePage = (next: string, problem = "") => shell("Staging site", `
+export const linkPage = ({ next, release, problem, script }: { next: string; release: string | null; problem?: string; script?: string }) => shell("Staging site", `
 <p>This is a private test copy of the Strangers Coffee site, with made-up data.</p>
-<form method="post" action="/staging/door"><input type="hidden" name="next" value="${esc(next)}">
-<label for="passcode">Staging passcode</label><input id="passcode" name="passcode" type="password" autocomplete="current-password" required autofocus${problem ? ' aria-invalid="true" aria-describedby="problem"' : ""}>
+<p id="opening" role="status" hidden>Opening staging…</p>
+<form id="open" method="post" action="/staging/door"><input type="hidden" name="next" value="${esc(next)}">
+<p>Open it with your private link, or paste the link here.</p>
+<label for="link">Private link</label><input id="link" name="link" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required${problem ? ' aria-invalid="true" aria-describedby="problem"' : ""}>
 ${problem ? `<p class="problem" id="problem" role="alert">${esc(problem)}</p>` : ""}
-<div><button>Open staging</button></div></form>`);
+<div><button>Open staging</button></div></form>
+${script ? `<script src="${esc(script)}"></script>` : ""}`, release ? `<meta name="sc-release" content="${esc(release)}">` : "");
+
+export const openScript = `// The private link's page: takes the key out of the address bar at once, then sends it.
+(() => {
+  const form = document.getElementById("open");
+  function open() {
+    const key = location.hash.slice(1);
+    if (!key) return;
+    history.replaceState(null, "", location.pathname);
+    form.hidden = true;
+    document.getElementById("opening").hidden = false;
+    form.link.value = key;
+    form.submit();
+    form.link.value = "";
+  }
+  addEventListener("hashchange", open);
+  open();
+})();
+`;
 
 export const outboxPage = (emails: SavedEmail[]) => shell("Emails", `
 <p>Emails staging would have sent. Nothing here was sent to anyone. The newest 200 are listed, and each is kept for 30 days.</p>

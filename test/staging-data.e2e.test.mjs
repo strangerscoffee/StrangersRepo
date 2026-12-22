@@ -3,8 +3,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { SETUP_CODE } from "./harness.mjs";
-import { origins, PASSCODE, startStaging } from "./staging-fixture.mjs";
+import { KEY, origins, startStaging } from "./staging-fixture.mjs";
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -17,7 +16,7 @@ let site, browser;
 before(async () => {
   site = await startStaging({ https: true });
   await site.open();
-  const made = await site.json("POST", origins.diary + "/api/auth/setup", { name: "Staging Admin", username: "tester", password: "tester-password", code: SETUP_CODE });
+  const made = await site.json("POST", origins.diary + "/api/auth/setup", { name: "Staging Admin", username: "tester", password: "tester-password" });
   assert.equal(made.status, 200, made.raw);
   const { port } = await site.runtime.ready;
   browser = await chromium.launch({
@@ -45,9 +44,9 @@ async function open(options = {}) {
 }
 async function signIn(page, username, password = PASSWORD, url = origins.diary + "/") {
   await page.goto(url);
-  const passcode = page.getByLabel("Staging passcode");
-  await passcode.or(page.locator("#username")).first().waitFor();
-  if (await passcode.isVisible()) { await passcode.fill(PASSCODE); await page.getByRole("button", { name: "Open staging" }).click(); }
+  const link = page.getByLabel("Private link");
+  await link.or(page.locator("#username")).first().waitFor();
+  if (await link.isVisible()) { await link.fill(KEY); await page.getByRole("button", { name: "Open staging" }).click(); }
   await page.locator("#username").fill(username);
   await page.locator("#password").fill(password);
   await page.locator("#password").press("Enter");

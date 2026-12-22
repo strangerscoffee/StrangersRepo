@@ -36,7 +36,7 @@ async function finish() {
 before(async () => {
   site = await startStaging();
   await site.open();
-  const made = await site.json("POST", origins.diary + "/api/auth/setup", { name: "Staging Admin", username: "tester", password: "tester-password", code: SETUP_CODE });
+  const made = await site.json("POST", origins.diary + "/api/auth/setup", { name: "Staging Admin", username: "tester", password: "tester-password" });
   assert.equal(made.status, 200, made.raw);
   admin = site.door + "; " + pair(made.response, "dev_sfbb_session");
   db = await site.db();
@@ -48,7 +48,7 @@ test("only a signed-in staging admin, from the page itself, can fill it", async 
   const signedOut = await site.fetchAt(PAGE);
   assert.equal(signedOut.status, 302); assert.match(signedOut.headers.get("location"), /^\/signin\?next=%2Fstaging%2Fdata$/);
   assert.equal((await post({ action: "start", password: PASSWORD }, site.door)).status, 403);
-  assert.equal((await site.json("POST", PAGE, { action: "start", password: PASSWORD }, admin.split("; ").pop())).status, 401, "the passcode is still needed");
+  assert.equal((await site.json("POST", PAGE, { action: "start", password: PASSWORD }, admin.split("; ").pop())).status, 401, "the door still has to be open");
   for (const origin of ["https://staffstrangerscoffee.com", origins.rota, "null"]) assert.equal((await post({ action: "start", password: PASSWORD }, admin, { origin })).status, 403, origin);
 
   for (const role of ["staff", "manager"]) {

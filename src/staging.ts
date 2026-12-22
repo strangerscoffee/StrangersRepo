@@ -5,7 +5,7 @@
 // This is the only module that reads it, and src/index.ts imports it first so the guard is in place before any
 // other module loads. No static imports from the site: src/crmMessages.ts and others take addresses from here.
 import type { Env } from "./http";
-import { dataPage, dataScript, jobsPage, messagePage, noticePage, outboxPage, passcodePage, stripCss, stripHtml, type JobRow, type SavedEmail } from "./stagingPages.ts";
+import { dataPage, dataScript, jobsPage, linkPage, messagePage, noticePage, openScript, outboxPage, stripCss, stripHtml, type JobRow, type SavedEmail } from "./stagingPages.ts";
 
 declare const STRANGERS_STAGING: boolean | undefined;
 export const STAGING: boolean = typeof STRANGERS_STAGING !== "undefined" && STRANGERS_STAGING === true;
@@ -164,23 +164,28 @@ export function outgoingCookie(header: string): string | null {
 
 const DOOR_COOKIE = PREFIX + "staging_door";
 const DOOR_DAYS = 30;
-const MIN_PASSCODE = 12;
+const LINK_HASH = /^[a-f0-9]{64}$/;
 
-/** Tied to the passcode, so changing it shuts everyone out, and signed with staging's own key as well, so the cookie
- *  is no help in guessing the passcode. */
-const doorToken = async (passcode: string) => {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(passcode));
-  return "staging-door:v1:" + [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("") + ".";
-};
+/** Whether this is staging's private link, or just the key after its "#". The key is 192 random bits, not a password
+ *  someone chose, so its plain SHA-256 (staging-link.json) gives nothing away. */
+export async function isStagingLink(env: Env, typed: unknown): Promise<boolean> {
+  const hash = env.STAGING_LINK_SHA256;
+  if (typeof typed !== "string" || typeof hash !== "string" || !LINK_HASH.test(hash)) return false;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(typed.slice(typed.lastIndexOf("#") + 1).trim()));
+  const { safeEqual } = await import("./http");
+  return safeEqual([...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join(""), hash);
+}
 
-async function doorOpen(req: Request, env: Env, passcode: string): Promise<boolean> {
+/** Tied to the link, so a new one shuts everyone out, and signed with staging's own key. */
+const doorToken = (env: Env) => `staging-door:v2:${env.STAGING_LINK_SHA256}.`;
+
+async function doorOpen(req: Request, env: Env): Promise<boolean> {
   const values = (req.headers.get("cookie") || "").split(";").map(part => part.trim())
     .filter(part => part.startsWith(DOOR_COOKIE + "=")).map(part => part.slice(DOOR_COOKIE.length + 1));
   if (!values.length) return false;
   const [{ readToken }, { ensureSchema }] = await Promise.all([import("./auth"), import("./schema")]);
   await ensureSchema(env);
-  const prefix = await doorToken(passcode);
-  for (const value of values) if ((await readToken(env, prefix, value))?.e > Date.now()) return true;
+  for (const value of values) if ((await readToken(env, doorToken(env), value))?.e > Date.now()) return true;
   return false;
 }
 
@@ -203,8 +208,8 @@ function caller(ip: string): string {
 }
 const WRONG_FROM_EVERYONE = 300; // every 15 minutes, besides each caller's own limit
 
-async function enter(req: Request, env: Env, url: URL, passcode: string): Promise<Response> {
-  if (req.headers.get("origin") !== url.origin) return page(noticePage("Open staging again", "That form came from another page. Go to the staging address and enter the passcode there."), 403);
+async function enter(req: Request, env: Env, url: URL): Promise<Response> {
+  if (req.headers.get("origin") !== url.origin) return page(noticePage("Open staging again", "That form came from another page. Open your private link again."), 403);
   const [auth, http, { ensureSchema }] = await Promise.all([import("./auth"), import("./http"), import("./schema")]);
   const form = new URLSearchParams(new TextDecoder().decode(await http.readBytes(req, 8 * 1024, "That form was too large.")));
   const next = safeNext(form.get("next"), url);
@@ -212,31 +217,37 @@ async function enter(req: Request, env: Env, url: URL, passcode: string): Promis
   const ip = "staging-door:" + caller(req.headers.get("cf-connecting-ip") || ""), everyone = "staging-door:everyone";
   const taken: [string, number][] = [];
   const giveBack = () => Promise.all(taken.map(([key, window]) => auth.refundIpAttempt(env, key, window)));
-  // Counted before the passcode is checked, like a sign-in, so guesses sent at once can't get past the limits.
+  // Counted before the link is checked, like a sign-in, so guesses sent at once can't get past the limits.
   try {
     for (const [key, limit] of [[ip], [everyone, WRONG_FROM_EVERYONE]] as [string, number?][]) {
-      taken.push([key, await auth.takeIpAttempt(env, key, "Too many wrong passcodes. Wait 15 minutes.", false, limit)]);
+      taken.push([key, await auth.takeIpAttempt(env, key, "Too many wrong links. Wait 15 minutes.", false, limit)]);
     }
   } catch (error) {
     await giveBack();
     if ((error as { code?: string }).code !== "rate_limited") throw error;
-    return page(passcodePage(next, (error as Error).message), 429, { "retry-after": "900" });
+    return page(await closedPage(env, url, next, (error as Error).message), 429, { "retry-after": "900" });
   }
-  if (!await http.safeEqual(form.get("passcode") || "", passcode)) return page(passcodePage(next, "That isn't the passcode."), 401);
+  if (!await isStagingLink(env, form.get("link"))) return page(await closedPage(env, url, next, "That link doesn't open staging. Check you have the newest one, and all of it."), 401);
   await giveBack();
-  const token = await auth.signToken(env, await doorToken(passcode), { e: Date.now() + DOOR_DAYS * 864e5 });
+  const token = await auth.signToken(env, doorToken(env), { e: Date.now() + DOOR_DAYS * 864e5 });
   return new Response(null, { status: 303, headers: {
     location: next, "cache-control": "no-store",
     "set-cookie": `${DOOR_COOKIE}=${token}; Path=/; Domain=${ROOT}; HttpOnly; Secure; SameSite=Lax; Max-Age=${DOOR_DAYS * 86400}`,
   } });
 }
 
-/** What someone without the passcode gets: the form for a page, a plain 401 for everything else. */
-function shut(req: Request, url: URL): Response {
+/** The box for the private link. It says which commit staging is serving, for scripts/go-live.mjs. */
+async function closedPage(env: Env, url: URL, next: string, problem?: string, script?: string): Promise<string> {
+  const { releaseSource } = await import("./siteAssets");
+  return linkPage({ next, problem, script, release: await releaseSource(env, url) });
+}
+
+/** What someone who hasn't used the link gets: the box for it on a page, a plain 401 for everything else. */
+async function shut(req: Request, env: Env, url: URL): Promise<Response> {
   const api = /^\/(?:api|_blob)\//.test(url.pathname) || !["GET", "HEAD"].includes(req.method) || req.headers.has("upgrade");
-  if (api) return Response.json({ code: "staging_passcode", message: "Open the staging site and enter its passcode first." }, { status: 401, headers: { "cache-control": "no-store" } });
-  if (!(req.headers.get("accept") || "").includes("text/html")) return new Response("Enter the staging passcode first.", { status: 401, headers: { "cache-control": "no-store" } });
-  return page(passcodePage(safeNext(url.pathname + url.search, url)), 401);
+  if (api) return Response.json({ code: "staging_closed", message: "Open staging with its private link first." }, { status: 401, headers: { "cache-control": "no-store" } });
+  if (!(req.headers.get("accept") || "").includes("text/html")) return new Response("Open staging with its private link first.", { status: 401, headers: { "cache-control": "no-store" } });
+  return page(await closedPage(env, url, safeNext(url.pathname + url.search, url)), 401);
 }
 
 /* ---------- staging's own pages ---------- */
@@ -317,13 +328,14 @@ async function stagingPage(req: Request, env: Env, url: URL, hooks: Hooks, ctx: 
 
 const redirect = (location: string, status = 302) => new Response(null, { status, headers: { location, "cache-control": "no-store" } });
 
+// The form for the link can end on another of staging's addresses (the rota's sign-in is the diary's), and browsers check
+// every step of the way there.
+const pagePolicy = `default-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'self' ${Object.values(STAGING_ORIGINS).join(" ")}; base-uri 'none'; frame-ancestors 'none'`;
+
 function page(html: string, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(html, { status, headers: {
     "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "same-origin", "x-content-type-options": "nosniff",
-    // The passcode form can end on another of staging's addresses (the rota's sign-in is the diary's), and browsers
-    // check every step of the way there.
-    "content-security-policy": `default-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'self' ${Object.values(STAGING_ORIGINS).join(" ")}; base-uri 'none'; frame-ancestors 'none'`,
-    ...headers,
+    "content-security-policy": pagePolicy, ...headers,
   } });
 }
 
@@ -331,7 +343,7 @@ function page(html: string, status = 200, headers: Record<string, string> = {}):
 
 // What the site may see of the Worker's settings. A provider's key added to staging by mistake is left out here (and
 // its calls would be refused above).
-const SETTINGS = ["DB", "FILES", "ASSETS", "LIVE", "CONSUMER_EDITOR", "QUICKBOOKS_RECEIPTS", "WORKER_VERSION", "SETUP_CODE",
+const SETTINGS = ["DB", "FILES", "ASSETS", "LIVE", "CONSUMER_EDITOR", "QUICKBOOKS_RECEIPTS", "WORKER_VERSION", "STAGING_LINK_SHA256",
   "WRITE_LIMIT_PER_15_MIN", "COOKIE_DOMAIN", "ROTA_HOST", "ADMIN_HOST", "PREVIEW_HOST", "LEGACY_PREVIEW_HOST"] as const;
 const siteSettings = new WeakMap<object, Env>();
 function settingsFor(raw: Env): Env {
@@ -349,14 +361,16 @@ async function respond(req: Request, raw: Env, ctx: ExecutionContext, site: Site
   if (!HOSTS.has(url.hostname)) return new Response("Not a staging address.", { status: 404 });
   if (url.protocol === "http:") { url.protocol = "https:"; return redirect(url.href, 301); }
   if (url.pathname === "/robots.txt") return new Response("User-agent: *\nDisallow: /\n", { headers: { "content-type": "text/plain; charset=utf-8" } });
-  const passcode = raw.STAGING_PASSCODE;
-  if (typeof passcode !== "string" || passcode.length < MIN_PASSCODE) {
-    return page(noticePage("Staging is closed", `Add a Worker secret named STAGING_PASSCODE, of at least ${MIN_PASSCODE} characters, to the strangers-staging Worker in Cloudflare (Settings, then Variables and Secrets).`), 503);
+  if (typeof raw.STAGING_LINK_SHA256 !== "string" || !LINK_HASH.test(raw.STAGING_LINK_SHA256)) {
+    return page(noticePage("Staging is closed", "It has no private link. Ask Claude to make one and update staging."), 503);
   }
   const env = settingsFor(raw);
   outbox = env.DB;
-  if (url.pathname === "/staging/door" && req.method === "POST") return enter(req, env, url, passcode);
-  if (!await doorOpen(req, env, passcode)) return shut(req, url);
+  if (url.pathname === "/staging/door" && req.method === "POST") return enter(req, env, url);
+  // Anyone may load these: the key after the "#" never leaves the browser until the script sends it.
+  if (/^\/staging\/open\/?$/.test(url.pathname) && ["GET", "HEAD"].includes(req.method)) return page(await closedPage(env, url, "/", "", "/staging/open.js"), 200, { "content-security-policy": pagePolicy + "; script-src 'self'" });
+  if (url.pathname === "/staging/open.js" && ["GET", "HEAD"].includes(req.method)) return new Response(openScript, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+  if (!await doorOpen(req, env)) return shut(req, env, url);
   if (url.pathname === "/staging/door") return redirect("/");
 
   const headers = new Headers(req.headers), cookies = incomingCookies(req.headers.get("cookie"));
@@ -399,6 +413,14 @@ function leave(res: Response, req: Request, url: URL): Response {
       piece.replace(inside.replace(/(\s(?:href|action)=")([^"]*)/g, (all, start, link) => { const ours = stagingLink(link); return ours ? start + ours : all; }), { html: true });
       inside = "";
     } });
+  }
+  // Staging has no setup code. The first admin needs none, and a forgotten password takes the private link (src/auth.ts).
+  if (url.origin === STAGING_ORIGINS.staff && url.pathname === "/signin") {
+    rewriter.on("#setup-code", { element(field) { field.remove(); } })
+      .on("#recover > .note", { element(note) { note.setInnerContent("For admins only, using staging's private link. Everyone else: ask an admin."); } })
+      .on('label[for="rcode"]', { element(label) { label.setInnerContent("Private link"); } })
+      .on('[aria-controls="rcode"]', { element(button) { button.setAttribute("aria-label", "Show private link"); } })
+      .on("#rcode-hint", { element(hint) { hint.setInnerContent("Paste the whole link that opens staging."); } });
   }
   // Not in a frame (the planner, the shop editor), nor in HTML a script asked for.
   const looking = (req.headers.get("sec-fetch-dest") || "document") === "document" && !url.pathname.startsWith("/api/");

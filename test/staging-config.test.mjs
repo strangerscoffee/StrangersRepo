@@ -3,17 +3,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkStaging, readProduction, stagingConfig, stagingSecrets } from "../scripts/deploy-staging.mjs";
+import { checkStaging, readLink, readProduction, stagingConfig } from "../scripts/deploy-staging.mjs";
 import { ROOT } from "./harness.mjs";
-import { bundleWorker } from "./staging-fixture.mjs";
+import { bundleWorker, sha256 } from "./staging-fixture.mjs";
 
 const production = await readProduction();
-const make = (change = () => {}) => { const config = stagingConfig(production); change(config); return config; };
+const LINK_HASH = sha256("a made-up key");
+const make = (change = () => {}) => { const config = stagingConfig(production, LINK_HASH); change(config); return config; };
 const refused = (message, change, env) => assert.throws(() => checkStaging(make(change), production, env), message);
 const cli = (args, env = {}) => spawnSync(process.execPath, [ROOT + "/scripts/deploy-staging.mjs", ...args], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env } });
+
+/** The scripts and settings in a folder of their own, with a stand-in for Wrangler that says which Worker it was given. */
+async function copy(t) {
+  const folder = await mkdtemp(join(tmpdir(), "strangers-staging-deploy-")), app = join(folder, "app");
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  await mkdir(join(app, "scripts"), { recursive: true }); await mkdir(join(app, "node_modules/wrangler/bin"), { recursive: true });
+  for (const file of ["scripts/deploy-staging.mjs", "scripts/staging-link.mjs", "wrangler.jsonc"]) await cp(join(ROOT, file), join(app, file));
+  await writeFile(join(app, "staging-link.json"), JSON.stringify({ sha256: LINK_HASH }));
+  await symlink(join(ROOT, "node_modules/typescript"), join(app, "node_modules/typescript"));
+  await writeFile(join(app, "scripts/build-assets.mjs"), "");
+  await writeFile(join(app, "node_modules/wrangler/bin/wrangler.js"), 'console.log(process.env.WRANGLER_CI_OVERRIDE_NAME);');
+  return { folder, app };
+}
 
 test("staging has its own Worker, addresses, database and files, and nothing of the live site's", () => {
   const config = checkStaging(make(), production, {});
@@ -40,7 +54,7 @@ test("staging has its own Worker, addresses, database and files, and nothing of 
 
 test("a new setting in the live config isn't carried into staging", () => {
   const next = { ...production, ai: { binding: "AI" }, browser: { binding: "BROWSER" }, queues: { producers: [{ queue: "live" }] }, services: [{ binding: "X", service: "live" }], vars: { ...production.vars, NEW_PROVIDER_ID: "123456789" } };
-  assert.deepEqual(stagingConfig(next), stagingConfig(production));
+  assert.deepEqual(stagingConfig(next, LINK_HASH), stagingConfig(production, LINK_HASH));
 });
 
 test("it refuses anything that could touch the live site", () => {
@@ -78,10 +92,10 @@ test("it refuses a build set up for the live site, and works on the staging bran
   }
 });
 
-test("the command prints the config, and refuses other options and the main branch before building anything", () => {
+test("the command prints the config, and refuses other options and the main branch before building anything", async () => {
   const printed = cli(["--print"]);
   assert.equal(printed.status, 0, printed.stderr);
-  assert.deepEqual(JSON.parse(printed.stdout), stagingConfig(production));
+  assert.deepEqual(JSON.parse(printed.stdout), stagingConfig(production, await readLink()));
   for (const [args, env, message] of [[["--name", "x"], {}, /Use only --dry-run or --print/], [["--env=production"], {}, /Use only/], [[], { WORKERS_CI: "1", WORKERS_CI_BRANCH: "main" }, /main branch is the live site/]]) {
     const run = cli(args, env);
     assert.equal(run.status, 1); assert.match(run.stderr, message); assert.doesNotMatch(run.stderr, /\n\s+at /);
@@ -89,14 +103,7 @@ test("the command prints the config, and refuses other options and the main bran
 });
 
 test("a settings file Wrangler reads by itself can't rename the Worker after the checks", async (t) => {
-  // The real script in a folder of its own, with a stand-in for Wrangler that says what it was given.
-  const folder = await mkdtemp(join(tmpdir(), "strangers-staging-deploy-"));
-  t.after(() => rm(folder, { recursive: true, force: true }));
-  await mkdir(join(folder, "scripts")); await mkdir(join(folder, "node_modules/wrangler/bin"), { recursive: true });
-  for (const file of ["scripts/deploy-staging.mjs", "wrangler.jsonc"]) await cp(join(ROOT, file), join(folder, file));
-  await symlink(join(ROOT, "node_modules/typescript"), join(folder, "node_modules/typescript"));
-  await writeFile(join(folder, "scripts/build-assets.mjs"), "");
-  await writeFile(join(folder, "node_modules/wrangler/bin/wrangler.js"), 'console.log(process.env.WRANGLER_CI_OVERRIDE_NAME);');
+  const { app: folder } = await copy(t);
   const run = (env = {}) => spawnSync(process.execPath, [join(folder, "scripts/deploy-staging.mjs"), "--dry-run"], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
   // Named here, so no file Wrangler reads can name another.
   for (const env of [{}, { WORKERS_CI: "1", WORKERS_CI_BRANCH: "staging", WRANGLER_CI_OVERRIDE_NAME: "strangers-staging" }]) {
@@ -113,40 +120,64 @@ test("a settings file Wrangler reads by itself can't rename the Worker after the
   assert.equal(run().status, 0, "anything else in one is fine");
 });
 
-test("the passcode and setup code reach Wrangler in a private file, and nowhere else", async (t) => {
-  const passcode = "made-up-passcode-1", setup = "made-up-setup-code-".repeat(2);
-  assert.equal(stagingSecrets({}), null, "the ones saved before stay");
-  assert.deepEqual(stagingSecrets({ STAGING_PASSCODE: passcode + "\n", STAGING_SETUP_CODE: setup }), { STAGING_PASSCODE: passcode, SETUP_CODE: setup });
-  for (const [env, message] of [[{ STAGING_PASSCODE: passcode }, /SETUP_CODE must be at least 32/], [{ STAGING_SETUP_CODE: setup }, /PASSCODE must be at least 12/], [{ STAGING_PASSCODE: "short", STAGING_SETUP_CODE: setup }, /at least 12/], [{ STAGING_PASSCODE: setup, STAGING_SETUP_CODE: setup }, /must be different/]]) {
-    assert.throws(() => stagingSecrets(env), (e) => message.test(e.message) && !e.message.includes("made-up"));
+test("the link's hash is the only new setting, and without a good one nothing is deployed", async (t) => {
+  assert.deepEqual(make().vars.STAGING_LINK_SHA256, LINK_HASH);
+  for (const bad of [undefined, null, "", "abc", LINK_HASH.toUpperCase(), LINK_HASH + "0", LINK_HASH.slice(1) + "g", LINK_HASH + "\n", [LINK_HASH]]) {
+    assert.throws(() => checkStaging(stagingConfig(production, bad), production, {}), /staging-link\.json must hold/, String(bad));
   }
+  const { app } = await copy(t);
+  const run = () => spawnSync(process.execPath, [join(app, "scripts/deploy-staging.mjs"), "--dry-run"], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  assert.equal(run().status, 0);
+  for (const text of [null, "", "{", "null", "{}", '{"sha256":"abc"}', `{"sha256":["${LINK_HASH}"]}`]) {
+    if (text === null) await rm(join(app, "staging-link.json")); else await writeFile(join(app, "staging-link.json"), text);
+    const { status, stdout, stderr } = run();
+    assert.equal(status, 1, String(text)); assert.equal(stdout, "", "nothing is built"); assert.match(stderr, /^Staging was not deployed\. staging-link\.json must hold/);
+  }
+});
 
-  // The real script, committed in a folder of its own, with stand-ins that say what they were given.
-  const folder = await mkdtemp(join(tmpdir(), "strangers-staging-codes-")), temp = join(folder, "temp"), app = join(folder, "app");
-  t.after(() => rm(folder, { recursive: true, force: true }));
-  await mkdir(temp); await mkdir(join(app, "scripts"), { recursive: true }); await mkdir(join(app, "node_modules/wrangler/bin"), { recursive: true });
-  for (const file of ["scripts/deploy-staging.mjs", "wrangler.jsonc"]) await cp(join(ROOT, file), join(app, file));
-  await symlink(join(ROOT, "node_modules/typescript"), join(app, "node_modules/typescript"));
-  await writeFile(join(app, "scripts/build-assets.mjs"), 'console.log("assets " + Object.keys(process.env).filter(k => k.startsWith("STAGING_")).length);');
-  await writeFile(join(app, "node_modules/wrangler/bin/wrangler.js"), `const fs = require("fs"), a = process.argv, i = a.indexOf("--secrets-file");
-    console.log("env " + Object.keys(process.env).filter(k => k.startsWith("STAGING_")).length);
-    if (i < 0) console.log("no codes");
-    else { const f = a[i + 1]; console.log((fs.statSync(f).mode & 0o777).toString(8) + " " + (fs.statSync(require("path").dirname(f)).mode & 0o777).toString(8) + " " + Object.keys(JSON.parse(fs.readFileSync(f))).join()); }
-    if (process.env.FAIL) process.exit(1);`);
-  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: app });
-  git("init", "-q"); git("add", "-A"); git("commit", "-qm", "x");
-  const run = (args, env) => spawnSync(process.execPath, [join(app, "scripts/deploy-staging.mjs"), ...args], { encoding: "utf8", env: { PATH: process.env.PATH, TMPDIR: temp, ...env } });
-  const codes = { STAGING_PASSCODE: passcode, STAGING_SETUP_CODE: setup };
-  for (const [args, env, status, output] of [
-    [[], codes, 0, "assets 0\nenv 0\n600 700 STAGING_PASSCODE,SETUP_CODE\n"],
-    [[], { ...codes, FAIL: "1" }, 1, "assets 0\nenv 0\n600 700 STAGING_PASSCODE,SETUP_CODE\n"],
-    [[], {}, 0, "assets 0\nenv 0\nno codes\n"],
-    [["--dry-run"], codes, 0, "assets 0\nenv 0\nno codes\n"],
-  ]) {
-    const done = run(args, env);
-    assert.equal(done.status, status, done.stderr); assert.equal(done.stdout, output);
-    assert.doesNotMatch(done.stderr, /made-up/); assert.deepEqual(await readdir(temp), [], "nothing left behind");
+test("a new link is saved privately outside the repository, never shown, and only its hash is kept", async (t) => {
+  const { folder, app } = await copy(t), file = join(folder, "link.txt"), kept = () => readFile(join(app, "staging-link.json"), "utf8");
+  const run = (...args) => spawnSync(process.execPath, [join(app, "scripts/staging-link.mjs"), ...args], { cwd: app, encoding: "utf8", env: { PATH: process.env.PATH } });
+  const before = await kept();
+  await symlink(app, join(folder, "way-in")); await symlink(join(folder, "elsewhere"), join(folder, "pointer"));
+  // Another copy of the repository: a clone has a .git folder, and a second worktree a .git file.
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { stdio: "ignore" });
+  git("init", join(folder, "clone")); git("-C", join(folder, "clone"), "commit", "--allow-empty", "-m", "x"); git("-C", join(folder, "clone"), "worktree", "add", join(folder, "worktree"));
+  await mkdir(join(folder, "worktree/docs"));
+  for (const [args, message] of [[[], /Give one path/], [["--help"], /Give one path/], [[file, "x"], /Give one path/], [["link.txt"], /outside the repository/], [[join(app, "docs", "..", "link.txt")], /outside the repository|doesn't exist/],
+    [[join(app, "scripts", "link.txt")], /outside the repository/], [[join(folder, "way-in", "link.txt")], /outside the repository/], [[join(folder, "none", "link.txt")], /doesn't exist/],
+    ...["clone", "clone/.git", "worktree", "worktree/docs"].map((inside) => [[join(folder, inside, "link.txt")], /outside the repository/]),
+    [[join(folder, "pointer")], /already a file/]]) {
+    const refused = run(...args);
+    assert.equal(refused.status, 1, args.join()); assert.match(refused.stderr, message); assert.equal(refused.stdout, "");
+    assert.equal(await kept(), before);
   }
+  const made = run(file);
+  assert.equal(made.status, 0, made.stderr);
+  const [, key] = /^https:\/\/dev\.staffstrangerscoffee\.com\/staging\/open#([\w-]{32})\n$/.exec(await readFile(file, "utf8"));
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  assert.ok(!(made.stdout + made.stderr).includes(key)); assert.ok(made.stdout.includes(file));
+  assert.deepEqual(JSON.parse(await kept()), { sha256: sha256(key) });
+  assert.doesNotThrow(() => checkStaging(stagingConfig(production, sha256(key)), production, {}));
+
+  const after = await kept(), again = run(file);
+  assert.equal(again.status, 1); assert.match(again.stderr, /already a file/); assert.equal(await kept(), after); assert.ok((await readFile(file, "utf8")).includes(key));
+  assert.equal(run(join(folder, "second.txt")).status, 0); assert.notEqual(await kept(), after);
+});
+
+test("the guide gives the words a first run on main ends with", async (t) => {
+  const { app } = await copy(t);
+  await writeFile(join(app, "package.json"), "{}"); // main has no deploy:staging until this goes live
+  const { status, stderr } = spawnSync("npm", ["run", "deploy:staging"], { cwd: app, encoding: "utf8" }), words = 'Missing script: "deploy:staging"';
+  assert.equal(status, 1); assert.ok(stderr.includes(words), stderr);
+  assert.ok((await readFile(ROOT + "/docs/staging.md", "utf8")).includes(words));
+});
+
+test("no secret is asked for: the script, the site and the guides mention no passcode", async () => {
+  for (const file of ["scripts/deploy-staging.mjs", "scripts/go-live.mjs", "src/staging.ts", "src/stagingPages.ts", "src/http.ts", "docs/staging.md", "README-deploy.md", "CLAUDE.md"]) {
+    assert.doesNotMatch(await readFile(`${ROOT}/${file}`, "utf8"), /STAGING_PASSCODE|STAGING_SETUP_CODE|staging'?s? passcode/i, file);
+  }
+  assert.doesNotMatch(await readFile(ROOT + "/scripts/deploy-staging.mjs", "utf8"), /secrets-file/);
 });
 
 test("the live config and its deploy command have no staging switch", async () => {
