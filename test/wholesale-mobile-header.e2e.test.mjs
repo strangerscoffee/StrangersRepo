@@ -92,7 +92,7 @@ for (const colorScheme of ['light','dark']) test(`compact mobile header ${colorS
       assert.equal(await page.locator('#account-dialog').isVisible(),true); assert.equal(await page.locator('#account-form [name="contact"]').inputValue(),'Draft survives resizing');
       await page.setViewportSize({width,height:852}); await page.waitForFunction(()=>innerWidth<=700);
       assert.equal(await page.locator('#account-form [name="contact"]').inputValue(),'Draft survives resizing');
-      await page.locator('#account-dialog [data-close]').first().click(); await page.locator('#account-dialog').waitFor({state:'hidden'});
+      await page.locator('#account-dialog [data-close]').first().click(); await page.getByRole('button',{name:'Close without saving'}).click(); await page.locator('#account-dialog').waitFor({state:'hidden'});
       await page.waitForFunction(()=>document.activeElement===document.getElementById('account-toggle'));
       await page.locator('#products article button[type="submit"]').first().click(); assert.equal(await page.locator('#basket-count').textContent(),'1');
       await page.locator('.site-header [data-basket]').click(); await page.locator('#basket-dialog[open]').waitFor(); assert.equal((await measure()).height,before.height);

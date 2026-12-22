@@ -74,7 +74,7 @@ test('buyers see upcoming confirmed and projected dates across locations and can
       await page.getByRole('button',{name:'Upcoming',exact:true}).click();
       const panel = page.getByRole('region',{name:'Upcoming deliveries'});
       await panel.getByText('CONFIRMED-CAFÉ',{exact:true}).waitFor();
-      await panel.getByText('Roastery · Roastery collection',{exact:true}).waitFor();
+      await panel.getByText('Roastery · Collect from the Roastery',{exact:true}).waitFor();
       const confirmed = panel.getByText('Confirmed',{exact:true});
       assert.equal(await confirmed.count(),2);
       const projected = panel.getByText('Projected',{exact:true});
@@ -101,7 +101,7 @@ test('buyers see upcoming confirmed and projected dates across locations and can
       await panel.getByText('CONFIRMED-CAFÉ',{exact:true}).waitFor();
       failure = false;
       await refresh.press('Enter');
-      await panel.getByText(/^Through /).waitFor();
+      await panel.getByText(/^Up to /).waitFor();
     } finally {
       await context.close();
     }

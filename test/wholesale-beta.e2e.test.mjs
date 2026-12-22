@@ -58,12 +58,12 @@ async function cartKey(page) {
 }
 async function assertEmptyCart(page, { stored = true } = {}) {
   assert.equal(await page.locator("#order-items [data-line]").count(), 0, "confirmed lines leave the rendered cart");
-  assert.match(await page.locator("#order-items").textContent(), /Your order is empty/);
+  assert.match(await page.locator("#order-items").textContent(), /Your basket is empty/);
   assert.equal(await page.locator("#basket-count").textContent(), "0");
   assert.equal(await page.locator("#basket-count").isHidden(), true);
   assert.equal(await page.locator("#order-totals").isHidden(), true);
   assert.equal(await page.locator("#subtotal").textContent(), "£0.00");
-  assert.equal(await page.locator("#mobile-packs").textContent(), "0 packs");
+  assert.equal(await page.locator("#mobile-packs").textContent(), "0 bags · 0 kg");
   assert.equal(await page.locator("#mobile-total").textContent(), "£0.00");
   assert.equal(await page.locator("#mobile-basket").isHidden(), true);
   assert.equal(await page.locator("#review-order").isDisabled(), true, "the confirmed cart cannot be placed again");
@@ -252,7 +252,7 @@ test("beta checkout: a saved order with a lost response is recovered after reloa
     await page.locator("#products article").first().waitFor();
     await openWholesaleBasket(page); await page.locator("#review-order").click();
     await page.locator("#preview-complete").waitFor();
-    assert.match(await page.locator("#complete-message").textContent(), new RegExp(saved.body.order.id));
+    assert.match(await page.locator("#complete-message").textContent(), new RegExp(saved.body.order.id.slice(0, 9)));
     assert.equal(await page.locator("#complete-total").textContent(), "£18.00");
     assert.match(await page.locator("#complete-payment-terms").textContent(), /30 days from invoice/);
     assert.equal((await ownOrders(customer.id)).length, 1, "recovering a receipt cannot submit a duplicate order");
@@ -297,7 +297,7 @@ test("beta checkout: an unsent request survives reload and retries its exact rev
     const orders = await ownOrders(customer.id);
     assert.equal(orders.length, 1);
     assert.equal(orders[0].reference, "BETA-FROZEN-REFERENCE");
-    assert.match(await page.locator("#complete-message").textContent(), new RegExp(orders[0].id));
+    assert.match(await page.locator("#complete-message").textContent(), new RegExp(orders[0].id.slice(0, 9)));
     await assertReceiptStaysCleared(page);
   } finally { await context.close(); }
 });
@@ -320,7 +320,7 @@ test("beta checkout: malformed success JSON preserves recovery of an order that 
     await page.locator("#products article").first().waitFor();
     await openWholesaleBasket(page); await page.locator("#review-order").click();
     await page.locator("#preview-complete").waitFor();
-    assert.match(await page.locator("#complete-message").textContent(), new RegExp(saved.body.order.id));
+    assert.match(await page.locator("#complete-message").textContent(), new RegExp(saved.body.order.id.slice(0, 9)));
     assert.equal((await ownOrders(customer.id)).length, 1, "invalid confirmation data cannot discard the saved attempt and create a new order");
     await assertReceiptStaysCleared(page);
   } finally { await context.close(); }

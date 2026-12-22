@@ -243,7 +243,7 @@ test('an expired invoice visibility check cannot sign out a later My orders visi
     await post('/api/wholesale/auth/logout', {}, previous);
     checkPrevious.resolve();
     assert.equal(await previousStatus.promise, 401);
-    await page.getByRole('button', { name: 'Close order history' }).click();
+    await page.getByRole('button', { name: 'Close my orders' }).click();
 
     const current = (await post('/api/wholesale/auth/login', credentials)).cookie;
     await useSession(current);

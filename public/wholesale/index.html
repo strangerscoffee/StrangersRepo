@@ -27,17 +27,18 @@
   <header class="site-header wrap">
     <a class="brand" id="preview-home" href="/wholesale/" aria-label="Strangers Wholesale home"><img class="brand-mark" src="/mark.svg" width="32" height="34" alt=""><span class="brand-name">Strangers Wholesale</span></a>
     <div class="header-tools">
-      <button class="basket-link" type="button" data-basket aria-label="View your order, 0 bags">
+      <button class="basket-link" type="button" data-basket aria-label="View your basket, 0 bags">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3h3l3 12h11l3-9H6M9 19a1 1 0 1 0 0 .01M18 19a1 1 0 1 0 0 .01"/></svg>
-        <span class="basket-label">Your order</span><span class="basket-count" id="basket-count" hidden>0</span>
+        <span class="basket-label">Your basket</span><span class="basket-count" id="basket-count" hidden>0</span>
       </button>
       <button class="account-toggle" id="account-toggle" type="button" popovertarget="wholesale-account" aria-controls="wholesale-account" aria-expanded="false" aria-label="Account menu"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg><span id="account-greeting">Account</span></button>
       <div class="header-account" id="wholesale-account" popover="auto" role="group" aria-label="Account menu">
         <span class="identity-pill"><span class="account-caption" id="account-menu-greeting">Hi</span><strong id="signed-in-name">…</strong></span>
         <div class="account-buttons">
-          <button class="text-button" type="button" id="my-orders" data-order-history aria-label="My orders and invoices"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></svg><span><strong>Orders &amp; invoices</strong><small>Track orders, reorder and view invoices</small></span></button>
+          <button class="text-button" type="button" id="my-orders" data-order-history><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></svg><span><strong>My orders</strong><small>Track orders, order again and see invoices</small></span></button>
           <button class="text-button" type="button" id="my-account" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg><span><strong>Business details</strong><small>Contact and delivery information</small></span></button>
           <a class="nav-link" id="admin-wholesale-link" href="/admin#wholesale" hidden>Admin · Wholesale <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
+          <a class="text-button" id="account-help" href="mailto:sales@strangerscoffee.com"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v12H4zM4 7l8 6 8-6"/></svg><span><strong>Help</strong><small>Email sales@strangerscoffee.com</small></span></a>
           <button class="text-button account-sign-out" type="button" id="preview-sign-out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v16h5M14 7l5 5-5 5M8 12h11"/></svg>Sign out</button>
         </div>
       </div>
@@ -52,10 +53,10 @@
       <button class="announcement-close" id="announcement-close" type="button" aria-label="Hide this announcement">×</button>
     </aside>
     <div class="page-heading"><h1>Wholesale</h1></div>
-    <p class="account-hold" id="account-hold" role="status" hidden>Your account is on hold. Contact Strangers before placing an order.</p>
+    <p class="account-hold" id="account-hold" role="status" hidden>Your account is on hold. <a class="link-button" href="mailto:sales@strangerscoffee.com">Contact Strangers</a> before placing an order.</p>
     <div class="shop-layout">
       <section class="catalogue" id="coffee" aria-labelledby="coffee-title">
-        <div class="section-heading"><div class="catalogue-title"><h2 id="coffee-title">Coffee</h2><span class="product-count" id="product-count" role="status"><span class="sc-sr-only">Loading coffees…</span></span></div><div class="mobile-catalogue-actions"></div><div class="repeat-shortcut" id="repeat-shortcut" hidden><div class="repeat-copy"><strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg>Order again</strong><span id="repeat-summary"></span></div><button class="text-button" id="repeat-last-order" type="button">Review</button></div></div>
+        <div class="section-heading"><div class="catalogue-title"><h2 id="coffee-title">Coffee</h2><span class="product-count" id="product-count" role="status"><span class="sc-sr-only">Loading coffees…</span></span></div><div class="mobile-catalogue-actions"></div><div class="repeat-shortcut" id="repeat-shortcut" hidden><div class="repeat-copy"><strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg>Last order</strong><span id="repeat-summary"></span></div><button class="text-button" id="repeat-last-order" type="button">Order again</button></div></div>
         <div class="catalogue-tools">
 
           <div id="sort-menu" class="sort-menu" popover role="menu" aria-label="Sort coffee"><p id="sort-basis">Sort by 1 kg bag price</p><button type="button" role="menuitemradio" aria-checked="true" data-sort="catalogue"><span>Catalogue order</span><span class="sort-check" aria-hidden="true">✓</span></button><button type="button" role="menuitemradio" aria-checked="false" data-sort="price-asc"><span>Price: low to high</span><span class="sort-check" aria-hidden="true">✓</span></button><button type="button" role="menuitemradio" aria-checked="false" data-sort="price-desc"><span>Price: high to low</span><span class="sort-check" aria-hidden="true">✓</span></button></div>
@@ -73,41 +74,43 @@
         </div>
         <div class="active-filter-bar" id="active-filter-bar" hidden><span id="active-filter-summary"></span><button class="text-button" type="button" data-clear-coffee>Clear filters</button></div>
         <div class="catalogue-status" id="catalogue-status"><div class="sc-skeleton sc-skeleton-products" role="status" aria-label="Loading your coffee…"><span class="sc-sr-only">Loading your coffee…</span><div class="sc-sk-shapes" aria-hidden="true"><div class="sc-sk-card"><span class="sc-sk-bar sc-sk-photo"></span><div class="sc-sk-copy"><span class="sc-sk-bar sc-sk-title"></span><span class="sc-sk-bar sc-sk-line"></span><span class="sc-sk-bar sc-sk-short"></span></div></div><div class="sc-sk-card"><span class="sc-sk-bar sc-sk-photo"></span><div class="sc-sk-copy"><span class="sc-sk-bar sc-sk-title"></span><span class="sc-sk-bar sc-sk-line"></span><span class="sc-sk-bar sc-sk-short"></span></div></div></div></div></div><button class="text-button" id="retry-catalogue" type="button" hidden>Try loading again</button><div class="product-grid" id="products"></div>
-        <div class="no-results" id="no-results" hidden><h3>No coffees found.</h3><p>Try another origin, name or tasting note.</p><button class="text-button" type="button" id="reset-filters">Show all coffee <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg></button></div>
+        <div class="no-results" id="no-results" hidden><h3>No coffees found.</h3><p>Try another origin, name or tasting note.</p><button class="text-button" type="button" id="reset-filters">Show all coffee</button></div>
         <noscript><p class="no-results">Please enable JavaScript to browse coffee and place your order.</p></noscript>
       </section>
 
       <dialog id="basket-dialog" aria-labelledby="order-title"><aside class="order-column" id="your-order" aria-labelledby="order-title" tabindex="-1">
         <div class="order-panel">
-          <div class="order-heading"><h2 id="order-title">Your order</h2><span class="order-count" id="order-count" hidden></span><button class="close-button" type="button" data-close aria-label="Close basket">×</button></div>
-          <div id="order-items" tabindex="0" role="region" aria-label="Coffee in your order"></div>
+          <div class="order-heading"><h2 id="order-title">Your basket</h2><span class="order-count" id="order-count" hidden></span><button class="close-button" type="button" data-close aria-label="Close basket">×</button></div>
+          <div id="order-items" tabindex="0" role="region" aria-label="Coffee in your basket"></div>
           <div class="order-totals" id="order-totals" hidden>
             <div class="weight-total"><span>Total coffee</span><span id="total-weight">0 kg</span></div>
             <div class="subtotal"><span>Coffee subtotal</span><strong id="subtotal">£0.00</strong></div>
             <fieldset class="delivery-options basket-method" id="basket-method"><legend>How you'll get it</legend><label><input type="radio" name="basket-method" value="dispatch" checked><span>Delivery</span></label><label><input type="radio" name="basket-method" value="collection"><span>Collect from the Roastery</span></label></fieldset>
             <div class="basket-delivery price-summary"><span id="basket-delivery-label">Delivery</span><strong id="basket-delivery">£0.00</strong></div>
-            <div class="basket-estimate price-summary"><span>Estimated total</span><strong id="basket-estimate">£0.00</strong></div>
-            <p class="terms-note" id="delivery-note">Delivery £7.44 including VAT, free on orders of £250 or more. No charge for roastery collection.</p>
+            <div class="basket-estimate price-summary"><span>Order total</span><strong id="basket-estimate">£0.00</strong></div>
+            <p class="terms-note" id="delivery-note">Delivery £7.44 including VAT, free on orders of £250 or more. Collecting from the Roastery is free.</p>
           </div>
           <p class="minimum-note" id="minimum-note" role="status" hidden></p>
           <p class="review-address-note" id="remaining-sites-problem" role="status" tabindex="-1" hidden></p>
-          <button class="button button-dark review-button" id="review-order" type="button" disabled>Review order <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg></button><button class="link-button" id="leave-remaining-sites" type="button" hidden>Leave remaining sites unplaced</button>
+          <button class="button button-dark review-button" id="review-order" type="button" disabled>Review order</button><button class="link-button" id="leave-remaining-sites" type="button" hidden>Leave remaining sites unplaced</button>
           <div class="basket-meta"><span class="small-dot" aria-hidden="true"></span><span id="basket-storage-note">Your basket stays on this browser.</span></div>
         </div>
       </aside></dialog>
     </div>
   </main>
 
-  <footer class="site-footer wrap"><div class="footer-panel"><a class="footer-brand" href="#coffee"><img src="/mark.svg" width="28" height="28" alt=""><strong>Strangers Coffee Company</strong></a><nav class="footer-actions" aria-label="Wholesale footer"><button type="button" data-terms aria-label="Terms and conditions">Terms</button><a href="https://strangerscoffee.com/" target="_blank" rel="noopener noreferrer">Website <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg><span class="sr-only">(opens in a new tab)</span></a></nav></div></footer>
+  <footer class="site-footer wrap"><div class="footer-panel"><a class="footer-brand" href="#coffee"><img src="/mark.svg" width="28" height="28" alt=""><strong>Strangers Coffee Company</strong></a><nav class="footer-actions" aria-label="Wholesale footer"><a href="mailto:sales@strangerscoffee.com">Help</a><button type="button" data-terms aria-label="Terms and conditions">Terms</button><a href="privacy">Privacy</a><a href="https://strangerscoffee.com/" target="_blank" rel="noopener noreferrer">Website <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg><span class="sr-only">(opens in a new tab)</span></a></nav></div></footer>
 
-  <div class="mobile-basket" id="mobile-basket" hidden><div><span id="mobile-packs">0 packs</span><strong id="mobile-total">£0.00</strong></div><button class="button button-dark" type="button" data-basket>View order <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg></button></div>
+  <section class="mobile-basket" id="mobile-basket" aria-label="Your basket so far" hidden>
+    <div class="mobile-basket-main"><div class="mobile-basket-sum"><span id="mobile-packs">0 bags</span><strong id="mobile-total">£0.00</strong></div><button class="button button-dark" type="button" data-basket>View basket</button></div>
+    <div class="order-progress" id="mobile-progress" hidden><span class="order-progress-track" id="mobile-progress-track" aria-hidden="true"><span id="mobile-progress-fill"></span></span><span id="mobile-progress-text"></span></div>
+  </section>
   <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <dialog id="review-dialog" aria-labelledby="review-title">
     <div class="dialog-inner">
-      <div class="dialog-chrome"><button class="close-button" type="button" data-close aria-label="Close order review">×</button></div>
+      <div class="dialog-chrome task-dialog-heading"><h2 id="review-title">Review your order</h2><h2 id="complete-title" hidden>Order received</h2><button class="close-button" type="button" data-close aria-label="Close order review">×</button></div>
       <div id="review-content">
-        <p class="eyebrow">YOUR WHOLESALE ORDER</p><h2 id="review-title">Review your order</h2>
         <div id="review-items" class="review-items"></div>
         <div class="review-subtotal"><span>Coffee subtotal</span><strong id="review-total">£0.00</strong></div>
         <div class="review-subtotal review-delivery"><span id="review-delivery-label">Delivery</span><strong id="review-delivery">£0.00</strong></div>
@@ -115,29 +118,41 @@
         <div class="review-subtotal review-grand" id="review-all-sites" hidden><span id="review-all-sites-label"></span><strong id="review-all-sites-total"></strong></div>
         <p class="terms-note" id="review-delivery-note"></p>
         <form id="review-form">
-          <fieldset class="delivery-options"><legend>Delivery preference</legend><label><input type="radio" name="delivery" value="dispatch" checked><span>Send it to me</span></label><label><input type="radio" name="delivery" value="collection"><span>Roastery collection</span></label></fieldset>
+          <fieldset class="delivery-options"><legend>How you'll get it</legend><label><input type="radio" name="delivery" value="dispatch" checked><span>Delivery</span></label><label><input type="radio" name="delivery" value="collection"><span>Collect from the Roastery</span></label></fieldset>
           <div class="business-summary" id="review-business-block" hidden><span>Business</span><strong id="review-business"></strong></div>
           <label class="form-field" id="staff-business-field">Business name<input name="business" maxlength="120" autocomplete="organization"></label>
-          <div class="review-location-field" id="review-location-block" hidden><span class="field-label" id="review-location-label">Delivery location</span><input type="hidden" name="locationId"><button class="location-picker" type="button" id="review-location" aria-haspopup="dialog" aria-controls="location-choice-dialog"><span id="review-location-name"></span><span aria-hidden="true">⌄</span></button></div>
+          <div class="review-location-field" id="review-location-block" hidden><span class="field-label" id="review-location-label">Delivery location</span><input type="hidden" name="locationId"><button class="location-picker" type="button" id="review-location" aria-haspopup="dialog" aria-controls="location-choice-dialog"><span id="review-location-name"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></div>
           <p class="dialog-intro" id="delivery-summary"></p><button class="text-button" type="button" id="review-account" hidden>Edit delivery details</button>
-          <fieldset class="more-sites" id="review-more-sites" hidden><legend>Send to more sites <span>(optional)</span></legend><p class="more-sites-hint">Each ticked site gets the same bags as its own order, with its own delivery charge and invoice.</p><div class="more-site-choices" id="more-site-choices"></div><p class="review-address-note" id="review-more-address-note" role="status" hidden></p></fieldset>
+          <fieldset class="more-sites" id="review-more-sites" hidden><legend>Send to more sites <span>(optional)</span></legend><p class="more-sites-hint">Each ticked site gets the same bags as its own order, with its own delivery charge and invoice.</p><div class="more-site-choices" id="more-site-choices"></div></fieldset>
           <p class="payment-terms" id="review-payment-terms"></p>
           <label class="form-field">Purchase reference <span>(optional)</span><input name="reference" maxlength="80" placeholder="e.g. Your café name or PO number" autocomplete="off"></label>
           <label class="form-field">Additional comments or order information <span>(optional)</span><textarea name="customerNote" id="review-customer-note" rows="3" maxlength="1000" placeholder="e.g. Use our own custom labels"></textarea></label>
           <fieldset class="standing-request" id="review-standing" hidden><legend>Standing order <span>(optional)</span></legend><label class="standing-toggle"><input type="checkbox" name="standingRequest" id="review-standing-check"><span><b>Repeat this order</b><small>Ask us to send the same coffee regularly. We'll confirm it and choose the day it's dispatched.</small></span></label><label class="form-field" id="review-standing-every" hidden>How often<select name="standingEvery"><option value="1">Every week</option><option value="2" selected>Every 2 weeks</option><option value="4">Every 4 weeks</option><option value="month">Every month</option></select></label></fieldset>
-          <div class="checkout-terms" id="checkout-terms"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg><p>By placing this order, you accept the payment terms and conditions set up for your account. <button class="link-button" type="button" data-terms>Read the terms and conditions</button></p></div>
-          <p id="remaining-site-note" role="status" hidden></p><p class="review-address-note" id="review-address-note" role="status" hidden>This location has no delivery address yet. Choose <button class="link-button" type="button" id="review-collect-instead">Roastery collection</button>, or add the address with Edit delivery details.</p><p class="quantity-error" id="preview-submit-error" role="alert" hidden></p><button class="button button-dark" id="submit-preview-order" type="submit">Place order</button>
+          <p id="remaining-site-note" role="status" hidden></p>
           <button class="button button-outline" type="button" data-close>Keep choosing coffee</button>
+          <div class="review-bar">
+            <p class="review-address-note" id="review-address-note" role="status" hidden>This location has no delivery address yet. Choose <button class="link-button" type="button" id="review-collect-instead">Collect from the Roastery</button>, or add the address with Edit delivery details.</p>
+            <p class="review-address-note" id="review-more-address-note" role="status" hidden></p>
+            <p class="quantity-error" id="preview-submit-error" role="alert" hidden></p>
+            <p class="checkout-terms" id="checkout-terms">By placing this order, you accept the payment terms and conditions set up for your account. <button class="link-button" type="button" data-terms>Read the terms</button></p>
+            <div class="review-bar-main"><div class="review-bar-sum"><span id="review-bar-label">Order total</span><strong id="review-bar-total">£0.00</strong></div><button class="button button-dark" id="submit-preview-order" type="submit">Place order</button></div>
+          </div>
         </form>
       </div>
-      <div class="preview-complete" id="preview-complete" hidden><p class="eyebrow">ORDER RECEIVED</p><h2 id="complete-title">Thank you.</h2><p id="complete-total-line">Order total <strong id="complete-total">£0.00</strong></p><p id="complete-message"></p><ul class="complete-orders" id="complete-orders" hidden></ul><p class="quantity-error" id="complete-problem" role="alert" hidden></p><button class="button button-dark" type="button" id="complete-continue" hidden>Place the remaining orders</button><p class="receipt-location" id="complete-location" hidden></p><p class="receipt-location receipt-note" id="complete-note" hidden></p><p class="payment-terms" id="complete-payment-terms"></p><a class="button button-dark" id="complete-dashboard-link" href="/admin#wholesale" hidden>Open Admin · Wholesale</a><button class="button button-outline" type="button" data-close>Back to the coffee</button></div>
+      <div class="preview-complete" id="preview-complete" hidden>
+        <div class="complete-head"><span class="complete-tick" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span><p id="complete-message"></p></div>
+        <p class="complete-total" id="complete-total-line"><span>Order total <small id="complete-total-note"></small></span> <strong id="complete-total">£0.00</strong></p>
+        <ul class="complete-orders" id="complete-orders" hidden></ul><p class="quantity-error" id="complete-problem" role="alert" hidden></p>
+        <p class="receipt-location" id="complete-location" hidden></p><p class="receipt-location receipt-note" id="complete-note" hidden></p><p class="payment-terms" id="complete-payment-terms"></p>
+        <button class="button button-dark" type="button" id="complete-continue" hidden>Place the remaining orders</button><a class="button button-dark" id="complete-dashboard-link" href="/admin#wholesale" hidden>Open Admin · Wholesale</a><button class="button button-dark" type="button" id="complete-my-orders">View my orders</button><button class="button button-outline" type="button" data-close>Back to the coffee</button>
+      </div>
     </div>
   </dialog>
 
   <dialog id="account-dialog" aria-labelledby="account-title"><div class="dialog-inner account-window">
-    <div class="dialog-chrome account-window-header"><div><p class="eyebrow">MY ACCOUNT</p><h2 id="account-title">Business details</h2></div><button class="close-button" type="button" data-close aria-label="Close account">×</button></div>
+    <div class="dialog-chrome task-dialog-heading"><h2 id="account-title">Business details</h2><button class="close-button" type="button" data-close aria-label="Close account">×</button></div>
     <div class="account-window-body" id="account-body" tabindex="-1">
-      <div class="business-summary"><span>Approved business</span><strong id="account-business"></strong><p>Contact Strangers if your business name needs to change.</p></div>
+      <div class="business-summary"><span>Approved business</span><strong id="account-business"></strong><p><a class="link-button" href="mailto:sales@strangerscoffee.com">Contact Strangers</a> if your business name needs to change.</p></div>
       <section class="account-card" id="account-conflicts" aria-labelledby="account-conflicts-title" hidden>
         <h3 id="account-conflicts-title" tabindex="-1">Review changed details</h3>
         <p>These details changed while you were editing. Choose what to keep, then select Save details.</p>
@@ -155,7 +170,7 @@
           <label class="form-field">Postcode<input name="postcode" autocapitalize="characters" spellcheck="false" maxlength="20" autocomplete="postal-code"></label>
           <label class="form-field">Delivery notes <span>(optional)</span><textarea name="deliveryNotes" maxlength="1000" rows="2"></textarea></label>
         </section>
-        <section class="saved-locations account-card" aria-labelledby="account-locations-title"><div class="location-section-heading"><h3 id="account-locations-title">Saved locations</h3><button class="text-button" type="button" id="add-location">Add location</button></div><p class="location-hint">Choose a saved location when ordering. Changes are saved with your account details.</p><div id="account-locations"></div><p class="location-hint" id="location-limit-note" hidden>You can save up to 20 locations.</p></section>
+        <section class="saved-locations account-card" aria-labelledby="account-locations-title"><div class="location-section-heading"><h3 id="account-locations-title">Saved locations</h3><button class="text-button" type="button" id="add-location">Add location</button></div><p class="location-hint">Choose one when you order. Changes to locations are saved straight away.</p><div id="account-locations"></div><p class="location-hint" id="location-limit-note" hidden>You can save up to 20 locations.</p></section>
       </div></form>
       <div class="account-secondary-grid">
         <section class="account-terms account-card" aria-labelledby="account-terms-title"><h3 id="account-terms-title">Payment terms</h3><p id="account-payment-terms"></p><p id="account-payment-note"></p><button class="link-button" type="button" data-terms>Terms and conditions</button></section>
@@ -167,13 +182,18 @@
         </form></details>
       </div>
     </div>
-    <div class="account-save-bar" id="account-save-bar"><p class="quantity-error" id="account-error" role="alert" hidden></p><span>Save your contact and location changes together.</span><button class="button button-dark" id="save-account" type="submit" form="account-form">Save details</button></div>
+    <div class="account-save-bar" id="account-save-bar"><p class="quantity-error" id="account-error" role="alert" hidden></p><span id="account-save-note" role="status">Save your contact and address changes here.</span><button class="button button-dark" id="save-account" type="submit" form="account-form">Save details</button></div>
+  </div></dialog>
+  <dialog id="account-unsaved-dialog" aria-labelledby="account-unsaved-title"><div class="dialog-inner">
+    <div class="dialog-chrome task-dialog-heading"><h2 id="account-unsaved-title">Save your changes?</h2><button class="close-button" type="button" data-close aria-label="Keep editing">×</button></div>
+    <p class="dialog-intro">You’ve changed your business details but haven’t saved them yet.</p>
+    <div class="location-actions"><button class="button button-dark" type="button" id="account-unsaved-save">Save details</button><button class="button button-outline" type="button" id="account-unsaved-discard">Close without saving</button><button class="text-button" type="button" data-close>Keep editing</button></div>
   </div></dialog>
   <dialog id="orders-dialog" aria-labelledby="orders-title"><div class="dialog-inner history-window">
-    <div class="dialog-chrome history-window-header"><div><p class="eyebrow">MY ORDERS</p><h2 id="orders-title">Order history</h2></div><button class="close-button" type="button" data-close aria-label="Close order history">×</button></div>
+    <div class="dialog-chrome task-dialog-heading"><h2 id="orders-title">My orders</h2><button class="close-button" type="button" data-close aria-label="Close my orders">×</button></div>
     <div class="history-sections" role="group" aria-label="My orders views"><button class="button button-outline" id="history-orders" type="button" aria-pressed="true">Orders</button><button class="button button-outline" id="history-upcoming" type="button" aria-pressed="false" hidden>Upcoming</button><button class="button button-outline" id="history-invoices" type="button" aria-pressed="false" hidden>Invoices</button></div>
     <div class="history-window-body" id="orders-body" tabindex="-1">
-    <section id="orders-panel" aria-label="Order history"><button class="invoice-account-note" id="history-invoice-note" type="button" hidden></button><div class="history-toolbar"><p>Track your coffee or build a repeat basket.</p><button class="text-button refresh-button" id="refresh-orders" type="button" aria-label="Refresh orders" title="Refresh orders" aria-busy="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></button></div>
+    <section id="orders-panel" aria-label="Orders"><button class="invoice-account-note" id="history-invoice-note" type="button" hidden></button><div class="history-toolbar"><p>Track your orders, or order the same again.</p><button class="text-button refresh-button" id="refresh-orders" type="button" aria-label="Refresh orders" title="Refresh orders" aria-busy="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></button></div>
     <div class="history-toolbar" id="invoice-access-notice" hidden>
       <p id="invoice-access-message" role="status"></p>
       <button class="button button-outline" id="retry-invoice-access" type="button" aria-describedby="invoice-access-message">Retry invoice check</button>
@@ -183,7 +203,7 @@
     <div id="order-history"></div>
     <button class="button button-outline history-more" id="history-more" type="button" hidden>Load earlier orders</button></section>
     <section id="upcoming-panel" aria-label="Upcoming deliveries" hidden>
-      <div class="history-toolbar"><p>Confirmed dispatch and collection dates, plus projected standing orders through the next six weeks.</p>
+      <div class="history-toolbar"><p>Confirmed dispatch and collection days, and your standing orders for the next six weeks.</p>
         <button class="text-button refresh-button" id="refresh-upcoming" type="button" aria-label="Refresh upcoming deliveries" title="Refresh upcoming deliveries"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></button>
       </div>
       <p class="history-count" id="upcoming-status" role="status"></p>
@@ -225,11 +245,11 @@
     </form>
     <div id="standing-skip" hidden>
       <p class="quantity-error" id="standing-skip-error" role="alert" hidden></p>
-      <div class="reorder-actions"><button class="button button-dark" id="standing-skip-confirm" type="button">Skip this delivery</button><button class="button button-outline" type="button" data-close>Keep it</button></div>
+      <div class="reorder-actions"><button class="button button-danger" id="standing-skip-confirm" type="button">Skip this delivery</button><button class="button button-outline" type="button" data-close>Keep it</button></div>
     </div>
   </div></dialog>
   <dialog id="reorder-dialog" aria-labelledby="reorder-title"><div class="dialog-inner">
-    <div class="dialog-chrome task-dialog-heading"><h2 id="reorder-title">Build a repeat basket</h2><button class="close-button" type="button" data-close aria-label="Close repeat order">×</button></div>
+    <div class="dialog-chrome task-dialog-heading"><h2 id="reorder-title">Order again</h2><button class="close-button" type="button" data-close aria-label="Close repeat order">×</button></div>
     <p class="dialog-intro" id="reorder-summary"></p>
     <div id="reorder-items" class="review-items"></div>
     <section class="reorder-skipped" id="reorder-skipped" hidden><h3>Not added</h3><ul id="reorder-skipped-items"></ul></section>
@@ -239,7 +259,7 @@
   </div></dialog>
   <dialog id="location-dialog" aria-labelledby="location-title"><div class="dialog-inner">
     <div class="dialog-chrome task-dialog-heading"><h2 id="location-title">Add location</h2><button class="close-button" type="button" data-close aria-label="Close location editor">×</button></div>
-    <p class="dialog-intro">Save this location with your account details, then choose it when ordering.</p>
+    <p class="dialog-intro">Once it’s saved you can choose it when you order.</p>
     <form id="location-form">
       <label class="form-field">Location name<input name="name" maxlength="80" placeholder="e.g. City centre café" required></label>
       <label class="form-field">Contact name <span>(optional)</span><input name="contact" maxlength="120" autocomplete="name"></label>
@@ -247,12 +267,12 @@
       <label class="form-field">Delivery address<textarea name="address" maxlength="500" autocomplete="street-address" rows="3" required></textarea></label>
       <label class="form-field">Postcode<input name="postcode" autocapitalize="characters" spellcheck="false" maxlength="20" autocomplete="postal-code" required></label>
       <label class="form-field">Delivery notes <span>(optional)</span><textarea name="deliveryNotes" maxlength="1000" rows="2"></textarea></label>
-      <div class="location-actions"><button class="button button-dark" id="save-location" type="submit">Use in account details</button><button class="button button-outline" type="button" data-close>Cancel</button></div>
+      <div class="location-actions"><button class="button button-dark" id="save-location" type="submit">Save location</button><button class="button button-outline" type="button" data-close>Cancel</button></div>
     </form>
   </div></dialog>
   <dialog id="location-remove-dialog" aria-labelledby="location-remove-title"><div class="dialog-inner">
     <div class="dialog-chrome task-dialog-heading"><h2 id="location-remove-title">Remove location?</h2><button class="close-button" type="button" data-close aria-label="Close location removal">×</button></div>
-    <p class="dialog-intro" id="location-remove-summary"></p><p class="location-hint">Existing orders keep their original delivery details. Save your account details to finish removing this location.</p><div class="location-actions"><button class="button button-danger" type="button" id="confirm-location-remove">Remove location</button><button class="button button-outline" type="button" data-close>Keep location</button></div>
+    <p class="dialog-intro" id="location-remove-summary"></p><p class="location-hint">Existing orders keep their original delivery details.</p><div class="location-actions"><button class="button button-danger" type="button" id="confirm-location-remove">Remove location</button><button class="button button-outline" type="button" data-close>Keep location</button></div>
   </div></dialog>
   <dialog id="location-choice-dialog" aria-labelledby="location-choice-title"><div class="dialog-inner">
     <div class="dialog-chrome task-dialog-heading"><h2 id="location-choice-title">Choose a location</h2><button class="close-button" type="button" data-close aria-label="Close location choices">×</button></div>

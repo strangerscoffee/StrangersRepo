@@ -75,8 +75,8 @@ for (const [device, viewport] of [['phone', { width: 393, height: 720 }], ['desk
         assert.deepEqual(await viewportState(), before, 'dismissing the picker preserves the scrolled catalogue');
       }
 
-      await openPicker(page.getByRole('button', { name: /View your order/ }));
-      const basket = page.getByRole('dialog', { name: 'Your order' });
+      await openPicker(page.getByRole('button', { name: /View your basket/ }));
+      const basket = page.getByRole('dialog', { name: 'Your basket' });
       await basket.waitFor();
       assert.notEqual(await basket.evaluate(node => getComputedStyle(node, '::backdrop').display), 'none', 'the basket still uses its modal backdrop');
       await basket.getByRole('button', { name: 'Close basket' }).click();
@@ -125,7 +125,7 @@ for (const width of [320, 820, 1920]) for (const colorScheme of ['light', 'dark'
         await page.locator('#coffee-search').fill('');
       }
       await page.locator('#repeat-last-order').click(); await page.locator('#reorder-dialog[open]').waitFor();
-      assert.match(await page.locator('#reorder-existing').textContent(), /does not place an order/);
+      assert.match(await page.locator('#reorder-existing').textContent(), /Nothing is ordered yet/);
       assert.equal(await page.locator('#basket-count').textContent(), '0');
       await page.locator('#reorder-dialog [data-close]').first().click();
       assert.equal(await page.locator('#orders-dialog').isVisible(), false, 'closing a catalogue repeat leaves the buyer in the catalogue');

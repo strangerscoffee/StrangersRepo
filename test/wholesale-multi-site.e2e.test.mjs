@@ -369,7 +369,7 @@ for (const [device, viewport] of [["phone", { width: 390, height: 844 }], ["desk
       assert.match(details, /Riverside/);
       assert.match(details, /2 River Street/);
       const repeatAction = history.getByRole("button", { name: "Order again" });
-      const repeat = page.getByRole("dialog", { name: "Build a repeat basket" });
+      const repeat = page.getByRole("dialog", { name: "Order again" });
       for (const dismiss of [
         () => act(repeat.getByRole("button", { name: "Keep current basket" })),
         () => act(repeat.getByRole("button", { name: "Close repeat order" })),
