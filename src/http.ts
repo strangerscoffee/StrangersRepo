@@ -31,7 +31,8 @@ export interface Env {
   SCHEDULED_QUICKBOOKS_QUEUE?: Queue<IntegrationSignal>;
   SCHEDULED_ROYAL_MAIL_QUEUE?: Queue<IntegrationSignal>;
   SCHEDULED_REPORTING_QUEUE?: Queue<IntegrationSignal>;
-  STAGING_LINK_SHA256?: string; // staging only (src/staging.ts): which private link opens it
+  STAGING_LOGIN_SALT?: string; // staging only (src/staging.ts): its built-in login, from staging-login.json
+  STAGING_LOGIN_HASH?: string;
   SETUP_CODE?: string; // creates the first admin and resets an admin password
   SYNC_TOKEN?: string; // older name for SETUP_CODE, still accepted
   WRITE_LIMIT_PER_15_MIN?: string;

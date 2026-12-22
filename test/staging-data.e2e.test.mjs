@@ -3,21 +3,19 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { KEY, origins, startStaging } from "./staging-fixture.mjs";
+import { origins, PASSWORD, startStaging } from "./staging-fixture.mjs";
 
 const require = createRequire(import.meta.url);
 let chromium;
 try { ({ chromium } = require("playwright")); } catch { ({ chromium } = await import("playwright")); }
 
-const PASSWORD = "made-up-password-1", PAGE = origins.diary + "/staging/data";
+const PAGE = origins.diary + "/staging/data";
 const PHONE = { width: 390, height: 844 }, IPAD = { width: 820, height: 1180 }, DESKTOP = { width: 1366, height: 900 };
 let site, browser;
 
 before(async () => {
   site = await startStaging({ https: true });
   await site.open();
-  const made = await site.json("POST", origins.diary + "/api/auth/setup", { name: "Staging Admin", username: "tester", password: "tester-password" });
-  assert.equal(made.status, 200, made.raw);
   const { port } = await site.runtime.ready;
   browser = await chromium.launch({
     ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
@@ -42,19 +40,28 @@ async function open(options = {}) {
   page.on("response", (response) => { if (response.status() === 500) faults.push(`${page.url()} ${response.status()} ${new URL(response.url()).pathname}`); });
   return { context, page, faults };
 }
-async function signIn(page, username, password = PASSWORD, url = origins.diary + "/") {
+/** The closed page's form. */
+async function openStaging(page) {
+  await page.getByLabel("Username").fill("strangers");
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+}
+/** As someone who has opened staging and signed out of its admin. */
+async function signIn(page, username, url = origins.diary + "/signin") {
+  const [name, value] = site.door.split("=");
+  await page.context().addCookies([{ name, value, domain: ".dev.staffstrangerscoffee.com", path: "/", secure: true, httpOnly: true, sameSite: "Lax" }]);
   await page.goto(url);
-  const link = page.getByLabel("Private link");
-  await link.or(page.locator("#username")).first().waitFor();
-  if (await link.isVisible()) { await link.fill(KEY); await page.getByRole("button", { name: "Open staging" }).click(); }
   await page.locator("#username").fill(username);
-  await page.locator("#password").fill(password);
+  await page.locator("#password").fill(PASSWORD);
   await page.locator("#password").press("Enter");
   await page.waitForURL((address) => !address.pathname.endsWith("/signin"));
 }
 let shots = 0;
 async function shoot(page, name) {
   if (process.env.STAGING_SHOTS) await page.screenshot({ path: `${process.env.STAGING_SHOTS}/${String(++shots).padStart(2, "0")}-${name.replace(/\W+/g, "-")}.png` });
+}
+async function shootBoth(page, name) {
+  for (const colorScheme of ["dark", "light"]) { await page.emulateMedia({ colorScheme }); await page.waitForTimeout(500); await shoot(page, `${name} ${colorScheme}`); }
 }
 const wide = (page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
 /** Opens each address, waits for the page to go quiet, and checks it shows what was made, without a fault or a spill. */
@@ -72,32 +79,62 @@ async function visit(page, faults, app, screens) {
   }
 }
 
-test("an admin fills it from the page, with progress, and a lost answer is picked up", async () => {
-  const { context, page, faults } = await open({ viewport: PHONE });
-  await signIn(page, "tester", "tester-password", PAGE);
-  await page.waitForURL(PAGE);
-  const go = page.getByRole("button", { name: "Fill with sample data" });
-  assert.ok(await wide(page) <= 0); await shoot(page, "data before");
-  await page.locator("#password").fill("too-short"); await go.click();
-  assert.equal(await page.locator("#password").evaluate((box) => box.checkValidity()), false);
-  assert.equal(await page.locator("#working").isVisible(), false, "nothing started");
+for (const [size, options] of Object.entries({ phone: { viewport: PHONE, isMobile: true, hasTouch: true }, desktop: { viewport: DESKTOP } })) {
+  test(`the first sign-in fills staging by itself, then opens the page asked for: ${size}`, async () => {
+    await (await site.db()).prepare("DROP TABLE IF EXISTS staging_seed").run(); // as if nothing had been filled
+    let { context, page, faults } = await open(options);
+    // One answer lost on the way back, as when the signal drops: the server did the work, the page never heard. (Done in
+    // the page, because a request replayed by the test itself would leave from this machine, not the test browser.)
+    await page.addInitScript(() => {
+      if (location.pathname !== "/staging/data") return;
+      const real = window.fetch; let steps = 0;
+      window.fetch = async (...args) => { const answer = await real(...args); if (++steps === 4) throw new TypeError("Failed to fetch"); return answer; };
+    });
+    await page.goto(origins.diary + "/orders"); await shootBoth(page, "closed " + size);
+    await openStaging(page);
+    await page.waitForURL(PAGE + "?next=**");
+    await page.getByRole("heading", { name: "Getting staging ready" }).waitFor();
+    await page.waitForFunction(() => document.getElementById("bar")?.value > 0);
+    assert.equal(await page.getByLabel("Password").count(), 0, "it asks for nothing");
+    await page.getByText("tilly.marsh").waitFor(); await page.getByText("larkspur.hotel").waitFor();
+    assert.ok(await wide(page) <= 0); await shootBoth(page, "filling " + size);
 
-  // One answer lost on the way back, as when the signal drops: the server did the work, the page never heard. (Done in
-  // the page, because a request replayed by the test itself would leave from this machine, not the test browser.)
-  await page.evaluate(() => {
-    const real = window.fetch; window.steps = 0;
-    window.fetch = async (...args) => { const answer = await real(...args); if (++window.steps === 4) throw new TypeError("Failed to fetch"); return answer; };
+    // The tab closed part way, then staging opened as usual: it carries on by itself.
+    const at = await page.evaluate(() => document.getElementById("bar").value);
+    await page.close();
+    page = await context.newPage(); page.setDefaultTimeout(20_000);
+    await page.goto(origins.diary + "/orders"); await page.waitForURL(PAGE + "?next=**");
+    await page.waitForFunction((before) => document.getElementById("bar")?.value >= before, at);
+    await page.waitForURL(origins.diary + "/orders", { timeout: 120_000 });
+    await page.getByText("Windmill Street Social").locator("visible=true").first().waitFor();
+    assert.ok(await wide(page) <= 0); await shootBoth(page, "first screen " + size);
+    // The page that did it isn't behind the Back button.
+    await page.goto(PAGE); await page.getByRole("heading", { name: "Sample data" }).waitFor();
+    assert.equal(await page.locator("#working").isVisible(), false);
+    assert.ok(await wide(page) <= 0); await shootBoth(page, "sample data " + size);
+    assert.deepEqual(faults, []);
+    await context.close();
   });
-  await page.locator("#password").fill(PASSWORD); await go.click();
-  await page.locator("#bar").waitFor(); await shoot(page, "data working");
-  await page.locator("#done").waitFor({ timeout: 120_000 });
-  assert.ok(await page.evaluate(() => window.steps) > 20); assert.equal(await page.locator("#problem").isVisible(), false);
-  await shoot(page, "data done");
-  assert.ok(await wide(page) <= 0);
-  await page.reload();
-  await page.getByRole("button", { name: "Start again" }).waitFor();
-  await page.getByText("tilly.marsh").waitFor(); await page.getByText("larkspur.hotel").waitFor();
-  assert.deepEqual(faults, []);
+}
+
+test("a problem while filling says so, and offers to try again or start again", async () => {
+  const { context, page } = await open({ viewport: PHONE });
+  await signIn(page, "strangers");
+  await page.goto(PAGE);
+  let refuse = true;
+  await page.route(PAGE, (route) => route.request().method() === "POST" && refuse ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ code: "seed_failed", message: "Rota: something went wrong" }) }) : route.fallback());
+  const again = page.getByRole("button", { name: "Start again" });
+  await again.click();
+  assert.equal(await page.locator("#problem").isVisible(), false, "not without its confirmation");
+  await page.getByLabel("Clear everything on staging and fill it again").check(); await again.click();
+  await page.getByRole("alert").getByText("Rota: something went wrong").waitFor();
+  await page.getByRole("button", { name: "Try again" }).waitFor(); await again.waitFor();
+  assert.equal(await page.getByRole("link", { name: "Open staging as it is" }).getAttribute("href"), origins.diary + "/");
+  assert.ok(await wide(page) <= 0); await shoot(page, "problem");
+  refuse = false;
+  await page.unroute(PAGE);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await page.waitForURL(origins.diary + "/", { timeout: 120_000 });
   await context.close();
 });
 
@@ -130,9 +167,24 @@ test("an admin: the whole rota and every section of Admin", async () => {
   await visit(page, faults, origins.admin + "/", [
     ["#overview", /Needs attention/i], ["#schedule/week", ["Tilly", "iframe"]], ["#schedule/requests", ["Elsie Thorne", "iframe"]], ["#people", "Tilly Marsh"], ["#sickness", "Nora Quill"],
     ["#wholesale/orders", "Windmill Street Social"], ["#wholesale/orders/all", "Larkspur Hotel"], ["#wholesale/catalogue", "House Blend"], ["#wholesale/insights", /site orders since/],
-    ["#roasting", /SAMPLE-HB-1/], ["#payment-hub", "Payment Hub"], ["#payment-hub/invoices", "SAMPLE001014"], ["#payment-hub/accounts", "Larkspur Hotel"], ["#payment-hub/payments", /Payment/], ["#wholesale/tabs", "Tide Table"],
+    ["#roasting", /SAMPLE-HB-1/], ["#payment-hub", "Payment Hub"], ["#payment-hub/invoices", /SAMPLE0010\d\d/], ["#payment-hub/accounts", "Larkspur Hotel"], ["#payment-hub/payments", /Payment/], ["#wholesale/tabs", "Tide Table"],
     ["#crm", /Customers/], ["#crm/customers", "Harbour Lamp Cafe"], ["#consumer", /Online shop|Shop/], ["#activity", /Activity/], ["#settings", "Settings"], ["#settings/sites", "Roastery"], ["#settings/data", /Backup/i],
   ]);
+  await context.close();
+});
+
+test("a made-up person can look up who else to sign in as, from the yellow bar", async () => {
+  const { context, page, faults } = await open({ viewport: PHONE, isMobile: true, hasTouch: true });
+  await signIn(page, "tilly.marsh");
+  await page.locator("#sc-staging").getByRole("link", { name: "Logins", exact: true }).click();
+  await page.waitForURL(PAGE); await page.getByText("larkspur.hotel").waitFor();
+  assert.equal(await page.getByRole("button").count(), 0, "only strangers can start again");
+  assert.ok(await wide(page) <= 0); await shootBoth(page, "sample data for anyone");
+  // And the ordering site says it where it's needed.
+  await page.goto(origins.wholesale + "/signin"); await page.getByText("sign in as larkspur.hotel").waitFor();
+  assert.ok(await wide(page) <= 0); await shootBoth(page, "ordering sign-in");
+  await page.getByRole("link", { name: "More businesses" }).click(); await page.waitForURL(PAGE);
+  assert.deepEqual(faults, []);
   await context.close();
 });
 
@@ -143,7 +195,7 @@ test("wholesale customers: their coffee, their orders, and the ones with somethi
     ["nettle.row", IPAD, async (page) => { assert.equal(await page.locator("main").getByText(/£\d/).locator("visible=true").count(), 0, "no prices"); }],
   ]) {
     const { context, page, faults } = await open({ viewport });
-    await signIn(page, username, PASSWORD, origins.wholesale + "/signin");
+    await signIn(page, username, origins.wholesale + "/signin");
     await page.getByText("Fazenda Bom Jesus").first().waitFor();
     await look(page);
     await page.waitForLoadState("networkidle");

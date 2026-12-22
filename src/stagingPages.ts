@@ -1,6 +1,6 @@
-// The staging site's own pages and marker (src/staging.ts): the box for the private link, saved emails, scheduled jobs
-// and sample data. Plain server-made HTML, with scripts only on the link's page and the sample data page; every value
-// goes through esc. Kept free of imports, like src/hosts.ts.
+// The staging site's own pages and marker (src/staging.ts): the sign-in form that opens it, saved emails,
+// scheduled jobs and sample data. Plain server-made HTML, with scripts only on the sign-in form (Show) and the sample
+// data page; every value goes through esc. Kept free of imports, like src/hosts.ts.
 export interface SavedEmail {
   id: string; at: number; from: string; to: string[]; subject: string; replyTo?: string; html?: string; text?: string; attachments: string[];
 }
@@ -14,6 +14,7 @@ const style = `:root{color-scheme:light dark}
 body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:light-dark(#17212f,#f0f3f8);background:light-dark(#f4f6f9,#0b0e13)}
 main{max-width:720px;margin:0 auto;padding:28px 20px 48px}
 h2{margin:28px 0 8px;font-size:18px;line-height:1.3}
+h3{margin:20px 0 8px;font-size:16px}
 h1{margin:0 0 8px;font-size:24px;line-height:1.25;overflow-wrap:anywhere}
 p{margin:0 0 16px}
 a{color:light-dark(#1d4f91,#9cc4ff)}
@@ -25,10 +26,12 @@ button:disabled{opacity:.55;cursor:default}
 progress{width:100%;max-width:360px;height:12px;accent-color:light-dark(#1d4f91,#9cc4ff)}
 .check{display:flex;gap:10px;align-items:flex-start;max-width:46em;font-weight:400}
 .check input{flex:none;width:22px;min-height:22px;height:22px;margin:1px 0 0}
+.shown{display:flex;max-width:360px;gap:8px}
+.shown button{flex:none;margin:0;min-width:72px;color:light-dark(#1d4f91,#9cc4ff);background:light-dark(#e4eaf2,#1f2733)}
 [hidden]{display:none!important}
 .problem{color:light-dark(#a3221b,#ffa39c);font-weight:600}
-input+.problem{margin:6px 0 0}
-ul{list-style:none;margin:20px 0;padding:0;border-top:1px solid light-dark(#d5dae2,#2a313d)}
+.shown+.problem{margin:10px 0 0}
+ul{list-style:none;margin:8px 0 20px;padding:0;border-top:1px solid light-dark(#d5dae2,#2a313d)}
 li{border-bottom:1px solid light-dark(#d5dae2,#2a313d);padding:12px 0;overflow-wrap:anywhere}
 li a{display:block;font-weight:600}
 small,dt{color:light-dark(#4b5768,#aab4c3)}
@@ -42,31 +45,28 @@ ${head}<title>${esc(title)} · Strangers staging</title><style>${style}</style><
 
 export const noticePage = (title: string, message: string) => shell(title, message ? `<p>${esc(message)}</p>` : "");
 
-export const linkPage = ({ next, release, problem, script }: { next: string; release: string | null; problem?: string; script?: string }) => shell("Staging site", `
-<p>This is a private test copy of the Strangers Coffee site, with made-up data.</p>
-<p id="opening" role="status" hidden>Opening staging…</p>
-<form id="open" method="post" action="/staging/door"><input type="hidden" name="next" value="${esc(next)}">
-<p>Open it with your private link, or paste the link here.</p>
-<label for="link">Private link</label><input id="link" name="link" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required${problem ? ' aria-invalid="true" aria-describedby="problem"' : ""}>
+export const doorPage = ({ next, release, problem, username = "" }: { next: string; release: string | null; problem?: string; username?: string }) => shell("Strangers staging", `
+<p>A private test copy of the Strangers Coffee site, with made-up data. Sign in to open it.</p>
+<form method="post" action="/staging/door"><input type="hidden" name="next" value="${esc(next)}">
+<label for="username">Username</label><input id="username" name="username" type="text" value="${esc(username)}" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" required>
+<label for="password">Password</label><div class="shown"><input id="password" name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" required${problem ? ' aria-invalid="true" aria-describedby="problem"' : ""}>
+<button type="button" id="show" aria-controls="password" aria-pressed="false" aria-label="Show password" hidden>Show</button></div>
 ${problem ? `<p class="problem" id="problem" role="alert">${esc(problem)}</p>` : ""}
-<div><button>Open staging</button></div></form>
-${script ? `<script src="${esc(script)}"></script>` : ""}`, release ? `<meta name="sc-release" content="${esc(release)}">` : "");
+<div><button>Sign in</button></div></form>
+<script src="/staging/door.js"></script>`, release ? `<meta name="sc-release" content="${esc(release)}">` : "");
 
-export const openScript = `// The private link's page: takes the key out of the address bar at once, then sends it.
-(() => {
-  const form = document.getElementById("open");
-  function open() {
-    const key = location.hash.slice(1);
-    if (!key) return;
-    history.replaceState(null, "", location.pathname);
-    form.hidden = true;
-    document.getElementById("opening").hidden = false;
-    form.link.value = key;
-    form.submit();
-    form.link.value = "";
-  }
-  addEventListener("hashchange", open);
-  open();
+export const doorScript = `(() => {
+  const password = document.getElementById("password"), show = document.getElementById("show");
+  show.hidden = false;
+  show.addEventListener("click", () => {
+    const on = password.type === "password";
+    password.type = on ? "text" : "password";
+    show.textContent = on ? "Hide" : "Show";
+    show.setAttribute("aria-label", on ? "Hide password" : "Show password");
+    show.setAttribute("aria-pressed", String(on));
+  });
+  // Always sent as a password, so the browser offers to save it.
+  password.form.addEventListener("submit", () => { password.type = "password"; });
 })();
 `;
 
@@ -89,28 +89,29 @@ export const jobsPage = (jobs: Record<string, { label: string }>, at: number, ro
 ${at ? `<p role="status"><strong>Ran ${esc(when(at))}.</strong></p><ul>${rows.map(r => `<li>${esc(r.id)} <small>${esc(r.status === "failure" ? "didn't finish" : r.status === "skipped" ? "nothing to do" : "done")}</small></li>`).join("")}</ul>` : ""}
 <form method="post" action="/staging/jobs">${Object.entries(jobs).map(([id, job]) => `<button name="job" value="${esc(id)}">${esc(job.label)}</button>`).join("")}<button name="job" value="">Run all of them</button></form>`);
 
-/* Sample data (src/stagingSeed.ts). The one page here with a script: it asks for one step after another. */
+/* Sample data (src/stagingSeed.ts). Its script asks for one step after another. An empty staging site, or one whose
+   filling was cut short, starts by itself and then goes on to the page asked for. */
 
-export interface SeedShown { phase: "clearing" | "filling" | "done"; unit: number; total: number; label: string; at: number }
+export interface SeedShown { phase: "clearing" | "filling" | "done"; unit: number; total: number; label: string; at: number; failed?: true }
+interface Person { name: string; username: string; what: string }
 
-export const dataPage = (seed: SeedShown | null, minimum: number, people: { name: string; username: string; what: string }[], businesses: { name: string; username: string; what: string }[]) => {
-  const again = !!seed, part = seed && seed.phase !== "done";
-  const accounts = (rows: typeof people) => `<ul>${rows.map(r => `<li><strong>${esc(r.username)}</strong> <small>${esc(r.name)} · ${esc(r.what)}</small></li>`).join("")}</ul>`;
-  return shell("Sample data", `
-<p>Made-up people, businesses and records, so every page of staging has something to show. None of it is real, and nothing is sent.</p>
-${part ? `<p role="status"><strong>The last fill stopped part way.</strong> Continue to finish it, or start again below.</p><p><button type="button" id="continue">Continue</button></p>`
-    : seed ? `<p role="status"><strong>Filled ${esc(when(seed.at))}.</strong> Dates are counted from that day, so start again when it feels old.</p>` : ""}
-<form id="seed" data-again="${again ? 1 : 0}">
-${again ? "<h2>Start again</h2><p>This clears everything on staging, including anything added by hand, and fills it afresh. Accounts made by hand stay, yours included.</p>" : ""}
-<label for="password">One password for all the sample people</label>
-<input id="password" name="password" type="password" autocomplete="new-password" required minlength="${minimum}" maxlength="128" aria-describedby="rule">
-<p id="rule"><small>At least ${minimum} characters. Everyone below, staff and businesses, signs in with it.</small></p>
-${again ? '<label class="check"><input id="sure" type="checkbox" required> <span>Clear everything on staging except accounts made by hand</span></label>' : ""}
-<div><button id="go">${again ? "Start again" : "Fill with sample data"}</button></div></form>
-<div id="working" hidden><p id="now" role="status"></p><progress id="bar" max="1" value="0" aria-label="Progress"></progress><p><small>It takes a minute or two. Keep this page open.</small></p></div>
-<p id="problem" class="problem" role="alert" hidden></p><p id="retry" hidden><button type="button">Try again</button></p>
-<p id="done" role="status" hidden><strong>Done.</strong> Sign in as any of the people below, with the password you chose.</p>
-<h2>Staff</h2>${accounts(people)}<h2>Wholesale businesses</h2>${accounts(businesses)}
+/** `admin`: staging's own, who can fill it. Everyone else just gets the list of who to sign in as. */
+export const dataPage = (seed: SeedShown | null, admin: boolean, next: string, people: Person[], businesses: Person[]) => {
+  const filled = seed?.phase === "done";
+  const accounts = (rows: Person[]) => `<ul>${rows.map(r => `<li><strong>${esc(r.username)}</strong> <small>${esc(r.name)} · ${esc(r.what)}</small></li>`).join("")}</ul>`;
+  const who = `<h2>Who you can sign in as</h2><p>Everyone here has the same password as staging itself. Sign out first, then use one of these usernames.</p>
+<h3>Staff</h3>${accounts(people)}<h3>Wholesale businesses</h3>${accounts(businesses)}`;
+  if (!admin) return shell("Sample data", `<p>${filled ? "Made-up people, businesses and records. To start it all again, sign in as <strong>strangers</strong>." : "Staging has no sample data yet. Sign in as <strong>strangers</strong> to add it."}</p>${who}`);
+  return shell(filled ? "Sample data" : "Getting staging ready", `
+<div id="working" data-next="${esc(next)}" data-start="${filled ? "" : seed ? "step" : "start"}"${filled ? " hidden" : ""}><p>Adding made-up people, orders and records. It usually takes less than a minute. Keep this page open: the site opens by itself when it's done.</p>
+<p id="now" role="status">Starting</p><progress id="bar" max="1" value="0" aria-label="Progress"></progress></div>
+<p id="problem" class="problem" role="alert" hidden></p><p id="retry" hidden><button type="button">Try again</button> <a id="leave" href="${esc(next)}">Open staging as it is</a></p>
+${filled ? `<p>Made-up people, businesses and records, so every page of staging has something to show. None of it is real, and nothing is sent.</p>
+<p>Filled ${esc(when(seed.at))}. Dates are counted from that day, so start again when it feels old.</p>` : ""}
+<form id="again"${filled ? "" : " hidden"}><h2>Start again</h2><p>This clears everything on staging, including anything added by hand, and fills it afresh. The staging login and accounts made by hand stay.</p>
+<label class="check"><input type="checkbox" required> <span>Clear everything on staging and fill it again</span></label>
+<div><button>Start again</button></div></form>
+${who}
 <p><a href="/staging/outbox">Emails</a> · <a href="/staging/jobs">Scheduled jobs</a></p>
 <script src="/staging/data.js"></script>`);
 };
@@ -125,47 +126,36 @@ export const dataScript = `// Sample data on staging: one small step after anoth
     return data;
   };
   const wait = ms => new Promise(done => setTimeout(done, ms));
-  function progress(state) {
-    $("now").textContent = state.phase === "clearing" ? "Clearing" : state.label;
-    $("bar").value = state.phase === "clearing" ? 0 : state.unit / state.total;
-  }
-  let running = false;
-  async function run(first) {
-    if (running) return;
-    running = true;
-    show("problem", false); show("retry", false); show("done", false); show("working", true);
-    for (const button of document.querySelectorAll("button")) button.disabled = true;
+  let first = null; // what to ask for before the steps
+  async function run() {
+    show("problem", false); show("retry", false); show("working", true);
+    show("again", false);
+    let missed = 0;
     try {
-      let state = first ? await post(first) : null, missed = 0;
-      if (state) show("seed", false);
-      while (!state || state.phase !== "done") {
-        if (state) progress(state);
-        try { state = await post({ action: "step" }); missed = 0; }
-        catch (error) {
+      for (;;) {
+        try {
+          const state = await post(first || { action: "step" });
+          first = null; missed = 0;
+          if (state.phase === "done") return location.replace($("working").dataset.next);
+          $("now").textContent = state.phase === "clearing" ? "Clearing" : state.label;
+          $("bar").value = state.phase === "clearing" ? 0 : state.unit / state.total;
+        } catch (error) {
           // A lost answer, or the step before it still finishing: the next one carries on from what was saved.
           const passing = !error.status || error.code === "seed_busy" || error.status === 503;
           if (!passing || ++missed > 25) throw error;
           await wait(3000);
         }
       }
-      if ($("continue")) $("continue").closest("p").hidden = true;
-      show("seed", false); show("done", true);
     } catch (error) {
-      $("problem").textContent = error.message; show("problem", true);
-      show("retry", $("seed").hidden || !first);
+      $("problem").textContent = error.message;
+      show("leave", !!error.status); // with no answer at all there is nothing to open
+      show("problem", true); show("retry", true); show("again", true); show("working", false);
     }
-    show("working", false);
-    for (const button of document.querySelectorAll("button")) button.disabled = false;
-    running = false;
   }
-  $("seed").addEventListener("submit", event => {
-    event.preventDefault();
-    const password = $("password").value;
-    $("password").value = "";
-    run({ action: "start", password, ...($("seed").dataset.again === "1" ? { again: true } : {}) });
-  });
-  $("retry").addEventListener("click", () => run());
-  if ($("continue")) $("continue").addEventListener("click", () => { show("seed", false); run(); });
+  $("retry").addEventListener("click", run);
+  $("again").addEventListener("submit", event => { event.preventDefault(); first = { action: "start", again: true }; run(); });
+  const start = $("working").dataset.start;
+  if (start) { first = start === "start" ? { action: "start" } : null; run(); }
 })();
 `;
 
@@ -175,8 +165,12 @@ export const dataScript = `// Sample data on staging: one small step after anoth
 export const stripHtml = (o: { staff: string; rota: string; admin: string; wholesale: string; shop: string }) =>
   `<div id="sc-staging" role="navigation" aria-label="Staging site"><strong>Staging: made-up data, nothing is sent</strong><span>${[
     ["Diary", o.staff + "/"], ["Orders", o.staff + "/orders"], ["Rota", o.rota + "/"], ["Admin", o.admin + "/"],
-    ["Wholesale", o.wholesale + "/"], ["Shop", o.shop + "/"], ["Emails", o.staff + "/staging/outbox"],
+    ["Wholesale", o.wholesale + "/"], ["Shop", o.shop + "/"], ["Emails", o.staff + "/staging/outbox"], ["Logins", o.staff + "/staging/data"],
   ].map(([label, href]) => `<a href="${esc(href)}">${label}</a>`).join("")}</span></div>`;
+
+/** On the ordering site's sign-in, where staging's own username doesn't work. */
+export const tradeHint = (staff: string) =>
+  `<p class="sc-staging-hint">On staging, sign in as <strong>larkspur.hotel</strong> with staging’s password. <a href="${esc(staff)}/staging/data">More businesses</a></p>`;
 
 // Bars the site pins to the top of the screen. They start below the marker and move up as it scrolls away, as they
 // would if it were part of the page. A bar pinned with position:sticky does this by itself. Add a new pinned bar here
@@ -185,6 +179,9 @@ const pinned = ":is(.appbar, .sidebar, header.top)";
 
 export const stripCss = `/* The staging marker (src/stagingPages.ts). */
 #sc-staging { display: none; }
+.sc-staging-hint { margin: 0 0 20px; padding: 10px 14px; border-radius: 12px; font-size: 14px; line-height: 1.5; color: #3a2a00; background: #ffd978; }
+.sc-staging-hint a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+@media (prefers-color-scheme: dark) { .sc-staging-hint { color: #ffe3a1; background: #3d2e06; } }
 @media not print {
   html { --staging-strip: 34px; padding-top: var(--staging-strip) !important; min-height: calc(100dvh + var(--staging-strip)) !important; box-sizing: border-box !important; }
   #sc-staging { all: initial; box-sizing: border-box; position: absolute; top: 0; left: 0; width: 100%; height: var(--staging-strip); overflow: hidden; display: flex; align-items: center; gap: 14px;
@@ -198,6 +195,7 @@ export const stripCss = `/* The staging marker (src/stagingPages.ts). */
     #sc-staging { flex-direction: column; align-items: stretch; justify-content: flex-end; gap: 0; }
     #sc-staging a { padding: 5px 4px; font-size: 12px; }
     #sc-staging a:first-child { padding-left: 0; }
+    #sc-staging a:last-child { position: absolute; right: max(8px, env(safe-area-inset-right)); bottom: 25px; padding-bottom: 3px; } /* beside the words, as the row is full */
   }
   @media (prefers-color-scheme: dark) { #sc-staging { color: #ffe3a1; background: #3d2e06; } }
   html body ${pinned} { animation: sc-below-strip linear both !important; animation-timeline: scroll(root) !important; animation-range: 0 var(--staging-strip) !important; animation-composition: add !important; }

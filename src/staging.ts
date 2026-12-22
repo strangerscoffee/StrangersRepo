@@ -5,7 +5,7 @@
 // This is the only module that reads it, and src/index.ts imports it first so the guard is in place before any
 // other module loads. No static imports from the site: src/crmMessages.ts and others take addresses from here.
 import type { Env } from "./http";
-import { dataPage, dataScript, jobsPage, linkPage, messagePage, noticePage, openScript, outboxPage, stripCss, stripHtml, type JobRow, type SavedEmail } from "./stagingPages.ts";
+import { dataPage, dataScript, doorPage, doorScript, jobsPage, messagePage, noticePage, outboxPage, stripCss, stripHtml, tradeHint, type JobRow, type SavedEmail } from "./stagingPages.ts";
 
 declare const STRANGERS_STAGING: boolean | undefined;
 export const STAGING: boolean = typeof STRANGERS_STAGING !== "undefined" && STRANGERS_STAGING === true;
@@ -164,20 +164,12 @@ export function outgoingCookie(header: string): string | null {
 
 const DOOR_COOKIE = PREFIX + "staging_door";
 const DOOR_DAYS = 30;
-const LINK_HASH = /^[a-f0-9]{64}$/;
+/** The built-in login's salt and hash, from staging-login.json. Without good ones staging stays closed. */
+const hasLogin = (env: Env) => typeof env.STAGING_LOGIN_SALT === "string" && /^[a-f0-9]{32}$/.test(env.STAGING_LOGIN_SALT) &&
+  typeof env.STAGING_LOGIN_HASH === "string" && /^p10000:[a-f0-9]{64}$/.test(env.STAGING_LOGIN_HASH);
 
-/** Whether this is staging's private link, or just the key after its "#". The key is 192 random bits, not a password
- *  someone chose, so its plain SHA-256 (staging-link.json) gives nothing away. */
-export async function isStagingLink(env: Env, typed: unknown): Promise<boolean> {
-  const hash = env.STAGING_LINK_SHA256;
-  if (typeof typed !== "string" || typeof hash !== "string" || !LINK_HASH.test(hash)) return false;
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(typed.slice(typed.lastIndexOf("#") + 1).trim()));
-  const { safeEqual } = await import("./http");
-  return safeEqual([...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join(""), hash);
-}
-
-/** Tied to the link, so a new one shuts everyone out, and signed with staging's own key. */
-const doorToken = (env: Env) => `staging-door:v2:${env.STAGING_LINK_SHA256}.`;
+/** Tied to the login, so a new one shuts everyone out, and signed with staging's own key. */
+const doorToken = (env: Env) => `staging-door:v3:${env.STAGING_LOGIN_SALT}:${env.STAGING_LOGIN_HASH}.`;
 
 async function doorOpen(req: Request, env: Env): Promise<boolean> {
   const values = (req.headers.get("cookie") || "").split(";").map(part => part.trim())
@@ -199,6 +191,15 @@ function safeNext(value: unknown, url: URL): string {
   return "/";
 }
 
+/** The same, on any of staging's addresses. */
+function stagingNext(value: string | null): string {
+  try {
+    const { origin } = new URL(value!);
+    if (Object.values(STAGING_ORIGINS).includes(origin)) return origin + safeNext(value, new URL(origin));
+  } catch { /* not an address */ }
+  return STAGING_ORIGINS.staff + "/";
+}
+
 /** Whose tries these are. One connection has a whole IPv6 /64 of addresses, so its first half is what counts. */
 function caller(ip: string): string {
   if (!ip.includes(":") || ip.includes(".")) return ip || "local";
@@ -206,48 +207,64 @@ function caller(ip: string): string {
   while (end !== undefined && groups.length + last.length < 8) groups.push("0");
   return [...groups, ...last].slice(0, 4).map(group => (parseInt(group, 16) || 0).toString(16)).join(":") + "::/64";
 }
-const WRONG_FROM_EVERYONE = 300; // every 15 minutes, besides each caller's own limit
+// Every 15 minutes, besides each caller's own limit. High, so that using it up to keep the owner out isn't easy: the
+// password is far too long to guess at this rate.
+const WRONG_FROM_EVERYONE = 5000;
 
-async function enter(req: Request, env: Env, url: URL): Promise<Response> {
-  if (req.headers.get("origin") !== url.origin) return page(noticePage("Open staging again", "That form came from another page. Open your private link again."), 403);
-  const [auth, http, { ensureSchema }] = await Promise.all([import("./auth"), import("./http"), import("./schema")]);
+async function enter(req: Request, env: Env, url: URL, hooks: Hooks): Promise<Response> {
+  if (req.headers.get("origin") !== url.origin) return page(noticePage("Sign in again", "That form came from another page. Open staging again and sign in there."), 403);
+  const [auth, http, login, { ensureSchema }] = await Promise.all([import("./auth"), import("./http"), import("./stagingLogin"), import("./schema")]);
   const form = new URLSearchParams(new TextDecoder().decode(await http.readBytes(req, 8 * 1024, "That form was too large.")));
-  const next = safeNext(form.get("next"), url);
-  await ensureSchema(env);
+  const next = safeNext(form.get("next"), url), username = (form.get("username") || "").slice(0, 64);
+  // On a new database, another first visit may be making the tables at this moment.
+  for (let tries = 0; ; tries++) {
+    try { await ensureSchema(env); break; }
+    catch (error) { if (tries === 9) throw error; await new Promise(done => setTimeout(done, 500)); }
+  }
   const ip = "staging-door:" + caller(req.headers.get("cf-connecting-ip") || ""), everyone = "staging-door:everyone";
   const taken: [string, number][] = [];
   const giveBack = () => Promise.all(taken.map(([key, window]) => auth.refundIpAttempt(env, key, window)));
-  // Counted before the link is checked, like a sign-in, so guesses sent at once can't get past the limits.
+  // Counted before the password is checked, like any sign-in, so guesses sent at once can't get past the limits.
   try {
     for (const [key, limit] of [[ip], [everyone, WRONG_FROM_EVERYONE]] as [string, number?][]) {
-      taken.push([key, await auth.takeIpAttempt(env, key, "Too many wrong links. Wait 15 minutes.", false, limit)]);
+      taken.push([key, await auth.takeIpAttempt(env, key, "Too many wrong tries. Wait 15 minutes.", false, limit)]);
     }
   } catch (error) {
     await giveBack();
     if ((error as { code?: string }).code !== "rate_limited") throw error;
-    return page(await closedPage(env, url, next, (error as Error).message), 429, { "retry-after": "900" });
+    return closedPage(env, url, next, 429, { problem: (error as Error).message, username });
   }
-  if (!await isStagingLink(env, form.get("link"))) return page(await closedPage(env, url, next, "That link doesn't open staging. Check you have the newest one, and all of it."), 401);
+  if (!await login.isStagingLogin(env, username, form.get("password"))) return closedPage(env, url, next, 401, { problem: "That username or password isn't right. Check both and try again.", username });
   await giveBack();
+  // Signed in to the site as well, as staging's admin.
+  const inside = new Request(url.origin, { headers: { cookie: incomingCookies(req.headers.get("cookie")) } });
+  const [admin, seed] = await Promise.all([login.builtInAdmin(env), hooks.sampleData().then(data => data.seedStatus(env))]);
+  const signedIn = new Headers(await auth.signedIn(inside, env, admin));
   const token = await auth.signToken(env, doorToken(env), { e: Date.now() + DOOR_DAYS * 864e5 });
-  return new Response(null, { status: 303, headers: {
-    location: next, "cache-control": "no-store",
+  const out = new Response(null, { status: 303, headers: {
+    // An empty staging site fills itself first.
+    location: seed?.phase === "done" ? next : fillFirst(url.origin + next),
+    "cache-control": "no-store",
     "set-cookie": `${DOOR_COOKIE}=${token}; Path=/; Domain=${ROOT}; HttpOnly; Secure; SameSite=Lax; Max-Age=${DOOR_DAYS * 86400}`,
   } });
+  for (const cookie of signedIn.getSetCookie()) { const mapped = outgoingCookie(cookie); if (mapped) out.headers.append("set-cookie", mapped); }
+  return out;
 }
 
-/** The box for the private link. It says which commit staging is serving, for scripts/go-live.mjs. */
-async function closedPage(env: Env, url: URL, next: string, problem?: string, script?: string): Promise<string> {
+/** The sign-in form. It says which commit staging is serving, for scripts/go-live.mjs and deploy-staging.mjs. */
+async function closedPage(env: Env, url: URL, next: string, status: number, shown: { problem?: string; username?: string } = {}): Promise<Response> {
   const { releaseSource } = await import("./siteAssets");
-  return linkPage({ next, problem, script, release: await releaseSource(env, url) });
+  return page(doorPage({ next, ...shown, release: await releaseSource(env, url) }), status, {
+    "content-security-policy": pagePolicy + "; script-src 'self'", ...(status === 429 ? { "retry-after": "900" } : {}),
+  });
 }
 
-/** What someone who hasn't used the link gets: the box for it on a page, a plain 401 for everything else. */
+/** What someone who hasn't signed in gets: the form on a page, a plain 401 for everything else. */
 async function shut(req: Request, env: Env, url: URL): Promise<Response> {
   const api = /^\/(?:api|_blob)\//.test(url.pathname) || !["GET", "HEAD"].includes(req.method) || req.headers.has("upgrade");
-  if (api) return Response.json({ code: "staging_closed", message: "Open staging with its private link first." }, { status: 401, headers: { "cache-control": "no-store" } });
-  if (!(req.headers.get("accept") || "").includes("text/html")) return new Response("Open staging with its private link first.", { status: 401, headers: { "cache-control": "no-store" } });
-  return page(await closedPage(env, url, safeNext(url.pathname + url.search, url)), 401);
+  if (api) return Response.json({ code: "staging_closed", message: "Sign in to staging first." }, { status: 401, headers: { "cache-control": "no-store" } });
+  if (!(req.headers.get("accept") || "").includes("text/html")) return new Response("Sign in to staging first.", { status: 401, headers: { "cache-control": "no-store" } });
+  return closedPage(env, url, safeNext(url.pathname + url.search, url), 401);
 }
 
 /* ---------- staging's own pages ---------- */
@@ -263,7 +280,7 @@ export async function seedAllowed(env: Env, req: Request): Promise<boolean> {
 export type JobTick = { cron: string; scheduledTime: number };
 interface Hooks {
   runJobs(env: Env, tick: JobTick): Promise<void>;
-  /** Loaded only when the page is opened. From src/index.ts, because it uses the whole site and sign-in uses this file. */
+  /** Loaded only when it is needed, and from src/index.ts, because it uses the whole site. */
   sampleData(): Promise<typeof import("./stagingSeed")>;
 }
 
@@ -282,6 +299,13 @@ async function stagingPage(req: Request, env: Env, url: URL, hooks: Hooks, ctx: 
   if (url.origin !== STAGING_ORIGINS.staff) return get ? redirect(STAGING_ORIGINS.staff + path + url.search) : page(noticePage("Not found", ""), 404);
   const { ensureSchema } = await import("./schema");
   await ensureSchema(env);
+  if (path === "/staging/data" && get) {
+    // Anyone past the door may see who they can sign in as. Only staging's own admin can fill it.
+    const [{ sessionUser }, { ADMIN }, seed] = await Promise.all([import("./auth"), import("./stagingLogin"), hooks.sampleData()]);
+    const admin = (await sessionUser(req, env))?.id === ADMIN.id;
+    return page(dataPage(await seed.seedStatus(env), admin, stagingNext(url.searchParams.get("next")), seed.sampleStaff, seed.sampleBusinesses), 200, { "content-security-policy":
+      "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'" });
+  }
   if (!await seedAllowed(env, req)) {
     const { sessionUser } = await import("./auth");
     if (get && !await sessionUser(req, env)) return redirect("/signin?next=" + encodeURIComponent(path + url.search));
@@ -314,11 +338,6 @@ async function stagingPage(req: Request, env: Env, url: URL, hooks: Hooks, ctx: 
     return redirect("/staging/jobs?at=" + scheduledTime, 303);
   }
   if (path === "/staging/data.js" && get) return new Response(dataScript, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" } });
-  if (path === "/staging/data" && get) {
-    const seed = await hooks.sampleData();
-    return page(dataPage(await seed.seedStatus(env), seed.MIN_SAMPLE_PASSWORD, seed.sampleStaff, seed.sampleBusinesses), 200, { "content-security-policy":
-      "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'" });
-  }
   if (path === "/staging/data" && req.method === "POST") {
     if (req.headers.get("origin") !== url.origin) return Response.json({ code: "permission_denied", message: "That request came from another page." }, { status: 403, headers: { "cache-control": "no-store" } });
     return (await hooks.sampleData()).seedRequest(req, env, ctx, site.fetch);
@@ -328,7 +347,7 @@ async function stagingPage(req: Request, env: Env, url: URL, hooks: Hooks, ctx: 
 
 const redirect = (location: string, status = 302) => new Response(null, { status, headers: { location, "cache-control": "no-store" } });
 
-// The form for the link can end on another of staging's addresses (the rota's sign-in is the diary's), and browsers check
+// The sign-in form can end on another of staging's addresses (the rota's sign-in is the diary's), and browsers check
 // every step of the way there.
 const pagePolicy = `default-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'self' ${Object.values(STAGING_ORIGINS).join(" ")}; base-uri 'none'; frame-ancestors 'none'`;
 
@@ -343,7 +362,7 @@ function page(html: string, status = 200, headers: Record<string, string> = {}):
 
 // What the site may see of the Worker's settings. A provider's key added to staging by mistake is left out here (and
 // its calls would be refused above).
-const SETTINGS = ["DB", "FILES", "ASSETS", "LIVE", "CONSUMER_EDITOR", "QUICKBOOKS_RECEIPTS", "WORKER_VERSION", "STAGING_LINK_SHA256",
+const SETTINGS = ["DB", "FILES", "ASSETS", "LIVE", "CONSUMER_EDITOR", "QUICKBOOKS_RECEIPTS", "WORKER_VERSION", "STAGING_LOGIN_SALT", "STAGING_LOGIN_HASH",
   "WRITE_LIMIT_PER_15_MIN", "COOKIE_DOMAIN", "ROTA_HOST", "ADMIN_HOST", "PREVIEW_HOST", "LEGACY_PREVIEW_HOST"] as const;
 const siteSettings = new WeakMap<object, Env>();
 function settingsFor(raw: Env): Env {
@@ -361,23 +380,39 @@ async function respond(req: Request, raw: Env, ctx: ExecutionContext, site: Site
   if (!HOSTS.has(url.hostname)) return new Response("Not a staging address.", { status: 404 });
   if (url.protocol === "http:") { url.protocol = "https:"; return redirect(url.href, 301); }
   if (url.pathname === "/robots.txt") return new Response("User-agent: *\nDisallow: /\n", { headers: { "content-type": "text/plain; charset=utf-8" } });
-  if (typeof raw.STAGING_LINK_SHA256 !== "string" || !LINK_HASH.test(raw.STAGING_LINK_SHA256)) {
-    return page(noticePage("Staging is closed", "It has no private link. Ask Claude to make one and update staging."), 503);
-  }
+  if (!hasLogin(raw)) return page(noticePage("Staging is closed", "It has no login. Ask Claude to make one and update staging."), 503);
   const env = settingsFor(raw);
   outbox = env.DB;
-  if (url.pathname === "/staging/door" && req.method === "POST") return enter(req, env, url);
-  // Anyone may load these: the key after the "#" never leaves the browser until the script sends it.
-  if (/^\/staging\/open\/?$/.test(url.pathname) && ["GET", "HEAD"].includes(req.method)) return page(await closedPage(env, url, "/", "", "/staging/open.js"), 200, { "content-security-policy": pagePolicy + "; script-src 'self'" });
-  if (url.pathname === "/staging/open.js" && ["GET", "HEAD"].includes(req.method)) return new Response(openScript, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+  if (url.pathname === "/staging/door" && req.method === "POST") return enter(req, env, url, hooks);
+  if (url.pathname === "/staging/door.js" && ["GET", "HEAD"].includes(req.method)) return new Response(doorScript, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
   if (!await doorOpen(req, env)) return shut(req, env, url);
   if (url.pathname === "/staging/door") return redirect("/");
 
   const headers = new Headers(req.headers), cookies = incomingCookies(req.headers.get("cookie"));
   if (cookies) headers.set("cookie", cookies); else headers.delete("cookie");
-  const inside = new Request(req, { headers });
+  let inside = new Request(req, { headers });
   if (url.pathname === "/staging" || url.pathname.startsWith("/staging/")) return leave(await stagingPage(inside, env, url, hooks, ctx, site), req, url);
+  if (req.method === "GET" && isPage(req, url) && (req.headers.get("accept") || "").includes("text/html") && await stillFilling(inside, env, hooks)) return redirect(fillFirst(url.href));
+  if (req.method === "POST" && /^\/api\/auth\/(?:setup|recover)$/.test(url.pathname)) {
+    return Response.json({ code: "permission_denied", message: "Staging has one built-in admin. Ask Claude for a new login." }, { status: 403, headers: { "cache-control": "no-store" } });
+  }
+  if (req.method === "POST" && /^\/api\/(?:wholesale\/)?auth\/login$/.test(url.pathname)) {
+    inside = await (await import("./stagingLogin")).siteLogin(inside, env, url.pathname === "/api/auth/login");
+  }
   return leave(await site.fetch(inside, env, ctx), req, url);
+}
+
+/** Something someone is looking at: not in a frame (the planner, the shop editor), nor HTML a script asked for. */
+const isPage = (req: Request, url: URL) => (req.headers.get("sec-fetch-dest") || "document") === "document" && !url.pathname.startsWith("/api/");
+const fillFirst = (next: string) => `${STAGING_ORIGINS.staff}/staging/data?next=${encodeURIComponent(next)}`;
+
+/** True for staging's own admin while the sample data is part way, as when the page doing it was closed. One that
+ *  stopped at a problem lets them past, to put it right. */
+async function stillFilling(req: Request, env: Env, hooks: Hooks): Promise<boolean> {
+  const seed = await (await hooks.sampleData()).seedStatus(env);
+  if (seed?.phase === "done" || seed?.failed) return false;
+  const [{ sessionUser }, { ADMIN }] = await Promise.all([import("./auth"), import("./stagingLogin")]);
+  return (await sessionUser(req, env))?.id === ADMIN.id;
 }
 
 /** A response from the site, with staging's cookie names and, on a page someone is looking at, the marker. */
@@ -414,19 +449,12 @@ function leave(res: Response, req: Request, url: URL): Response {
       inside = "";
     } });
   }
-  // Staging has no setup code. The first admin needs none, and a forgotten password takes the private link (src/auth.ts).
-  if (url.origin === STAGING_ORIGINS.staff && url.pathname === "/signin") {
-    rewriter.on("#setup-code", { element(field) { field.remove(); } })
-      .on("#recover > .note", { element(note) { note.setInnerContent("For admins only, using staging's private link. Everyone else: ask an admin."); } })
-      .on('label[for="rcode"]', { element(label) { label.setInnerContent("Private link"); } })
-      .on('[aria-controls="rcode"]', { element(button) { button.setAttribute("aria-label", "Show private link"); } })
-      .on("#rcode-hint", { element(hint) { hint.setInnerContent("Paste the whole link that opens staging."); } });
-  }
-  // Not in a frame (the planner, the shop editor), nor in HTML a script asked for.
-  const looking = (req.headers.get("sec-fetch-dest") || "document") === "document" && !url.pathname.startsWith("/api/");
-  if (looking) {
+  // Staging's admin is built in, so there is no setup code to reset a password with.
+  if (url.origin === STAGING_ORIGINS.staff && url.pathname === "/signin") rewriter.on('[data-go="recover"]', { element(button) { button.setAttribute("hidden", ""); } });
+  if (isPage(req, url)) {
     rewriter.on("head", { element(head) { head.append('<link rel="stylesheet" href="/staging/strip.css">', { html: true }); } })
       .on("body", { element(body) { body.prepend(stripHtml(STAGING_ORIGINS), { html: true }); } });
+    if (url.origin === STAGING_ORIGINS.wholesale && url.pathname === "/signin") rewriter.on("#login-intro", { element(intro) { intro.after(tradeHint(STAGING_ORIGINS.staff), { html: true }); } });
   }
   return rewriter.transform(out);
 }

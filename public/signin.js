@@ -291,11 +291,11 @@
   });
 
   onSubmit("setup", async form => {
-    const name = val("#sname").trim(), username = user("#suser"), code = $("#scode")?.value.trim(); // staging asks for none
+    const name = val("#sname").trim(), username = user("#suser"), code = val("#scode").trim();
     if (!name) return fieldError("#sname", "Enter your name.");
     if (!username) return fieldError("#suser", "Choose a username.");
     if (!validNewPassword("#spw", "#spw2")) return;
-    if (code === "") return fieldError("#scode", "Enter the setup code.");
+    if (!code) return fieldError("#scode", "Enter the setup code.");
     await postCredentials(form, "/api/auth/setup", { name, username, password: val("#spw"), code });
     location.replace("/admin");
   });
@@ -306,7 +306,7 @@
     const username = user("#ruser"), code = val("#rcode").trim();
     if (!username) return fieldError("#ruser", "Enter the admin username.");
     if (!validNewPassword("#rpw", "#rpw2")) return;
-    if (!code) return fieldError("#rcode", `Enter the ${$("label[for=rcode]").textContent.toLowerCase()}.`);
+    if (!code) return fieldError("#rcode", "Enter the setup code.");
     await postCredentials(form, "/api/auth/recover", { username, password: val("#rpw"), code });
     location.replace("/admin");
   });

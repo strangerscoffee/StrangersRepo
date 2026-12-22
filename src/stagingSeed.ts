@@ -3,13 +3,15 @@
 //
 // The page asks for one small step at a time. A step runs a few units of the plan and saves how far it got, so each
 // request stays well inside the Worker's limits. Every unit is safe to run twice: rows have fixed ids and are only
-// added when missing, and anything saved through the site's own routes carries the same request id each time.
-import { signToken, hashPassword, newId, sessionUser } from "./auth";
+// added when missing, and anything saved through the site's own routes carries the same request id each time. Everyone
+// made here signs in with the built-in login's password: its salt and hash are copied.
+import { signToken, newId, sessionUser } from "./auth";
 import { ApiError, invalid, readJson, type Env } from "./http";
 import { notifyLive } from "./live";
 import { londonToday } from "./rota/util";
 import { addDays, ukMidnight } from "./shopSalesMath";
 import { siteOrigins, STAGING } from "./staging";
+import { ADMIN } from "./stagingLogin";
 import { checkShape } from "./validate";
 import { diaryUnits } from "./stagingSeedDiary";
 import { peopleUnits, rotaUnits } from "./stagingSeedRota";
@@ -17,7 +19,6 @@ import { tradeUnits } from "./stagingSeedTrade";
 
 export { sampleStaff } from "./stagingSeedRota";
 export { sampleBusinesses } from "./stagingSeedTrade";
-export const MIN_SAMPLE_PASSWORD = 12;
 // D1 on Workers Free allows 50 queries a request. The largest unit uses about 30 and signing in a few, so no new unit
 // starts in a step once this many have run.
 const STEP_QUERIES = 8;
@@ -27,7 +28,9 @@ const STATE_TABLE = "CREATE TABLE IF NOT EXISTS staging_seed (id INTEGER PRIMARY
 type Value = string | number | null;
 type SiteFetch = (req: Request, env: Env, ctx: ExecutionContext) => Promise<Response>;
 export interface Unit { label: string; run(s: Seeder): Promise<unknown> }
-export interface SeedState { phase: "clearing" | "filling" | "done"; unit: number; total: number; label: string; day: string; at: number; hash?: string; salt?: string;
+export interface SeedState { phase: "clearing" | "filling" | "done"; unit: number; total: number; label: string; day: string; at: number;
+  /** The last step stopped at a problem. Until it's tried again, staging can be used as it is. */
+  failed?: true;
   /** What one unit worked out for the next (reviewed). */
   notes?: Record<string, unknown> }
 
@@ -216,24 +219,22 @@ async function readState(db: Env["DB"]): Promise<{ state: SeedState | null; leas
 const busy = () => new ApiError(409, "seed_busy", "Another step is still running. This carries on by itself in a moment.");
 
 async function start(env: Env, body: Record<string, unknown>): Promise<SeedState> {
-  const { password, again } = body;
-  if (typeof password !== "string" || password.length < MIN_SAMPLE_PASSWORD) throw invalid(`Choose a password of at least ${MIN_SAMPLE_PASSWORD} characters.`);
-  if (password.length > 128) throw invalid("Passwords can be up to 128 characters.");
+  const again = body.again === true;
   const { state, lease } = await readState(env.DB);
   if (lease > Date.now()) throw busy();
-  if (state && again !== true) throw new ApiError(409, "seed_exists", "Staging already has sample data. Use Start again to clear it and fill it afresh.");
-  const day = londonToday(), { hash, salt } = await hashPassword(password);
-  const next: SeedState = { phase: again === true ? "clearing" : "filling", unit: 0, total: plan().length, label: again === true ? "Clearing" : "People", day, at: Date.now(), hash, salt };
+  if (state && !again) return state; // already filled, or part way: the steps carry on from there
+  const next: SeedState = { phase: again ? "clearing" : "filling", unit: 0, total: plan().length, label: again ? "Clearing" : "People", day: londonToday(), at: Date.now() };
   await env.DB.prepare("INSERT INTO staging_seed (id, data, lease) VALUES (1, ?, 0) ON CONFLICT(id) DO UPDATE SET data=excluded.data, lease=0").bind(JSON.stringify(next)).run();
   return next;
 }
 
 async function step(raw: Env, ctx: ExecutionContext, site: SiteFetch, admin: { id: string; name: string }): Promise<SeedState & { queries: number }> {
   const counter = counted(raw.DB), before = counter.used, lease = Date.now() + LEASE_MS;
-  if (!(await readState(raw.DB)).state) throw invalid("Press Fill with sample data first.");
+  if (!(await readState(raw.DB)).state) throw invalid("Open the sample data page again.");
   const claimed = await raw.DB.prepare("UPDATE staging_seed SET lease=? WHERE id=1 AND lease<? RETURNING data").bind(lease, Date.now()).first<{ data: string }>();
   if (!claimed) throw busy();
   const state = JSON.parse(claimed.data) as SeedState;
+  delete state.failed;
   const save = (release: boolean) => raw.DB.prepare("UPDATE staging_seed SET data=?, lease=? WHERE id=1 AND lease=?").bind(JSON.stringify(state), release ? 0 : lease, lease).run();
   // No mail key while filling, so hundreds of made-up events don't fill the saved emails (a few calls ask for one), and
   // no limit on how much one person writes in 15 minutes.
@@ -254,14 +255,15 @@ async function step(raw: Env, ctx: ExecutionContext, site: SiteFetch, admin: { i
         state.unit++;
         state.label = units[state.unit]?.label ?? "Done";
       }
-      if (state.unit >= units.length) { state.phase = "done"; delete state.hash; delete state.salt; }
+      if (state.unit >= units.length) state.phase = "done";
     }
-  } finally { await save(true); }
+  } catch (error) { state.failed = true; throw error; }
+  finally { await save(true); }
   return { ...state, queries: counter.used - before };
 }
 
-/** What the page and its script may know: never the hash. */
-const shown = ({ phase, unit, total, label, at }: SeedState) => ({ phase, unit, total, label, at });
+/** What the page and its script need. */
+const shown = ({ phase, unit, total, label, at, failed }: SeedState) => ({ phase, unit, total, label, at, failed });
 
 export async function seedStatus(env: Env) {
   const { state } = await readState(env.DB);
@@ -274,14 +276,15 @@ export async function seedRequest(req: Request, env: Env, ctx: ExecutionContext,
   try {
     if (!STAGING) throw new ApiError(404, "not_found", "Not found.");
     const user = await sessionUser(req, env);
-    if (user?.role !== "admin") throw new ApiError(403, "permission_denied", "Admins only.");
+    // Not a made-up admin, whose own account Start again clears.
+    if (user?.id !== ADMIN.id || user.role !== "admin") throw new ApiError(403, "permission_denied", "Only staging's own admin can do this. Sign in as strangers.");
     const body = await readJson<Record<string, unknown>>(req, 2048);
     if (body?.action === "start") return Response.json(shown(await start(env, body)), { headers });
     if (body?.action === "step") {
       const done = await step(env, ctx, site, user);
       return Response.json({ ...shown(done), queries: done.queries }, { headers });
     }
-    throw invalid("Choose Fill with sample data or Start again.");
+    throw invalid("Open the sample data page again.");
   } catch (error) {
     if (!(error instanceof ApiError)) throw error;
     return Response.json({ code: error.code, message: error.message }, { status: error.status, headers });

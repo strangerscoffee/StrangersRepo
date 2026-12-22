@@ -51,10 +51,9 @@ const business = (b: Business, n: number) => async (s: Seeder) => {
 };
 
 async function signIn(s: Seeder, customer: string, name: string, status: "approved" | "pending") {
-  if (!s.state.hash || !s.state.salt) throw new Error("The password has gone. Press Start again.");
   const at = status === "approved" ? s.at(s.day(-300), "09:00") : s.at(s.today, "08:30");
   await s.insert("wholesale_accounts", ["id", "customer_id", "username", "password_hash", "password_salt", "must_change", "active", "approval_status", "created_at", "updated_at"],
-    [[await s.uuid("account:" + name), customer, name, s.state.hash, s.state.salt, 0, status === "approved" ? 1 : 0, status, at, at]]);
+    [[await s.uuid("account:" + name), customer, name, s.env.STAGING_LOGIN_HASH!, s.env.STAGING_LOGIN_SALT!, 0, status === "approved" ? 1 : 0, status, at, at]]);
 }
 
 /** As if they had filled in the form on the ordering site today. */

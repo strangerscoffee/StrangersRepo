@@ -12,7 +12,8 @@ if (workersBuild && process.env.WORKERS_CI) {
   if (!branch) throw new Error('Workers Builds did not provide WORKERS_CI_BRANCH. Check the connected Git repository and its branch settings before deploying.');
   if (branch !== 'main') {
     // The native preview command compiles these assets before invoking Wrangler with verified review bindings.
-    throw new Error('Set the Workers Builds Preview command to npm run preview:worker. This branch build has not verified its storage or review URL.');
+    throw new Error('Set the Workers Builds Preview command to npm run preview:worker. This branch build has not verified its storage or review URL.\n' +
+      'In Cloudflare, open strangersrepo, Settings, Builds, and set the Preview command to npm run preview:worker.');
   }
 }
 const root = resolve(process.env.STRANGERS_ASSETS_DIRECTORY || 'public');
