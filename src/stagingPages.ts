@@ -186,6 +186,7 @@ export const stripCss = `/* The staging marker (src/stagingPages.ts). */
   html { --staging-strip: 34px; padding-top: var(--staging-strip) !important; min-height: calc(100dvh + var(--staging-strip)) !important; box-sizing: border-box !important; }
   #sc-staging { all: initial; box-sizing: border-box; position: absolute; top: 0; left: 0; width: 100%; height: var(--staging-strip); overflow: hidden; display: flex; align-items: center; gap: 14px;
     padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); font: 13px/18px system-ui, -apple-system, "Segoe UI", sans-serif; white-space: nowrap; color: #3a2a00; background: #ffd978; }
+  body.sc-page > #sc-staging { top: calc(-1 * var(--staging-strip)); } /* measured from <body>, which these pages position */
   #sc-staging strong { font-weight: 600; }
   #sc-staging span { display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
   #sc-staging a { all: unset; box-sizing: border-box; padding: 5px 7px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
