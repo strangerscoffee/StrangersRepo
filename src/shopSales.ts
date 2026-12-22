@@ -9,7 +9,7 @@ import { catalogue } from "./wholesaleCatalogue";
 import { suggestMapping, type Mapping, type SaleLine } from "./insightsMath";
 import { zettleBases, zettleConfigured, zettleToken } from "./zettle";
 import {
-  SHOP_ROLES, SHOP_SALES_FROM, addDays, aggregateDay, defaultRole, packOf, ukDayOf, ukMidnight,
+  SHOP_ROLES, SHOP_SALES_FROM, addDays, wholesaleBagPrice, aggregateDay, defaultRole, packOf, ukDayOf, ukMidnight,
   type ShopRole, type ZettlePurchase,
 } from "./shopSalesMath";
 
@@ -97,7 +97,7 @@ export async function syncShopSales(env: Env, now = Date.now(), { maxDays = 12, 
 type ProductRow = { product: string; data: string; reviewed: number };
 const coffeeKey = (m: Mapping) => m.coffee || "other:" + m.title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 
-/** Sales lines for Insights from the shops that count as demand: checked coffee products only. */
+/** Sales lines for Insights from the shops that count as demand: checked coffee products only, valued at wholesale. */
 export async function shopLines(env: Env): Promise<SaleLine[]> {
   const rows = await env.DB.prepare(`SELECT d.day, d.site, s.name, d.product, d.qty, d.pence, p.data
     FROM shop_sales_days d JOIN shop_sales_sites s ON s.uuid=d.site AND s.role='demand'
@@ -105,10 +105,12 @@ export async function shopLines(env: Env): Promise<SaleLine[]> {
     .all<{ day: string; site: string; name: string; product: string; qty: number; pence: number; data: string }>()
     .catch(() => ({ results: [] as never[] })); // before the migration has run
   const lines: SaleLine[] = [];
+  if (!rows.results.length) return lines;
+  const price = wholesaleBagPrice(await catalogue(env, true) as any);
   for (const r of rows.results) {
     let m: Mapping; try { m = JSON.parse(r.data); } catch { continue; }
     lines.push({ day: r.day, customer: `${r.name} shop`, coffee: coffeeKey(m), title: m.title, pack: packOf(m.grams) as SaleLine["pack"],
-      bags: r.qty, grams: Math.round(r.qty * m.grams), pence: r.pence, source: "shop", order: `shop:${r.site}:${r.day}`, identity: `shop:${r.site}` });
+      bags: r.qty, grams: Math.round(r.qty * m.grams), pence: Math.round(r.qty * price(m.coffee, m.grams)), source: "shop", order: `shop:${r.site}:${r.day}`, identity: `shop:${r.site}` });
   }
   return lines;
 }
@@ -150,11 +152,39 @@ async function overview(env: Env, weeks: number) {
   };
 }
 
+/** Retail figures for a period (the owner's request, 22 Dec 2026): bagged coffee sold over the till in every shop
+ *  that isn't left out, at till prices, by shop and coffee. Kept apart from the wholesale figures, never added in. */
+async function retail(env: Env, from: string, to: string) {
+  const [sites, sold] = await env.DB.batch([
+    env.DB.prepare("SELECT uuid, name, role FROM shop_sales_sites WHERE role<>'off' ORDER BY name"),
+    env.DB.prepare(`SELECT d.site, p.data, SUM(d.qty) AS qty, SUM(d.pence) AS pence FROM shop_sales_days d
+      JOIN shop_sales_products p ON p.product=d.product AND p.reviewed=1 AND json_extract(p.data,'$.grams')>0
+      WHERE d.day>=? AND d.day<=? GROUP BY d.site, d.product`).bind(from, to),
+  ]);
+  type Coffee = { key: string; title: string; grams: number; pence: number; bags: number };
+  const shops = (sites.results as { uuid: string; name: string; role: ShopRole }[]).map(s => ({ ...s, grams: 0, pence: 0, bags: 0, coffees: new Map<string, Coffee>() }));
+  const byUuid = new Map(shops.map(s => [s.uuid, s]));
+  for (const r of sold.results as { site: string; data: string; qty: number; pence: number }[]) {
+    const shop = byUuid.get(r.site); if (!shop) continue;
+    let m: Mapping; try { m = JSON.parse(r.data); } catch { continue; }
+    const key = coffeeKey(m), grams = Math.round(r.qty * m.grams), c = shop.coffees.get(key) || { key, title: m.title, grams: 0, pence: 0, bags: 0 };
+    c.grams += grams; c.pence += r.pence; c.bags += r.qty; shop.coffees.set(key, c);
+    shop.grams += grams; shop.pence += r.pence; shop.bags += r.qty;
+  }
+  const out = shops.map(s => ({ uuid: s.uuid, name: s.name, role: s.role, grams: s.grams, pence: s.pence, bags: s.bags, coffees: [...s.coffees.values()].sort((a, b) => b.pence - a.pence) }));
+  return { from, to, shops: out, total: { grams: out.reduce((t, s) => t + s.grams, 0), pence: out.reduce((t, s) => t + s.pence, 0), bags: out.reduce((t, s) => t + s.bags, 0) } };
+}
+
 export async function handleShopSales(req: Request, env: Env, route: string, actor: string): Promise<Response | null> {
   if (route === "insights/shops" && req.method === "GET") {
     const weeks = Number(new URL(req.url).searchParams.get("weeks")) || 13;
     if (![4, 13, 52].includes(weeks)) throw invalid("Choose 4, 13 or 52 weeks.");
     return json(await overview(env, weeks));
+  }
+  if (route === "insights/shops/retail" && req.method === "GET") {
+    const q = new URL(req.url).searchParams, from = q.get("from") || "", to = q.get("to") || "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) throw invalid("Give the period as from and to dates.");
+    return json(await retail(env, from, to));
   }
   if (route === "insights/shops/sync" && req.method === "POST") {
     if (!zettleConfigured(env)) throw new ApiError(409, "zettle_not_configured", "Add the ZETTLE_CLIENT_ID and ZETTLE_API_KEY secrets in Cloudflare first.");
