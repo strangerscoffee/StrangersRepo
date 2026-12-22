@@ -227,7 +227,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["desk
       // Read one settled layout: invoice loading can resize and recenter the native dialog.
       const { invoiceHeader, invoiceTabs, invoiceTitle } = await customer.evaluate(() => {
         const bounds = selector => { const rect = document.querySelector(selector).getBoundingClientRect(); return { y: rect.y, height: rect.height }; };
-        return { invoiceHeader: bounds(".history-window-header"), invoiceTabs: bounds(".history-sections"), invoiceTitle: bounds("#orders-title") };
+        return { invoiceHeader: bounds("#orders-dialog .dialog-chrome"), invoiceTabs: bounds(".history-sections"), invoiceTitle: bounds("#orders-title") };
       });
       assert.ok(invoiceHeader.y >= 0 && invoiceTitle.y >= invoiceHeader.y && invoiceTitle.y + invoiceTitle.height <= invoiceHeader.y + invoiceHeader.height + 1, "invoice title stays in the pinned close toolbar");
       assert.ok(invoiceTabs.y >= invoiceHeader.y + invoiceHeader.height - 1 && invoiceTabs.y + invoiceTabs.height <= viewport.height, "invoice navigation remains visible below the toolbar after content scrolls");

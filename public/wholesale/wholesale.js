@@ -79,6 +79,19 @@ const addedTimers = new Map();
 const catalogueSearch = setupCatalogueSearch();
 const coffeeChoices = createCoffeeChoices({ allowed: () => ready && !pendingAttempt && !saving && !document.documentElement.hasAttribute('data-sc-session-locked'), locked: () => !ready || document.documentElement.hasAttribute('data-sc-session-locked') });
 const photoIndexes = new Map();
+// One name for each thing, wherever a customer sees it. The saved values ("New", "Roastery collection") never change.
+const COLLECT_LABEL = "Collect from the Roastery";
+const deliveryName = (delivery) => delivery === "Roastery collection" ? COLLECT_LABEL : delivery;
+// Orders show a short number (WS-F3827F). The full one stays in the order's details, emails and invoices, and Strangers can search by either.
+const shortOrder = (id) => String(id).replace(/^(WS|PREVIEW)-([0-9A-F]{6})[0-9A-F]{26}$/i, "$1-$2");
+// A saved order keeps the coffee's name from the day it was placed. While that's still the coffee's own name, show it as the shop does.
+const coffeeName = (line) => { const product = productFor(line.productId); return product && product.title === line.title ? product.name : line.title; };
+// Two date styles: when something happened (22 Dec 2026), and the day something is due (Tuesday 22 December).
+const pastDay = (at) => new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Europe/London" });
+const dueDay = (day) => new Date(day + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }).replace(",", "")
+  + (day.slice(0, 4) === SC.londonToday().slice(0, 4) ? "" : " " + day.slice(0, 4));
+const bagCount = (value) => `${value} ${value === 1 ? "bag" : "bags"}`;
+const contactLink = (order) => `<a class="link-button" href="mailto:sales@strangerscoffee.com${order ? "?subject=" + encodeURIComponent("Order " + shortOrder(order.id)) : ""}">Contact Strangers</a>`;
 const canOrder = () => session?.customer?.status !== "On hold";
 // Strangers can hide prices from a business (its own shops): then the page shows bags and weights, never money.
 const pricesShown = () => session?.showPrices !== false;
@@ -134,7 +147,7 @@ function updateReviewReady() {
   const note = $("#review-more-address-note");
   $("#review-address-note").hidden = !missing;
   note.hidden = !secondary.length;
-  note.textContent = secondary.length ? `Add a delivery address and postcode for ${secondary.join(", ")}, untick ${secondary.length === 1 ? "that site" : "those sites"}, or choose Roastery collection.` : "";
+  note.textContent = secondary.length ? `Add a delivery address and postcode for ${secondary.join(", ")}, untick ${secondary.length === 1 ? "that site" : "those sites"}, or choose ${COLLECT_LABEL}.` : "";
   if (!missing && !secondary.length && /delivery address and postcode/.test($("#preview-submit-error").textContent)) $("#preview-submit-error").hidden = true;
   if (!saving) $("#submit-preview-order").disabled = reviewNeedsRefresh || missing || secondary.length > 0;
 }
@@ -147,7 +160,7 @@ function renderReviewLocation() {
   field.value = selected.id;
   $("#review-location-label").textContent = $("#review-form").elements.delivery.value === "collection" ? "Business location" : "Delivery location";
   $("#review-location-name").textContent = selected.name;
-  $("#delivery-summary").textContent = locationSummary(selected) || "Add delivery details in My account, or choose roastery collection.";
+  $("#delivery-summary").textContent = locationSummary(selected) || `Add delivery details in Business details, or choose ${COLLECT_LABEL}.`;
   renderMoreSites();
   updateReviewReady();
 }
@@ -177,7 +190,7 @@ function renderAccountLocations() {
   const defaultId = accountDefaultLocation || (openingDefault && accountLocations.some(location => location.id === openingDefault) ? openingDefault : "primary");
   $("#account-locations").innerHTML = accountLocations.map(location => {
     const key = locationKey(location), primary = location.id === "primary", currentDefault = location.id === defaultId;
-    return `<article class="saved-location" data-account-location="${escape(key)}"><div class="location-row-heading"><strong>${escape(location.name)}</strong>${currentDefault ? '<span class="location-default">Default</span>' : ""}</div><p>${escape([location.address, location.postcode].filter(Boolean).join(" · ") || "Add a delivery address")}</p><div class="location-row-actions"><button class="text-button" type="button" data-location-edit="${escape(key)}">Edit location</button>${!currentDefault && location.id ? `<button class="text-button" type="button" data-location-default="${escape(key)}">Make default</button>` : ""}${!primary ? `<button class="text-button location-remove" type="button" data-location-remove="${escape(key)}">Remove</button>` : ""}</div>${!location.id ? '<p class="location-hint">Save account details before making this the default.</p>' : ""}</article>`;
+    return `<article class="saved-location" data-account-location="${escape(key)}"><div class="location-row-heading"><strong>${escape(location.name)}</strong>${currentDefault ? '<span class="location-default">Default</span>' : ""}</div><p>${escape([location.address, location.postcode].filter(Boolean).join(" · ") || "Add a delivery address")}</p><div class="location-row-actions"><button class="text-button" type="button" data-location-edit="${escape(key)}">Edit location</button>${!currentDefault && location.id ? `<button class="text-button" type="button" data-location-default="${escape(key)}">Make default</button>` : ""}${!primary ? `<button class="text-button location-remove" type="button" data-location-remove="${escape(key)}">Remove</button>` : ""}</div>${!location.id ? '<p class="location-hint">Not saved yet. Choose Save details.</p>' : ""}</article>`;
   }).join("");
   $("#add-location").disabled = accountLocations.length >= 20 || accountSaving;
   $("#location-limit-note").hidden = accountLocations.length < 20;
@@ -243,10 +256,12 @@ try {
   }
 } catch {}
 
-function toast(message) {
+function toast(message, { inBar = false } = {}) {
   clearTimeout(toastTimer);
   const element = $("#toast");
   element.textContent = message;
+  // The order bar and the button already show what was added: say it to screen readers without covering the coffee.
+  element.classList.toggle("in-bar", inBar);
   element.classList.add("visible");
   toastTimer = setTimeout(() => { element.classList.remove("visible"); element.textContent = ""; }, 3500);
 }
@@ -263,9 +278,9 @@ document.addEventListener("mouseup", (event) => { if (event.target === quantityJ
 document.addEventListener("keydown", () => { quantityJustFocused = null; });
 function stepper(id, quantity, label, errorId) {
   return `<div class="stepper">
-    <button type="button" data-step="-1" data-for="${id}" aria-label="${escape(`Decrease packs of ${label}`)}" ${quantity <= 1 ? "disabled" : ""}>−</button>
-    <input id="${id}" type="number" min="1" max="${MAX_QUANTITY}" step="1" inputmode="numeric" enterkeyhint="done" required value="${quantity}" title="Type a number of packs" aria-label="${escape(`Number of packs of ${label}`)}" aria-describedby="${errorId}">
-    <button type="button" data-step="1" data-for="${id}" aria-label="${escape(`Increase packs of ${label}`)}" ${quantity >= MAX_QUANTITY ? "disabled" : ""}>+</button>
+    <button type="button" data-step="-1" data-for="${id}" aria-label="${escape(`Decrease bags of ${label}`)}" ${quantity <= 1 ? "disabled" : ""}>−</button>
+    <input id="${id}" type="number" min="1" max="${MAX_QUANTITY}" step="1" inputmode="numeric" enterkeyhint="done" required value="${quantity}" title="Type a number of bags" aria-label="${escape(`Number of bags of ${label}`)}" aria-describedby="${errorId}">
+    <button type="button" data-step="1" data-for="${id}" aria-label="${escape(`Increase bags of ${label}`)}" ${quantity >= MAX_QUANTITY ? "disabled" : ""}>+</button>
   </div>`;
 }
 
@@ -280,14 +295,14 @@ function renderProducts(preserveDrafts) {
   $("#products").innerHTML = products.map((product, index) => `<article class="product-card${product.yours ? " yours" : ""}" data-product="${product.id}" aria-labelledby="name-${product.id}">
     <div class="product-gallery"><div class="product-image"><div class="product-photo">${product.imageUrls.length ? `<img data-product-photo src="${escape(product.imageUrls[Math.min(photoIndexes.get(product.id) || 0, product.imageUrls.length - 1)])}" alt="${escape(product.title)}" width="722" height="511" ${index > 1 ? 'loading="lazy"' : 'fetchpriority="high"'}>` : '<div class="image-placeholder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h12v7a6 6 0 0 1-12 0V7Zm12 1h2a3 3 0 0 1 0 6h-2M3 22h15M8 4V1M12 4V1"/></svg><span>Photo coming soon</span></div>'}</div>${product.badge ? `<span class="product-badge">${escape(product.badge)}</span>` : ""}</div>
     ${product.imageUrls.length > 1 ? `<div class="photo-controls"><button type="button" data-photo-step="-1" aria-label="Previous photo of ${escape(product.name)}">Previous</button><span data-photo-count>${Math.min(photoIndexes.get(product.id) || 0, product.imageUrls.length - 1) + 1} / ${product.imageUrls.length}</span><button type="button" data-photo-step="1" aria-label="Next photo of ${escape(product.name)}">Next</button></div>` : ""}
-    </div><div class="product-info">${product.yours ? '<p class="product-yours">Your coffee</p>' : product.whiteLabel ? '<p class="product-yours">White label</p>' : ""}<div class="product-meta"><p class="product-origin">${escape(product.origin)}</p><p class="product-stock ${product.inStock ? "" : "out"}">${product.inStock ? "In stock" : "Out of stock"}</p></div><h3 class="product-name" id="name-${product.id}">${escape(product.name)}</h3>${product.process && product.process !== product.badge ? `<p class="product-process">${escape(product.process)}</p>` : ''}<p class="tasting-notes">${escape(product.notes)}</p></div>
+    </div><div class="product-info">${product.yours ? '<p class="product-yours">Your coffee</p>' : product.whiteLabel ? '<p class="product-yours">White label</p>' : ""}<div class="product-meta"><p class="product-origin">${escape(product.origin)}</p>${product.inStock ? "" : '<p class="product-stock out">Out of stock</p>'}</div><h3 class="product-name" id="name-${product.id}">${escape(product.name)}</h3>${product.process && product.process !== product.badge ? `<p class="product-process">${escape(product.process)}</p>` : ''}<p class="tasting-notes">${escape(product.notes)}</p></div>
     <form class="product-config" data-product="${product.id}">
       <fieldset class="pack-options${packsFor(product).length === 1 ? " one-size" : ""}" hidden><legend>Bag weight for ${escape(product.name)}</legend>${packsFor(product).map(([id, pack]) => `<input type="radio" name="pack" value="${id}" ${id === sizeFor(product, bagSize) ? "checked" : ""} aria-label="${escape(pack.label)}">`).join("")}</fieldset>
       <div class="variant-fields"><button class="pack-picker" type="button" data-pack-open aria-haspopup="menu" aria-controls="coffee-choice-menu" aria-expanded="false" aria-labelledby="bag-choice-${product.id} name-${product.id}" ${packsFor(product).length === 1 ? 'disabled' : ''}><span id="bag-choice-${product.id}"><small>Bag weight</small> <strong data-pack-label>${escape(packs[sizeFor(product, bagSize)].short)} bag${packsFor(product).length === 1 ? 's only' : ''}</strong></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
       <div class="grind-field"><select name="grind" hidden aria-label="Grind for ${escape(product.name)}">${availableGrinds(product).map(option => `<option value="${escape(option.id)}">${escape(option.label)}</option>`).join("")}</select><button class="grind-picker" type="button" data-grind-open aria-haspopup="menu" aria-controls="coffee-choice-menu" aria-expanded="false" aria-labelledby="grind-choice-${product.id} name-${product.id}"><span class="grind-current" id="grind-choice-${product.id}"><small>Bean / grind</small> <strong data-grind-label>${escape(availableGrinds(product)[0]?.label || "Unavailable")}</strong><span data-grind-hint hidden>${escape(availableGrinds(product)[0]?.hint || "")}</span></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></div></div>
       <div class="product-price"><strong data-price>${money(unitPrice(product, sizeFor(product, bagSize)))}</strong><span data-price-unit>per ${escape(packs[sizeFor(product, bagSize)].label)}</span></div>
-      <div class="add-row">${stepper(`qty-${product.id}`, 1, product.name, `error-${product.id}`)}<button class="button button-dark" type="submit" aria-label="Add ${escape(product.name)} to order" ${isAvailable(product) ? "" : "disabled"}><span data-add-label>${product.inStock ? 'Add' : 'Out of stock'}</span><span data-add-symbol aria-hidden="true">+</span><svg data-add-check viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button></div>
-      <p class="quantity-error" id="error-${product.id}" hidden role="status">Choose a whole number of packs, from 1 to ${MAX_QUANTITY}.</p>
+      <div class="add-row">${stepper(`qty-${product.id}`, 1, product.name, `error-${product.id}`)}<button class="button button-dark" type="submit" aria-label="Add ${escape(product.name)} to basket" ${isAvailable(product) ? "" : "disabled"}><span data-add-label>${product.inStock ? 'Add' : 'Out of stock'}</span><span data-add-symbol aria-hidden="true">+</span><svg data-add-check viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg></button></div>
+      <p class="quantity-error" id="error-${product.id}" hidden role="status">Choose a whole number of bags, from 1 to ${MAX_QUANTITY}.</p>
     </form>
   </article>`).join("");
   if (!drafts?.size) return;
@@ -444,12 +459,12 @@ function renderBasket() {
     const product = productFor(line.productId);
     return `<div class="order-item" data-line="${lineKey(line)}">
       ${product.imageUrls?.length ? `<img src="${escape(product.imageUrls[0])}" alt="" width="42" height="48">` : '<span class="basket-photo-placeholder" aria-hidden="true">—</span>'}
-      <div><h3>${escape(product.name)}</h3><p class="line-variant">${escape(packs[line.pack].label)} · ${escape(grindLabel(productFor(line.productId), line.grind))}${pricesShown() ? `<br>${money(unitPrice(product, line.pack))} per pack` : ""}${!isAvailable(product) || !lineOrderable(line) ? "<br>Unavailable — remove to continue." : ""}</p>
+      <div><h3>${escape(product.name)}</h3><p class="line-variant">${escape(packs[line.pack].label)} · ${escape(grindLabel(productFor(line.productId), line.grind))}${pricesShown() ? `<br>${money(unitPrice(product, line.pack))} per bag` : ""}${!isAvailable(product) || !lineOrderable(line) ? "<br>Unavailable — remove to continue." : ""}</p>
       <div class="line-actions">${stepper(`line-qty-${index}`, line.quantity, `${product.name}, ${packs[line.pack].label}, ${grindLabel(productFor(line.productId), line.grind)}`, `line-error-${index}`)}${pricesShown() ? `<strong class="line-price">${money(unitPrice(product, line.pack) * line.quantity)}</strong>` : ""}</div>
       <p class="quantity-error" id="line-error-${index}" role="status" hidden>Choose a whole number from 1 to ${MAX_QUANTITY}.</p>
       <button class="remove-button" type="button" data-remove aria-label="Remove ${escape(`${product.name}, ${packs[line.pack].label}, ${grindLabel(productFor(line.productId), line.grind)}`)}">Remove</button></div>
     </div>`;
-  }).join("") : `<div class="empty-basket"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3h3l3 12h11l3-9H6M9 19a1 1 0 1 0 0 .01M18 19a1 1 0 1 0 0 .01"/></svg><h3>Your order is empty</h3><p>Choose a coffee, bag size and grind, then add it to your order.</p></div>`;
+  }).join("") : `<div class="empty-basket"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3h3l3 12h11l3-9H6M9 19a1 1 0 1 0 0 .01M18 19a1 1 0 1 0 0 .01"/></svg><h3>Your basket is empty</h3><p>Choose a coffee, bag size and grind, then add it here.</p></div>`;
   renderBasketSummary();
   if (focusedLine) {
     const row = $("#order-items").querySelector(`[data-line="${CSS.escape(focusedLine)}"]`);
@@ -461,12 +476,11 @@ function renderBasket() {
 
 function renderBasketSummary() {
   const sum = totals(basket);
-  const packText = `${sum.packs} ${sum.packs === 1 ? "pack" : "packs"}`;
   $("#basket-count").textContent = sum.packs;
   $("#basket-count").hidden = !sum.packs;
-  $("#order-count").textContent = `${sum.packs} ${sum.packs === 1 ? "bag" : "bags"}`;
+  $("#order-count").textContent = bagCount(sum.packs);
   $("#order-count").hidden = !sum.packs;
-  $(".basket-link").setAttribute("aria-label", `View your order, ${sum.packs} ${sum.packs === 1 ? "bag" : "bags"}`);
+  $(".basket-link").setAttribute("aria-label", `View your basket, ${bagCount(sum.packs)}`);
   $("#order-totals").hidden = !basket.length;
   $("#total-weight").textContent = weight(sum.grams);
   $("#subtotal").textContent = pricesShown() ? money(sum.pence) : "";
@@ -475,7 +489,7 @@ function renderBasketSummary() {
   const method = accountDelivery();
   $('#basket-method input[value="dispatch"] + span').textContent = method;
   const delivery = collecting ? 0 : deliveryCharge(method, sum.pence);
-  $("#basket-delivery-label").textContent = collecting ? "Roastery collection" : method;
+  $("#basket-delivery-label").textContent = collecting ? COLLECT_LABEL : method;
   $("#basket-delivery").textContent = pricesShown() ? delivery ? money(delivery) : "Free" : "";
   $("#basket-estimate").textContent = pricesShown() ? money(sum.pence + delivery) : "";
   $("#delivery-note").textContent = !pricesShown() ? "" : collecting ? "No delivery charge when you collect from the Roastery, 10 Dove Street, Norwich."
@@ -494,8 +508,9 @@ function renderBasketSummary() {
   $("#review-order").textContent = pendingAttempt ? "Check submitted order" : continuation?.remaining.length ? "Review remaining sites" : "Review order";
   lockPendingUi();
   $("#basket-storage-note").textContent = storageAvailable ? "Your basket stays on this browser." : "Basket is temporary: browser storage is unavailable.";
-  $("#mobile-packs").textContent = packText;
+  $("#mobile-packs").textContent = pricesShown() ? `${bagCount(sum.packs)} · ${weight(sum.grams)}` : bagCount(sum.packs);
   $("#mobile-total").textContent = pricesShown() ? money(sum.pence) : weight(sum.grams);
+  renderOrderProgress(sum);
   updateMobileBasket();
 }
 
@@ -514,6 +529,24 @@ function invalidateBasketReview() {
   updateReviewOrderButton();
 }
 
+// The bar at the bottom of phones and tablets: how far the basket is from the minimum order, then from free delivery.
+function orderProgress(sum) {
+  const minimum = minimumGrams();
+  if (pendingAttempt) return { text: "Your last order is waiting to be confirmed." };
+  if (sum.grams < minimum) return { text: `Add ${weight(minimum - sum.grams)} to reach the ${weight(minimum)} minimum`, part: sum.grams / minimum };
+  if (!pricesShown() || basketMethod === "collection" || freeDelivery()) return minimum ? { text: "Ready to order", done: true } : null;
+  if (sum.pence < FREE_SHIPPING_FROM_PENCE) return { text: `Add ${money(FREE_SHIPPING_FROM_PENCE - sum.pence)} for free delivery`, part: sum.pence / FREE_SHIPPING_FROM_PENCE };
+  return { text: "Free delivery", done: true };
+}
+function renderOrderProgress(sum) {
+  const progress = basket.length ? orderProgress(sum) : null, box = $("#mobile-progress");
+  box.hidden = !progress;
+  if (!progress) return;
+  box.classList.toggle("done", !!progress.done);
+  $("#mobile-progress-track").hidden = progress.part === undefined;
+  $("#mobile-progress-fill").style.width = `${Math.round((progress.part || 0) * 100)}%`;
+  $("#mobile-progress-text").textContent = progress.text;
+}
 function updateMobileBasket() { $("#mobile-basket").hidden = !basket.length || orderVisible; }
 function changedBasket() {
   invalidateBasketReview();
@@ -599,7 +632,7 @@ function updateBasketQuantity(input) {
 
 document.addEventListener("input", (event) => {
   const input = event.target;
-  if (!input.matches(".stepper input")) return;
+  if (!input.matches(".stepper input") || input.matches("[data-standing-line]")) return;
   if (input.closest("#order-items")) updateBasketQuantity(input);
   else validateQuantity(input);
 });
@@ -609,8 +642,10 @@ document.addEventListener("click", (event) => {
   if (!button) return;
   const input = document.getElementById(button.dataset.for);
   const wasFocused = document.activeElement === button;
-  const base = validQuantity(input.value) ? Number(input.value) : 1;
-  input.value = Math.min(MAX_QUANTITY, Math.max(1, base + Number(button.dataset.step)));
+  // A standing order's bags go down to 0 (leave that coffee out); everywhere else starts at 1.
+  const min = Number(input.min), max = Number(input.max);
+  const base = validQuantity(input.value) ? Number(input.value) : min;
+  input.value = Math.min(max, Math.max(min, base + Number(button.dataset.step)));
   input.dispatchEvent(new Event("change", { bubbles: true }));
   if (wasFocused && button.disabled) input.focus({ preventScroll: true });
 });
@@ -625,7 +660,7 @@ $("#products").addEventListener("submit", (event) => {
   const result = addToBasket(basket, { productId: product.id, pack: form.elements.pack.value, grind: form.elements.grind.value }, quantity.value);
   basket = result.basket;
   changedBasket();
-  if (!result.added) { toast(`This pack and grind already has the maximum of ${MAX_QUANTITY} packs.`); return; }
+  if (!result.added) { toast(`This size and grind already has the maximum of ${MAX_QUANTITY} bags.`); return; }
   const badge = $("#basket-count");
   badge.getAnimations?.().forEach(animation => animation.cancel());
   if (!matchMedia("(prefers-reduced-motion: reduce)").matches) badge.animate?.([
@@ -635,7 +670,7 @@ $("#products").addEventListener("submit", (event) => {
   clearTimeout(addedTimers.get(product.id));
   addButton.dataset.added = ''; addButton.querySelector('[data-add-label]').textContent = 'Added';
   addedTimers.set(product.id, setTimeout(() => { addedTimers.delete(product.id); if (addButton.isConnected) { delete addButton.dataset.added; addButton.querySelector('[data-add-label]').textContent = 'Add'; } }, 1400));
-  toast(`${result.added} ${result.added === 1 ? "pack" : "packs"} of ${product.name} added${result.added < Number(quantity.value) ? ` — maximum ${MAX_QUANTITY} per pack and grind` : " to your order"}.`);
+  toast(`${bagCount(result.added)} of ${product.name} added${result.added < Number(quantity.value) ? `: the maximum is ${MAX_QUANTITY} for each size and grind` : " to your basket"}.`, { inBar: result.added === Number(quantity.value) });
 });
 
 $("#order-items").addEventListener("change", (event) => {
@@ -649,7 +684,7 @@ $("#order-items").addEventListener("click", (event) => {
   const removed = basket.find((line) => lineKey(line) === key);
   basket = basket.filter((line) => lineKey(line) !== key);
   changedBasket();
-  toast(`${productFor(removed.productId).name} removed from your order.`);
+  toast(`${productFor(removed.productId).name} removed from your basket.`);
   const next = $("#order-items [data-remove]") || (!$("#review-order").disabled && $("#review-order")) || $("#your-order");
   next.focus({ preventScroll: true });
 });
@@ -847,12 +882,18 @@ $("#review-order").addEventListener("click", async event => {
   $("#remaining-site-note").hidden = !$("#remaining-site-note").textContent;
   $("#preview-submit-error").hidden = true;
   updateReviewReady();
-  $("#review-content").hidden = false;
-  $("#preview-complete").hidden = true;
-  $("#review-dialog").setAttribute("aria-labelledby", "review-title");
+  showReviewStage(false);
   $("#review-dialog").showModal();
+  $("#review-dialog").scrollTop = 0;
 });
 
+// The review and its confirmation share one window, each with its own title in the bar.
+function showReviewStage(complete, title = "Order received") {
+  $("#review-content").hidden = complete; $("#preview-complete").hidden = !complete;
+  $("#review-title").hidden = complete; $("#complete-title").hidden = !complete;
+  $("#complete-title").textContent = title;
+  $("#review-dialog").setAttribute("aria-labelledby", complete ? "complete-title" : "review-title");
+}
 // Persist an uncertain submission before sending it. Every retry uses exactly the same ID and payload.
 function pendingKey() { return STORAGE_KEY + ".pending-order"; }
 function validAttempt(value) {
@@ -940,22 +981,21 @@ function showReceipt(result) {
   renderBasket(); renderProducts(); filterProducts();
   setRepeatOrder(result.order);
   try { basketChannel?.postMessage({ type: "order-confirmed", identity: attempt.identity, orderId: result.order.id, requestId: attempt.payload.requestId }); } catch {}
-  $("#complete-message").textContent = result.preview ? `${result.order.id} was saved as a staff preview order.` : `${result.order.id} has been received by Strangers. Follow its progress in My orders.`;
+  $("#complete-message").textContent = result.preview ? `${shortOrder(result.order.id)} was saved as a staff preview order.` : `Thank you. ${shortOrder(result.order.id)} has been received by Strangers. Follow its progress in My orders.`;
   if (newerBasketKept) $("#complete-message").textContent += " A newer basket from another tab has been kept for your next order.";
   $("#complete-dashboard-link").hidden = session.me.role !== "admin";
   if (session.me.role === "admin") $("#complete-dashboard-link").href = session.links.admin + "#wholesale";
   const total = orderTotal(result.order);
   $("#complete-total-line").hidden = !pricesShown() || total === null;
-  $("#complete-total").textContent = total === null ? "" : money(total) + (result.order.deliveryPence ? ` (including ${money(result.order.deliveryPence)} delivery)` : "");
+  $("#complete-total").textContent = total === null ? "" : money(total);
+  $("#complete-total-note").textContent = total !== null && result.order.deliveryPence ? `including ${money(result.order.deliveryPence)} delivery` : "";
   $("#complete-note").hidden = !result.order.customerNote && result.order.standingRequest?.status !== "requested";
   $("#complete-note").textContent = [result.order.customerNote ? `Your comments: ${result.order.customerNote}` : "",
     result.order.standingRequest?.status === "requested" ? `You asked for this to repeat ${everyLabel(result.order.standingRequest.every)}. We'll email you once the standing order is set up, with the day it's dispatched.` : ""].filter(Boolean).join(" ");
   $("#complete-location").hidden = !result.order.locationSnapshot;
   $("#complete-location").textContent = result.order.locationSnapshot ? `${isWholesaleDelivery(result.order.delivery) ? "Delivery to" : "Ordered for"}: ${result.order.locationSnapshot.name}` : "";
   $("#complete-payment-terms").textContent = result.order.paymentTerms ? `Payment terms: ${result.order.paymentTerms.label}${result.order.paymentTerms.note ? " · " + result.order.paymentTerms.note : ""}` : "";
-  $("#review-content").hidden = true;
-  $("#preview-complete").hidden = false;
-  $("#review-dialog").setAttribute("aria-labelledby", "complete-title");
+  showReviewStage(true, result.preview ? "Preview order saved" : "Order received");
   if (!$("#review-dialog").open) $("#review-dialog").showModal();
   $("#review-dialog").scrollTop = 0;
   $("#preview-complete [data-close]").focus({ preventScroll: true });
@@ -1006,14 +1046,16 @@ async function placeForSites(source, sites, done) {
 }
 function showMultiReceipt(done, problem) {
   if (done.length > 1) {
-    $("#complete-message").textContent = `${done.length} orders have been received by Strangers, one for each site. Follow their progress in My orders.`;
-    $("#complete-orders").innerHTML = done.map(item => `<li><strong>${escape(item.site || "Your account")}</strong><span>${escape(item.order.id)}${pricesShown() && orderTotal(item.order) !== null ? ` · ${money(orderTotal(item.order))}` : ""}</span></li>`).join("");
+    $("#complete-title").textContent = "Orders received";
+    $("#complete-message").textContent = `Thank you. ${done.length} orders have been received by Strangers, one for each site. Follow their progress in My orders.`;
+    $("#complete-orders").innerHTML = done.map(item => `<li><strong>${escape(item.site || "Your account")}</strong><span>${escape(shortOrder(item.order.id))}${pricesShown() && orderTotal(item.order) !== null ? ` · ${money(orderTotal(item.order))}` : ""}</span></li>`).join("");
     $("#complete-orders").hidden = false;
     $("#complete-location").hidden = true;
     const totals = done.map(item => orderTotal(item.order));
     const complete = totals.every(total => total !== null);
     $("#complete-total-line").hidden = !pricesShown() || !complete;
-    $("#complete-total").textContent = complete ? money(totals.reduce((sum, total) => sum + total, 0)) + " for all sites" : "";
+    $("#complete-total").textContent = complete ? money(totals.reduce((sum, total) => sum + total, 0)) : "";
+    $("#complete-total-note").textContent = "for all sites";
   }
   $("#complete-problem").textContent = problem;
   $("#complete-problem").hidden = !problem;
@@ -1082,8 +1124,7 @@ async function resumeAttempt() {
   lockReview(true);
   $("#preview-submit-error").textContent = "The previous submission is awaiting confirmation. Retry checks the same order and cannot create a second copy.";
   $("#preview-submit-error").hidden = false;
-  $("#review-content").hidden = false; $("#preview-complete").hidden = true;
-  $("#review-dialog").setAttribute("aria-labelledby", "review-title");
+  showReviewStage(false);
   if (!$("#review-dialog").open) $("#review-dialog").showModal();
 }
 $("#review-form").addEventListener("submit", async (event) => {
@@ -1165,7 +1206,20 @@ $("#review-form").addEventListener("submit", async (event) => {
 
 const dialogBusy = (dialog) => (saving && dialog.id === "review-dialog") || (accountSaving && dialog.id === "account-dialog") ||
   (dialog.id === "standing-dialog" && standing?.busy);
-document.querySelectorAll("[data-close]").forEach((button) => button.addEventListener("click", () => dialogBusy(button.closest("dialog")) || button.closest("dialog").close()));
+// Closing Business details with unsaved changes asks first: nothing typed is lost by a stray tap.
+function requestClose(dialog) {
+  if (dialogBusy(dialog)) return;
+  if (dialog.id === "account-dialog" && accountChanged()) { $("#account-unsaved-dialog").showModal(); return; }
+  dialog.close();
+  if (dialog.id === "review-dialog") closeOrderedBasket();
+}
+// Nothing is left in the basket once an order is placed, so go back to the coffee rather than an empty basket.
+function closeOrderedBasket() {
+  if ($("#preview-complete").hidden || basket.length || remainingBasket || pendingAttempt || sitePlan()?.remaining.length) return false;
+  $("#basket-dialog").close();
+  return true;
+}
+document.querySelectorAll("[data-close]").forEach((button) => button.addEventListener("click", () => requestClose(button.closest("dialog"))));
 document.querySelectorAll("dialog").forEach((dialog) => {
   dialog.addEventListener('beforetoggle', event => {
     accountViewRevision++;
@@ -1174,13 +1228,18 @@ document.querySelectorAll("dialog").forEach((dialog) => {
       closeAccountMenu(); closeSortMenu(); coffeeChoices.close();
     } else if (dialog.id === "basket-dialog") invalidateBasketReview();
   });
-  dialog.addEventListener("cancel", event => { if (dialogBusy(dialog)) event.preventDefault(); });
-  dialog.addEventListener("click", (event) => { if (event.target === dialog && !dialogBusy(dialog)) dialog.close(); });
+  dialog.addEventListener("cancel", event => {
+    if (event.target !== dialog || (!dialogBusy(dialog) && !(dialog.id === "account-dialog" && accountChanged()))) return;
+    event.preventDefault();
+    requestClose(dialog);
+  });
+  dialog.addEventListener("click", (event) => { if (event.target === dialog) requestClose(dialog); });
   dialog.addEventListener("close", () => {
     if (dialog.id !== "review-dialog" || dialog.open) return;
     $("#review-form").reset();
     if (remainingBasket && !pendingAttempt) { basket = remainingBasket; remainingBasket = null; renderBasket(); }
     remainingReview = null;
+    if (closeOrderedBasket()) return;
     const closingAction = basketReviewRevision;
     requestAnimationFrame(() => {
       if (closingAction !== basketReviewRevision || basketReviewRequest || !$("#basket-dialog").open || document.activeElement?.id === "remaining-sites-problem"
@@ -1189,6 +1248,11 @@ document.querySelectorAll("dialog").forEach((dialog) => {
       ($("#review-order").disabled ? $("#your-order") : $("#review-order")).focus({ preventScroll: true });
     });
   });
+});
+
+$("#complete-my-orders").addEventListener("click", () => {
+  $("#review-dialog").close(); $("#basket-dialog").close();
+  $("#my-orders").click();
 });
 
 async function api(path, body, method, { signal, redirectOnUnauthorized = true, expectedUser } = {}) {
@@ -1285,6 +1349,49 @@ window.addEventListener("pageshow", (event) => {
   closeSortMenu(); closeAccountMenu();
 });
 
+// Start the form from the saved business: on opening, and again after a location has been saved.
+function fillAccountForm() {
+  showPaymentTerms();
+  for (const key of ACCOUNT_FIELDS) $("#account-form").elements[key].value = session.customer[key] || "";
+  $("#account-business").textContent = session.customer.business;
+  accountLocations = locationsFor();
+  accountDefaultLocation = session.customer.defaultLocationId || "primary";
+  accountBase = accountDetails(session.customer, accountLocations, accountDefaultLocation);
+  accountUnconfirmed = [];
+  renderAccountConflicts([]);
+  $("#account-error").hidden = true;
+}
+function accountDraft() {
+  syncPrimaryLocation();
+  const form = $("#account-form");
+  return accountDetails(Object.fromEntries(ACCOUNT_FIELDS.map(key => [key, form.elements[key].value])), accountLocations, accountDefaultLocation);
+}
+const accountChanged = () => !!accountBase && !!session?.customer && JSON.stringify(accountDraft()) !== JSON.stringify(accountBase);
+function showAccountNote(saved = "") {
+  $("#account-save-note").textContent = saved || "Save your contact and address changes here.";
+  $("#account-save-note").classList.toggle("saved", !!saved);
+}
+// Adding, changing, removing or choosing the default location saves at once (with anything else already changed here).
+let locationSave = null;
+function saveLocations(message, focus) {
+  renderAccountLocations();
+  showAccountNote();
+  let started = false;
+  locationSave = { message, focus, started: () => { started = true; } };
+  $("#account-form").requestSubmit($("#save-account"));
+  locationSave = null;
+  if (started) return;
+  $("#account-error").textContent = "Your locations aren’t saved yet. Correct the marked box, then choose Save details.";
+  $("#account-error").hidden = false;
+}
+$("#account-unsaved-save").addEventListener("click", () => {
+  $("#account-unsaved-dialog").close();
+  $("#account-form").requestSubmit($("#save-account"));
+});
+$("#account-unsaved-discard").addEventListener("click", () => {
+  $("#account-unsaved-dialog").close();
+  if (!accountSaving) $("#account-dialog").close();
+});
 async function openAccount() {
   closeAccountMenu();
   const revision = ++accountViewRevision, identity = session?.me.id;
@@ -1298,16 +1405,9 @@ async function openAccount() {
     session.customer = current.customer;
     renderAccountIdentity();
     if (!session.customer) return;
-    showPaymentTerms();
-    for (const key of ACCOUNT_FIELDS) $("#account-form").elements[key].value = session.customer[key] || "";
-    $("#account-business").textContent = session.customer.business;
-    accountLocations = locationsFor();
-    accountDefaultLocation = session.customer.defaultLocationId || "primary";
-    accountBase = accountDetails(session.customer, accountLocations, accountDefaultLocation);
-    accountUnconfirmed = [];
-    renderAccountConflicts([]);
+    fillAccountForm();
     renderAccountLocations();
-    $("#account-error").hidden = true;
+    showAccountNote();
     clearAccountPasswords();
     $("#account-dialog").showModal();
     $("#account-body").scrollTop = 0;
@@ -1315,6 +1415,7 @@ async function openAccount() {
 }
 $("#add-location").addEventListener("click", () => openLocationEditor(null));
 $("#account-form").addEventListener("input", event => {
+  showAccountNote();
   if (!PRIMARY_LOCATION_FIELDS.includes(event.target.name)) return;
   syncPrimaryLocation();
   // Preserve location action buttons while a field loses focus during a click.
@@ -1328,7 +1429,7 @@ $("#account-locations").addEventListener("click", event => {
   const location = key && accountLocations.find(row => locationKey(row) === key);
   if (!location) return;
   if (button.dataset.locationEdit) { openLocationEditor(key); return; }
-  if (button.dataset.locationDefault && location.id) { accountDefaultLocation = location.id; renderAccountLocations(); document.querySelector(`[data-location-edit="${location.id}"]`)?.focus({ preventScroll: true }); return; }
+  if (button.dataset.locationDefault && location.id) { accountDefaultLocation = location.id; saveLocations(`${location.name} is now your default location.`, `[data-location-edit="${location.id}"]`); return; }
   if (button.dataset.locationRemove && location.id !== "primary") {
     removingLocation = key;
     $("#location-remove-summary").textContent = `Remove ${location.name} from your saved locations?`;
@@ -1348,9 +1449,8 @@ $("#location-form").addEventListener("submit", event => {
     if (accountLocations.length >= 20) return;
     accountLocations.push({ ...fields, draftKey: "draft-" + crypto.randomUUID() });
   }
-  renderAccountLocations();
   $("#location-dialog").close();
-  $("#add-location").focus({ preventScroll: true });
+  saveLocations(`${fields.name} saved.`, current?.id ? `[data-location-edit="${current.id}"]` : "#add-location");
 });
 $("#confirm-location-remove").addEventListener("click", () => {
   if (accountSaving || !$("#account-dialog").open) return;
@@ -1359,9 +1459,8 @@ $("#confirm-location-remove").addEventListener("click", () => {
   accountLocations = accountLocations.filter(row => locationKey(row) !== removingLocation);
   if (location.id === accountDefaultLocation) accountDefaultLocation = null;
   removingLocation = null;
-  renderAccountLocations();
   $("#location-remove-dialog").close();
-  $("#add-location").focus({ preventScroll: true });
+  saveLocations(`${location.name} removed.`, "#add-location");
 });
 $("#my-account").addEventListener("click", openAccount);
 $("#review-account").addEventListener("click", () => { if (saving || pendingAttempt) return; $("#review-dialog").close(); openAccount(); });
@@ -1388,9 +1487,9 @@ $("#account-form").addEventListener("submit", async (event) => {
   const sameView = () => dialog.open && revision === accountViewRevision && session?.me.id === identity && session.customer?.id === customerId;
   const currentView = () => sameView() && !document.documentElement.hasAttribute("data-sc-session-locked");
   if (!currentView()) return;
-  syncPrimaryLocation();
-  const fields = Object.fromEntries(ACCOUNT_FIELDS.map(key => [key, form.elements[key].value]));
-  const draft = accountDetails(fields, accountLocations, accountDefaultLocation);
+  const staying = locationSave;
+  staying?.started();
+  const draft = accountDraft();
   const choices = readAccountConflictChoices();
   let focus = dialog.contains(document.activeElement) ? document.activeElement : save;
   let locationsChanged = false;
@@ -1451,6 +1550,13 @@ $("#account-form").addEventListener("submit", async (event) => {
       session.customer = customer;
       showPaymentTerms();
       renderAccountIdentity();
+      if (staying) {
+        fillAccountForm();
+        showAccountNote(staying.message);
+        locationsChanged = true;
+        focus = null;
+        return;
+      }
       dialog.close(); toast("Business details saved.");
       return;
     }
@@ -1462,6 +1568,8 @@ $("#account-form").addEventListener("submit", async (event) => {
     save.removeAttribute("aria-busy");
     if (currentView()) {
       if (locationsChanged) renderAccountLocations();
+      // The saved locations have been drawn again, so find the control afresh.
+      if (!focus) focus = $(staying.focus) || $("#add-location");
       if (focus.isConnected) focus.focus({ preventScroll: focus.id !== "account-conflicts-title" });
     }
   }
@@ -1496,7 +1604,6 @@ accountPasswordForm.addEventListener("submit", async (event) => {
   } finally { button.disabled = false; button.removeAttribute("aria-busy"); }
 });
 
-const bagCount = (value) => `${value} ${value === 1 ? "bag" : "bags"}`;
 let reorderPlan = null;
 let reorderHistoryOrderId = null;
 let reordering = false;
@@ -1504,16 +1611,15 @@ let reordering = false;
 // changed after it was placed (the lines shown are the current ones).
 function historySchedule(order) {
   const parts = [];
-  if (typeof order.dispatchDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(order.dispatchDate)) parts.push(`Dispatch day: ${escape(new Date(order.dispatchDate + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }))}`);
+  if (typeof order.dispatchDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(order.dispatchDate)) parts.push(`Dispatch day: ${dueDay(order.dispatchDate)}`);
   const every = order.standing?.every;
   if ([1, 2, 4, "month"].includes(every)) parts.push(`Standing order, ${every === "month" ? "every month" : every === 1 ? "every week" : `every ${every} weeks`}`);
-  const on = (at) => escape(new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "Europe/London" }));
   const once = Array.isArray(order.repeatLines) && order.repeatLines.length ? " This delivery only: the next one goes back to your usual bags." : "";
-  const amended = Number.isSafeInteger(order.amendedAt) ? `<p class="history-amended">${order.amendedByCustomer ? "You changed the bags" : "Updated by Strangers"} on ${on(order.amendedAt)}. The bags below are the updated order.${once}</p>` : "";
+  const amended = Number.isSafeInteger(order.amendedAt) ? `<p class="history-amended">${order.amendedByCustomer ? "You changed the bags" : "Updated by Strangers"} on ${pastDay(order.amendedAt)}. The bags below are the updated order.${once}</p>` : "";
   const request = order.standingRequest, valid = request && !order.standing && [1, 2, 4, "month"].includes(request.every);
-  const asked = !valid ? "" : request.status === "declined" ? `You asked for this to repeat ${everyLabel(request.every)}. It hasn't been set up as a standing order: contact us if you'd like a regular order.`
+  const asked = !valid ? "" : request.status === "declined" ? `You asked for this to repeat ${everyLabel(request.every)}. It hasn't been set up as a standing order. ${contactLink(order)} if you'd like a regular order.`
     : request.status === "requested" ? `You asked for this to repeat ${everyLabel(request.every)}. Strangers will confirm the standing order and its dispatch day.` : "";
-  return (parts.length ? `<p class="history-schedule">${parts.join(" · ")}</p>` : "") + (asked ? `<p class="history-standing-request">${escape(asked)}</p>` : "") + amended;
+  return (parts.length ? `<p class="history-schedule">${parts.join(" · ")}</p>` : "") + (asked ? `<p class="history-standing-request">${asked}</p>` : "") + amended;
 }
 const everyLabel = (every) => every === "month" ? "every month" : every === 1 ? "every week" : `every ${every} weeks`;
 function historyStatus(order) {
@@ -1526,21 +1632,25 @@ function historyStatus(order) {
   if (delivered) states.push("Delivered");
   const current = states.indexOf(delivered ? "Delivered" : order.status);
   // Staff use Dispatched to record a completed handover, including roastery pickup.
-  const statusLabel = step => collection && step === "Ready" ? "Ready to collect" :
+  const statusLabel = step => step === "New" ? "Received" : collection && step === "Ready" ? "Ready to collect" :
     collection && step === "Dispatched" ? "Collected" : step;
   const descriptions = {
-    New: "Received by Strangers.", Preparing: "Your coffee is being prepared.",
+    New: "We have your order.", Preparing: "Your coffee is being prepared.",
     Ready: collection ? "Collect your order from the Roastery, 10 Dove Street, Norwich." : order.delivery === LOCAL_BIKE_DELIVERY ? "Packed and ready for the bike courier." : "Ready for dispatch.",
     Dispatched: collection ? "Your order was collected from the Roastery." : hasProgress ? `${progress.delivered} of ${progress.total} boxes delivered` : order.delivery === LOCAL_BIKE_DELIVERY ? "Handed to the local bike courier." : "Marked dispatched by Strangers.",
     Cancelled: "This order was cancelled.",
   };
   const returned = order.status === "Dispatched" && order.deliveryIssue === "returned" && session?.customer && !order.preview && isPostalDelivery(order.delivery);
   const status = returned ? "Returned to sender" : delivered ? "Delivered" : Object.hasOwn(descriptions, order.status) ? order.status : "Status unavailable";
-  const description = returned ? "Royal Mail has returned your parcel. Contact Strangers for help with your order." : delivered ? "Delivery confirmed by Royal Mail." : descriptions[status] || "Contact Strangers for an update.";
+  const description = returned ? `Royal Mail has returned your parcel. ${contactLink(order)} for help with your order.` : delivered ? "Delivery confirmed by Royal Mail." : descriptions[status] || `${contactLink(order)} for an update.`;
   const badge = `<span class="order-state status-${status.toLowerCase().replaceAll(" ", "-")}">${escape(statusLabel(status))}</span>`;
   if (status === "Cancelled" && order.skipped) return `<span class="order-state status-cancelled">Skipped</span><p class="history-cancelled">${order.skipped.customer ? "You skipped this delivery." : "Strangers skipped this delivery."} ${hasStandingFollowUp(order) ? "A follow-up order was created. Check its current status in My orders." : "Your next delivery isn’t confirmed yet."}</p>`;
-  if (status === "Cancelled") return `${badge}<p class="history-cancelled">This order was cancelled.${order.invoice ? " Cancelling an order doesn’t automatically cancel its invoice or issue a refund. Contact Strangers if you need help with your balance." : " No further preparation updates are expected."}</p>`;
-  return `<div class="history-status">${badge}<p>${description}</p></div>${current >= 0 ? `<ol class="history-progress" aria-label="Order progress">${states.map((step, i) => `<li ${i < current ? 'class="done"' : ""} ${i === current ? 'aria-current="step"' : ""}><span class="progress-marker" aria-hidden="true">${i < current ? "✓" : i + 1}</span><span>${escape(step === "New" ? "Received" : statusLabel(step))}<span class="sr-only">${i < current ? ", completed" : i === current ? ", current stage" : ", not reached"}</span></span></li>`).join("")}</ol>` : ""}`;
+  if (status === "Cancelled") return `${badge}<p class="history-cancelled">This order was cancelled.${order.invoice ? ` Cancelling an order doesn’t automatically cancel its invoice or issue a refund. ${contactLink(order)} if you need help with your balance.` : " No further preparation updates are expected."}</p>`;
+  return `<div class="history-status">${badge}<p>${description}</p></div>${current >= 0 ? `<ol class="history-progress" aria-label="Order progress">${states.map((step, i) => {
+    // The last stage has nothing after it: reaching it finishes the order.
+    const done = i < current || (i === current && i === states.length - 1);
+    return `<li ${done ? 'class="done"' : ""} ${i === current ? 'aria-current="step"' : ""}><span class="progress-marker" aria-hidden="true">${done ? "✓" : i + 1}</span><span>${escape(statusLabel(step))}<span class="sr-only">${done ? ", completed" : i === current ? ", current stage" : ", not reached"}</span></span></li>`;
+  }).join("")}</ol>` : ""}`;
 }
 function historyTrackingUrl(order, link = order.trackingUrl) {
   if (!session?.customer || order.preview || order.status !== "Dispatched" || !isPostalDelivery(order.delivery)) return "";
@@ -1571,10 +1681,10 @@ function historyParcelTracking(order) {
 // The delivery line in the review: worked out exactly as the server will charge it (shipping.js).
 function renderReviewDelivery(coffeePence = totals(basket).pence) {
   const method = pendingAttempt && isWholesaleDelivery(pendingAttempt.payload.delivery) ? pendingAttempt.payload.delivery : accountDelivery();
-  $('#review-form input[value="dispatch"] + span').textContent = method === LOCAL_BIKE_DELIVERY ? method : "Send it to me";
+  $('#review-form input[value="dispatch"] + span').textContent = method;
   const delivery = $("#review-form").elements.delivery.value === "collection" ? "Roastery collection" : method;
   const charge = deliveryCharge(delivery, coffeePence);
-  $("#review-delivery-label").textContent = delivery;
+  $("#review-delivery-label").textContent = deliveryName(delivery);
   $("#review-delivery").textContent = charge ? money(charge) : "Free";
   $("#review-grand").textContent = money(coffeePence + charge);
   const count = pendingAttempt ? 1 : moreSites().length + 1;
@@ -1582,29 +1692,31 @@ function renderReviewDelivery(coffeePence = totals(basket).pence) {
   $("#review-all-sites").hidden = count < 2 || !pricesShown();
   $("#review-all-sites-label").textContent = count > 1 ? `Total for ${count} sites` : "";
   $("#review-all-sites-total").textContent = count > 1 && pricesShown() ? money((coffeePence + charge) * count) : "";
-  $("#review-delivery-note").textContent = !pricesShown() ? "" : !isWholesaleDelivery(delivery) ? "No delivery charge when you collect from the roastery."
+  // The bar that stays in view beside Place order.
+  $("#review-bar-label").textContent = !pricesShown() ? bagCount(totals(basket).packs * count) : count > 1 ? `Total for ${count} sites` : "Order total";
+  $("#review-bar-total").textContent = pricesShown() ? money((coffeePence + charge) * count) : weight(totals(basket).grams * count);
+  $("#review-delivery-note").textContent = !pricesShown() ? "" : !isWholesaleDelivery(delivery) ? "No delivery charge when you collect from the Roastery."
     : freeDelivery() ? "Delivery is free for your account."
     : charge ? `Delivery is ${money(SHIPPING_PENCE)} including VAT. Orders of ${money(FREE_SHIPPING_FROM_PENCE)} or more of coffee are delivered free: add ${money(FREE_SHIPPING_FROM_PENCE - coffeePence)} more.`
     : `Free delivery on orders of ${money(FREE_SHIPPING_FROM_PENCE)} or more of coffee.`;
 }
 const orderTotal = (order) => Number.isSafeInteger(order.totalPence) ? order.totalPence : null;
 function historyCard(order, expanded) {
-  const date = new Date(order.createdAt).toLocaleDateString("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short", year: "numeric" });
   const snapshot = order.locationSnapshot || order.customerSnapshot;
   const locationName = order.locationSnapshot?.name;
   const isDelivery = isWholesaleDelivery(order.delivery);
-  const deliveryLabel = order.delivery === LOCAL_BIKE_DELIVERY ? LOCAL_BIKE_DELIVERY : isDelivery ? "Delivery" : "Roastery collection";
+  const deliveryLabel = order.delivery === LOCAL_BIKE_DELIVERY ? LOCAL_BIKE_DELIVERY : isDelivery ? "Delivery" : COLLECT_LABEL;
   const parcels = historyParcelTracking(order);
   const trackingUrl = parcels ? "" : historyTrackingUrl(order);
   const deliveryReason = order.deliveryPence ? "Including VAT"
     : !isDelivery ? "No delivery charge"
     : order.freeDelivery ? "Free delivery for this account"
     : `Free on orders of ${money(FREE_SHIPPING_FROM_PENCE)} or more`;
-  return `<article class="history-card" data-history-order="${escape(order.id)}"><div class="history-card-head"><h3>${date}</h3>${pricesShown() && orderTotal(order) !== null ? `<strong>${money(orderTotal(order))}</strong>` : ""}</div><p class="history-summary">${bagCount(order.packs)} · ${escape(order.delivery)}${locationName ? " · " + escape(locationName) : ""}</p>${order.reference ? `<p class="history-summary">Reference: ${escape(order.reference)}</p>` : ""}${historySchedule(order)}${historyStatus(order)}${order.standingIssue ? `<p class="standing-hint">Your next standing delivery needs a check from Strangers. Please contact us before expecting the next delivery.</p>` : ""}
+  return `<article class="history-card" data-history-order="${escape(order.id)}"><div class="history-card-head"><h3>${pastDay(order.createdAt)}</h3>${pricesShown() && orderTotal(order) !== null ? `<strong>${money(orderTotal(order))}</strong>` : ""}</div><p class="history-summary">${escape(shortOrder(order.id))} · ${bagCount(order.packs)} · ${escape(deliveryName(order.delivery))}${locationName ? " · " + escape(locationName) : ""}</p>${order.reference ? `<p class="history-summary">Reference: ${escape(order.reference)}</p>` : ""}${historySchedule(order)}${historyStatus(order)}${order.standingIssue ? `<p class="standing-hint">Your next standing delivery needs a check from Strangers. ${contactLink(order)} before expecting it.</p>` : ""}
     ${parcels}
     ${trackingUrl && order.trackingNumbers?.length === 1 ? `<p class="history-reference">Tracking number <strong>${escape(order.trackingNumbers[0])}</strong></p>` : ""}
     ${trackingUrl ? `<a class="button button-outline history-tracking" data-order-tracking="${escape(order.id)}" href="${escape(trackingUrl)}" target="_blank" rel="noopener noreferrer">Track delivery <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg><span class="sr-only">(opens in a new tab)</span></a>` : ""}
-    <details class="history-details" ${expanded.has(order.id) ? "open" : ""}><summary>Order details · ${bagCount(order.packs)}</summary><p class="history-id">${escape(order.id)}</p><ul class="history-lines">${order.lines.map(line => `<li><span>${line.quantity} × ${escape(line.title)}</span><small>${escape(line.packLabel)} · ${escape(line.grindLabel)}</small>${pricesShown() ? `<strong>${money(line.price * line.quantity)}</strong>` : ""}</li>`).join("")}${Number.isSafeInteger(order.deliveryPence) && pricesShown() ? `<li><span>${deliveryLabel}</span><small>${deliveryReason}</small><strong>${order.deliveryPence ? money(order.deliveryPence) : "Free"}</strong></li>` : ""}</ul>${order.customerNote ? `<p class="history-address"><b>Your comments</b><br>${escape(order.customerNote)}</p>` : ""}${locationName ? `<p class="history-address"><b>Location at order</b><br>${escape(locationName)}</p>` : ""}${snapshot?.address && isDelivery ? `<p class="history-address"><b>Delivery address at order</b><br>${escape(snapshot.address)}<br>${escape(snapshot.postcode || "")}</p>` : ""}${order.deliveryNotes ? `<p class="history-address">${escape(order.deliveryNotes)}</p>` : ""}${order.paymentTerms ? `<p class="payment-terms">Payment terms: ${escape(order.paymentTerms.label)}${order.paymentTerms.note ? `<br>${escape(order.paymentTerms.note)}` : ""}</p>` : ""}</details>
+    <details class="history-details" ${expanded.has(order.id) ? "open" : ""}><summary>Order details · ${bagCount(order.packs)}</summary><p class="history-id">${escape(order.id)}</p><ul class="history-lines">${order.lines.map(line => `<li><span>${line.quantity} × ${escape(coffeeName(line))}</span><small>${escape(line.packLabel)} · ${escape(line.grindLabel)}</small>${pricesShown() ? `<strong>${money(line.price * line.quantity)}</strong>` : ""}</li>`).join("")}${Number.isSafeInteger(order.deliveryPence) && pricesShown() ? `<li><span>${deliveryLabel}</span><small>${deliveryReason}</small><strong>${order.deliveryPence ? money(order.deliveryPence) : "Free"}</strong></li>` : ""}</ul>${order.customerNote ? `<p class="history-address"><b>Your comments</b><br>${escape(order.customerNote)}</p>` : ""}${locationName ? `<p class="history-address"><b>Location at order</b><br>${escape(locationName)}</p>` : ""}${snapshot?.address && isDelivery ? `<p class="history-address"><b>Delivery address at order</b><br>${escape(snapshot.address)}<br>${escape(snapshot.postcode || "")}</p>` : ""}${order.deliveryNotes ? `<p class="history-address">${escape(order.deliveryNotes)}</p>` : ""}${order.paymentTerms ? `<p class="payment-terms">Payment terms: ${escape(order.paymentTerms.label)}${order.paymentTerms.note ? `<br>${escape(order.paymentTerms.note)}` : ""}</p>` : ""}</details>
     ${standingChangeable(order) ? `<div class="standing-actions"><button class="button button-dark" type="button" data-standing-change="${escape(order.id)}">Change bags</button><button class="button button-outline" type="button" data-standing-skip="${escape(order.id)}">Skip this delivery</button></div><p class="standing-hint">You can change or skip this delivery until it's dispatched.</p><p class="quantity-error standing-reload-error" role="status" hidden></p>` : ""}
     <button class="button button-outline history-reorder" type="button" data-reorder="${escape(order.id)}" ${pendingAttempt ? "disabled" : ""}>Order again</button></article>`;
 }
@@ -1750,7 +1862,6 @@ async function loadOrders({ append = false, refresh = false } = {}) {
 let invoiceAccessRevision = 0;
 const invoicesShown = () => !!session?.customer && pricesShown() && session.invoices === true;
 const upcomingShown = () => session?.me.role === "wholesale" && !!session.customer;
-const calendarDate = (day, options) => new Date(day + "T12:00:00Z").toLocaleDateString("en-GB", { ...options, timeZone: "UTC" });
 function renderDeliveryCalendar({ events, through, today, capped, laterOrders }) {
   const dates = new Map();
   for (const order of events) {
@@ -1759,14 +1870,14 @@ function renderDeliveryCalendar({ events, through, today, capped, laterOrders })
   }
   const list = $("#upcoming-calendar");
   list.innerHTML = [...dates].map(([date, orders]) => `<section class="delivery-day">
-    <h3>${date ? `<time datetime="${escape(date)}">${calendarDate(date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</time>` : "Awaiting a date"}</h3>
+    <h3>${date ? `<time datetime="${escape(date)}">${dueDay(date)}</time>` : "Awaiting a date"}</h3>
     <ul>${orders.map(order => `<li class="${order.projected ? "delivery-projected" : ""}">
-      <span><strong>${order.projected ? "Standing order" : escape(order.reference)}</strong>
-        <small>${escape([order.branch, order.method].filter(Boolean).join(" · "))}</small></span>
-      <span class="delivery-state">${order.projected ? "Projected" : !date ? "Order received" : date < today ? "Awaiting dispatch or collection" : "Confirmed"}</span>
+      <span><strong>${order.projected ? "Standing order" : escape(order.reference === order.id ? shortOrder(order.id) : order.reference)}</strong>
+        <small>${escape([order.branch, order.method && deliveryName(order.method)].filter(Boolean).join(" · "))}</small></span>
+      <span class="delivery-state">${order.projected ? "Projected" : !date ? "Received" : date < today ? "Awaiting dispatch or collection" : "Confirmed"}</span>
     </li>`).join("")}</ul></section>`).join("");
   if (!events.length) list.innerHTML = '<div class="history-empty"><h3>No upcoming deliveries</h3><p>Open orders and confirmed dates will appear here.</p></div>';
-  $("#upcoming-status").textContent = `${capped ? "Showing the first 200 open orders. Projections are unavailable for this list." : "Through " + calendarDate(through, { day: "numeric", month: "long", year: "numeric" }) + "."}${laterOrders && !capped ? ` ${laterOrders} confirmed ${laterOrders === 1 ? "order is" : "orders are"} scheduled after this period.` : ""}`;
+  $("#upcoming-status").textContent = `${capped ? "Showing the first 200 open orders. Projections are unavailable for this list." : "Up to " + dueDay(through) + "."}${laterOrders && !capped ? ` ${laterOrders} confirmed ${laterOrders === 1 ? "order is" : "orders are"} scheduled after this period.` : ""}`;
 }
 async function loadUpcoming(visit = ordersVisit) {
   if (!currentOrdersVisit(visit) || visit.loadingUpcoming || !upcomingShown()) return;
@@ -1863,7 +1974,6 @@ function showHistorySection(section) {
   $("#history-orders").setAttribute("aria-pressed", String(!invoices && !upcoming));
   $("#history-invoices").setAttribute("aria-pressed", String(invoices));
   $("#history-upcoming").setAttribute("aria-pressed", String(upcoming));
-  $("#orders-title").textContent = invoices ? "Invoices" : upcoming ? "Upcoming deliveries" : "Order history";
   if (upcoming && ordersVisit?.upcomingRevision !== standingWriteRevision) void loadUpcoming();
   $("#orders-body").scrollTop = 0;
 }
@@ -1888,12 +1998,12 @@ function buildReorderPlan(order) {
   const additions = [], skipped = [];
   for (const line of order.lines) {
     const product = productFor(line.productId);
-    if (!lineOrderable(line)) { skipped.push({ title: line.title, quantity: line.quantity, reason: !Object.hasOwn(packs, line.pack) ? `${line.packLabel || "this size"}s are no longer sold` : !packsFor(productFor(line.productId)).some(([id]) => id === line.pack) ? `now sold in ${packs[packsFor(productFor(line.productId))[0][0]].label}s only` : "grind no longer offered" }); continue; }
-    if (!isAvailable(product)) { skipped.push({ title: line.title, quantity: line.quantity, reason: product?.active === false || !product ? "no longer offered" : "out of stock" }); continue; }
+    if (!lineOrderable(line)) { skipped.push({ title: coffeeName(line), quantity: line.quantity, reason: !Object.hasOwn(packs, line.pack) ? `${line.packLabel || "this size"}s are no longer sold` : !packsFor(productFor(line.productId)).some(([id]) => id === line.pack) ? `now sold in ${packs[packsFor(productFor(line.productId))[0][0]].label}s only` : "grind no longer offered" }); continue; }
+    if (!isAvailable(product)) { skipped.push({ title: coffeeName(line), quantity: line.quantity, reason: product?.active === false || !product ? "no longer offered" : "out of stock" }); continue; }
     const result = addToBasket(next, line, line.quantity);
     next = result.basket;
     if (result.added) additions.push({ productId: line.productId, pack: line.pack, grind: line.grind, quantity: result.added, title: product.name, price: unitPrice(product, line.pack) });
-    if (result.added < line.quantity) skipped.push({ title: line.title, quantity: line.quantity - result.added, reason: `basket limit of ${MAX_QUANTITY} bags for this size and grind` });
+    if (result.added < line.quantity) skipped.push({ title: coffeeName(line), quantity: line.quantity - result.added, reason: `basket limit of ${MAX_QUANTITY} bags for this size and grind` });
   }
   const added = totals(additions), combined = totals(next), existing = totals(basket);
   const signature = JSON.stringify({ identity: session.me.id, additions, skipped, next, combined });
@@ -1905,14 +2015,14 @@ function renderReorderPlan(plan) {
   $("#reorder-items").innerHTML = plan.additions.map(line => `<div class="review-line"><div><h3>${escape(line.title)}</h3><p>${line.quantity} × ${escape(packs[line.pack].label)} · ${escape(grindLabel(productFor(line.productId), line.grind))}</p></div>${pricesShown() ? `<strong>${money(line.price * line.quantity)}</strong>` : ""}</div>`).join("");
   $("#reorder-skipped").hidden = !plan.skipped.length;
   $("#reorder-skipped-items").innerHTML = plan.skipped.map(line => `<li>${bagCount(line.quantity)} of ${escape(line.title)} — ${escape(line.reason)}.</li>`).join("");
-  $("#reorder-existing").textContent = plan.existing.packs ? `Your current ${bagCount(plan.existing.packs)} will stay in the basket. Matching sizes and grinds merge. After adding: ${bagCount(plan.combined.packs)}${pricesShown() ? ` · ${money(plan.combined.pence)} coffee subtotal` : ""}.` : `This builds a basket for you to review.${pricesShown() ? ` Coffee subtotal: ${money(plan.added.pence)}.` : ""} It does not place an order.`;
+  $("#reorder-existing").textContent = plan.existing.packs ? `Your current ${bagCount(plan.existing.packs)} will stay in the basket. Matching sizes and grinds merge. After adding: ${bagCount(plan.combined.packs)}${pricesShown() ? ` · ${money(plan.combined.pence)} coffee subtotal` : ""}.` : `You can review your basket before you order.${pricesShown() ? ` Coffee subtotal: ${money(plan.added.pence)}.` : ""} Nothing is ordered yet.`;
   $("#confirm-reorder").textContent = plan.added.packs ? `Add ${bagCount(plan.added.packs)} to basket` : "No available bags to add";
   $("#confirm-reorder").disabled = !plan.added.packs;
   $("#reorder-error").hidden = true;
 }
 async function reviewReorder(order, button) {
   if (!order || !button || !ready || reordering) return;
-  if (pendingAttempt) { toast("Check your submitted order before building another basket."); return; }
+  if (pendingAttempt) { toast("Check your submitted order before ordering again."); return; }
   // A delayed catalogue response must not reopen a repeat review after the
   // customer closed My orders, chose a different section or refreshed the list.
   const historyView = button.hasAttribute("data-reorder") ? historyViewRevision : null;
@@ -1954,7 +2064,7 @@ $("#order-history").addEventListener('click', event => {
 // A customer can amend or skip their own standing delivery before dispatch; changed bags still need to meet minimums.
 const standingChangeable = (order) => !!session?.customer && !!order?.standing && ["New", "Preparing", "Ready"].includes(order.status) && !order.preview;
 const hasStandingFollowUp = (order) => !!order?.nextRunId && !order.standingIssue;
-const standingDay = (order) => /^\d{4}-\d{2}-\d{2}$/.test(order?.dispatchDate || "") ? new Date(order.dispatchDate + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }) : "";
+const standingDay = (order) => /^\d{4}-\d{2}-\d{2}$/.test(order?.dispatchDate || "") ? dueDay(order.dispatchDate) : "";
 let standing = null; // { order, lines, mode, busy }
 const staleStandingVersions = new Map();
 let standingReload = null;
@@ -2012,17 +2122,17 @@ function openStanding(order, mode) {
   $("#standing-title").textContent = mode === "skip" ? "Skip this delivery?" : "Change this delivery";
   $("#standing-summary").textContent = mode === "skip"
     ? `Nothing will be sent${day ? ` on ${day}` : ""}. This skips only this delivery. Check My orders for confirmation of the next one.`
-    : `${day ? `Dispatch day: ${day}. ` : ""}Change how many bags or remove a coffee by setting its quantity to 0.`;
+    : `${day ? `Dispatch day: ${day}. ` : ""}Change how many bags you need. Take a coffee down to 0 to leave it out.`;
   $("#standing-form").hidden = mode === "skip"; $("#standing-skip").hidden = mode !== "skip";
   $("#standing-error").hidden = true; $("#standing-skip-error").hidden = true;
   $("#standing-form").elements.scope.value = "once";
-  if (mode === "change") { fillStandingCoffees(); drawStanding(); }
+  if (mode === "change") { $("#standing-pack").replaceChildren(); fillStandingCoffees(); drawStanding(); }
   else $("#standing-skip-confirm").disabled = false;
   $("#standing-dialog").showModal();
 }
 function fillStandingCoffees() {
   const choices = products.filter(isAvailable);
-  $("#standing-coffee").innerHTML = choices.map(p => `<option value="${escape(p.id)}">${escape(p.title)}${p.yours ? " (your coffee)" : ""}</option>`).join("");
+  $("#standing-coffee").innerHTML = choices.map(p => `<option value="${escape(p.id)}">${escape(p.name)}${p.yours ? " (your coffee)" : ""}</option>`).join("");
   fillStandingOptions();
 }
 function fillStandingOptions() {
@@ -2030,7 +2140,8 @@ function fillStandingOptions() {
   const available = isAvailable(product);
   $("#standing-add-options").disabled = !!standing?.busy || !available;
   $("#standing-add-unavailable").hidden = available;
-  $("#standing-pack").innerHTML = !available ? "" : packsFor(product).map(([id, pack]) => `<option value="${id}">${escape(pack.short)}${pricesShown() ? ` · ${money(unitPrice(product, id))}` : ""}</option>`).join("");
+  const size = available && sizeFor(product, $("#standing-pack").value || bagSize);
+  $("#standing-pack").innerHTML = !available ? "" : packsFor(product).map(([id, pack]) => `<option value="${id}" ${id === size ? "selected" : ""}>${escape(pack.short)}${pricesShown() ? ` · ${money(unitPrice(product, id))}` : ""}</option>`).join("");
   $("#standing-grind").innerHTML = !available ? "" : availableGrinds(product).map(g => `<option value="${escape(g.id)}">${escape(g.label)}</option>`).join("");
 }
 function standingSums() {
@@ -2043,21 +2154,34 @@ function standingQuantityLimit(line) {
   return standing.order.lines.find((original) => lineKey(original) === lineKey(line))?.quantity ?? 0;
 }
 function drawStanding() {
-  $("#standing-lines").innerHTML = standing.lines.map((l, i) => `<div class="standing-line"><span><b>${escape(l.title)}</b><small>${escape(l.packLabel)} · ${escape(l.grindLabel)}${pricesShown() && l.price ? ` · ${money(l.price)} each` : ""}</small></span><label><span class="sr-only">Bags of ${escape(l.title)}, ${escape(l.packLabel)}, ${escape(l.grindLabel)}</span><input type="number" inputmode="numeric" min="0" max="${standingQuantityLimit(l)}" step="1" value="${l.quantity}" data-standing-line="${i}"></label></div>`).join("") || '<p class="standing-empty">No bags yet: add a coffee below.</p>';
+  $("#standing-lines").innerHTML = standing.lines.map((l, i) => {
+    const name = coffeeName(l), label = escape(`${name}, ${l.packLabel}, ${l.grindLabel}`), id = `standing-qty-${i}`;
+    return `<div class="standing-line"><span><b>${escape(name)}</b><small>${escape(l.packLabel)} · ${escape(l.grindLabel)}${pricesShown() && l.price ? ` · ${money(l.price)} each` : ""}</small><small class="standing-left-out" hidden>Left out</small></span><div class="stepper">
+      <button type="button" data-step="-1" data-for="${id}" aria-label="Decrease bags of ${label}">−</button>
+      <input id="${id}" type="number" inputmode="numeric" enterkeyhint="done" min="0" max="${standingQuantityLimit(l)}" step="1" value="${l.quantity}" data-standing-line="${i}" aria-label="Bags of ${label}">
+      <button type="button" data-step="1" data-for="${id}" aria-label="Increase bags of ${label}">+</button></div></div>`;
+  }).join("") || '<p class="standing-empty">No bags yet: add a coffee below.</p>';
   drawStandingTotals();
 }
 function drawStandingTotals() {
+  for (const input of document.querySelectorAll("[data-standing-line]")) {
+    const line = standing.lines[Number(input.dataset.standingLine)], row = input.closest(".standing-line");
+    row.querySelector('[data-step="-1"]').disabled = standing.busy || line.quantity <= 0;
+    row.querySelector('[data-step="1"]').disabled = standing.busy || line.quantity >= standingQuantityLimit(line);
+    row.classList.toggle("left-out", !line.quantity); row.querySelector(".standing-left-out").hidden = !!line.quantity;
+  }
   const { grams, pence, bags } = standingSums(), min = minimumGrams();
   const short = min && grams < min;
   $("#standing-total").innerHTML = `${bagCount(bags)} · ${escape(weight(grams))}${pricesShown() ? ` · ${money(pence)} of coffee` : ""}${short ? `<br><span class="standing-short">The minimum order is ${escape(weight(min))}.${$("#standing-add-options").disabled ? "" : ` Add ${escape(weight(min - grams))} more.`}</span>` : ""}`;
   $("#standing-save").disabled = standing.busy || standing.stale || !bags || !!short;
 }
 $("#standing-coffee").addEventListener("change", fillStandingOptions);
-$("#standing-lines").addEventListener("input", (event) => {
+// Typing updates as you go; − and + (and leaving an emptied box) arrive as a change.
+for (const type of ["input", "change"]) $("#standing-lines").addEventListener(type, (event) => {
   const input = event.target.closest("[data-standing-line]"); if (!input || !standing || standing.busy) return;
   const line = standing.lines[Number(input.dataset.standingLine)];
   line.quantity = Math.max(0, Math.min(standingQuantityLimit(line), Math.floor(Number(input.value) || 0)));
-  if (input.value && Number(input.value) !== line.quantity) input.value = String(line.quantity);
+  if ((input.value || type === "change") && input.value !== String(line.quantity)) input.value = String(line.quantity);
   drawStandingTotals();
 });
 $("#standing-add").addEventListener("click", () => {
@@ -2172,8 +2296,7 @@ function setRepeatOrder(order) {
   repeatOrder = order || null;
   $('#repeat-shortcut').hidden = !repeatOrder;
   if (!repeatOrder) return;
-  const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', timeZone: 'Europe/London' }).format(new Date(order.createdAt));
-  $('#repeat-summary').textContent = `${bagCount(order.packs)} · ${date}`;
+  $('#repeat-summary').textContent = `${bagCount(order.packs)} · ${pastDay(order.createdAt)}`;
   $('#repeat-last-order').disabled = !!pendingAttempt;
 }
 async function loadRepeatOrder() {
@@ -2197,7 +2320,7 @@ $("#reorder-dialog").addEventListener("close", () => {
 });
 $("#confirm-reorder").addEventListener("click", async () => {
   if (reordering || !reorderPlan?.added.packs || !ready) return;
-  if (pendingAttempt) { $("#reorder-error").textContent = "Check your submitted order before building another basket."; $("#reorder-error").hidden = false; return; }
+  if (pendingAttempt) { $("#reorder-error").textContent = "Check your submitted order before ordering again."; $("#reorder-error").hidden = false; return; }
   const reviewed = reorderPlan;
   reordering = true; $("#confirm-reorder").disabled = true;
   try {
@@ -2322,7 +2445,7 @@ function clearOrderingSession() {
   accountLocations = []; accountBase = null; accountUnconfirmed = []; renderAccountConflicts([]); customerInvoices = []; STORAGE_KEY = null;
   showInvoiceAdjustments(false);
   setCatalogue([]); photoIndexes.clear();
-  for (const id of ["#products","#order-items","#review-items","#order-history","#upcoming-calendar","#upcoming-status","#customer-invoices-list","#customer-invoice-summary","#history-invoice-note","#account-locations","#signed-in-name","#account-business","#account-payment-terms","#account-payment-note","#review-business","#review-location-name","#delivery-summary","#review-payment-terms","#review-total","#review-grand","#complete-message","#complete-total","#complete-note","#complete-location","#complete-payment-terms","#reorder-items","#reorder-skipped-items","#reorder-summary","#reorder-existing","#location-choices","#location-remove-summary","#grind-product-name",".grind-choices"]) $(id)?.replaceChildren();
+  for (const id of ["#products","#order-items","#review-items","#order-history","#upcoming-calendar","#upcoming-status","#customer-invoices-list","#customer-invoice-summary","#history-invoice-note","#account-locations","#signed-in-name","#account-business","#account-payment-terms","#account-payment-note","#review-business","#review-location-name","#delivery-summary","#review-payment-terms","#review-total","#review-grand","#review-bar-total","#mobile-packs","#mobile-total","#mobile-progress-text","#complete-message","#complete-total","#complete-total-note","#complete-note","#complete-location","#complete-payment-terms","#reorder-items","#reorder-skipped-items","#reorder-summary","#reorder-existing","#location-choices","#location-remove-summary","#grind-product-name",".grind-choices"]) $(id)?.replaceChildren();
   renderAccountIdentity();
   document.querySelectorAll("form").forEach(form=>form.reset());
 }
@@ -2361,7 +2484,7 @@ function customerInvoiceCard(invoice, expanded) {
         </section>
         <p class="invoice-postal"><b>Billed to</b><br>${escape([invoice.billTo.name, invoice.billTo.address, invoice.billTo.postcode].filter(Boolean).join("\n"))}</p>
         ${showPaymentInstructions && invoice.paymentTerms ? `<p class="invoice-detail-note" data-payment-instructions hidden>${escape(invoice.paymentTerms.label)}${invoice.paymentTerms.note ? " · " + escape(invoice.paymentTerms.note) : ""}</p>` : ""}
-        <p class="invoice-detail-note">${invoice.orderIds?.length > 1 ? invoice.orderIds.length + " orders" : "Order " + escape(invoice.orderId)}${invoice.orderReference ? " · " + escape(invoice.orderReference) : ""}</p>
+        <p class="invoice-detail-note">${invoice.orderIds?.length > 1 ? invoice.orderIds.length + " orders" : "Order " + escape(shortOrder(invoice.orderId))}${invoice.orderReference ? " · " + escape(invoice.orderReference) : ""}</p>
         <dl class="invoice-amounts"><div><dt>Net subtotal</dt><dd>${money(invoice.totals.netPence)}</dd></div><div><dt>VAT</dt><dd>${money(invoice.totals.vatPence)}</dd></div><div><dt>${voided || changed ? "Original invoice total" : "Invoice total"}</dt><dd>${money(invoice.totals.grossPence)}</dd></div></dl>
         ${showPaymentInstructions && invoice.paymentInstructions ? `<p class="invoice-postal" data-payment-instructions hidden><b>How to pay</b><br>${escape(invoice.paymentInstructions)}</p>` : ""}
       </div>
@@ -2386,7 +2509,7 @@ function customerPaymentStatus(invoice, record) {
   } else if (record?.incomingPayment) {
     label = "Payment being checked"; tone = "review"; detail = "Please wait before paying again.";
   } else if (review) {
-    label = "Balance unconfirmed"; tone = "review"; detail = stale ? "Refresh invoices for the latest balance." : "Contact Strangers to confirm the current balance.";
+    label = "Balance unconfirmed"; tone = "review"; detail = stale ? "Refresh invoices for the latest balance." : null;
   } else if (voided) {
     label = "Voided"; tone = "voided"; detail = "No payment due";
   } else if (paid) {
@@ -2399,7 +2522,7 @@ function customerPaymentStatus(invoice, record) {
     tone = overdue ? "overdue" : "unpaid"; detail = due ? "Due " + invoiceDay(due) : "Payment due under the agreed terms";
   }
   const outstanding = !paid && !voided && !review && payment.outstandingPence > 0;
-  const html = `<div class="invoice-status-line"><span class="invoice-state ${tone}">${label}</span> <span${label === "Paid" && paidDate ? ' class="invoice-paid-date"' : ""}>${escape(detail)}</span>${!voided && payment.hasVoidedPayment ? '<span class="invoice-state review">Payment voided</span>' : ""}</div>
+  const html = `<div class="invoice-status-line"><span class="invoice-state ${tone}">${label}</span> <span${label === "Paid" && paidDate ? ' class="invoice-paid-date"' : ""}>${detail === null ? contactLink() + " to confirm the current balance." : escape(detail)}</span>${!voided && payment.hasVoidedPayment ? '<span class="invoice-state review">Payment voided</span>' : ""}</div>
     ${outstanding ? `<p class="invoice-balance${partial ? " partial" : ""}">${partial ? "Remaining balance" : "Outstanding"} <strong>${money(payment.outstandingPence)}</strong></p>` : ""}`;
   return { html, outstanding, stale };
 }
@@ -2544,7 +2667,7 @@ function renderCustomerInvoices({ summary, statementAvailable }, previousCount) 
   if (active.matches("[data-statement-pdf]")) ($("[data-statement-pdf]") || $("#history-invoices")).focus({ preventScroll: true });
   $("#history-invoice-note").hidden = !summary.outstandingPence;
   $("#history-invoice-note").textContent = `${money(summary.outstandingPence)} outstanding${summary.overdueCount ? " · " + summary.overdueCount + " overdue" : ""} · View invoices`;
-  list.innerHTML = customerInvoices.length ? customerInvoices.map(invoice => customerInvoiceCard(invoice, expanded)).join("") : '<div class="history-empty"><h3>No invoices yet</h3><p>Your issued invoices will appear here. Contact Strangers if you need an invoice for an order.</p></div>';
+  list.innerHTML = customerInvoices.length ? customerInvoices.map(invoice => customerInvoiceCard(invoice, expanded)).join("") : '<div class="history-empty"><h3>No invoices yet</h3><p>Your issued invoices will appear here. ' + contactLink() + ' if you need an invoice for an order.</p></div>';
   for (const details of list.querySelectorAll("details[open]")) openInvoiceDocuments(details);
   $("#invoice-count").textContent = invoiceTotal ? `Showing ${customerInvoices.length} of ${invoiceTotal} ${invoiceTotal === 1 ? "invoice" : "invoices"}` : "";
   finishHistoryPage($("#invoice-more"), invoiceCursor, list, previousCount);

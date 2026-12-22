@@ -93,7 +93,7 @@ test("wholesale domain: customer-only sign-in and approval work without exposing
     const privacy = await call("GET", path);
     assert.equal(privacy.response.status, 200, path); assert.match(privacy.text, /<h1 id="privacy-title">Privacy policy<\/h1>/);
     assert.match(privacy.response.headers.get("cache-control"), /no-store/);
-    assert.match(privacy.text, /href="signin">Back to wholesale sign-in/);
+    assert.match(privacy.text, /href="\.\/">Back to Strangers Wholesale/);
   }
   // So are the terms (Intuit asks for an end-user licence page): the same wording as the pop-up, from terms.js.
   for (const path of ["/terms", "/terms.html"]) {

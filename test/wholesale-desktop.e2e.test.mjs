@@ -160,7 +160,7 @@ for (const [screen, viewport] of [["compact", { width: 1280, height: 720 }], ["l
       for (const position of [0, Number.MAX_SAFE_INTEGER]) {
         await page.locator("#account-body").evaluate((node, top) => { node.scrollTop = top; }, position);
         await painted(page);
-        await reachable(page.locator(".account-window-header .close-button"), "Customer account close");
+        await reachable(page.locator("#account-dialog .dialog-chrome .close-button"), "Customer account close");
         await reachable(page.locator("#save-account"), "Customer account save");
       }
       await screenshot(page, `desktop-customer-account-${screen}-${color}`);
@@ -181,7 +181,7 @@ for (const [screen, viewport] of [["compact", { width: 1280, height: 720 }], ["l
       await page.waitForFunction(() => document.querySelector("#order-items").scrollTop > 0);
       const scroll = await list.evaluate((node) => ({ height: node.clientHeight, content: node.scrollHeight, top: node.scrollTop, active: document.activeElement === node, tabindex: node.getAttribute("tabindex"), label: node.getAttribute("aria-label") }));
       assert.ok(scroll.content > scroll.height && scroll.top > 0, "a long desktop basket scrolls within its list");
-      assert.equal(scroll.active, true); assert.equal(scroll.tabindex, "0"); assert.equal(scroll.label, "Coffee in your order");
+      assert.equal(scroll.active, true); assert.equal(scroll.tabindex, "0"); assert.equal(scroll.label, "Coffee in your basket");
       await reachable(page.locator("#review-order"), "Basket review");
       assert.equal(await page.locator("#review-order").isEnabled(), true);
       assert.ok(await page.locator("#order-totals").evaluate((node) => { const box = node.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight + 1; }), "coffee totals stay visible outside the scrolling list");

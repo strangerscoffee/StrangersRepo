@@ -152,17 +152,22 @@ test("Admin turns open demand into a roast plan and traces a held batch through 
   await save(page, "settings", {chargeGrams: "11.4", yieldGrams: "9.6"});
   await tab(page, "stock");
   await shot(page, "stock");
-  const requests = [];
+  // Saving the settings also sends a live update, whose own read can land while the lots are being filtered. Filtering
+  // that read the server would do it every time, so one pass with no reads is enough.
+  let requests;
   const checkRequest = r => { if (r.url().includes(hub)) requests.push(r.url()); };
   page.on("request", checkRequest);
-  await page.fill("#rhLotQuery", "cedar 202");
-  assert.equal(await page.locator('.rh-lots [data-act="rh-lot"]:visible').count(), 1);
-  await page.locator("#rhLotCount").filter({ hasText:"1 of 4 lots" }).waitFor();
-  await page.fill("#rhLotQuery", "absent supplier");
-  await page.getByText("No matching lots.", { exact:false }).waitFor();
-  await act("lot-clear").click();
-  assert.equal(await page.locator('.rh-lots [data-act="rh-lot"]:visible').count(), 4);
-  assert.equal(await page.evaluate(() => document.activeElement.id), "rhLotQuery");
+  for (let tries = 0; tries < 3 && requests?.length !== 0; tries++) {
+    requests = [];
+    await page.fill("#rhLotQuery", "cedar 202");
+    assert.equal(await page.locator('.rh-lots [data-act="rh-lot"]:visible').count(), 1);
+    await page.locator("#rhLotCount").filter({ hasText:"1 of 4 lots" }).waitFor();
+    await page.fill("#rhLotQuery", "absent supplier");
+    await page.getByText("No matching lots.", { exact:false }).waitFor();
+    await act("lot-clear").click();
+    assert.equal(await page.locator('.rh-lots [data-act="rh-lot"]:visible').count(), 4);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "rhLotQuery");
+  }
   page.off("request", checkRequest);
   assert.deepEqual(requests, [], "local lot filtering must not read the server");
   const other = page.locator(".rh-stock details");

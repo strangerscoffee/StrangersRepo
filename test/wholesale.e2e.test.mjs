@@ -86,7 +86,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       assert.equal(photo.fit, "cover");
       assert.equal(await page.locator('.intro').count(), 0, "requested marketing introduction is removed");
       assert.equal(await page.locator('#basket-count').isHidden(), true, 'an empty order has no zero badge');
-      assert.match(await page.locator('#order-items').textContent(), /Your order is empty/);
+      assert.match(await page.locator('#order-items').textContent(), /Your basket is empty/);
       assert.equal(await page.locator('.site-header #signed-in-name').count(), 1, 'the signed-in identity belongs in the glass header');
       assert.equal(await page.locator('.session-strip').count(), 0, 'there is no separate account strip below the header');
       const otherCard = page.locator('article[data-product="colombia"]');

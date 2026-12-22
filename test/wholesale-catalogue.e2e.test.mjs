@@ -161,7 +161,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       await screenshot(buyer, `stock-${device}-${color}`);
       await stock(true);
       await buyer.reload();
-      await card.locator('.product-stock:not(.out)').waitFor();
+      await card.locator('button[type="submit"]:not([disabled])').waitFor();
 
       await admin.locator('[data-act="wh-coffee"][data-id="' + product.id + '"]').click();
       await admin.locator('#wPhotos [aria-label="Remove photo 2"]').click();

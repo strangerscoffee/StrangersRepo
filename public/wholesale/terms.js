@@ -23,9 +23,7 @@
     done.addEventListener("click", () => dialog.close());
     dialog = make("dialog", { id: "terms-dialog", className: "terms-dialog" },
       make("div", { className: "dialog-inner" },
-        make("div", { className: "dialog-chrome" }, close),
-        make("p", { className: "eyebrow", textContent: "WHOLESALE" }),
-        make("h2", { id: "terms-title", textContent: TITLE }),
+        make("div", { className: "dialog-chrome task-dialog-heading" }, make("h2", { id: "terms-title", textContent: TITLE }), close),
         list, done));
     dialog.setAttribute("aria-labelledby", "terms-title");
     dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); }); // the backdrop

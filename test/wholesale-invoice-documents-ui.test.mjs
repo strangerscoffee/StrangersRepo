@@ -8,6 +8,7 @@ import { money } from '../public/wholesale/order.js';
 const source = readFileSync(new URL('../public/wholesale/wholesale.js', import.meta.url), 'utf8');
 const ui = vm.createContext({ money });
 vm.runInContext(source.slice(source.indexOf('const escape = '), source.indexOf('let storageAvailable')) +
+  source.match(/^const (?:shortOrder|contactLink) = .*$/gm).join('\n') + '\n' +
   source.slice(source.indexOf('function customerInvoiceCard'), source.indexOf('function openInvoiceDocuments')), ui);
 
 const base = {

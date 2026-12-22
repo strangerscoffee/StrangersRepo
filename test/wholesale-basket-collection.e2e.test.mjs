@@ -52,7 +52,7 @@ for (const [name, viewport] of screens) for (const colorScheme of ["light", "dar
       assert.match(await p.locator("#delivery-note").innerText(), /Collecting from the Roastery is free/);
       // Collect: no charge, and the total is just the coffee.
       await p.locator("#basket-method label", { hasText: "Collect from the Roastery" }).click();
-      assert.equal(await p.locator("#basket-delivery-label").innerText(), "Roastery collection");
+      assert.equal(await p.locator("#basket-delivery-label").innerText(), "Collect from the Roastery");
       assert.equal(await p.locator("#basket-delivery").innerText(), "Free");
       assert.equal(await p.locator("#basket-estimate").innerText(), await p.locator("#subtotal").innerText());
       assert.match(await p.locator("#delivery-note").innerText(), /No delivery charge when you collect from the Roastery/);
@@ -98,11 +98,11 @@ for (const [name, viewport, colorScheme] of [["phone", { width: 390, height: 844
       assert.equal(await p.locator("#submit-preview-order").isDisabled(), true, "no doomed submission");
       if (process.env.SHOT_DIR) { await note.scrollIntoViewIfNeeded(); await p.waitForTimeout(400); await p.screenshot({ path: `${process.env.SHOT_DIR}/review-no-address-${name}-${colorScheme}.png` }); }
       // Switching to collection in the review itself is enough.
-      await p.locator("#review-form .delivery-options label", { hasText: "Roastery collection" }).click();
+      await p.locator("#review-form .delivery-options label", { hasText: "Collect from the Roastery" }).click();
       assert.equal(await note.isHidden(), true);
       assert.equal(await p.locator("#submit-preview-order").isDisabled(), false);
       // And the note's own button does the same after going back to delivery.
-      await p.locator("#review-form .delivery-options label", { hasText: "Send it to me" }).click();
+      await p.locator("#review-form .delivery-options label", { hasText: "Delivery" }).click();
       assert.equal(await p.locator("#submit-preview-order").isDisabled(), true);
       await p.locator("#review-collect-instead").click();
       assert.equal(await p.locator('#review-form input[name="delivery"][value="collection"]').isChecked(), true);

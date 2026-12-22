@@ -211,7 +211,7 @@ test('an in-flight invoice does not lose a newer notification or block another i
 test('Trade invoice cards omit payment instructions for paid invoices, and present both flags for overdue part payment',()=>{
   const src=source('public/wholesale/wholesale.js');
   const context=vm.createContext({escape:String,money:p=>'£'+(p/100).toFixed(2)});
-  vm.runInContext(src.slice(src.indexOf('function customerInvoiceCard'),src.indexOf('async function loadInvoices')),context);
+  vm.runInContext(src.match(/^const shortOrder = .*$/m)[0]+'\n'+src.slice(src.indexOf('function customerInvoiceCard'),src.indexOf('async function loadInvoices')),context);
   const invoice={id:1,number:'Test',invoiceDate:'2024-10-01',billTo:{name:'Test wholesale customer'},totals:{netPence:2000,vatPence:0,grossPence:2000},paymentTerms:{label:'30 days'},paymentInstructions:'Synthetic payment instructions'};
   const render=payment=>context.customerInvoiceCard({...invoice,payment},new Set());
   const paid=render({status:'paid',paid:true,outstandingPence:0});

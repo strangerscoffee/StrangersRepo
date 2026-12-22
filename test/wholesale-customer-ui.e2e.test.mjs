@@ -307,10 +307,10 @@ for (const [device, width] of [['phone', 393], ['desktop', 1440]]) {
       const refresh = page.getByRole('button', { name: 'Refresh orders' });
       const history = page.locator('#order-history');
       const card = id => history.locator(`[data-history-order="${id}"]`);
-      await card(original.id).getByText('New', { exact: true }).waitFor();
+      await card(original.id).locator('.order-state').getByText('Received', { exact: true }).waitFor();
       await more.click();
       await previousStarted.promise;
-      const close = page.getByRole('button', { name: 'Close order history' });
+      const close = page.getByRole('button', { name: 'Close my orders' });
       if (phone) await close.tap(); else await close.press('Escape');
       await openWholesaleOrders(page);
       await count.getByText('Loading orders…', { exact: true }).waitFor({ timeout: 5000 });
@@ -410,11 +410,11 @@ for (const [device, viewport, leave] of [
       await entered.promise;
       assert.equal(await reorder.isDisabled(), true);
       if (device === 'phone') {
-        await page.getByRole('button',{name:'Close order history'}).tap();
+        await page.getByRole('button',{name:'Close my orders'}).tap();
         await page.locator('#orders-dialog[open]').waitFor({state:'detached'});
       } else if (leave === 'refresh') {
         await page.getByRole('button',{name:'Refresh orders',exact:true}).click();
-        await page.locator('[data-history-order="'+id+'"]').getByText('2 bags · Delivery',{exact:true}).waitFor();
+        await page.locator('[data-history-order="'+id+'"]').getByText(/^WS-000000 · 2 bags · Delivery$/).waitFor();
       } else {
         await page.getByRole('button',{name:'Invoices',exact:true}).click();
         await page.locator('#invoices-panel').waitFor();
@@ -437,7 +437,7 @@ for (const [device, viewport, leave] of [
         await page.getByRole('button',{name:'Orders',exact:true}).click();
       }
       if (device === 'phone') await reorder.tap(); else await reorder.click();
-      const review = page.getByRole('dialog',{name:'Build a repeat basket'});
+      const review = page.getByRole('dialog',{name:'Order again'});
       await review.waitFor();
       assert.equal(await review.getByText(coffee.name,{exact:true}).count(), 1);
       await review.getByRole('button',{name:leave === 'refresh' ? 'Add 2 bags to basket' : 'Add 1 bag to basket'}).click();
@@ -530,6 +530,7 @@ for (const [device, viewport] of [['phone', {width:393,height:852}], ['desktop',
 
       // Checkout's intentional Review → Account handoff still works and keeps the basket.
       await account.locator('[data-close]').click();
+      await page.getByRole('button', { name: 'Close without saving' }).click();
       await page.locator('.product-config button[type=submit]').first().click();
       await openWholesaleBasket(page);
       await page.locator('#review-order').click();

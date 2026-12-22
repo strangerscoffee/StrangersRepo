@@ -78,7 +78,9 @@ test('Reconcile health links to scoped evidence and rechecks without losing priv
   assert.equal(await daily.getByText('£489.59').isVisible(),false);
   assert.equal(await daily.getByText('Dispatched order awaiting an invoice',{exact:true}).evaluate(node => getComputedStyle(node).filter),'none');
   assert.equal(await daily.getByText(/^Source: Strangers dispatch/).evaluate(node => getComputedStyle(node).filter),'none');
-  assert.doesNotMatch(await daily.ariaSnapshot(), /20 Dec 2026|22 Dec 2026/);
+  // Checked times are today's ("22 Dec 2026, 07:32") and aren't private: only a due or estimated day is.
+  const hidden = (await daily.ariaSnapshot()).replace(/\d{1,2} \w{3,4} \d{4}, \d{2}:\d{2}/g, 'checked time');
+  assert.doesNotMatch(hidden, /20 Dec 2026|22 Dec 2026/);
   assert.equal(await daily.getByRole('link',{name:'Fixture Café'}).count(),0);
   assert.equal(await issue.getByText('Review needed').isVisible(), true);
   for (const element of await issue.locator('dt a,dd,.ph-private-mask').all()) {

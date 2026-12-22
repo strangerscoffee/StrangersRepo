@@ -54,6 +54,7 @@ for (const [device, viewport] of layouts) for (const color of ["light", "dark"])
         for (const [field, value] of Object.entries(values)) await page.locator(`#location-form [name="${field}"]`).fill(value);
         await page.locator("#save-location").click();
         await page.locator("#location-dialog").waitFor({ state: "hidden" });
+        await page.locator("#account-save-note.saved").waitFor();
       }
       async function saveCustomer() {
         await page.locator('#save-account').click();
@@ -89,7 +90,7 @@ for (const [device, viewport] of layouts) for (const color of ["light", "dark"])
       await customerLocation({ name: "Main café", contact: "Main Manager", phone: "01603 111111", address: "10 Dove Street\nNorwich", postcode: "NR2 1DE", deliveryNotes: "Front counter" });
       await page.locator("#add-location").click();
       await customerLocation({ name: "Riverside café", contact: "Riverside Manager", phone: "01603 222222", address: "20 Riverside Road\nNorwich", postcode: "NR1 2AB", deliveryNotes: "Use loading door" });
-      assert.equal((await profile()).locations.length, 1, "location dialogs stage edits until Save details commits the account");
+      assert.equal((await profile()).locations.length, 2, "each location is saved as soon as its window is");
       let current = await saveCustomer();
       assert.equal(current.business, business); assert.equal(current.locations.length, 2);
       let riverside = current.locations.find((location) => location.name === "Riverside café");
@@ -212,9 +213,16 @@ for (const [device, viewport] of layouts.filter(([device]) => device !== "iPad")
       await openWholesaleAccount(tab);
       await account(tab).waitFor();
     }
+    async function writes(tab, action) {
+      const [response] = await Promise.all([tab.waitForResponse(accountWrite), action()]);
+      assert.equal(response.status(), 200, "the change is saved");
+    }
+    async function closeAccount(tab) {
+      await saveButton(tab).click();
+      await account(tab).waitFor({ state: "hidden" });
+    }
     async function saveAccount(tab) {
-      const [response] = await Promise.all([tab.waitForResponse(accountWrite), saveButton(tab).click()]);
-      assert.equal(response.status(), 200, "Save details commits the account");
+      await writes(tab, () => saveButton(tab).click());
       await account(tab).waitFor({ state: "hidden" });
     }
     async function addLocation(tab, name, address, postcode) {
@@ -223,7 +231,7 @@ for (const [device, viewport] of layouts.filter(([device]) => device !== "iPad")
       await editor.getByLabel("Location name").fill(name);
       await editor.getByLabel("Delivery address").fill(address);
       await editor.getByLabel("Postcode").fill(postcode);
-      await editor.getByRole("button", { name: "Use in account details" }).click();
+      await editor.getByRole("button", { name: "Save location" }).click();
     }
     async function removeLocation(tab, name) {
       await locationRow(tab, name).getByRole("button", { name: "Remove", exact: true }).click();
@@ -251,12 +259,11 @@ for (const [device, viewport] of layouts.filter(([device]) => device !== "iPad")
       await openAccount(otherTab);
 
       await account(editor).getByLabel("Contact name", { exact: true }).fill("Draft Buyer");
-      await addLocation(editor, "Market café", "30 Market Place", "NR2 1AA");
-
       await account(otherTab).getByLabel("Order email").fill("dispatch@example.test");
-      await locationRow(otherTab, "Riverside café").getByRole("button", { name: "Make default" }).click();
-      await saveAccount(otherTab);
-      await saveAccount(editor);
+      await writes(otherTab, () => locationRow(otherTab, "Riverside café").getByRole("button", { name: "Make default" }).click());
+      await closeAccount(otherTab);
+      await writes(editor, () => addLocation(editor, "Market café", "30 Market Place", "NR2 1AA"));
+      await closeAccount(editor);
       let saved = await profile();
       assert.equal(saved.contact, "Draft Buyer");
       assert.equal(saved.email, "dispatch@example.test");
@@ -268,20 +275,19 @@ for (const [device, viewport] of layouts.filter(([device]) => device !== "iPad")
       await openAccount(editor);
       await openAccount(otherTab);
       await account(editor).getByLabel("Order email").fill("my-orders@example.test");
-      await removeLocation(editor, "Riverside café");
       await account(otherTab).getByLabel("Order email").fill("latest-orders@example.test");
       await locationRow(otherTab, "Riverside café").getByRole("button", { name: "Edit location" }).click();
       const otherLocationEditor = otherTab.locator("#location-dialog");
       await otherLocationEditor.getByLabel("Delivery address").fill("22 Riverside Road");
-      await otherLocationEditor.getByRole("button", { name: "Use in account details" }).click();
 
       // Let the other tab commit after the editor checks its account and before the write reaches the worker.
       await editor.route("**/api/wholesale/account", async route => {
-        await saveAccount(otherTab);
+        await writes(otherTab, () => otherLocationEditor.getByRole("button", { name: "Save location" }).click());
+        await closeAccount(otherTab);
         await route.continue();
       }, { times: 1 });
       const staleWrite = editor.waitForResponse(accountWrite);
-      await saveButton(editor).click();
+      await removeLocation(editor, "Riverside café");
       assert.equal((await staleWrite).status(), 409);
 
       const conflicts = editor.locator("#account-conflicts");
@@ -307,20 +313,19 @@ for (const [device, viewport] of layouts.filter(([device]) => device !== "iPad")
 
       await openAccount(editor);
       await account(editor).getByLabel("Contact name", { exact: true }).fill("Updated Buyer");
-      await addLocation(editor, "Station café", "40 Station Road", "NR1 1EF");
       // Finish the write on the server, then lose its reply before the browser learns the new location ID.
       await editor.route("**/api/wholesale/account", async route => {
         assert.equal((await route.fetch()).status(), 200);
         await route.abort("failed");
       }, { times: 1 });
-      await saveButton(editor).click();
+      await addLocation(editor, "Station café", "40 Station Road", "NR1 1EF");
       await editor.locator("#account-error").waitFor();
       const station = (await profile()).locations.find(location => location.name === "Station café");
       assert.ok(station?.id, "the first save committed the location despite the lost reply");
 
       await removeLocation(editor, "Station café");
-      await saveButton(editor).click();
-      await account(editor).waitFor({ state: "hidden" });
+      await editor.locator("#account-save-note.saved").waitFor();
+      await closeAccount(editor);
       saved = await profile();
       assert.equal(saved.contact, "Updated Buyer");
       assert.equal(saved.locations.some(location => location.name === station.name), false, "the successful retry persists the removal");
