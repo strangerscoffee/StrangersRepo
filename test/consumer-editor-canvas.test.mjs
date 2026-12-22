@@ -51,14 +51,15 @@ describe('consumer editor sample canvases', () => {
       if (scope !== 'product:seasonal-lot') {
         assert.match(output, /data-catalogue-id="seasonal-lot"/);
         assert.match(output, /href="\/coffee\/p\/seasonal-lot\/"/);
-      } else assert.match(output, /<h1>Seasonal lot<\/h1>/);
+      } else assert.match(output, /<h1[^>]*>Seasonal lot<\/h1>/);
     }
   });
 
   test('every product and voucher uses its own actual product page', async () => {
     for (const {id, name} of Object.values(productRoutes)) {
       const output = await render('product:' + id, 'product');
-      assert.ok(output.includes('<h1>' + name + '</h1>'), id);
+      assert.match(output, /<h1\b/);
+      assert.ok(output.replace(/<h1[^>]*>/g, '<h1>').includes('<h1>' + name + '</h1>'), id);
       assert.ok(output.includes('data-gallery-main'), id);
       assert.doesNotMatch(output, /data-retail-product aria-busy="true"/);
     }
@@ -92,7 +93,7 @@ describe('consumer editor sample canvases', () => {
       assert.doesNotMatch(output, /Loading your account/);
     }
     const orders = await render('account', 'account', 'orders');
-    assert.match(orders, /id="account-dashboard" class="account-layout">/);
+    assert.match(orders, /id="account-dashboard" class="account-layout"(?![^>]*\bhidden\b)[^>]*>/);
     assert.match(orders, /data-order-reference="SC-00000000"/);
     const details = await render('account', 'account', 'details');
     assert.match(details, /id="account-details" aria-labelledby="account-details-title">/);

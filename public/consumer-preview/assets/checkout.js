@@ -10,11 +10,14 @@ export function lineOptions(line) {
   return [sizeNames[line.size] ?? line.size, grindLabel(line.grind)].filter(Boolean).join(' · ');
 }
 
-export function orderTotals({ subtotal, shipping, total }, method, deliveryLabel = 'Royal Mail Tracked 48') {
-  return `<dl class="totals" data-fulfilment="${method === 'collection' ? 'collection' : 'delivery'}">
-    <div><dt>Subtotal</dt><dd>${money(subtotal)}</dd></div>
-    <div><dt>${method === 'collection' ? 'Collection' : html(deliveryLabel)}</dt><dd>${shipping ? money(shipping) : 'Free'}</dd></div>
-    <div class="grand-total"><dt>Total</dt><dd>${money(total)}</dd></div>
+// data-edit names in this file are the editor's fixed names for each place (docs/shop-editor.md). Saved wording depends
+// on them: move or restyle an element freely, but keep its name with it.
+export function orderTotals({ subtotal, shipping, total }, method, deliveryLabel = 'Royal Mail Tracked 48', place = 'checkout') {
+  const collecting = method === 'collection';
+  return `<dl class="totals" data-fulfilment="${collecting ? 'collection' : 'delivery'}">
+    <div><dt data-edit="${place}.subtotal">Subtotal</dt><dd>${money(subtotal)}</dd></div>
+    <div><dt${place === 'cart' && !collecting ? ' data-edit="cart.shipping"' : ''}>${collecting ? 'Collection' : html(deliveryLabel)}</dt><dd>${shipping ? money(shipping) : 'Free'}</dd></div>
+    <div class="grand-total"><dt data-edit="${place}.total">Total</dt><dd>${money(total)}</dd></div>
   </dl>`;
 }
 
@@ -76,17 +79,17 @@ function dateMarkup(date) {
 export function fulfilmentTiming(method, now) {
   const estimate = method === 'delivery' ? deliveryWindow(now) : null;
   return `${estimate ? `<dl class="retail-checkout-delivery-dates">
-    <div><dt>Estimated dispatch</dt><dd>${dateMarkup(estimate.dispatch)}</dd></div>
-    <div><dt>Estimated delivery</dt><dd>${dateMarkup(estimate.earliest)} – ${dateMarkup(estimate.latest)}</dd></div>
+    <div><dt data-edit="checkout.estimated-dispatch-label">Estimated dispatch</dt><dd>${dateMarkup(estimate.dispatch)}</dd></div>
+    <div><dt data-edit="checkout.estimated-delivery-label">Estimated delivery</dt><dd>${dateMarkup(estimate.earliest)} – ${dateMarkup(estimate.latest)}</dd></div>
   </dl>` : ''}
-  <p class="retail-checkout-delivery-note fulfilment-estimate" data-method="${method}">${estimate ? 'Usually 2–3 working days from dispatch' : fulfilmentEstimate(method)}</p>
+  <p class="retail-checkout-delivery-note fulfilment-estimate" data-method="${method}" data-edit="checkout.${method}-estimate">${estimate ? 'Usually 2–3 working days from dispatch' : fulfilmentEstimate(method)}</p>
   ${method === 'delivery' && !estimate ? `<p class="retail-checkout-dispatch-note">${dispatchEstimate}</p>` : ''}`;
 }
 
 export function progress(step) {
   const names = ['Details', 'Review', 'Confirmation'];
   return `<ol class="retail-checkout-progress" aria-label="Checkout progress">
-    ${names.map((name, index) => `<li ${step === index ? 'aria-current="step"' : step > index ? 'class="is-complete"' : ''}><span data-step-caption>${name}</span></li>`).join('')}
+    ${names.map((name, index) => `<li ${step === index ? 'aria-current="step"' : step > index ? 'class="is-complete"' : ''}><span data-step-caption data-edit="checkout.step-${name.toLowerCase()}">${name}</span></li>`).join('')}
   </ol>`;
 }
 
@@ -101,22 +104,22 @@ function lineItems(lines) {
 export function summary(lines, pricing, method, action = '', { showEstimate = true, showProgress = false, deliveryLabel } = {}) {
   const count = lines.reduce((sum, line) => sum + line.qty, 0);
   return `<section class="retail-checkout-summary" aria-labelledby="retail-summary-heading">
-    <div class="retail-checkout-summary-title"><h2 id="retail-summary-heading" tabindex="-1">Order summary</h2><span>${count} ${count === 1 ? 'item' : 'items'}</span></div>
+    <div class="retail-checkout-summary-title"><h2 id="retail-summary-heading" tabindex="-1" data-edit="checkout.summary-heading">Order summary</h2><span>${count} ${count === 1 ? 'item' : 'items'}</span></div>
     <button type="button" class="retail-checkout-summary-mobile" data-toggle-summary aria-controls="retail-checkout-summary-body" aria-expanded="false">
-      <span>Order summary</span><strong>${money(pricing.total)}<svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg></strong>
+      <span data-edit="checkout.summary-heading@mobile">Order summary</span><strong>${money(pricing.total)}<svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg></strong>
     </button>
     <div class="retail-checkout-summary-body" id="retail-checkout-summary-body">
       ${lineItems(lines)}
       ${orderTotals(pricing, method, deliveryLabel)}
-      ${showEstimate ? `<p class="retail-checkout-delivery-note" data-method="${method}">${fulfilmentEstimate(method)}</p>` : ''}
+      ${showEstimate ? `<p class="retail-checkout-delivery-note" data-method="${method}" data-edit="checkout.${method}-estimate@summary">${fulfilmentEstimate(method)}</p>` : ''}
       ${showProgress && method === 'delivery' ? shippingProgress(pricing) : ''}
     </div>
     ${action}
   </section>`;
 }
 
-function field(name, label, value, attributes, className = '') {
-  return `<div class="field ${className}"><label for="retail-checkout-${name}">${label}</label><input id="retail-checkout-${name}" name="${name}" value="${html(value)}" ${attributes}></div>`;
+function field(name, label, value, attributes, className = '', place = name + '-label') {
+  return `<div class="field ${className}"><label for="retail-checkout-${name}"${place ? ` data-edit="checkout.${place}"` : ''}>${label}</label><input id="retail-checkout-${name}" name="${name}" value="${html(value)}" ${attributes}></div>`;
 }
 
 export function methodChoice(value, method, name, deliveryCharge) {
@@ -124,9 +127,11 @@ export function methodChoice(value, method, name, deliveryCharge) {
   const label = collecting ? 'Collect in Norwich' : 'UK delivery';
   const detail = collecting ? 'Café collection' : 'Royal Mail Tracked 48';
   const charge = collecting ? 0 : deliveryCharge;
+  // The cart drawer repeats these choices with the shop's own wording, so only the checkout form's are named.
+  const place = part => name === 'method' ? ` data-edit="checkout.${value}-${part}"` : '';
   return `<label class="fulfilment-choice">
     <input type="radio" name="${name}" value="${value}"${method === value ? ' checked' : ''}>
-    <span><strong>${label}</strong><small>${detail}</small></span>
+    <span><strong${place('option')}>${label}</strong><small${place('help')}>${detail}</small></span>
     <b data-fulfilment-rate="${value}">${charge ? money(charge) : 'Free'}</b>
   </label>`;
 }
@@ -135,7 +140,7 @@ export function detailsForm({ cafes, method, cafe, collectionDate, contact, sign
   const collecting = method === 'collection';
   return `<form id="retail-checkout-form" class="retail-checkout-fields">
     <fieldset class="retail-checkout-card">
-      <legend>Delivery or collection</legend>
+      <legend data-edit="checkout.fulfilment-legend">Delivery or collection</legend>
       <div class="retail-checkout-options">
         ${methodChoice('delivery', method, 'method', deliveryCharge)}
         ${methodChoice('collection', method, 'method', deliveryCharge)}
@@ -143,24 +148,24 @@ export function detailsForm({ cafes, method, cafe, collectionDate, contact, sign
       <div class="retail-checkout-timing" aria-live="polite">${fulfilmentTiming(method)}</div>
     </fieldset>
     <fieldset class="retail-checkout-card" id="retail-checkout-collection"${collecting ? '' : ' hidden disabled'}>
-      <legend>Collection location</legend>
+      <legend data-edit="checkout.collection-legend">Collection location</legend>
       ${collectionPickerMarkup(cafes, cafe, collectionDate)}
     </fieldset>
     <fieldset class="retail-checkout-card" id="retail-checkout-contact">
-      <legend>Contact details</legend>
-      ${signedIn ? `<p class="retail-checkout-hint" data-saved-details>${savedAddress ? 'Your saved details are filled in. You can change them for this order.' : 'Checking your saved details…'}</p>` : `<div class="retail-checkout-guest"><p>Continue as a guest.</p><a class="text-button" href="/account/?return_to=%2Fcheckout%2F" data-checkout-signin>Sign in</a></div>`}
+      <legend data-edit="checkout.details-legend">Contact details</legend>
+      ${signedIn ? `<p class="retail-checkout-hint" data-saved-details>${savedAddress ? 'Your saved details are filled in. You can change them for this order.' : 'Checking your saved details…'}</p>` : `<div class="retail-checkout-guest"><p data-edit="checkout.guest-intro">Continue as a guest.</p><a class="text-button" href="/account/?return_to=%2Fcheckout%2F" data-checkout-signin data-edit="checkout.guest-signin">Sign in</a></div>`}
       <div class="retail-checkout-field-grid">
         ${field('name', 'Full name', contact.name, 'required maxlength="120" autocomplete="shipping name"')}
         ${field('email', 'Email address', contact.email, 'required type="email" inputmode="email" maxlength="254" autocomplete="shipping email" autocapitalize="none"')}
-        ${field('phone', '<span>Phone</span> <small>Optional</small>', contact.phone, 'type="tel" inputmode="tel" maxlength="32" autocomplete="shipping tel"', 'retail-checkout-span')}
+        ${field('phone', '<span data-edit="checkout.phone-label">Phone</span> <small data-edit="checkout.phone-optional">Optional</small>', contact.phone, 'type="tel" inputmode="tel" maxlength="32" autocomplete="shipping tel"', 'retail-checkout-span', '')}
       </div>
     </fieldset>
     <fieldset class="retail-checkout-card" id="retail-checkout-delivery"${collecting ? ' hidden disabled' : ''}>
-      <legend>Delivery address</legend>
+      <legend data-edit="checkout.address-legend">Delivery address</legend>
       <div class="retail-checkout-field-grid">
-        ${field('address', 'Street address', contact.address, 'required maxlength="160" autocomplete="shipping address-line1"', 'retail-checkout-span')}
+        ${field('address', 'Street address', contact.address, 'required maxlength="160" autocomplete="shipping address-line1"', 'retail-checkout-span', 'street-label')}
         <button type="button" class="retail-checkout-address-option retail-checkout-span" data-checkout-address${savedAddress ? '' : ' hidden'}>
-          <strong>Use saved address</strong>
+          <strong data-edit="checkout.saved-address-action">Use saved address</strong>
           <span>${html(savedAddress ?? '')}</span>
         </button>
         <p class="sr-only" role="status" data-checkout-address-status></p>
@@ -175,14 +180,14 @@ export function reviewDetails({ contact, method, cafe, collection }) {
   const destination = cafe ? [cafe.name, cafe.address] : [contact.address, contact.town, contact.postcode];
   return `<div class="retail-checkout-fields">
     <section class="retail-checkout-card retail-review-card">
-      <h2 data-review-method="${method}">${method === 'collection' ? 'Norwich collection' : 'UK delivery'}</h2>
+      <h2 data-review-method="${method}" data-edit="checkout.review-${method}">${method === 'collection' ? 'Norwich collection' : 'UK delivery'}</h2>
       <address>${destination.map(html).join('<br>')}</address>
       ${method === 'delivery' ? `<div class="retail-checkout-timing">${fulfilmentTiming(method)}</div>` : ''}
       ${collection && cafe ? `<p class="retail-checkout-hint">${html(collectionDateLabel(collection.date))} · ${html(collectionHoursLabel(collection))}</p>
       <a class="text-button" href="${html(cafe.map)}" target="_blank" rel="noopener noreferrer">Directions <span aria-hidden="true">↗</span></a>` : ''}
     </section>
     <section class="retail-checkout-card retail-review-card">
-      <h2 data-contact-heading>Contact details</h2>
+      <h2 data-contact-heading data-edit="checkout.contact-summary">Contact details</h2>
       <p>${html(contact.name)}<br>${html(contact.email)}${contact.phone ? '<br>' + html(contact.phone) : ''}</p>
     </section>
     <section class="retail-checkout-card retail-review-card retail-checkout-test">
@@ -195,7 +200,7 @@ export function reviewDetails({ contact, method, cafe, collection }) {
 export function processingMarkup() {
   return `<div class="retail-checkout-message retail-checkout-processing" role="status">
     ${tampingMarkup()}
-    <h2 tabindex="-1">Preparing your receipt</h2>
+    <h2 tabindex="-1" data-edit="checkout.processing-heading">Preparing your receipt</h2>
     <p>We’re saving your test order.</p>
   </div>`;
 }
@@ -208,7 +213,7 @@ export function recoveryStage({ message, signIn = false, blocked = false, expire
   </dl>` : '';
   return `${progress(1)}<section class="retail-checkout-message retail-checkout-recovery" aria-labelledby="retail-recover-heading">
     <div class="retail-checkout-recovery-copy">
-      <h2 id="retail-recover-heading" tabindex="-1">${blocked ? 'Check for your test order' : 'Confirm your test order'}</h2>
+      <h2 id="retail-recover-heading" tabindex="-1"${signIn || blocked ? '' : ' data-edit="checkout.recovery-heading"'}>${blocked ? 'Check for your test order' : 'Confirm your test order'}</h2>
       <p role="status">${html(message)}</p>
       <p>No payment was taken.</p>
     </div>
@@ -216,40 +221,40 @@ export function recoveryStage({ message, signIn = false, blocked = false, expire
     <div class="retail-checkout-receipt-actions">
       ${signIn ? '<a class="button" href="/account/?mode=login&amp;return_to=%2Fcheckout%2F">Sign in to continue</a> <button type="button" class="button outline" data-checkout-recheck>Check again</button>'
         : blocked ? (guest ? '<a class="button" href="/contact/">Get order help</a>' : '<a class="button" href="/account/#orders">Check order history</a>')
-        : '<button type="button" class="button" data-retry-retail-order>Confirm order</button>'}
+        : '<button type="button" class="button" data-retry-retail-order data-edit="checkout.recovery-action">Confirm order</button>'}
       ${expired && guest ? '<button class="button outline" type="button" data-checkout-reset-attempt>Start a new checkout</button>' : ''}
     </div>
   </section>`;
 }
 
-export const emptyCheckoutMarkup = `<div class="retail-checkout-message" data-checkout-empty><h2 tabindex="-1">Your cart is empty</h2>
-        <p>Choose a coffee to begin.</p><a class="button" href="/coffee/">Shop coffee</a></div>`;
+export const emptyCheckoutMarkup = `<div class="retail-checkout-message" data-checkout-empty><h2 tabindex="-1" data-edit="checkout.empty-heading">Your cart is empty</h2>
+        <p data-edit="checkout.empty-intro">Choose a coffee to begin.</p><a class="button" href="/coffee/" data-edit="checkout.empty-action">Shop coffee</a></div>`;
 
 export function priceAction(kind, price, unready = false) {
   const button = kind === 'details'
     ? 'type="submit" form="retail-checkout-form"'
     : 'type="button" data-place-retail-order';
   return `<div class="retail-checkout-action">
-    <span class="retail-checkout-action-total"><small>Total</small><strong>${money(price.total)}</strong></span>
-    <button class="button" ${button}${unready ? ' disabled' : ''}>${kind === 'details' ? 'Review order' : 'Place test order'}</button>
+    <span class="retail-checkout-action-total"><small data-edit="checkout.total@action">Total</small><strong>${money(price.total)}</strong></span>
+    <button class="button" ${button}${unready ? ' disabled' : ''} data-edit="checkout.${kind === 'details' ? 'review' : 'place'}-action">${kind === 'details' ? 'Review order' : 'Place test order'}</button>
   </div>`;
 }
 
 export function detailsStage(options, failure = '', summaryMarkup = '') {
   return `${progress(0)}<section class="retail-checkout-stage" aria-labelledby="retail-checkout-stage-title">
       <div class="retail-checkout-stage-head">
-        <h2 id="retail-checkout-stage-title" data-checkout-focus tabindex="-1">Delivery and contact</h2>
+        <h2 id="retail-checkout-stage-title" data-checkout-focus tabindex="-1" data-edit="checkout.details-heading">Delivery and contact</h2>
       </div>
       <div class="retail-checkout-preview">
         <p><strong>Preview checkout</strong><span>No payment will be taken.</span></p>
-        <button type="button" class="button outline" data-checkout-sample>Fill sample details</button>
+        <button type="button" class="button outline" data-checkout-sample data-edit="checkout.sample-action">Fill sample details</button>
       </div>
       <section class="retail-checkout-express" aria-labelledby="retail-checkout-express-title"${options.express ? '' : ' hidden'}>
         <div>
-          <h3 id="retail-checkout-express-title">Express checkout</h3>
-          <p id="retail-checkout-express-hint">Review the details filled in below.</p>
+          <h3 id="retail-checkout-express-title" data-edit="checkout.express-heading">Express checkout</h3>
+          <p id="retail-checkout-express-hint" data-edit="checkout.express-intro">Review the details filled in below.</p>
         </div>
-        <button type="button" class="button" data-checkout-express aria-describedby="retail-checkout-express-hint">Express review</button>
+        <button type="button" class="button" data-checkout-express aria-describedby="retail-checkout-express-hint" data-edit="checkout.express-action">Express review</button>
       </section>
       <p class="retail-checkout-error" role="alert"${failure ? '' : ' hidden'}>${html(failure)}</p>
       <p class="retail-checkout-error" data-cart-message hidden>A coffee in your cart is unavailable. Remove it before continuing.</p>
@@ -257,16 +262,16 @@ export function detailsStage(options, failure = '', summaryMarkup = '') {
         <div>${detailsForm(options)}</div>
         <div data-checkout-summary>${summaryMarkup}</div>
       </div>
-      <button type="button" class="text-button retail-checkout-cart" data-bag>Back to cart</button>
+      <button type="button" class="text-button retail-checkout-cart" data-bag data-edit="checkout.back-to-cart">Back to cart</button>
     </section>`;
 }
 
 export function reviewStage(options, summaryMarkup = '') {
   return `${progress(1)}<section class="retail-checkout-stage" aria-labelledby="retail-review-title">
       <div class="retail-checkout-stage-head">
-        <h2 id="retail-review-title" tabindex="-1" data-checkout-focus>Review your order</h2>
-        <button type="button" class="button outline" data-checkout-edit>Edit details</button>
-        <p>Check your details before placing the test order.</p>
+        <h2 id="retail-review-title" tabindex="-1" data-checkout-focus data-edit="checkout.review-heading">Review your order</h2>
+        <button type="button" class="button outline" data-checkout-edit data-edit="checkout.edit-action">Edit details</button>
+        <p data-edit="checkout.review-instruction">Check your details before placing the test order.</p>
       </div>
       <div class="retail-checkout-layout">${reviewDetails(options)}<div data-checkout-summary>${summaryMarkup}</div></div>
     </section>`;

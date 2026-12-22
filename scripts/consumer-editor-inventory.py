@@ -1,7 +1,9 @@
-"""Build the consumer editor's fixed selector inventory from the shipped retail HTML."""
+"""Build the consumer editor's list of editable places from the shipped retail HTML.
+
+Each place has one fixed name, data-edit="<page>.<name>", and saved edits are found by it (docs/shop-editor.md).
+Building the list stops with every problem it finds: a place without a name, a name used twice, or a name that isn't valid."""
 import argparse
 from dataclasses import dataclass, field
-from hashlib import sha256
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -9,31 +11,35 @@ import re
 
 BASE = Path(__file__).resolve().parents[1] / 'public' / 'consumer-preview'
 ASSETS = BASE / 'assets'
-# Direct child sections, stable identifiers, and layout roots for each storefront page.
+# Each storefront page's folder and layout root, then its sections: the fixed part of data-edit="<page>.section-<id>" and a label.
 PAGES = {
-    'home': ('Home', '', 'main', [('hero', 'Hero', '#top'), ('featured', 'On the roaster', '#coffee'), ('visit', 'Visit the roastery', '#visit'), ('social', 'Instagram', '.home-social-section')]),
-    'shop': ('Online shop', 'coffee', 'main', [('hero', 'Shop introduction', '.shop-hero'), ('catalogue', 'Coffee catalogue', '#coffee'), ('information', 'Gifts and shop information', '.shop-information')]),
-    'locations': ('Locations', 'location', 'main', [('intro', 'Introduction', '.visit-intro'), ('locations', 'Café locations', '.visit-list'), ('story', 'Coffee in Norwich', '.editorial-reading')]),
-    'about': ('About', 'about', 'main', [('intro', 'Introduction', '.editorial-masthead'), ('story', 'Our story', '.about-story'), ('links', 'Explore more', '.editorial-next')]),
-    'guides': ('Brew guides', 'brewguides', 'main', [('intro', 'Introduction', '.brew-intro'), ('recipes', 'Brewing recipes', '.recipe-list')]),
-    'contact': ('Contact', 'contact', '.support-page', [('contact', 'Contact and enquiry form', '.support-contact-layout'), ('links', 'More help', '.support-related')]),
-    'shipping': ('Shipping & returns', 'shipping', '.support-page', [('intro', 'Introduction', '.support-policy-heading'), ('quick-links', 'Quick links', '.support-quick-links'), ('note', 'Preview notice', '.support-preview-note'), ('policy', 'Shipping policy', '.support-policy-layout'), ('links', 'More help', '.support-related')]),
-    'privacy': ('Privacy policy', 'privacy-policy', '.support-page', [('intro', 'Introduction', '.support-policy-heading'), ('note', 'Preview notice', '.support-preview-note'), ('policy', 'Privacy policy', '.support-policy-layout'), ('links', 'More help', '.support-related')]),
-    'terms': ('Terms & conditions', 'terms-conditions', '.support-page', [('intro', 'Introduction', '.support-policy-heading'), ('quick-links', 'Quick links', '.support-quick-links'), ('note', 'Preview notice', '.support-preview-note'), ('policy', 'Terms', '.support-policy-copy'), ('links', 'More help', '.support-related')]),
-    'account': ('My account', 'account', '#account-page', [('hero', 'Account introduction', '.account-hero'), ('access', 'Sign-in and account access', '#account-access'), ('dashboard', 'Account and orders', '#account-dashboard')]),
-    'checkout': ('Checkout', 'checkout', 'main', [('heading', 'Checkout header', '.retail-checkout-heading'), ('checkout', 'Checkout form and tracking', '#retail-checkout')]),
+    'home': ('Home', '', 'main', [('hero', 'Hero'), ('featured', 'On the roaster'), ('visit', 'Visit the roastery'), ('social', 'Instagram')]),
+    'shop': ('Online shop', 'coffee', 'main', [('hero', 'Shop introduction'), ('catalogue', 'Coffee catalogue'), ('information', 'Gifts and shop information')]),
+    'locations': ('Locations', 'location', 'main', [('intro', 'Introduction'), ('locations', 'Café locations'), ('story', 'Coffee in Norwich')]),
+    'about': ('About', 'about', 'main', [('intro', 'Introduction'), ('story', 'Our story'), ('links', 'Explore more')]),
+    'guides': ('Brew guides', 'brewguides', 'main', [('intro', 'Introduction'), ('recipes', 'Brewing recipes')]),
+    'contact': ('Contact', 'contact', '.support-page', [('contact', 'Contact and enquiry form'), ('links', 'More help')]),
+    'shipping': ('Shipping & returns', 'shipping', '.support-page', [('intro', 'Introduction'), ('quick-links', 'Quick links'), ('note', 'Preview notice'), ('policy', 'Shipping policy'), ('links', 'More help')]),
+    'privacy': ('Privacy policy', 'privacy-policy', '.support-page', [('intro', 'Introduction'), ('note', 'Preview notice'), ('policy', 'Privacy policy'), ('links', 'More help')]),
+    'terms': ('Terms & conditions', 'terms-conditions', '.support-page', [('intro', 'Introduction'), ('quick-links', 'Quick links'), ('note', 'Preview notice'), ('policy', 'Terms'), ('links', 'More help')]),
+    'account': ('My account', 'account', '#account-page', [('hero', 'Account introduction'), ('access', 'Sign-in and account access'), ('dashboard', 'Account and orders')]),
+    'checkout': ('Checkout', 'checkout', 'main', [('heading', 'Checkout header'), ('checkout', 'Checkout form and tracking')]),
 }
 LOCKED = {'catalogue', 'contact', 'checkout', 'access', 'dashboard', 'policy', 'note'}
 VOID = set('area base br col embed hr img input link meta param source track wbr'.split())
 TEXT = set('h1 h2 h3 h4 h5 p summary figcaption dt dd li a button label legend'.split())
 INLINE = set('em i strong b span small br abbr code'.split())
 SKIP = {'script','style','template','noscript','svg','input','output','select','textarea','address'}
+NAME = re.compile(r'([a-z]+)\.([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(@[a-z0-9]+(?:-[a-z0-9]+)*)?')
 # Stock/price, live social posts, personal information, transactional feedback and notices belong to the application.
 IGNORE_ID = {'home-roasting-grid','home-social-posts','products','shelf-status','account-access-status','account-title',
              'account-access-title','account-access-copy','account-hero-label','account-auth','account-order-history',
              'account-saved-address','account-save-status','account-dashboard-status','account-edit-address',
              'retail-checkout-heading','account-help-copy','contact-status','account-no-address','account-profile-hint'}
 IGNORE_CLASS = {'support-preview-note', 'shop-gift-price', 'gift-price', 'form-error'}
+# Words on the page that admins can't edit, on purpose. They're part of how the page works.
+FIXED_WORDS = {('shop', 'Search coffees'), ('shop', 'In stock only'), ('about', '10 Dove Street, Norwich'),
+               ('contact', 'Use this form for help with the retail preview. For orders from our current online shop, use the shop’s contact form.')}
 
 @dataclass
 class Node:
@@ -73,18 +79,6 @@ def matches(n, selector):
         return n.attrs.get('id') == selector[1:]
     return n.tag == selector
 
-def simple(n, parent):
-    identifier = n.attrs.get('id', '')
-    if re.fullmatch('[a-zA-Z][a-zA-Z0-9_-]*', identifier):
-        return '#' + identifier, True
-    siblings = parent.elements()
-    for cls in n.attrs.get('class','').split():
-        if re.fullmatch('[a-zA-Z][a-zA-Z0-9_-]*',cls) and sum(cls in v.attrs.get('class','').split() for v in siblings) == 1:
-            return '.' + cls, False
-    group = [v for v in siblings if v.tag == n.tag]
-    index = next(i for i,v in enumerate(group,1) if v is n)
-    return n.tag + (f':nth-of-type({index})' if len(group) > 1 else ''), False
-
 def inline_template(node):
     """Only reproduce the site's plain typographic tags. Controls and attributes stay native."""
     parts = []
@@ -100,68 +94,128 @@ def inline_template(node):
             parts.append([child.tag, *children])
     return parts
 
-def walk(n, selector, section, fields, page, product_anchor=None):
-    if product_id := n.attrs.get('data-catalogue-id'):
-        product_anchor = (selector, '[data-catalogue-id="' + product_id + '"]')
+def place_of(node, page):
+    """The node's place on this page: its name, and whether it repeats another. Other pages' names don't count."""
+    found = NAME.fullmatch(node.attrs.get('data-edit') or '')
+    return (found[2], bool(found[3])) if found and found[1] == page else None
+
+def described(node):
+    return '<' + node.tag + '> ' + repr(' '.join(node.text().split())[:60] or node.attrs.get('src', ''))
+
+def names_inside(node):
+    return any('data-edit' in child.attrs or names_inside(child) for child in node.elements())
+
+def is_text(n, page):
+    value = ' '.join(n.text().split())
+    return (value and all(c.tag in INLINE for c in n.elements())
+        and not any(ch.tag in ('a','button','input','select') for ch in n.elements())
+        and not (n.tag == 'button' and page in ('checkout','account')))
+
+def fields_at(n, page, section, name):
+    """What can be edited at one place. A name decides it, whatever tag the page uses, except that only a link has an
+    address and only an image has a photograph and a description."""
+    value = ' '.join(n.text().split())
+    fields = []
+    def add(id, kind, default, label):
+        fields.append(dict(id=id, label=label, place=name, kind=kind, default=default, section=section))
+    if n.tag == 'img':
+        filename = n.attrs.get('src','').split('/')[-1]
+        label = n.attrs.get('alt') or filename.split('.')[0].replace('-',' ').capitalize()
+        add(name, 'image', 'asset:' + filename, label[:100])
+        add(name + '-alt', 'alt', n.attrs.get('alt',''), label[:80]+' · alternative text')
+        return fields
+    if n.tag == 'a' and n.attrs.get('href') and page not in ('checkout','account'):
+        add(name + '-link', 'link', n.attrs['href'], (value[:60] or n.attrs.get('aria-label','') or 'Photo')+' · link')
+    if is_text(n, page):
+        add(name, 'text', value, value[:84] + ('…' if len(value)>84 else ''))
+        if n.elements() and (formatting := inline_template(n)):
+            fields[-1]['inline'] = formatting
+    return fields
+
+def walk(n, page, section, fields, problems, sections):
+    """Collect the editable places in document order."""
+    place = place_of(n, page)
+    if place and place[0].startswith('section-'):
+        id = place[0][len('section-'):]
+        if section:
+            problems.append(f'{page}: section {id} is inside section {section}. Keep sections side by side.')
+        if id not in sections:
+            problems.append(f'{page}: section {id} isn\'t listed in PAGES.')
+        section, place = id, None
+        sections[id] = sections.pop(id, 0) + 1  # leaves the sections in the page's own order
     if n.tag in SKIP or n.attrs.get('id') in IGNORE_ID or any(c in IGNORE_CLASS for c in n.attrs.get('class','').split()):
         return
     if n.attrs.get('role') in ('status','alert') or n.attrs.get('aria-live') or 'data-cart-message' in n.attrs:
         return
-    value = ' '.join(n.text().split())
-    def add(kind, default, name):
-        explicit = n.attrs.get('id') if kind == 'text' else None
-        image_key = n.attrs.get('data-consumer-image-key') if kind in ('image', 'alt') else None
-        # An explicit image key preserves saved edits when decorative wrappers change.
-        if image_key is not None:
-            if not re.fullmatch('[a-f0-9]{12}', image_key):
-                raise ValueError(f'{page}: invalid image key {image_key!r}')
-            id = kind + '-' + image_key
-            target = f'img[data-consumer-image-key="{image_key}"]'
-        else:
-            id = explicit or kind + '-' + sha256(selector.encode()).hexdigest()[:12]
-            # Historical IDs come from the original markup. Target the product itself
-            # on live shelves, whose position changes whenever the catalogue changes.
-            target = selector.replace(*product_anchor, 1) if product_anchor else selector
-        descriptor = dict(id=id, label=name, selector=target, kind=kind, default=default, section=section)
-        if kind == 'text' and n.elements():
-            formatting = inline_template(n)
-            if formatting:
-                descriptor['inline'] = formatting
-        fields.append(descriptor)
-    if n.tag == 'img' and n.attrs.get('src','').startswith('/consumer-preview/assets/'):
-        filename = n.attrs['src'].split('/')[-1]
-        label = n.attrs.get('alt') or filename.split('.')[0].replace('-',' ').capitalize()
-        add('image','asset:' + filename,label[:100])
-        add('alt',n.attrs.get('alt',''),label[:80]+' · alternative text')
-    if n.tag == 'a' and n.attrs.get('href') and page not in ('checkout','account'):
-        add('link',n.attrs['href'],(value[:60] or n.attrs.get('aria-label','') or 'Photo')+' · link')
-    if (n.tag in TEXT and value and all(c.tag in INLINE for c in n.elements())
-        and not any(ch.tag in ('a','button','input','select') for ch in n.elements()) and not value.startswith('From £')
-        and not (n.tag == 'button' and page in ('checkout','account'))):
-        add('text',value,value[:84] + ('…' if len(value)>84 else ''))
+    found = fields_at(n, page, section, place[0]) if place else []
+    if place and not place[1]:
+        fields.extend(found)
+        if not found:
+            problems.append(f'{page}.{place[0]}: nothing here can be edited. Put the name on the text, link or image itself.')
+        if section is None:
+            problems.append(f'{page}.{place[0]}: this place is outside every section.')
+    if not place:
+        photo = n.tag == 'img' and n.attrs.get('src','').startswith('/consumer-preview/assets/')
+        link = n.tag == 'a' and n.attrs.get('href') and page not in ('checkout','account')
+        words = ' '.join(n.text().split())
+        fixed = words.startswith('From £') or (page, words) in FIXED_WORDS or (n.tag == 'button' and page in ('checkout','account'))
+        text = n.tag in TEXT and is_text(n, page) and not names_inside(n) and not fixed
+        # Words directly in any other element, such as a new <div> or <span>, or beside a named link.
+        loose = not text and not fixed and any(isinstance(child, str) and re.search(r'\w', child) for child in n.children)
+        if section and (photo or link or text or loose):
+            problems.append(f'{page}: {described(n)} has no name. Add data-edit="{page}.<name>".')
+        if text:
+            return
+    elif any(field['kind'] == 'text' for field in found):
+        if names_inside(n):
+            problems.append(f'{page}.{place[0]}: another named place is inside these words, and editing them would remove it.')
         return
     for child in n.elements():
-        part, absolute = simple(child, n)
-        child_selector = part if absolute else selector + ' > ' + part
-        walk(child, child_selector, section, fields, page, product_anchor)
+        walk(child, page, section, fields, problems, sections)
+
+def shared_places(tree):
+    """The header and footer's names, in every page's own copy of them."""
+    return sorted(n.attrs['data-edit'] for n in tree.all if (n.attrs.get('data-edit') or '').startswith('shared.'))
 
 def inventory():
-    result = {}
+    result, problems, shared = {}, [], {}
     for page,(label, directory, root, definitions) in PAGES.items():
         tree = Tree()
         tree.feed((BASE / directory / 'index.html').read_text())
+        names = [n.attrs['data-edit'] or '' for n in tree.all if 'data-edit' in n.attrs]
+        for name in sorted(set(names)):
+            found = NAME.fullmatch(name)
+            if not found or found[1] not in (page, 'shared'):
+                problems.append(f'{page}: "{name}" isn\'t a valid name for this page.')
+            elif names.count(name) > 1:
+                problems.append(f'{page}: "{name}" is used {names.count(name)} times. A repeat needs its own ending, such as "{name}@menu".')
+            elif found[3] and name.split('@')[0] not in names:
+                problems.append(f'{page}: "{name}" repeats a place that isn\'t on the page.')
+        shared[page] = shared_places(tree)
         container = next(n for n in tree.all if matches(n,root))
-        sections, fields = [], []
-        for id, title, sel in definitions:
-            node = next(n for n in container.elements() if matches(n,sel))
-            locked = id in LOCKED or (page,id) in {('account','hero'),('checkout','heading')}
-            sections.append(dict(id=id,label=title,selector=sel,locked=locked))
-            # Anchor selectors to a named native block so reordering never retargets an edit.
-            walk(node,sel,id,fields,page)
-        assert len({f['id'] for f in fields}) == len(fields), page
+        fields, counts = [], {id: 0 for id, _ in definitions}
+        for node in container.elements():
+            walk(node, page, None, fields, problems, counts)
+        for id, count in counts.items():
+            if count != 1:
+                problems.append(f'{page}: section {id} appears {count} times.')
+        ids = [f['id'] for f in fields]
+        for id in sorted({id for id in ids if ids.count(id) > 1}):
+            problems.append(f'{page}: two places would both save as "{id}".')
+        sections = [dict(id=id,label=title,selector=f'[data-edit="{page}.section-{id}"]',
+                         locked=id in LOCKED or (page,id) in {('account','hero'),('checkout','heading')}) for id in counts for known, title in definitions if known == id]
         title = next(node.text() for node in tree.all if node.tag == 'title')
         description = next(node.attrs['content'] for node in tree.all if node.tag == 'meta' and node.attrs.get('name') == 'description')
         result[page] = dict(label=label,path='/'+(directory+'/' if directory else ''),root=root,seo=dict(title=title,description=description),sections=sections,fields=fields)
+    # The product page's sections are drawn by product-page.js, but its header and footer are in its HTML too.
+    tree = Tree()
+    tree.feed((BASE / 'product' / 'index.html').read_text())
+    shared['product'] = shared_places(tree)
+    for page, names in shared.items():
+        for name in sorted(set(shared['home']) ^ set(names)):
+            problems.append(f'{page}: "{name}" is in ' + ('this page\'s header or footer but not the home page\'s.' if name in names else 'the home page\'s header or footer but not this one\'s.'))
+    if problems:
+        raise SystemExit('Editable places need attention:\n  ' + '\n  '.join(problems))
     return result
 
 if __name__ == '__main__':

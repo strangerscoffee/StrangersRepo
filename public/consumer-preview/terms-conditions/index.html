@@ -27,112 +27,112 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <div class="storefront-header">
-<div class="notice"><a href="/shipping/">Free shipping on orders over £45</a></div>
+<div class="notice"><a href="/shipping/" data-edit="shared.announcement">Free shipping on orders over £45</a></div>
 <header class="site-header">
   <div class="container nav-inner">
-    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop">Online shop</a><a href="/location/" data-menu-link="locations">Locations</a><a href="/about/" data-menu-link="about">About</a><a href="/brewguides/" data-menu-link="guides">Brew guides</a><button class="text-button" type="button" data-find>Find my coffee</button></nav>
+    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.header-logo"></a>
+    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop" data-edit="shared.header-shop">Online shop</a><a href="/location/" data-menu-link="locations" data-edit="shared.header-locations">Locations</a><a href="/about/" data-menu-link="about" data-edit="shared.header-about">About</a><a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides">Brew guides</a><button class="text-button" type="button" data-find data-edit="shared.find-label">Find my coffee</button></nav>
     <div class="header-actions">
       <a class="account-link" href="/account/" aria-label="My account">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="7.5" r="3.5"/><path d="M5 21v-1.4a7 7 0 0 1 14 0V21"/></svg>
       </a>
       <button class="bag-button" type="button" aria-label="Cart" data-bag>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 8h14l1.5 13h-17L5 8Z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg>
-        <span class="bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
+        <span class="bag-label" data-edit="shared.bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
       </button>
       <button class="menu-button" id="menu-button" type="button" aria-controls="mobile-menu" aria-expanded="false">
-        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only">Menu</span>
+        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only" data-edit="shared.menu-label">Menu</span>
       </button>
     </div>
   </div>
   <nav id="mobile-menu" class="mobile-menu" aria-label="Mobile navigation" inert hidden>
     <div class="container mobile-links">
-      <a href="/coffee/" data-menu-link="shop">Online shop</a>
-      <button class="text-button" type="button" data-find>Find my coffee</button>
-      <a href="/location/" data-menu-link="locations">Locations</a>
-      <a href="/brewguides/" data-menu-link="guides">Brew guides</a>
-      <a href="/about/" data-menu-link="about">About</a>
-      <a href="/account/" data-menu-link="account">My account</a>
+      <a href="/coffee/" data-menu-link="shop" data-edit="shared.header-shop@menu">Online shop</a>
+      <button class="text-button" type="button" data-find data-edit="shared.find-label@menu">Find my coffee</button>
+      <a href="/location/" data-menu-link="locations" data-edit="shared.header-locations@menu">Locations</a>
+      <a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides@menu">Brew guides</a>
+      <a href="/about/" data-menu-link="about" data-edit="shared.header-about@menu">About</a>
+      <a href="/account/" data-menu-link="account" data-edit="shared.account-label">My account</a>
     </div>
   </nav>
 </header>
 </div>
 <main id="main" class="storefront-reading">
 <div class="container support-page support-policy support-policy--terms-conditions">
-    <header class="support-heading support-policy-heading">
-      <h1>Terms &amp; conditions</h1>
-      <p class="support-intro">Terms for gift cards purchased online and at Strangers Coffee locations.</p>
+    <header class="support-heading support-policy-heading" data-edit="terms.section-intro">
+      <h1 data-edit="terms.intro-title">Terms &amp; conditions</h1>
+      <p class="support-intro" data-edit="terms.intro-text">Terms for gift cards purchased online and at Strangers Coffee locations.</p>
     </header>
 
-    <nav class="support-quick-links" aria-label="Jump to a topic">
-    <a class="support-quick-link reading-arrow" href="#online-gift-voucher-terms-and-conditions">
+    <nav class="support-quick-links" aria-label="Jump to a topic" data-edit="terms.section-quick-links">
+    <a class="support-quick-link reading-arrow" href="#online-gift-voucher-terms-and-conditions" data-edit="terms.quick-online-gift-cards">
       <span class="support-quick-title">Online gift cards</span>
       <span class="support-quick-detail">Digital cards purchased from the website.</span>
-    </a><a class="support-quick-link reading-arrow" href="#in-store-gift-voucher-terms-and-conditions">
+    </a><a class="support-quick-link reading-arrow" href="#in-store-gift-voucher-terms-and-conditions" data-edit="terms.quick-in-store-gift-cards">
       <span class="support-quick-title">In-store gift cards</span>
       <span class="support-quick-detail">Cards bought in person at a Strangers Coffee location.</span>
     </a>
   </nav>
-    <p class="support-preview-note">This information applies to the live Strangers Coffee shop. Orders in this preview are for demonstration.</p>
-    <article class="support-policy-copy support-gift-terms" aria-label="Terms &amp; conditions"><div class="support-clause"><h2 id="online-gift-voucher-terms-and-conditions">Online Gift Voucher Terms and Conditions</h2>
-<h3 id="online-1-general">1. General</h3>
-<p>These terms and conditions apply to all digital gift cards purchased online from Strangers Coffee. By purchasing or using an online gift card, you agree to these terms.</p>
-<h3 id="online-2-delivery">2. Delivery</h3>
-<p>Online gift cards are delivered electronically to the email address provided at the time of purchase. It is the purchaser’s responsibility to ensure that the email details entered are correct. We are not responsible for gift cards sent to an incorrect email address.</p>
-<h3 id="online-3-use-of-online-gift-cards">3. Use of Online Gift Cards</h3>
-<p>Online gift cards may be redeemed in full or part payment for goods and services at Strangers Coffee, either in store or online where applicable. Any remaining balance will remain on the gift card for future use.</p>
-<h3 id="online-4-validity">4. Validity</h3>
-<p>Online gift cards are valid for <strong>12 months from the date of purchase</strong>, unless otherwise stated. After the expiry date, any unused balance will be cancelled and cannot be reinstated.</p>
-<h3 id="online-5-non-refundable-and-non-redeemable-for-cash">5. Non-Refundable and Non-Redeemable for Cash</h3>
-<p>Online gift cards cannot be exchanged for cash, refunded, or returned, except where required by law.</p>
-<h3 id="online-6-cooling-off-period">6. Cooling-Off Period</h3>
-<p>Under the Consumer Contracts Regulations, customers may cancel their purchase within <strong>14 days of purchase</strong>, provided the gift card has not been used. Once the gift card has been redeemed in full or part, the right to cancel will no longer apply.</p>
-<h3 id="online-7-partial-use">7. Partial Use</h3>
-<p>If the value of a purchase is less than the value of the gift card, the remaining balance will stay available for future use. No cash change will be given.</p>
-<h3 id="online-8-lost-stolen-or-unauthorised-use">8. Lost, Stolen, or Unauthorised Use</h3>
-<p>Gift cards should be treated like cash. We are not responsible for any unauthorised use if the gift card details are lost, stolen, or shared. We are unable to replace or refund gift cards in these circumstances, unless required by law.</p>
-<h3 id="online-9-returns-and-refunds">9. Returns and Refunds</h3>
-<p>Where goods or services purchased using an online gift card are returned, refunds will be issued as store credit or returned to the gift card. Refunds will not be given in cash unless required by law.</p>
-<h3 id="online-10-fraud-and-security">10. Fraud and Security</h3>
-<p>We reserve the right to refuse, cancel, or suspend any gift card where we reasonably suspect fraud, unlawful activity, or misuse.</p>
-<h3 id="online-11-technical-issues">11. Technical Issues</h3>
-<p>We are not responsible for delays or failure in delivery due to technical issues, including internet or email service provider problems. Please contact us if your gift card has not been received within a reasonable time.</p>
-<h3 id="online-12-changes-to-terms">12. Changes to Terms</h3>
-<p>We may update these terms and conditions from time to time. The most current version will always be available on our website.</p></div><div class="support-clause"><h2 id="in-store-gift-voucher-terms-and-conditions">In-store Gift Voucher Terms and Conditions</h2>
-<h3 id="in-store-1-general">1. General</h3>
-<p>These terms and conditions apply to all gift cards purchased in person from Strangers Coffee. By purchasing or using a gift card, you agree to these terms.</p>
-<h3 id="in-store-2-where-gift-cards-can-be-used">2. Where Gift Cards Can Be Used</h3>
-<p>Gift cards may be used as full or part payment for goods and services at Strangers Coffee locations. They cannot be used to purchase additional gift cards.</p>
-<h3 id="in-store-3-validity">3. Validity</h3>
-<p>Gift cards are valid for <strong>12 months from the date of purchase</strong>, unless otherwise stated. After the expiry date, any unused balance will be cancelled and cannot be reinstated.</p>
-<h3 id="in-store-4-non-refundable-and-non-redeemable-for-cash">4. Non-Refundable and Non-Redeemable for Cash</h3>
-<p>Gift cards cannot be exchanged for cash, refunded, or returned, except where required by law.</p>
-<h3 id="in-store-5-change-and-partial-use">5. Change and Partial Use</h3>
-<p>If the value of a purchase is less than the balance on the gift card, the remaining balance will stay on the card for future use. No cash change will be given.</p>
-<h3 id="in-store-6-lost-stolen-or-damaged-cards">6. Lost, Stolen, or Damaged Cards</h3>
-<p>Gift cards should be treated like cash. We are not responsible for lost, stolen, or damaged gift cards and they cannot be replaced or refunded, unless required by law.</p>
-<h3 id="in-store-7-returns-and-refunds">7. Returns and Refunds</h3>
-<p>Where goods or services purchased with a gift card are returned, refunds will be issued as store credit or added back to a gift card. Refunds will not be given in cash unless required by law.</p>
-<h3 id="in-store-8-fraud-and-misuse">8. Fraud and Misuse</h3>
-<p>We reserve the right to refuse, cancel, or hold any gift card where we reasonably suspect fraud, unlawful activity, or misuse.</p>
-<h3 id="in-store-9-pricing-and-errors">9. Pricing and Errors</h3>
-<p>We reserve the right to correct any errors or inaccuracies in pricing or gift card descriptions without notice.</p>
-<h3 id="in-store-10-changes-to-terms">10. Changes to Terms</h3>
-<p>We may update these terms and conditions from time to time. The latest version will be available in store or on our website.</p></div></article>
-    <nav class="support-related" aria-labelledby="support-related-title">
-    <h2 id="support-related-title">More help</h2>
-    <ul><li><a href="/contact/">Contact</a></li><li><a href="/shipping/">Shipping &amp; returns</a></li><li><a href="/privacy-policy/">Privacy policy</a></li></ul>
+    <p class="support-preview-note" data-edit="terms.section-note">This information applies to the live Strangers Coffee shop. Orders in this preview are for demonstration.</p>
+    <article class="support-policy-copy support-gift-terms" aria-label="Terms &amp; conditions" data-edit="terms.section-policy"><div class="support-clause"><h2 id="online-gift-voucher-terms-and-conditions" data-edit="terms.online-gift-voucher-terms-and-conditions">Online Gift Voucher Terms and Conditions</h2>
+<h3 id="online-1-general" data-edit="terms.online-1-general">1. General</h3>
+<p data-edit="terms.online-1-general-text">These terms and conditions apply to all digital gift cards purchased online from Strangers Coffee. By purchasing or using an online gift card, you agree to these terms.</p>
+<h3 id="online-2-delivery" data-edit="terms.online-2-delivery">2. Delivery</h3>
+<p data-edit="terms.online-2-delivery-text">Online gift cards are delivered electronically to the email address provided at the time of purchase. It is the purchaser’s responsibility to ensure that the email details entered are correct. We are not responsible for gift cards sent to an incorrect email address.</p>
+<h3 id="online-3-use-of-online-gift-cards" data-edit="terms.online-3-use-of-online-gift-cards">3. Use of Online Gift Cards</h3>
+<p data-edit="terms.online-3-use-of-online-gift-cards-text">Online gift cards may be redeemed in full or part payment for goods and services at Strangers Coffee, either in store or online where applicable. Any remaining balance will remain on the gift card for future use.</p>
+<h3 id="online-4-validity" data-edit="terms.online-4-validity">4. Validity</h3>
+<p data-edit="terms.online-4-validity-text">Online gift cards are valid for <strong>12 months from the date of purchase</strong>, unless otherwise stated. After the expiry date, any unused balance will be cancelled and cannot be reinstated.</p>
+<h3 id="online-5-non-refundable-and-non-redeemable-for-cash" data-edit="terms.online-5-non-refundable-and-non-redeemable-for-cash">5. Non-Refundable and Non-Redeemable for Cash</h3>
+<p data-edit="terms.online-5-non-refundable-and-non-redeemable-for-cash-text">Online gift cards cannot be exchanged for cash, refunded, or returned, except where required by law.</p>
+<h3 id="online-6-cooling-off-period" data-edit="terms.online-6-cooling-off-period">6. Cooling-Off Period</h3>
+<p data-edit="terms.online-6-cooling-off-period-text">Under the Consumer Contracts Regulations, customers may cancel their purchase within <strong>14 days of purchase</strong>, provided the gift card has not been used. Once the gift card has been redeemed in full or part, the right to cancel will no longer apply.</p>
+<h3 id="online-7-partial-use" data-edit="terms.online-7-partial-use">7. Partial Use</h3>
+<p data-edit="terms.online-7-partial-use-text">If the value of a purchase is less than the value of the gift card, the remaining balance will stay available for future use. No cash change will be given.</p>
+<h3 id="online-8-lost-stolen-or-unauthorised-use" data-edit="terms.online-8-lost-stolen-or-unauthorised-use">8. Lost, Stolen, or Unauthorised Use</h3>
+<p data-edit="terms.online-8-lost-stolen-or-unauthorised-use-text">Gift cards should be treated like cash. We are not responsible for any unauthorised use if the gift card details are lost, stolen, or shared. We are unable to replace or refund gift cards in these circumstances, unless required by law.</p>
+<h3 id="online-9-returns-and-refunds" data-edit="terms.online-9-returns-and-refunds">9. Returns and Refunds</h3>
+<p data-edit="terms.online-9-returns-and-refunds-text">Where goods or services purchased using an online gift card are returned, refunds will be issued as store credit or returned to the gift card. Refunds will not be given in cash unless required by law.</p>
+<h3 id="online-10-fraud-and-security" data-edit="terms.online-10-fraud-and-security">10. Fraud and Security</h3>
+<p data-edit="terms.online-10-fraud-and-security-text">We reserve the right to refuse, cancel, or suspend any gift card where we reasonably suspect fraud, unlawful activity, or misuse.</p>
+<h3 id="online-11-technical-issues" data-edit="terms.online-11-technical-issues">11. Technical Issues</h3>
+<p data-edit="terms.online-11-technical-issues-text">We are not responsible for delays or failure in delivery due to technical issues, including internet or email service provider problems. Please contact us if your gift card has not been received within a reasonable time.</p>
+<h3 id="online-12-changes-to-terms" data-edit="terms.online-12-changes-to-terms">12. Changes to Terms</h3>
+<p data-edit="terms.online-12-changes-to-terms-text">We may update these terms and conditions from time to time. The most current version will always be available on our website.</p></div><div class="support-clause"><h2 id="in-store-gift-voucher-terms-and-conditions" data-edit="terms.in-store-gift-voucher-terms-and-conditions">In-store Gift Voucher Terms and Conditions</h2>
+<h3 id="in-store-1-general" data-edit="terms.in-store-1-general">1. General</h3>
+<p data-edit="terms.in-store-1-general-text">These terms and conditions apply to all gift cards purchased in person from Strangers Coffee. By purchasing or using a gift card, you agree to these terms.</p>
+<h3 id="in-store-2-where-gift-cards-can-be-used" data-edit="terms.in-store-2-where-gift-cards-can-be-used">2. Where Gift Cards Can Be Used</h3>
+<p data-edit="terms.in-store-2-where-gift-cards-can-be-used-text">Gift cards may be used as full or part payment for goods and services at Strangers Coffee locations. They cannot be used to purchase additional gift cards.</p>
+<h3 id="in-store-3-validity" data-edit="terms.in-store-3-validity">3. Validity</h3>
+<p data-edit="terms.in-store-3-validity-text">Gift cards are valid for <strong>12 months from the date of purchase</strong>, unless otherwise stated. After the expiry date, any unused balance will be cancelled and cannot be reinstated.</p>
+<h3 id="in-store-4-non-refundable-and-non-redeemable-for-cash" data-edit="terms.in-store-4-non-refundable-and-non-redeemable-for-cash">4. Non-Refundable and Non-Redeemable for Cash</h3>
+<p data-edit="terms.in-store-4-non-refundable-and-non-redeemable-for-cash-text">Gift cards cannot be exchanged for cash, refunded, or returned, except where required by law.</p>
+<h3 id="in-store-5-change-and-partial-use" data-edit="terms.in-store-5-change-and-partial-use">5. Change and Partial Use</h3>
+<p data-edit="terms.in-store-5-change-and-partial-use-text">If the value of a purchase is less than the balance on the gift card, the remaining balance will stay on the card for future use. No cash change will be given.</p>
+<h3 id="in-store-6-lost-stolen-or-damaged-cards" data-edit="terms.in-store-6-lost-stolen-or-damaged-cards">6. Lost, Stolen, or Damaged Cards</h3>
+<p data-edit="terms.in-store-6-lost-stolen-or-damaged-cards-text">Gift cards should be treated like cash. We are not responsible for lost, stolen, or damaged gift cards and they cannot be replaced or refunded, unless required by law.</p>
+<h3 id="in-store-7-returns-and-refunds" data-edit="terms.in-store-7-returns-and-refunds">7. Returns and Refunds</h3>
+<p data-edit="terms.in-store-7-returns-and-refunds-text">Where goods or services purchased with a gift card are returned, refunds will be issued as store credit or added back to a gift card. Refunds will not be given in cash unless required by law.</p>
+<h3 id="in-store-8-fraud-and-misuse" data-edit="terms.in-store-8-fraud-and-misuse">8. Fraud and Misuse</h3>
+<p data-edit="terms.in-store-8-fraud-and-misuse-text">We reserve the right to refuse, cancel, or hold any gift card where we reasonably suspect fraud, unlawful activity, or misuse.</p>
+<h3 id="in-store-9-pricing-and-errors" data-edit="terms.in-store-9-pricing-and-errors">9. Pricing and Errors</h3>
+<p data-edit="terms.in-store-9-pricing-and-errors-text">We reserve the right to correct any errors or inaccuracies in pricing or gift card descriptions without notice.</p>
+<h3 id="in-store-10-changes-to-terms" data-edit="terms.in-store-10-changes-to-terms">10. Changes to Terms</h3>
+<p data-edit="terms.in-store-10-changes-to-terms-text">We may update these terms and conditions from time to time. The latest version will be available in store or on our website.</p></div></article>
+    <nav class="support-related" aria-labelledby="support-related-title" data-edit="terms.section-links">
+    <h2 id="support-related-title" data-edit="terms.support-related-title">More help</h2>
+    <ul><li><a href="/contact/" data-edit="terms.more-contact">Contact</a></li><li><a href="/shipping/" data-edit="terms.more-shipping-returns">Shipping &amp; returns</a></li><li><a href="/privacy-policy/" data-edit="terms.more-privacy-policy">Privacy policy</a></li></ul>
   </nav>
   </div>
 </main>
 <footer class="site-footer">
   <div class="container footer-inner">
     <div class="footer-identity">
-      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-      <div class="footer-identity-copy"><p>Roasted in Norwich.</p></div>
+      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.footer-logo"></a>
+      <div class="footer-identity-copy"><p data-edit="shared.footer-name">Roasted in Norwich.</p></div>
     </div>
-    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore">Explore</h2><a href="/coffee/">Online shop</a><a href="/location/">Locations</a><a href="/about/">About</a><a href="/brewguides/">Brew guides</a></nav>
-    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care">Customer care</h2><a href="/contact/">Contact</a><a href="/shipping/">Shipping &amp; returns</a><a href="/privacy-policy/">Privacy policy</a><a href="/terms-conditions/" aria-current="page">Terms &amp; conditions</a></nav>
+    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore" data-edit="shared.explore">Explore</h2><a href="/coffee/" data-edit="shared.explore-shop">Online shop</a><a href="/location/" data-edit="shared.explore-locations">Locations</a><a href="/about/" data-edit="shared.explore-about">About</a><a href="/brewguides/" data-edit="shared.explore-guides">Brew guides</a></nav>
+    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care" data-edit="shared.care">Customer care</h2><a href="/contact/" data-edit="shared.care-contact">Contact</a><a href="/shipping/" data-edit="shared.care-shipping">Shipping &amp; returns</a><a href="/privacy-policy/" data-edit="shared.care-privacy">Privacy policy</a><a href="/terms-conditions/" aria-current="page" data-edit="shared.care-terms">Terms &amp; conditions</a></nav>
   </div>
 </footer>
 

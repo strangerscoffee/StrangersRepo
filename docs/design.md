@@ -122,6 +122,10 @@ The look all the sites are moving to is written in one place, `scripts/design/so
 - Fields you can type in are white (or the dark surface). Only one that can't be changed is sunk. An inset panel is glass on the page, sunk inside a panel or window, and plain inside another inset. Plain buttons use the text colour in notices and bars. These keep every pair of colours one the build has checked, so don't work round them.
 - The bars that stay in view set `scroll-padding`, so the keyboard never lands behind one. On a very short screen, such as a page at 400%, they scroll away with the page.
 - Browsers without container queries (iPhones before iOS 16) get the phone's layout at every width.
+
+### Rearranging a shop page
+
+Every word, link and photo an admin can edit in the shop preview has a fixed name (`data-edit`), and saved edits follow the name. Keep it on the element when moving, wrapping or restyling. `docs/shop-editor.md` covers adding, renaming and removing places.
 - The wholesale address serves `tokens.css`, `parts.css` and `parts.js` before sign-in (`WHOLESALE_SHARED` in `src/index.ts`). The shop's own file list doesn't have them yet.
 - `test/shared-parts.e2e.test.mjs` tries each part by keyboard and touch, made all three ways, under a stricter content policy than any site has.
 

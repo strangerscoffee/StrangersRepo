@@ -62,6 +62,9 @@ function accountSurface(rewriter, state) {
   const mode = Object.hasOwn(authModes, state) ? state : "login";
   const config = authModes[mode];
   contents(rewriter, "#account-access-title", config.heading);
+  for (const [id, part] of [["access-title", "heading"], ["access-copy", "copy"], ["auth-submit", "submit"]]) {
+    attribute(rewriter, "#account-" + id, "data-edit", `account.${mode}-${part}`);
+  }
   contents(rewriter, "#account-access-copy", config.copy);
   contents(rewriter, "#account-access-status", "");
   attribute(rewriter, "#account-auth, #account-auth-form", "hidden", null);
@@ -99,6 +102,7 @@ function checkoutSurface(rewriter, state) {
       break;
     case "confirmation":
       contents(rewriter, "#retail-checkout-heading", "Order confirmation");
+      attribute(rewriter, "#retail-checkout-heading", "data-edit", "checkout.confirmation-heading");
       markup = receiptMarkup(sampleOrder(store), { confirmed: true, guest: false });
       break;
     case "review": markup = reviewStage({ contact: sampleContact, method, cafe: null }, totals); break;
@@ -124,6 +128,7 @@ function drawerSurface(rewriter, scope, state) {
     attribute(rewriter, "#panel-actions", "hidden", null);
   }
   contents(rewriter, "#dialog-title", finder ? "Find my coffee" : "Your cart");
+  attribute(rewriter, "#dialog-title", "data-edit", finder ? "finder.title" : "cart.title");
   if (!finder) contents(rewriter, "#bag-count", String(store.totals().count));
   attribute(rewriter, "#dialog", "open", "");
   attribute(rewriter, "#dialog", "data-view", finder ? "finder" : "bag");

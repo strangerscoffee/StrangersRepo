@@ -25,55 +25,55 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <div class="storefront-header">
-<div class="notice"><a href="/shipping/">Free shipping on orders over £45</a></div>
+<div class="notice"><a href="/shipping/" data-edit="shared.announcement">Free shipping on orders over £45</a></div>
 <header class="site-header">
   <div class="container nav-inner">
-    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop" aria-current="page">Online shop</a><a href="/location/" data-menu-link="locations">Locations</a><a href="/about/" data-menu-link="about">About</a><a href="/brewguides/" data-menu-link="guides">Brew guides</a><button class="text-button" type="button" data-find>Find my coffee</button></nav>
+    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.header-logo"></a>
+    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop" aria-current="page" data-edit="shared.header-shop">Online shop</a><a href="/location/" data-menu-link="locations" data-edit="shared.header-locations">Locations</a><a href="/about/" data-menu-link="about" data-edit="shared.header-about">About</a><a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides">Brew guides</a><button class="text-button" type="button" data-find data-edit="shared.find-label">Find my coffee</button></nav>
     <div class="header-actions">
       <a class="account-link" href="/account/" aria-label="My account">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="7.5" r="3.5"/><path d="M5 21v-1.4a7 7 0 0 1 14 0V21"/></svg>
       </a>
       <button class="bag-button" type="button" aria-label="Cart" data-bag>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 8h14l1.5 13h-17L5 8Z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg>
-        <span class="bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
+        <span class="bag-label" data-edit="shared.bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
       </button>
       <button class="menu-button" id="menu-button" type="button" aria-controls="mobile-menu" aria-expanded="false">
-        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only">Menu</span>
+        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only" data-edit="shared.menu-label">Menu</span>
       </button>
     </div>
   </div>
   <nav id="mobile-menu" class="mobile-menu" aria-label="Mobile navigation" inert hidden>
     <div class="container mobile-links">
-      <a href="/coffee/" data-menu-link="shop" aria-current="page">Online shop</a>
-      <button class="text-button" type="button" data-find>Find my coffee</button>
-      <a href="/location/" data-menu-link="locations">Locations</a>
-      <a href="/brewguides/" data-menu-link="guides">Brew guides</a>
-      <a href="/about/" data-menu-link="about">About</a>
-      <a href="/account/" data-menu-link="account">My account</a>
+      <a href="/coffee/" data-menu-link="shop" aria-current="page" data-edit="shared.header-shop@menu">Online shop</a>
+      <button class="text-button" type="button" data-find data-edit="shared.find-label@menu">Find my coffee</button>
+      <a href="/location/" data-menu-link="locations" data-edit="shared.header-locations@menu">Locations</a>
+      <a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides@menu">Brew guides</a>
+      <a href="/about/" data-menu-link="about" data-edit="shared.header-about@menu">About</a>
+      <a href="/account/" data-menu-link="account" data-edit="shared.account-label">My account</a>
     </div>
   </nav>
 </header>
 </div>
 <main id="main">
-<section class="container shop-hero">
+<section class="container shop-hero" data-edit="shop.section-hero">
   <div class="shop-hero-frame">
     <div class="shop-hero-copy">
-      <h1>Shop <em>coffee</em></h1>
-      <p>Great coffee, freshly roasted in Norwich using 100% arabica coffee beans, sent straight to your door by Strangers Coffee Roasters.</p>
-      <button type="button" class="button primary" data-find>Find my coffee</button>
+      <h1 data-edit="shop.hero-title">Shop <em>coffee</em></h1>
+      <p data-edit="shop.hero-text">Great coffee, freshly roasted in Norwich using 100% arabica coffee beans, sent straight to your door by Strangers Coffee Roasters.</p>
+      <button type="button" class="button primary" data-find data-edit="shop.hero-find">Find my coffee</button>
     </div>
-    <img class="shop-hero-image" src="/consumer-preview/assets/finder-brew.webp" alt="" width="620" height="349" fetchpriority="high">
+    <img class="shop-hero-image" src="/consumer-preview/assets/finder-brew.webp" alt="" width="620" height="349" fetchpriority="high" data-edit="shop.hero-photo">
   </div>
   <nav class="shop-jump" aria-label="In the online shop">
-    <a href="#coffee">Coffee</a>
-    <a href="#gifts">Gifts &amp; accessories</a>
-    <a href="#shop-faq-title">FAQs</a>
-    <a class="shop-restock-jump" href="#coffee-restock" data-restock-jump hidden>Restock reminders</a>
+    <a href="#coffee" data-edit="shop.jump-coffee">Coffee</a>
+    <a href="#gifts" data-edit="shop.jump-gifts">Gifts &amp; accessories</a>
+    <a href="#shop-faq-title" data-edit="shop.jump-faqs">FAQs</a>
+    <a class="shop-restock-jump" href="#coffee-restock" data-restock-jump hidden data-edit="shop.jump-restock">Restock reminders</a>
   </nav>
   <div class="shop-fulfilment">
-    <a href="/shipping/"><strong>Royal Mail Tracked 48</strong> from £3</a>
-    <a href="/location/"><strong>Free Norwich collection</strong></a>
+    <a href="/shipping/" data-edit="shop.hero-delivery"><strong>Royal Mail Tracked 48</strong> from £3</a>
+    <a href="/location/" data-edit="shop.hero-collection"><strong>Free Norwich collection</strong></a>
   </div>
 </section>
   <section class="container coffee-picks" data-shop-recommendations aria-labelledby="coffee-picks-title" hidden>
@@ -82,9 +82,9 @@
     </div>
     <div class="coffee-picks-grid" data-coffee-picks></div>
   </section>
-  <section class="section container coffee-shelf" id="coffee" data-full-catalogue aria-labelledby="shelf-title" tabindex="-1">
+  <section class="section container coffee-shelf" id="coffee" data-full-catalogue aria-labelledby="shelf-title" tabindex="-1" data-edit="shop.section-catalogue">
     <div class="section-heading shelf-heading">
-      <h2 id="shelf-title" tabindex="-1">Find your coffee</h2>
+      <h2 id="shelf-title" tabindex="-1" data-edit="shop.shelf-title">Find your coffee</h2>
     </div>
     <div class="shelf-tools">
       <div class="search" role="search">
@@ -95,16 +95,16 @@
         </button>
       </div>
       <div class="pills" id="filters" role="group" aria-label="Filter by taste">
-        <button type="button" data-filter="All" aria-pressed="true">All coffees</button>
-        <button type="button" data-filter="Chocolatey" aria-pressed="false">Chocolatey</button>
-        <button type="button" data-filter="Fruity" aria-pressed="false">Fruity</button>
-        <button type="button" data-filter="Decaf" aria-pressed="false">Decaf</button>
+        <button type="button" data-filter="All" aria-pressed="true" data-edit="shop.filter-all">All coffees</button>
+        <button type="button" data-filter="Chocolatey" aria-pressed="false" data-edit="shop.filter-chocolatey">Chocolatey</button>
+        <button type="button" data-filter="Fruity" aria-pressed="false" data-edit="shop.filter-fruity">Fruity</button>
+        <button type="button" data-filter="Decaf" aria-pressed="false" data-edit="shop.filter-decaf">Decaf</button>
       </div>
       <label class="shelf-stock"><input id="shelf-stock" type="checkbox"> In stock only</label>
     </div>
     <div class="shelf-results">
       <p id="shelf-status" class="shelf-count" role="status"></p>
-      <button class="text-button" type="button" data-shelf-clear data-reset hidden>Clear filters</button>
+      <button class="text-button" type="button" data-shelf-clear data-reset hidden data-edit="shop.filter-clear">Clear filters</button>
     </div>
     <div class="product-grid" id="products"></div>
     <noscript><p>Enable JavaScript to try the catalogue and demo checkout.</p></noscript>
@@ -151,55 +151,55 @@
     <p class="restock-status" data-restock-status role="status"></p>
   </div>
 </section>
-<div class="page-main container content-stack shop-information">
+<div class="page-main container content-stack shop-information" data-edit="shop.section-information">
     <section class="shop-gifts" id="gifts" aria-labelledby="gift-title">
-      <h2 class="page-section-title" id="gift-title">Gifts &amp; accessories</h2>
+      <h2 class="page-section-title" id="gift-title" data-edit="shop.gift-title">Gifts &amp; accessories</h2>
       <div class="shop-gift-grid" data-catalogue-gifts><article class="shop-gift">
-    <img src="/consumer-preview/assets/in-store-gift-card.webp" alt="In-store Gift Card" width="640" height="480" loading="lazy">
+    <img src="/consumer-preview/assets/in-store-gift-card.webp" alt="In-store Gift Card" width="640" height="480" loading="lazy" data-edit="shop.gift-in-store-gift-card-photo">
     <div class="shop-gift-copy">
-      <h3>In-store Gift Card</h3>
+      <h3 data-edit="shop.gift-in-store-gift-card-title">In-store Gift Card</h3>
       <p class="gift-price">From £10.00</p>
-      <div class="shop-gift-description"><p>This gift card can be used in any of our high street shops, but it cannot be redeemed for online purchases on our website.</p><p>It is a physical gift card and will be posted to the recipient at the shipping address provided at checkout.</p></div>
-      <a class="button outline" href="/coffee/p/in-store-gift-card/" aria-label="View details · In-store Gift Card">View details</a>
+      <div class="shop-gift-description"><p data-edit="shop.gift-in-store-gift-card-text-1">This gift card can be used in any of our high street shops, but it cannot be redeemed for online purchases on our website.</p><p data-edit="shop.gift-in-store-gift-card-text-2">It is a physical gift card and will be posted to the recipient at the shipping address provided at checkout.</p></div>
+      <a class="button outline" href="/coffee/p/in-store-gift-card/" aria-label="View details · In-store Gift Card" data-edit="shop.gift-in-store-gift-card-action">View details</a>
     </div>
   </article><article class="shop-gift">
-    <img src="/consumer-preview/assets/online-gift-card.webp" alt="Online Gift Card" width="640" height="480" loading="lazy">
+    <img src="/consumer-preview/assets/online-gift-card.webp" alt="Online Gift Card" width="640" height="480" loading="lazy" data-edit="shop.gift-online-gift-card-photo">
     <div class="shop-gift-copy">
-      <h3>Online Gift Card</h3>
+      <h3 data-edit="shop.gift-online-gift-card-title">Online Gift Card</h3>
       <p class="gift-price">From £10.00</p>
-      <div class="shop-gift-description"><p>When you purchase this digital gift card, a unique code is created. The recipient can enter this code at checkout to deduct the gift card amount from their order total.</p><p>This gift card never expires and cannot be used in our high street shops.</p></div>
-      <a class="button outline" href="/coffee/p/online-gift-card/" aria-label="View details · Online Gift Card">View details</a>
+      <div class="shop-gift-description"><p data-edit="shop.gift-online-gift-card-text-1">When you purchase this digital gift card, a unique code is created. The recipient can enter this code at checkout to deduct the gift card amount from their order total.</p><p data-edit="shop.gift-online-gift-card-text-2">This gift card never expires and cannot be used in our high street shops.</p></div>
+      <a class="button outline" href="/coffee/p/online-gift-card/" aria-label="View details · Online Gift Card" data-edit="shop.gift-online-gift-card-action">View details</a>
     </div>
   </article><article class="shop-gift" data-catalogue-id="strangers-coffee-tea-towel">
-    <img src="/consumer-preview/assets/strangers-coffee-tea-towel.webp" alt="Strangers Coffee Tea Towel" width="640" height="480" loading="lazy">
+    <img src="/consumer-preview/assets/strangers-coffee-tea-towel.webp" alt="Strangers Coffee Tea Towel" width="640" height="480" loading="lazy" data-edit="shop.gift-strangers-coffee-tea-towel-photo">
     <div class="shop-gift-copy">
-      <h3>Strangers Coffee Tea Towel</h3>
+      <h3 data-edit="shop.gift-strangers-coffee-tea-towel-title">Strangers Coffee Tea Towel</h3>
       <p class="gift-price">£10.00</p>
-      <div class="shop-gift-description"><p>A mash up of new and old designs used through the history of Strangers Coffee.</p></div>
-      <a class="button outline" href="/coffee/p/strangers-coffee-tea-towel/" aria-label="View details · Strangers Coffee Tea Towel">View details</a>
+      <div class="shop-gift-description"><p data-edit="shop.gift-strangers-coffee-tea-towel-text">A mash up of new and old designs used through the history of Strangers Coffee.</p></div>
+      <a class="button outline" href="/coffee/p/strangers-coffee-tea-towel/" aria-label="View details · Strangers Coffee Tea Towel" data-edit="shop.gift-strangers-coffee-tea-towel-action">View details</a>
     </div>
   </article><article class="shop-gift" data-catalogue-id="roasters-tasting-flight">
-    <img src="/consumer-preview/assets/roastery.webp" alt="Strangers Coffee Roastery" width="640" height="480" loading="lazy">
+    <img src="/consumer-preview/assets/roastery.webp" alt="Strangers Coffee Roastery" width="640" height="480" loading="lazy" data-edit="shop.gift-roasters-tasting-flight-photo">
     <div class="shop-gift-copy">
-      <h3>Roaster’s Tasting Flight</h3>
+      <h3 data-edit="shop.gift-roasters-tasting-flight-title">Roaster’s Tasting Flight</h3>
       <p class="gift-price">£16.50</p>
-      <div class="shop-gift-description"><p>Try Brazil Fazenda Bom Jesus, Ethiopia Rocko Mountain and Colombia Anserma side by side. Three 100 g bags of whole beans.</p></div>
-      <a class="button outline" href="/coffee/p/roasters-tasting-flight/" aria-label="View details · Roaster’s Tasting Flight">View details</a>
+      <div class="shop-gift-description"><p data-edit="shop.gift-roasters-tasting-flight-text">Try Brazil Fazenda Bom Jesus, Ethiopia Rocko Mountain and Colombia Anserma side by side. Three 100 g bags of whole beans.</p></div>
+      <a class="button outline" href="/coffee/p/roasters-tasting-flight/" aria-label="View details · Roaster’s Tasting Flight" data-edit="shop.gift-roasters-tasting-flight-action">View details</a>
     </div>
   </article></div>
     </section>
     <div class="shop-reading">
       <section class="article-copy" aria-labelledby="shop-information-title">
-        <h2 id="shop-information-title">Strangers Coffee Co: Exceptional Speciality Coffee from Around the World</h2>
-        <p>At Strangers Coffee Roasters, we’re passionate about showcasing the finest coffee beans from around the world. We celebrate the distinctive flavours of each origin, honouring the skill and dedication of the farmers and producers who make exceptional coffee possible.</p><p>Our coffee is freshly roasted and dispatched five days a week (Monday to Friday). We aim to ship all orders placed before 6am on the same day, excluding Bank Holidays.</p>
+        <h2 id="shop-information-title" data-edit="shop.shop-information-title">Strangers Coffee Co: Exceptional Speciality Coffee from Around the World</h2>
+        <p data-edit="shop.shop-information-text-1">At Strangers Coffee Roasters, we’re passionate about showcasing the finest coffee beans from around the world. We celebrate the distinctive flavours of each origin, honouring the skill and dedication of the farmers and producers who make exceptional coffee possible.</p><p data-edit="shop.shop-information-text-2">Our coffee is freshly roasted and dispatched five days a week (Monday to Friday). We aim to ship all orders placed before 6am on the same day, excluding Bank Holidays.</p>
       </section>
       <section class="shop-questions article-copy" aria-labelledby="shop-faq-title">
-        <h2 id="shop-faq-title">FAQs</h2>
+        <h2 id="shop-faq-title" data-edit="shop.shop-faq-title">FAQs</h2>
         <div class="shop-faqs">
-          <details><summary>How often are you roasting?</summary><p>Our coffee is freshly roasted and dispatched five days a week, from Monday to Friday. We aim to send all orders placed before 6am on the same working day, excluding Bank Holidays, so your coffee arrives as fresh as possible.</p></details><details><summary>How long does shipping take?</summary><p>Royal Mail Tracked 48 usually arrives within 2–3 working days after dispatch. Delivery starts at £3 and the price is shown in your cart before you enter your details. You can also choose free Norwich collection.</p></details><details><summary>Do you offer free shipping?</summary><p>Yes! We offer complimentary Royal Mail Tracked 48 delivery on all UK orders over £45, so you can enjoy your coffee with reliable, fully tracked shipping at no extra cost.</p></details><details><summary>What type of coffee do you use?</summary><p>We source exceptional coffee from around the world, selecting only 100% Arabica beans that achieve an SCA quality score of 80 points or higher.</p></details>
+          <details><summary data-edit="shop.faq-roasting-question">How often are you roasting?</summary><p data-edit="shop.faq-roasting-answer">Our coffee is freshly roasted and dispatched five days a week, from Monday to Friday. We aim to send all orders placed before 6am on the same working day, excluding Bank Holidays, so your coffee arrives as fresh as possible.</p></details><details><summary data-edit="shop.faq-shipping-time-question">How long does shipping take?</summary><p data-edit="shop.faq-shipping-time-answer">Royal Mail Tracked 48 usually arrives within 2–3 working days after dispatch. Delivery starts at £3 and the price is shown in your cart before you enter your details. You can also choose free Norwich collection.</p></details><details><summary data-edit="shop.faq-free-shipping-question">Do you offer free shipping?</summary><p data-edit="shop.faq-free-shipping-answer">Yes! We offer complimentary Royal Mail Tracked 48 delivery on all UK orders over £45, so you can enjoy your coffee with reliable, fully tracked shipping at no extra cost.</p></details><details><summary data-edit="shop.faq-coffee-type-question">What type of coffee do you use?</summary><p data-edit="shop.faq-coffee-type-answer">We source exceptional coffee from around the world, selecting only 100% Arabica beans that achieve an SCA quality score of 80 points or higher.</p></details>
         </div>
         <div class="shop-related">
-          <a href="/shipping/">Shipping &amp; returns</a><a href="/contact/">Contact</a>
+          <a href="/shipping/" data-edit="shop.faq-more-shipping">Shipping &amp; returns</a><a href="/contact/" data-edit="shop.faq-more-contact">Contact</a>
         </div>
       </section>
     </div>
@@ -208,11 +208,11 @@
 <footer class="site-footer">
   <div class="container footer-inner">
     <div class="footer-identity">
-      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-      <div class="footer-identity-copy"><p>Roasted in Norwich.</p></div>
+      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.footer-logo"></a>
+      <div class="footer-identity-copy"><p data-edit="shared.footer-name">Roasted in Norwich.</p></div>
     </div>
-    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore">Explore</h2><a href="/coffee/" aria-current="page">Online shop</a><a href="/location/">Locations</a><a href="/about/">About</a><a href="/brewguides/">Brew guides</a></nav>
-    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care">Customer care</h2><a href="/contact/">Contact</a><a href="/shipping/">Shipping &amp; returns</a><a href="/privacy-policy/">Privacy policy</a><a href="/terms-conditions/">Terms &amp; conditions</a></nav>
+    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore" data-edit="shared.explore">Explore</h2><a href="/coffee/" aria-current="page" data-edit="shared.explore-shop">Online shop</a><a href="/location/" data-edit="shared.explore-locations">Locations</a><a href="/about/" data-edit="shared.explore-about">About</a><a href="/brewguides/" data-edit="shared.explore-guides">Brew guides</a></nav>
+    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care" data-edit="shared.care">Customer care</h2><a href="/contact/" data-edit="shared.care-contact">Contact</a><a href="/shipping/" data-edit="shared.care-shipping">Shipping &amp; returns</a><a href="/privacy-policy/" data-edit="shared.care-privacy">Privacy policy</a><a href="/terms-conditions/" data-edit="shared.care-terms">Terms &amp; conditions</a></nav>
   </div>
 </footer>
 

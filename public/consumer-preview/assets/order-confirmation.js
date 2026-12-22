@@ -77,7 +77,7 @@ function collectionDetails(cafe) {
   const date = dateFormat(cafe.date, collectionDate);
   const hours = /^\d{2}:\d{2}$/.test(cafe.opens) && /^\d{2}:\d{2}$/.test(cafe.closes) ? `${cafe.opens}–${cafe.closes}` : '';
   return `<div class="retail-confirmation-destination">
-    <h3 data-receipt-method="collection">Collection location</h3>
+    <h3 data-receipt-method="collection" data-edit="checkout.receipt-collection">Collection location</h3>
     <address><strong>${html(cafe.name)}</strong><br>${html(cafe.address)}</address>
     ${date ? `<p>${html([date, hours].filter(Boolean).join(' · '))}</p>` : ''}
   </div>`;
@@ -86,7 +86,7 @@ function collectionDetails(cafe) {
 function deliveryDetails(contact) {
   const address = [contact?.address, contact?.town, contact?.postcode].filter(Boolean);
   return `<div class="retail-confirmation-destination">
-    <h3 data-receipt-method="delivery">Delivery address</h3>
+    <h3 data-receipt-method="delivery" data-edit="checkout.receipt-delivery">Delivery address</h3>
     <address>${address.map(html).join('<br>')}</address>
   </div>`;
 }
@@ -94,7 +94,7 @@ function deliveryDetails(contact) {
 function guestLinkActions(link) {
   return `<section class="retail-confirmation-private" aria-labelledby="retail-confirmation-private-title">
     <div><h2 id="retail-confirmation-private-title">Your private order link</h2><p>Save this link to check your order and view your receipt later.</p></div>
-    <button type="button" class="button outline" data-copy-tracking>Copy private order link</button>
+    <button type="button" class="button outline" data-copy-tracking data-edit="checkout.tracking-copy">Copy private order link</button>
     <div hidden data-tracking-fallback class="field"><label for="retail-tracking-link">Private order link</label><input id="retail-tracking-link" readonly value="${html(link)}"></div>
     <p role="status" data-tracking-copied class="retail-checkout-feedback"></p>
   </section>`;
@@ -122,7 +122,7 @@ export function receiptMarkup(order, { confirmed, trackingLink: privateLink, gue
       <header class="retail-confirmation-banner">
         <div>
           <p class="retail-confirmation-reference">Order <span class="retail-checkout-reference">${html(reference)}</span></p>
-          ${confirmed ? `<h2 id="retail-receipt-title" data-order-confirmed tabindex="-1">${heading}</h2>`
+          ${confirmed ? `<h2 id="retail-receipt-title" data-order-confirmed tabindex="-1" data-edit="checkout.confirmed-heading">${heading}</h2>`
             : `<h2 id="retail-receipt-title" class="sr-only" tabindex="-1">Order ${html(reference)}</h2><p class="retail-confirmation-status">${heading}</p>`}
           ${test ? '<p class="retail-confirmation-note">No payment was taken and no coffee will be sent.</p>' : next ? `<p class="retail-confirmation-note">${next}</p>` : ''}
         </div>
@@ -131,7 +131,7 @@ export function receiptMarkup(order, { confirmed, trackingLink: privateLink, gue
       <div class="retail-checkout-layout retail-confirmation-layout">
         <section class="retail-confirmation-progress" aria-labelledby="retail-confirmation-progress-title">
           <header>
-            <h2 data-updates-heading id="retail-confirmation-progress-title">${collecting ? 'Collection progress' : 'Delivery progress'}</h2>
+            <h2 data-updates-heading id="retail-confirmation-progress-title" data-edit="checkout.updates-heading">${collecting ? 'Collection progress' : 'Delivery progress'}</h2>
             ${!collecting ? `<p>${html(service)}</p>` : ''}
           </header>
           ${orderTimeline(order, status)}
@@ -141,7 +141,7 @@ export function receiptMarkup(order, { confirmed, trackingLink: privateLink, gue
             <a class="text-button" href="${html(help)}">Get order help</a>
           </div>
           <div class="retail-confirmation-refresh">
-            <button type="button" class="text-button" data-checkout-refresh>Refresh order status</button>
+            <button type="button" class="text-button" data-checkout-refresh data-edit="checkout.refresh-action">Refresh order status</button>
             <p role="status" class="retail-checkout-feedback" data-track-feedback></p>
           </div>
         </section>
@@ -149,8 +149,8 @@ export function receiptMarkup(order, { confirmed, trackingLink: privateLink, gue
       </div>
       ${guest && privateLink ? guestLinkActions(privateLink) : ''}
       <nav class="retail-confirmation-footer" aria-label="After your order">
-        ${!guest ? '<a class="text-button" href="/account/#orders">View My account</a>' : ''}
-        <a class="text-button" href="/coffee/">Continue shopping</a>
+        ${!guest ? '<a class="text-button" href="/account/#orders" data-edit="checkout.account-action">View My account</a>' : ''}
+        <a class="text-button" href="/coffee/" data-edit="checkout.continue-shopping">Continue shopping</a>
       </nav>
     </section>`;
 }

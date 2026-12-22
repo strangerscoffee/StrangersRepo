@@ -1,26 +1,21 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {PAGES} from '../public/consumer-preview/assets/editor-model.js';
 import {startEditorFixture, admin, retail, editorPath} from './editor-integration-fixture.mjs';
 
 test('the initial retail HTML includes published policy edits, native photos and ordered custom content', async () => {
   const fixture = await startEditorFixture();
   try {
     const current = await fixture.request(admin, editorPath, 'GET', undefined, fixture.cookie).then(r => r.json());
-    const field = (scope, kind, selector) => {
-      const item = PAGES[scope].fields.find(x => x.kind === kind && x.selector === selector);
-      assert.ok(item, scope + ': ' + selector);
-      return item.id;
-    };
+    // The coded keys are how edits were filed before places had names. They must publish exactly as they did then.
     current.draft.pages = {
       about:{fields:{'image-d93c50cbcf04':'asset:roastery.webp', 'alt-d93c50cbcf04':'Our original about photo edit'}},
       contact:{fields:{'image-a6e7c9964db1':'asset:all-saints-green.webp', 'alt-a6e7c9964db1':'Our original contact photo edit'}},
-      privacy:{fields:{[field('privacy','text','.support-policy-layout > .support-policy-copy > div:nth-of-type(1) > p')]:'We handle <coffee> data.'}},
+      privacy:{fields:{'text-527ab65ba50f':'We handle <coffee> data.'}},
       shipping:{fields:{
-        [field('shipping','text','.support-policy-heading > h1')]:'Delivery from our roastery',
-        [field('shipping','link','.support-quick-links > a:nth-of-type(1)')]:'/contact/',
+        'text-bc0933c6d8f1':'Delivery from our roastery',
+        'link-0f44d9d0cf96':'/contact/',
       }},
-      home:{fields:{'hero-title':'Seasonal coffee roasters',[field('home','image','#top > .home-hero-image > img')]:'asset:roastery.webp'},
+      home:{fields:{'hero-title':'Seasonal coffee roasters','image-fcb27f5726b1':'asset:roastery.webp'},
         mobile:{sectionStyles:{hero:{stack:'image-first',crop:'square'}}}},
       shared:{fields:{
         'header-shop':'Shop beans','header-shop-link':'/coffee/#products','header-about':'Our people',
@@ -41,22 +36,22 @@ test('the initial retail HTML includes published policy edits, native photos and
       // Removing bootstrap data proves that the published values were emitted as actual elements.
       return (await reply.text()).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
     };
-    assert.match(await read('/privacy-policy/'),/<p>We handle &lt;coffee&gt; data\.<\/p>/);
+    assert.match(await read('/privacy-policy/'),/<p[^>]*>We handle &lt;coffee&gt; data\.<\/p>/);
     assert.match(await read('/about/'), /data-editorial-scene="dove"><img src="\/consumer-preview\/assets\/roastery\.webp"[^>]+alt="Our original about photo edit"/);
     assert.match(await read('/contact/'), /data-editorial-scene="pottergate"><img src="\/consumer-preview\/assets\/all-saints-green\.webp"[^>]+alt="Our original contact photo edit"/);
     const shipping = await read('/shipping/');
     assert.match(shipping,/<h1[^>]*>Delivery from our roastery<\/h1>/);
     assert.match(shipping,/<(?:div|nav) class="support-quick-links"[^>]*>\s*<a[^>]*href="\/contact\/"/);
-    assert.equal((shipping.match(/<a href="\/coffee\/#products" data-menu-link="shop">Shop beans<\/a>/g) || []).length, 2);
+    assert.equal((shipping.match(/<a href="\/coffee\/#products" data-menu-link="shop"[^>]*>Shop beans<\/a>/g) || []).length, 2);
     const mobile = shipping.match(/<nav id="mobile-menu"[^>]*>([\s\S]*?)<\/nav>/)[1];
-    assert.match(mobile, /data-menu-link="guides">How to brew<\/a>[\s\S]*data-menu-link="about">Our people<\/a>[\s\S]*data-menu-link="account">Your account<\/a>/);
+    assert.match(mobile, /data-menu-link="guides"[^>]*>How to brew<\/a>[\s\S]*data-menu-link="about"[^>]*>Our people<\/a>[\s\S]*data-menu-link="account"[^>]*>Your account<\/a>/);
     const home = await read('/');
     assert.match(home, /<style id="consumer-section-styles">@media \(max-width: 760px\)/);
     assert.match(home, /<section [^>]*id="top"[^>]*data-consumer-layout-id="hero"/);
     assert.match(home, /aspect-ratio:1 \/ 1!important/);
     assert.match(home,/<figure class="home-hero-image">\s*<img[^>]+src="\/consumer-preview\/assets\/roastery.webp"/);
     assert.match(home,/<a data-consumer-page-link href="\/pages\/coffee-club\/">Coffee &amp; company<\/a>/);
-    assert.match(home, /<h1 id="hero-title">Seasonal <em>coffee roasters<\/em><\/h1>/);
+    assert.match(home, /<h1 id="hero-title"[^>]*>Seasonal <em>coffee roasters<\/em><\/h1>/);
     const custom = await read('/pages/coffee-club/');
     assert.match(custom,/<h1 class="consumer-page-title">Coffee &amp; company<\/h1>/);
     assert.match(custom,/<img loading="lazy" src="\/consumer-preview\/assets\/roastery.webp" alt="Our roasting room">/);

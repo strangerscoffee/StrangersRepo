@@ -18,6 +18,7 @@ const initialProducts = [
 const defaultDocument = {schema:1, theme:'heritage', pages:{
   'custom:release-check':{title:'Published editorial page'},
   checkout:{meta:{title:'Private checkout title'}},
+  privacy:{fields:{'text-527ab65ba50f':'Saved before places had names', 'text-ffffffffffff':'An edit with no place'}},
 }};
 export class PublicationSource {
   state = {editor:200, catalogue:200, productWrite:200, productWriteDelay:0};
@@ -104,10 +105,13 @@ test('anonymous published design skips an unavailable editor and switches with e
   assert.equal(publication.expiresAt, null);
   const edition = await state.get('retail-publication/v1/design/editions/' + publication.id + '.json').then(o => o.json());
   assert.equal(edition.data.document.pages.checkout, undefined);
+  assert.deepEqual(edition.data.document.pages.privacy, {fields:{'text-527ab65ba50f':'Saved before places had names'}},
+    'an edition keeps the filing every version of the site can read, without edits that have no place');
   await configuration({editor:503});
   const page = await expect(shop('/pages/release-check/'), 200);
   assert.match(await page.text(), /Published editorial page/);
   assert.equal(page.headers.get('cache-control'), 'private, no-store');
+  assert.match(await (await expect(shop('/privacy-policy/'), 200)).text(), /data-edit="privacy\.policy-text">Saved before places had names</);
   assert.deepEqual(await recordedCalls(), []);
   await expect(shop('/pages/release-check/', {cookie:'__Host-strangers_consumer_session=' + 'A'.repeat(43)}), 503);
   const checkout = await expect(shop('/checkout/'), 200);

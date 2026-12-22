@@ -226,6 +226,9 @@ function setPanelActions(actions) {
   dock.hidden = !actions;
 }
 
+// The drawer's title belongs to whichever view is open, so its fixed editor name changes with the view.
+const titlePlaces = { bag: 'cart.title', finder: 'finder.title' };
+
 function showPanel(view, label, markup, opener, actions = '') {
   dialogCloseSequence += 1;
   dialog.classList.remove('is-closing');
@@ -236,6 +239,8 @@ function showPanel(view, label, markup, opener, actions = '') {
   }
   dialog.dataset.view = view;
   title.textContent = label;
+  if (Object.hasOwn(titlePlaces, view)) title.dataset.edit = titlePlaces[view];
+  else delete title.dataset.edit;
   body.innerHTML = markup;
   setPanelActions(actions);
   body.scrollTop = 0;

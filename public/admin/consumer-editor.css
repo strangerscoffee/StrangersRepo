@@ -27,6 +27,12 @@
 .ce-status[data-kind=warn]::before { background: var(--warn); }
 .ce-message { padding: 9px 14px; border-radius: var(--r); background: var(--tint); color: var(--fg); font-size: .9rem; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .ce-message.ce-error { background: var(--warn-bg); }
+.ce-kept { padding: 9px 14px; border-radius: var(--r); background: var(--tint); color: var(--fg); font-size: var(--sc-text-size); }
+.ce-kept summary { cursor: pointer; }
+.ce-kept ul { margin: 8px 0 0; padding: 0; list-style: none; }
+.ce-kept li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); }
+.ce-kept li span { min-width: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.ce-kept .btn { flex: none; min-height: 44px; }
 .ce-workspace { display: grid; grid-template-columns: minmax(0, 1.95fr) minmax(260px, 1fr); gap: 12px; align-items: start; min-width: 0; }
 .ce-canvas, .ce-inspector { display: grid; min-width: 0; }
 .ce-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }

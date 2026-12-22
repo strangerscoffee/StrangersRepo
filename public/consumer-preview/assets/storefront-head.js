@@ -211,7 +211,7 @@
     const home = design ? JSON.parse(design.textContent)?.pages?.home : null;
     const fields = home?.fields ?? {};
     if (fallback.getAttribute('src') !== '/consumer-preview/assets/hero.webp' ||
-        Object.hasOwn(fields, 'image-fcb27f5726b1') || Object.hasOwn(fields, 'alt-fcb27f5726b1')) return true;
+        Object.hasOwn(fields, 'hero-photo') || Object.hasOwn(fields, 'hero-photo-alt')) return true;
 
     // Photo composition uses the same asset shown in the editor.
     const shared = home?.sectionStyles?.hero;

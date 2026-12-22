@@ -1,6 +1,6 @@
 # Retail preview editions
 
-The preview site can serve the currently published design from a private R2 bucket. Anonymous shoppers can also use a recent catalogue edition when the signed Retail Demo catalogue read fails. Checkout, account, receipts, support, collection hours and order APIs use their existing live services. Storefront HTML and catalogue responses use `no-store` and the Worker reads current publication state directly from R2.
+The preview site can serve the currently published design from a private R2 bucket. Anonymous shoppers can also use a recent catalogue edition when the signed Retail Demo catalogue read fails. Checkout, account, receipts, support, collection hours and order APIs use their existing live services. Storefront HTML and catalogue responses use `no-store` and the Worker reads current publication state directly from R2. Editions are filed by the fixed names in [the shop editor](shop-editor.md); one made before names existed still opens.
 
 ## Isolated configuration
 

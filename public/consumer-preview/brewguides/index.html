@@ -28,109 +28,109 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <div class="storefront-header">
-<div class="notice"><a href="/shipping/">Free shipping on orders over £45</a></div>
+<div class="notice"><a href="/shipping/" data-edit="shared.announcement">Free shipping on orders over £45</a></div>
 <header class="site-header">
   <div class="container nav-inner">
-    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop">Online shop</a><a href="/location/" data-menu-link="locations">Locations</a><a href="/about/" data-menu-link="about">About</a><a href="/brewguides/" data-menu-link="guides" aria-current="page">Brew guides</a><button class="text-button" type="button" data-find>Find my coffee</button></nav>
+    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.header-logo"></a>
+    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop" data-edit="shared.header-shop">Online shop</a><a href="/location/" data-menu-link="locations" data-edit="shared.header-locations">Locations</a><a href="/about/" data-menu-link="about" data-edit="shared.header-about">About</a><a href="/brewguides/" data-menu-link="guides" aria-current="page" data-edit="shared.header-guides">Brew guides</a><button class="text-button" type="button" data-find data-edit="shared.find-label">Find my coffee</button></nav>
     <div class="header-actions">
       <a class="account-link" href="/account/" aria-label="My account">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="7.5" r="3.5"/><path d="M5 21v-1.4a7 7 0 0 1 14 0V21"/></svg>
       </a>
       <button class="bag-button" type="button" aria-label="Cart" data-bag>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 8h14l1.5 13h-17L5 8Z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg>
-        <span class="bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
+        <span class="bag-label" data-edit="shared.bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
       </button>
       <button class="menu-button" id="menu-button" type="button" aria-controls="mobile-menu" aria-expanded="false">
-        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only">Menu</span>
+        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only" data-edit="shared.menu-label">Menu</span>
       </button>
     </div>
   </div>
   <nav id="mobile-menu" class="mobile-menu" aria-label="Mobile navigation" inert hidden>
     <div class="container mobile-links">
-      <a href="/coffee/" data-menu-link="shop">Online shop</a>
-      <button class="text-button" type="button" data-find>Find my coffee</button>
-      <a href="/location/" data-menu-link="locations">Locations</a>
-      <a href="/brewguides/" data-menu-link="guides" aria-current="page">Brew guides</a>
-      <a href="/about/" data-menu-link="about">About</a>
-      <a href="/account/" data-menu-link="account">My account</a>
+      <a href="/coffee/" data-menu-link="shop" data-edit="shared.header-shop@menu">Online shop</a>
+      <button class="text-button" type="button" data-find data-edit="shared.find-label@menu">Find my coffee</button>
+      <a href="/location/" data-menu-link="locations" data-edit="shared.header-locations@menu">Locations</a>
+      <a href="/brewguides/" data-menu-link="guides" aria-current="page" data-edit="shared.header-guides@menu">Brew guides</a>
+      <a href="/about/" data-menu-link="about" data-edit="shared.header-about@menu">About</a>
+      <a href="/account/" data-menu-link="account" data-edit="shared.account-label">My account</a>
     </div>
   </nav>
 </header>
 </div>
 <main id="main" class="storefront-reading">
-<section class="container editorial-intro brew-intro" aria-labelledby="brew-page-title">
+<section class="container editorial-intro brew-intro" aria-labelledby="brew-page-title" data-edit="guides.section-intro">
   <div class="editorial-heading">
-    <p class="eyebrow">Brew Guides</p>
-    <h1 id="brew-page-title"><span>Brewing Methods at Strangers </span><em><span class="sr-only">- </span>Replicate Our Recipes</em></h1>
+    <p class="eyebrow" data-edit="guides.intro-eyebrow">Brew Guides</p>
+    <h1 id="brew-page-title" data-edit="guides.brew-page-title"><span>Brewing Methods at Strangers </span><em><span class="sr-only">- </span>Replicate Our Recipes</em></h1>
   </div>
   <nav class="brew-shortcuts" aria-label="Jump to a brew method">
-    <ul><li><a href="#aeropress">
+    <ul><li><a href="#aeropress" data-edit="guides.shortcuts-aeropress">
   <span>AeroPress</span>
   <small>2:30</small>
-</a></li><li><a href="#v60">
+</a></li><li><a href="#v60" data-edit="guides.shortcuts-v60">
   <span>V60</span>
   <small>2:45</small>
-</a></li><li><a href="#french-press">
+</a></li><li><a href="#french-press" data-edit="guides.shortcuts-french-press">
   <span>French press</span>
   <small>10:00</small>
-</a></li><li><a href="#espresso">
+</a></li><li><a href="#espresso" data-edit="guides.shortcuts-espresso">
   <span>Espresso</span>
   <small>Video guide</small>
 </a></li></ul>
   </nav>
-  <div class="editorial-lead"><p>At Strangers Coffee Roasters, we use multiple brew methods to achieve the perfect cup of coffee. If you want to replicate our recipes at home, you can find them below. We follow these methods for consistency in our shop, but we encourage you to experiment with the ratios and find what works best for you. Adjust one variable at a time when changing the recipe to understand how each element affects the final flavour of the coffee.</p></div>
+  <div class="editorial-lead"><p data-edit="guides.intro-text">At Strangers Coffee Roasters, we use multiple brew methods to achieve the perfect cup of coffee. If you want to replicate our recipes at home, you can find them below. We follow these methods for consistency in our shop, but we encourage you to experiment with the ratios and find what works best for you. Adjust one variable at a time when changing the recipe to understand how each element affects the final flavour of the coffee.</p></div>
 </section>
-<section class="container recipe-list" aria-label="Brew methods">
+<section class="container recipe-list" aria-label="Brew methods" data-edit="guides.section-recipes">
   <article class="recipe" id="aeropress" aria-labelledby="aeropress-title">
-  <figure class="recipe-image"><img src="/consumer-preview/assets/brew-aeropress.webp" alt="Hot water being poured into an AeroPress" width="760" height="760" loading="lazy" decoding="async"></figure>
+  <figure class="recipe-image"><img src="/consumer-preview/assets/brew-aeropress.webp" alt="Hot water being poured into an AeroPress" width="760" height="760" loading="lazy" decoding="async" data-edit="guides.aeropress-photo"></figure>
   <div class="recipe-copy">
-    <h2 id="aeropress-title">Aeropress</h2>
-    <dl class="recipe-stats"><div><dt>Coffee</dt><dd>12g</dd></div><div><dt>Water</dt><dd>200g filtered water</dd></div><div><dt>Brew time</dt><dd>2:30</dd></div></dl>
+    <h2 id="aeropress-title" data-edit="guides.aeropress-title">Aeropress</h2>
+    <dl class="recipe-stats"><div><dt data-edit="guides.aeropress-coffee-label">Coffee</dt><dd data-edit="guides.aeropress-coffee">12g</dd></div><div><dt data-edit="guides.aeropress-water-label">Water</dt><dd data-edit="guides.aeropress-water">200g filtered water</dd></div><div><dt data-edit="guides.aeropress-brew-time-label">Brew time</dt><dd data-edit="guides.aeropress-brew-time">2:30</dd></div></dl>
 
     <details class="recipe-steps">
-    <summary>8 steps to brew</summary>
-    <ol class="brew-directions"><li>Fill your kettle with filtered water and boil it.</li><li>Measure out 12g of speciality coffee and grind it to a medium consistence.</li><li>Place an Aeropress filter paper into the brewer and rinse well with with hot water, warming the mug, discarding the water once the mug is warm.</li><li>Place the brewer on a set of scales and pour the ground coffee in making sure to tare the scales.</li><li>Start your timer, pour 30g of water, saturating all the coffee, stir the ground 3 times making sure there’s no dry spots.</li><li>After 30 seconds pour the remaining 170g water into the Aeropress.</li><li>At 2 minutes stir the coffee 3 times.</li><li>Place the plunger into the Aeropress and gently push down for 30 seconds, once you start to hear a hissing sound of the air escaping stop pressing down.</li></ol>
+    <summary data-edit="guides.aeropress-steps-title">8 steps to brew</summary>
+    <ol class="brew-directions"><li data-edit="guides.aeropress-step-1">Fill your kettle with filtered water and boil it.</li><li data-edit="guides.aeropress-step-2">Measure out 12g of speciality coffee and grind it to a medium consistence.</li><li data-edit="guides.aeropress-step-3">Place an Aeropress filter paper into the brewer and rinse well with with hot water, warming the mug, discarding the water once the mug is warm.</li><li data-edit="guides.aeropress-step-4">Place the brewer on a set of scales and pour the ground coffee in making sure to tare the scales.</li><li data-edit="guides.aeropress-step-5">Start your timer, pour 30g of water, saturating all the coffee, stir the ground 3 times making sure there’s no dry spots.</li><li data-edit="guides.aeropress-step-6">After 30 seconds pour the remaining 170g water into the Aeropress.</li><li data-edit="guides.aeropress-step-7">At 2 minutes stir the coffee 3 times.</li><li data-edit="guides.aeropress-step-8">Place the plunger into the Aeropress and gently push down for 30 seconds, once you start to hear a hissing sound of the air escaping stop pressing down.</li></ol>
   </details>
 
   </div>
 </article>
 <article class="recipe" id="v60" aria-labelledby="v60-title">
-  <figure class="recipe-image"><img src="/consumer-preview/assets/brew-v60.webp" alt="Coffee blooming in a V60 dripper" width="760" height="760" loading="lazy" decoding="async"></figure>
+  <figure class="recipe-image"><img src="/consumer-preview/assets/brew-v60.webp" alt="Coffee blooming in a V60 dripper" width="760" height="760" loading="lazy" decoding="async" data-edit="guides.v60-photo"></figure>
   <div class="recipe-copy">
-    <h2 id="v60-title">V60 and Filter Coffee</h2>
-    <dl class="recipe-stats"><div><dt>Coffee</dt><dd>18g</dd></div><div><dt>Water</dt><dd>300g filtered water</dd></div><div><dt>Brew time</dt><dd>2:45</dd></div></dl>
+    <h2 id="v60-title" data-edit="guides.v60-title">V60 and Filter Coffee</h2>
+    <dl class="recipe-stats"><div><dt data-edit="guides.v60-coffee-label">Coffee</dt><dd data-edit="guides.v60-coffee">18g</dd></div><div><dt data-edit="guides.v60-water-label">Water</dt><dd data-edit="guides.v60-water">300g filtered water</dd></div><div><dt data-edit="guides.v60-brew-time-label">Brew time</dt><dd data-edit="guides.v60-brew-time">2:45</dd></div></dl>
 
     <details class="recipe-steps">
-    <summary>9 steps to brew</summary>
-    <ol class="brew-directions"><li>Fill your kettle with filtered water and boil it.</li><li>Measure out 18g of specialty coffee and grind it to a medium consistence.</li><li>Place a filter paper into the brewer and rinse well with with hot water warming the mug, discarding the water once the mug is warm.</li><li>Place the brewer on a set of scales and pour the ground coffee in making sure to tare the scales.</li><li>Start your timer, pour 50g of water saturating all the coffee and give it a quick stir.</li><li>After 30 seconds pour 125g water making sure to cover all grounds evenly distributing the water across all of the coffee.</li><li>At 1.30 pour the remaining 125g water into the brewer evening covering the coffee washing any coffee grounds stuck to the walls back into the bottom of the brewer.</li><li>Once all of the water has been poured in, take a teaspoon and gently stir the coffee once round the outside of the brewer making sure all of the grounds stuck to the side walls are washed back to the bottom.</li><li>At 2.30 - 2.45 all of the water will have drained through the coffee, if you look at the coffee grounds left in the brewer you will be left with a flat even surface with no coffee stuck to the sides, this will show that the coffee has extracted evenly.</li></ol>
+    <summary data-edit="guides.v60-steps-title">9 steps to brew</summary>
+    <ol class="brew-directions"><li data-edit="guides.v60-step-1">Fill your kettle with filtered water and boil it.</li><li data-edit="guides.v60-step-2">Measure out 18g of specialty coffee and grind it to a medium consistence.</li><li data-edit="guides.v60-step-3">Place a filter paper into the brewer and rinse well with with hot water warming the mug, discarding the water once the mug is warm.</li><li data-edit="guides.v60-step-4">Place the brewer on a set of scales and pour the ground coffee in making sure to tare the scales.</li><li data-edit="guides.v60-step-5">Start your timer, pour 50g of water saturating all the coffee and give it a quick stir.</li><li data-edit="guides.v60-step-6">After 30 seconds pour 125g water making sure to cover all grounds evenly distributing the water across all of the coffee.</li><li data-edit="guides.v60-step-7">At 1.30 pour the remaining 125g water into the brewer evening covering the coffee washing any coffee grounds stuck to the walls back into the bottom of the brewer.</li><li data-edit="guides.v60-step-8">Once all of the water has been poured in, take a teaspoon and gently stir the coffee once round the outside of the brewer making sure all of the grounds stuck to the side walls are washed back to the bottom.</li><li data-edit="guides.v60-step-9">At 2.30 - 2.45 all of the water will have drained through the coffee, if you look at the coffee grounds left in the brewer you will be left with a flat even surface with no coffee stuck to the sides, this will show that the coffee has extracted evenly.</li></ol>
   </details>
 
   </div>
 </article>
 <article class="recipe" id="french-press" aria-labelledby="french-press-title">
-  <figure class="recipe-image"><img src="/consumer-preview/assets/brew-french-press.webp" alt="Coffee brewing in a French press" width="760" height="760" loading="lazy" decoding="async"></figure>
+  <figure class="recipe-image"><img src="/consumer-preview/assets/brew-french-press.webp" alt="Coffee brewing in a French press" width="760" height="760" loading="lazy" decoding="async" data-edit="guides.french-press-photo"></figure>
   <div class="recipe-copy">
-    <h2 id="french-press-title">Cafetiere and French Press</h2>
-    <dl class="recipe-stats"><div><dt>Coffee</dt><dd>30g</dd></div><div><dt>Water</dt><dd>500g filtered water</dd></div><div><dt>Brew time</dt><dd>10 minutes</dd></div></dl>
-    <p>For this method we treat the French Press (cafetiere) like a ‘cupping bowl’ which is a standardised way of tasting in the coffee industry.</p>
+    <h2 id="french-press-title" data-edit="guides.french-press-title">Cafetiere and French Press</h2>
+    <dl class="recipe-stats"><div><dt data-edit="guides.french-press-coffee-label">Coffee</dt><dd data-edit="guides.french-press-coffee">30g</dd></div><div><dt data-edit="guides.french-press-water-label">Water</dt><dd data-edit="guides.french-press-water">500g filtered water</dd></div><div><dt data-edit="guides.french-press-brew-time-label">Brew time</dt><dd data-edit="guides.french-press-brew-time">10 minutes</dd></div></dl>
+    <p data-edit="guides.french-press-text">For this method we treat the French Press (cafetiere) like a ‘cupping bowl’ which is a standardised way of tasting in the coffee industry.</p>
     <details class="recipe-steps">
-    <summary>8 steps to brew</summary>
-    <ol class="brew-directions"><li>Fill your kettle with water and boil it.</li><li>Measure out 30g of specialty coffee and grind it to a medium/coarse consistence.</li><li>Pour hot water into the french press, warming the brewer, discarding once the press is warm.</li><li>Place the brewer on a set of scales and pour the ground coffee in making sure to tare the scales.</li><li>Start your timer, pour 500g of water, saturating all the coffee making sure there are no dry spots.</li><li>At 4 minutes stir the top layer off coffee 3 times where the ‘crust’ has formed, the majority of the coffee will now sink to the bottom (there will be a fine layer of foam left after this, grab a couple of table spoons scooping this layer off and discarding.)</li><li>Place the plunger into the french press, push it about an inch below the surface of the coffee (don’t plunge down to the grounds, we are using the plunger as a strainer.)</li><li>At 10 minutes pour the coffee into mugs.</li></ol>
+    <summary data-edit="guides.french-press-steps-title">8 steps to brew</summary>
+    <ol class="brew-directions"><li data-edit="guides.french-press-step-1">Fill your kettle with water and boil it.</li><li data-edit="guides.french-press-step-2">Measure out 30g of specialty coffee and grind it to a medium/coarse consistence.</li><li data-edit="guides.french-press-step-3">Pour hot water into the french press, warming the brewer, discarding once the press is warm.</li><li data-edit="guides.french-press-step-4">Place the brewer on a set of scales and pour the ground coffee in making sure to tare the scales.</li><li data-edit="guides.french-press-step-5">Start your timer, pour 500g of water, saturating all the coffee making sure there are no dry spots.</li><li data-edit="guides.french-press-step-6">At 4 minutes stir the top layer off coffee 3 times where the ‘crust’ has formed, the majority of the coffee will now sink to the bottom (there will be a fine layer of foam left after this, grab a couple of table spoons scooping this layer off and discarding.)</li><li data-edit="guides.french-press-step-7">Place the plunger into the french press, push it about an inch below the surface of the coffee (don’t plunge down to the grounds, we are using the plunger as a strainer.)</li><li data-edit="guides.french-press-step-8">At 10 minutes pour the coffee into mugs.</li></ol>
   </details>
 
   </div>
 </article>
 <article class="recipe recipe-espresso" id="espresso" aria-labelledby="espresso-title">
-  <figure class="recipe-image espresso-image" data-editorial-scene="espresso"><img src="/consumer-preview/assets/extraction.webp" alt="Espresso flowing from a portafilter into a cup" width="1902" height="827" loading="lazy" decoding="async"></figure>
+  <figure class="recipe-image espresso-image" data-editorial-scene="espresso"><img src="/consumer-preview/assets/extraction.webp" alt="Espresso flowing from a portafilter into a cup" width="1902" height="827" loading="lazy" decoding="async" data-edit="guides.espresso-photo"></figure>
   <div class="recipe-copy">
-    <h2 id="espresso-title">ESPRESSO</h2>
+    <h2 id="espresso-title" data-edit="guides.espresso-title">ESPRESSO</h2>
 
-    <p>For a bit more information on home espresso we&#39;ve collaborated with a Youtube chef to create a short video explaining the basics of making espresso at home which can be seen below.</p>
+    <p data-edit="guides.espresso-text">For a bit more information on home espresso we&#39;ve collaborated with a Youtube chef to create a short video explaining the basics of making espresso at home which can be seen below.</p>
 
     <div class="brew-video recipe-video" data-espresso-video="aMXIVvNeAUM">
-    <button class="button" type="button" data-play-espresso hidden>Play the espresso guide</button>
-    <a href="https://www.youtube.com/watch?v=aMXIVvNeAUM" target="_blank" rel="noopener noreferrer">Watch on YouTube</a>
+    <button class="button" type="button" data-play-espresso hidden data-edit="guides.espresso-play">Play the espresso guide</button>
+    <a href="https://www.youtube.com/watch?v=aMXIVvNeAUM" target="_blank" rel="noopener noreferrer" data-edit="guides.espresso-watch">Watch on YouTube</a>
   </div>
   </div>
 </article>
@@ -139,11 +139,11 @@
 <footer class="site-footer">
   <div class="container footer-inner">
     <div class="footer-identity">
-      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-      <div class="footer-identity-copy"><p>Roasted in Norwich.</p></div>
+      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.footer-logo"></a>
+      <div class="footer-identity-copy"><p data-edit="shared.footer-name">Roasted in Norwich.</p></div>
     </div>
-    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore">Explore</h2><a href="/coffee/">Online shop</a><a href="/location/">Locations</a><a href="/about/">About</a><a href="/brewguides/" aria-current="page">Brew guides</a></nav>
-    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care">Customer care</h2><a href="/contact/">Contact</a><a href="/shipping/">Shipping &amp; returns</a><a href="/privacy-policy/">Privacy policy</a><a href="/terms-conditions/">Terms &amp; conditions</a></nav>
+    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore" data-edit="shared.explore">Explore</h2><a href="/coffee/" data-edit="shared.explore-shop">Online shop</a><a href="/location/" data-edit="shared.explore-locations">Locations</a><a href="/about/" data-edit="shared.explore-about">About</a><a href="/brewguides/" aria-current="page" data-edit="shared.explore-guides">Brew guides</a></nav>
+    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care" data-edit="shared.care">Customer care</h2><a href="/contact/" data-edit="shared.care-contact">Contact</a><a href="/shipping/" data-edit="shared.care-shipping">Shipping &amp; returns</a><a href="/privacy-policy/" data-edit="shared.care-privacy">Privacy policy</a><a href="/terms-conditions/" data-edit="shared.care-terms">Terms &amp; conditions</a></nav>
   </div>
 </footer>
 

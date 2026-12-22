@@ -81,7 +81,7 @@ test('gift links retain their visible action and product name across edits and u
     await page.evaluate(() => {
       window.controller = window.demo.mountEditorCanvas(document, {scope:'shop', document:{
         schema:1, theme:'heritage', pages:{
-          shop:{fields:{'text-8ce8178db7c1':'Learn more'}},
+          shop:{fields:{'gift-strangers-coffee-tea-towel-action':'Learn more'}},
           'product:strangers-coffee-tea-towel':{fields:{'product-title':'Illustrated tea towel'}},
         },
       }});

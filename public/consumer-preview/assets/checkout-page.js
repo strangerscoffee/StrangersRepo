@@ -241,10 +241,17 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     if (availability.known) diagnostics.paint('details', 0);
   }
 
+  // The page title changes with the stage. Each editable wording keeps its own fixed name (docs/shop-editor.md).
+  function setTitle(text, place) {
+    header.textContent = text;
+    if (place) header.dataset.edit = 'checkout.' + place;
+    else delete header.dataset.edit;
+  }
+
   function renderDetails(focus = false, failure = detailsFailure) {
     detailsFailure = failure;
     phase = 'details';
-    header.textContent = 'Checkout';
+    setTitle('Checkout', 'checkout-heading');
     const lines = store.cart();
     if (!lines.length) {
       root.innerHTML = emptyCheckoutMarkup;
@@ -319,7 +326,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
 
   function renderSessionGate(message) {
     phase = 'session';
-    header.textContent = 'Checkout';
+    setTitle('Checkout', 'checkout-heading');
     root.hidden = false;
     root.innerHTML = `<div class="retail-checkout-message"><h2 tabindex="-1">Check your checkout session</h2><p>${html(message)}</p>
       <div class="retail-checkout-receipt-actions"><button class="button outline" type="button" data-checkout-recheck>Check again</button>
@@ -338,7 +345,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
 
   function renderRecovery(message) {
     phase = 'recovery';
-    header.textContent = 'Checkout';
+    setTitle('Checkout', 'checkout-heading');
     const attempt = pendingOrderAttempt();
     if (attempt?.identity === 'account') {
       renderLegacyRecovery();
@@ -371,10 +378,11 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     const orderPath = trackingPath(receipt.reference, trackingToken);
     const guestReceiptLink = guestReceiptPath(receipt.reference, trackingToken);
     if (requestedReceipt && guestReceiptLink) {
-      header.textContent = 'Your receipt';
+      setTitle('Your receipt');
       root.innerHTML = guestReceiptMarkup(receipt, orderPath);
     } else {
-      header.textContent = confirmed ? 'Order confirmation' : 'Track your order';
+      if (confirmed) setTitle('Order confirmation', 'confirmation-heading');
+      else setTitle('Track your order');
       root.innerHTML = receiptMarkup(receipt, {
         confirmed,
         trackingLink: trackingToken ? new URL(orderPath, window.location.origin).href : '',
@@ -409,7 +417,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     receipt = null;
     phase = 'tracking';
     root.hidden = false;
-    header.textContent = 'Track your order';
+    setTitle('Track your order');
     const reference = receiptReference || requestedOrder;
     const guest = trackingToken || requestedToken;
     const help = guest && reference ? '/contact/?' + new URLSearchParams({ order: reference }) : '';
@@ -426,7 +434,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     phase = 'tracking';
     root.hidden = false;
     if (!pending) {
-      header.textContent = 'Track your order';
+      setTitle('Track your order');
       root.innerHTML = '<p class="retail-checkout-message" role="status">Opening your order…</p>';
     }
     try {
@@ -816,7 +824,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
   }
 
   if (requestedOrder && !orderReferencePattern.test(requestedOrder)) {
-    header.textContent = 'Track your order';
+    setTitle('Track your order');
     root.innerHTML = '<div class="retail-checkout-message"><h2 tabindex="-1">Invalid tracking link</h2><p>Check the link or open your order from My account.</p><a class="button" href="/account/#orders">My account</a></div>';
     return refreshCart;
   }

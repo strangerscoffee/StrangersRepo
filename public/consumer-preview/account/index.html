@@ -28,39 +28,39 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <div class="storefront-header">
-<div class="notice"><a href="/shipping/">Free shipping on orders over £45</a></div>
+<div class="notice"><a href="/shipping/" data-edit="shared.announcement">Free shipping on orders over £45</a></div>
 <header class="site-header">
   <div class="container nav-inner">
-    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop">Online shop</a><a href="/location/" data-menu-link="locations">Locations</a><a href="/about/" data-menu-link="about">About</a><a href="/brewguides/" data-menu-link="guides">Brew guides</a><button class="text-button" type="button" data-find>Find my coffee</button></nav>
+    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.header-logo"></a>
+    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop" data-edit="shared.header-shop">Online shop</a><a href="/location/" data-menu-link="locations" data-edit="shared.header-locations">Locations</a><a href="/about/" data-menu-link="about" data-edit="shared.header-about">About</a><a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides">Brew guides</a><button class="text-button" type="button" data-find data-edit="shared.find-label">Find my coffee</button></nav>
     <div class="header-actions">
       <a class="account-link" href="/account/" aria-label="My account" aria-current="page">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="7.5" r="3.5"/><path d="M5 21v-1.4a7 7 0 0 1 14 0V21"/></svg>
       </a>
       <button class="bag-button" type="button" aria-label="Cart" data-bag>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 8h14l1.5 13h-17L5 8Z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg>
-        <span class="bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
+        <span class="bag-label" data-edit="shared.bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
       </button>
       <button class="menu-button" id="menu-button" type="button" aria-controls="mobile-menu" aria-expanded="false">
-        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only">Menu</span>
+        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only" data-edit="shared.menu-label">Menu</span>
       </button>
     </div>
   </div>
   <nav id="mobile-menu" class="mobile-menu" aria-label="Mobile navigation" inert hidden>
     <div class="container mobile-links">
-      <a href="/coffee/" data-menu-link="shop">Online shop</a>
-      <button class="text-button" type="button" data-find>Find my coffee</button>
-      <a href="/location/" data-menu-link="locations">Locations</a>
-      <a href="/brewguides/" data-menu-link="guides">Brew guides</a>
-      <a href="/about/" data-menu-link="about">About</a>
-      <a href="/account/" data-menu-link="account" aria-current="page">My account</a>
+      <a href="/coffee/" data-menu-link="shop" data-edit="shared.header-shop@menu">Online shop</a>
+      <button class="text-button" type="button" data-find data-edit="shared.find-label@menu">Find my coffee</button>
+      <a href="/location/" data-menu-link="locations" data-edit="shared.header-locations@menu">Locations</a>
+      <a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides@menu">Brew guides</a>
+      <a href="/about/" data-menu-link="about" data-edit="shared.header-about@menu">About</a>
+      <a href="/account/" data-menu-link="account" aria-current="page" data-edit="shared.account-label">My account</a>
     </div>
   </nav>
 </header>
 </div>
 <main id="main">
 <div class="account-page container" id="account-page">
-  <header class="account-hero">
+  <header class="account-hero" data-edit="account.section-hero">
     <div class="account-avatar" id="account-avatar" hidden aria-hidden="true"></div>
     <div class="account-title-block">
       <p class="account-eyebrow" id="account-hero-label" hidden>My account</p>
@@ -71,9 +71,9 @@
     </div>
   </header>
 
-  <section class="account-access" id="account-access" aria-labelledby="account-access-title">
+  <section class="account-access" id="account-access" aria-labelledby="account-access-title" data-edit="account.section-access">
     <div class="account-access-intro">
-      <h1 id="account-access-title" tabindex="-1">My account</h1>
+      <h1 id="account-access-title" tabindex="-1" data-edit="account.account-heading">My account</h1>
       <p id="account-access-copy"></p>
       <p id="account-access-status" role="status">Loading your account…</p>
       <button class="button outline" type="button" id="account-retry" hidden>Try again</button>
@@ -108,64 +108,64 @@
       <nav class="account-auth-links" id="account-auth-links" aria-label="Account access"></nav>
     </div>
   </section>
-  <div id="account-dashboard" class="account-layout" hidden>
+  <div id="account-dashboard" class="account-layout" hidden data-edit="account.section-dashboard">
     <nav class="account-tabs" aria-label="My account">
       <button type="button" data-account-tab="orders" aria-controls="account-overview" aria-pressed="true">Orders</button>
       <button type="button" data-account-tab="details" aria-controls="account-details" aria-pressed="false">Account details</button>
     </nav>
     <div class="account-overview" id="account-overview">
       <section class="account-panel" id="account-orders" aria-labelledby="account-orders-title">
-        <h2 class="sr-only" id="account-orders-title" tabindex="-1">Your orders</h2>
+        <h2 class="sr-only" id="account-orders-title" tabindex="-1" data-edit="account.account-orders-title">Your orders</h2>
         <p class="account-notice" id="account-dashboard-status" role="status"></p>
         <div id="account-order-history"></div>
-        <p><a href="/coffee/#coffee-restock">Manage coffee restock reminders</a></p>
+        <p><a href="/coffee/#coffee-restock" data-edit="account.account-orders-restock">Manage coffee restock reminders</a></p>
       </section>
     </div>
     <section class="account-panel" id="account-details" aria-labelledby="account-details-title" hidden>
       <div class="account-section-head">
-        <h2 id="account-details-title" tabindex="-1">Saved details</h2>
-        <p id="account-details-copy">These details are used at checkout for future orders.</p>
+        <h2 id="account-details-title" tabindex="-1" data-edit="account.account-details-title">Saved details</h2>
+        <p id="account-details-copy" data-edit="account.account-details-copy">These details are used at checkout for future orders.</p>
       </div>
       <form class="account-profile" id="account-profile" method="post" action="/account/">
         <fieldset class="account-profile-card" disabled>
-          <legend>Contact details</legend>
+          <legend data-edit="account.contact-legend">Contact details</legend>
           <div class="field">
-    <label for="account-name">Full name</label>
+    <label for="account-name" data-edit="account.name-label">Full name</label>
     <input id="account-name" name="name" autocomplete="name" maxlength="120">
   </div>
           <div class="field">
-    <label for="account-phone">Phone number</label>
+    <label for="account-phone" data-edit="account.phone-label">Phone number</label>
     <input id="account-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="32">
   </div>
           <div class="field">
-            <label for="account-email">Email address</label>
+            <label for="account-email" data-edit="account.email-label">Email address</label>
             <input id="account-email" name="email" type="email" maxlength="254" pattern="[^\s@]+@[^\s@]+\.[^\s@]+" autocomplete="email" autocapitalize="none" readonly aria-describedby="account-email-note">
-            <p id="account-email-note">Verified email for your Strangers account.</p>
+            <p id="account-email-note" data-edit="account.account-email-note">Verified email for your Strangers account.</p>
           </div>
         </fieldset>
         <fieldset class="account-profile-card" disabled>
-          <legend>Delivery and collection</legend>
+          <legend data-edit="account.delivery-legend">Delivery and collection</legend>
           <div class="field">
-    <label for="account-address">Street address</label>
+    <label for="account-address" data-edit="account.street-label">Street address</label>
     <input id="account-address" name="address" autocomplete="street-address" maxlength="160">
   </div>
           <div class="account-field-row">
             <div class="field">
-    <label for="account-town">Town or city</label>
+    <label for="account-town" data-edit="account.town-label">Town or city</label>
     <input id="account-town" name="town" autocomplete="address-level2" maxlength="80">
   </div>
             <div class="field">
-    <label for="account-postcode">UK postcode</label>
+    <label for="account-postcode" data-edit="account.postcode-label">UK postcode</label>
     <input id="account-postcode" name="postcode" autocomplete="postal-code" maxlength="8" autocapitalize="characters" pattern="(?:[Gg][Ii][Rr]|[A-Za-z]{1,2}[0-9][0-9A-Za-z]?)[ ]?[0-9][A-Za-z]{2}">
   </div>
           </div>
           <div class="account-field-row">
             <div class="field">
-              <label for="account-method">Preferred method</label>
+              <label for="account-method" data-edit="account.method-label">Preferred method</label>
               <select id="account-method" name="method"><option value="delivery">UK delivery</option><option value="collection">Collection</option></select>
             </div>
             <div class="field" id="account-cafe-field" hidden>
-              <label for="account-cafe">Preferred café</label>
+              <label for="account-cafe" data-edit="account.cafe-label">Preferred café</label>
               <select id="account-cafe" name="cafe"><option value="pottergate">Strangers Coffee House</option><option value="dove-street">Strangers Coffee Roasters</option><option value="all-saints-green">Strangers Coffee All Saints Green</option></select>
             </div>
           </div>
@@ -187,11 +187,11 @@
 <footer class="site-footer">
   <div class="container footer-inner">
     <div class="footer-identity">
-      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-      <div class="footer-identity-copy"><p>Roasted in Norwich.</p></div>
+      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.footer-logo"></a>
+      <div class="footer-identity-copy"><p data-edit="shared.footer-name">Roasted in Norwich.</p></div>
     </div>
-    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore">Explore</h2><a href="/coffee/">Online shop</a><a href="/location/">Locations</a><a href="/about/">About</a><a href="/brewguides/">Brew guides</a></nav>
-    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care">Customer care</h2><a href="/contact/">Contact</a><a href="/shipping/">Shipping &amp; returns</a><a href="/privacy-policy/">Privacy policy</a><a href="/terms-conditions/">Terms &amp; conditions</a></nav>
+    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore" data-edit="shared.explore">Explore</h2><a href="/coffee/" data-edit="shared.explore-shop">Online shop</a><a href="/location/" data-edit="shared.explore-locations">Locations</a><a href="/about/" data-edit="shared.explore-about">About</a><a href="/brewguides/" data-edit="shared.explore-guides">Brew guides</a></nav>
+    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care" data-edit="shared.care">Customer care</h2><a href="/contact/" data-edit="shared.care-contact">Contact</a><a href="/shipping/" data-edit="shared.care-shipping">Shipping &amp; returns</a><a href="/privacy-policy/" data-edit="shared.care-privacy">Privacy policy</a><a href="/terms-conditions/" data-edit="shared.care-terms">Terms &amp; conditions</a></nav>
   </div>
 </footer>
 

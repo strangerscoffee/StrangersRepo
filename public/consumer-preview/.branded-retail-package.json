@@ -57,6 +57,7 @@
     "assets/editor-inventory.js",
     "assets/editor-layout.js",
     "assets/editor-model.js",
+    "assets/editor-names.js",
     "assets/editor-photo-url.js",
     "assets/editor-presentation.js",
     "assets/editor-render.css",

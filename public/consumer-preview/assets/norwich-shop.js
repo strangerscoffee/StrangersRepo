@@ -368,7 +368,7 @@ function installShopArt() {
 
   const defaultPhoto = photo.getAttribute('src') === '/consumer-preview/assets/finder-brew.webp'
     && photo.alt === '' && !photo.hasAttribute('srcset') && !photo.hasAttribute('data-consumer-image-hidden')
-    && !Object.hasOwn(fields, 'image-6207f4f988d7') && !Object.hasOwn(fields, 'alt-6207f4f988d7');
+    && !Object.hasOwn(fields, 'hero-photo') && !Object.hasOwn(fields, 'hero-photo-alt');
   if (defaultPhoto) {
     photo.insertAdjacentHTML('afterend', buildShopArt());
     watchArt(frame.querySelector('.norwich-shop-art'));
