@@ -99,3 +99,27 @@ test("Reports → Shop sales opens straight on the Zettle figures, and the link 
   assert.deepEqual(errors, []);
   await ctx.close();
 });
+
+test("a past coffee takes its name and bag from the Zettle product, with nothing added to the website", async () => {
+  const ctx = await b.newContext({ viewport: { width: 820, height: 1180 } });
+  const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
+  const p = await ctx.newPage(), errors = []; p.on("pageerror", e => errors.push(String(e)));
+  await p.goto(srv.base + "/admin#wholesale/insights/shops");
+  await p.getByRole("heading", { name: "Shop sales from Zettle" }).waitFor();
+  await p.locator('[data-act="wh-ins-shop-products"]').first().click();
+  await p.getByRole("heading", { name: "Zettle products" }).waitFor();
+  await p.locator("#shopShowAll").check();
+  const row = p.locator("[data-shop-row]", { hasText: "Bom Jesus – 500g" });
+  await row.locator("[data-map-coffee]").selectOption({ label: "Past coffee (not on the website)" });
+  assert.equal(await row.locator("[data-map-title]").inputValue(), "Bom Jesus");
+  assert.equal(await row.locator("[data-map-pack]").inputValue(), "half");
+  await row.locator("[data-map-title]").fill("Old Bom Jesus lot");
+  await p.locator('[data-sheet="save"]').click();
+  await p.getByText("Products saved").waitFor();
+  const dove = p.locator(".shop-site", { has: p.getByRole("heading", { name: "Dove Street" }) });
+  await dove.getByRole("rowheader", { name: "Old Bom Jesus lot" }).waitFor();
+  const coffees = await (await fetch(srv.base + "/api/admin/wholesale/catalogue", { headers: { cookie: ADMIN } })).text();
+  assert.ok(!coffees.includes("Old Bom Jesus lot"), "nothing is added to the catalogue");
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});

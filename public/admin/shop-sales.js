@@ -17,6 +17,10 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
   const day = iso => iso ? new Date(iso + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "";
   const month = ym => new Date(ym + "-15T12:00:00Z").toLocaleDateString("en-GB", { month: "short", year: "2-digit", timeZone: "UTC" });
   const time = ms => new Date(ms).toLocaleString("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  // A past coffee's name and bag from its Zettle name: "Ethiopia Lalesa – 250g" → "Ethiopia Lalesa", 250 g.
+  const SIZE = /\b(\d+(?:\.\d+)?)\s?(kg|g)\b/i;
+  const pastName = product => product.replace(/\s*[–-]\s*[^–-]*\d\s?(?:kg|g)\b.*$/i, "").replace(new RegExp(SIZE.source, "ig"), "").replace(/\s{2,}/g, " ").trim() || product;
+  const pastPack = product => { const m = product.match(SIZE); if (!m) return ""; const g = Number(m[1]) * (m[2].toLowerCase() === "kg" ? 1000 : 1); return g === 250 ? "quarter" : g === 500 ? "half" : g === 1000 ? "kilo" : ""; };
   const size = g => g === "250" ? "250 g" : g === "500" ? "500 g" : g === "1000" ? "1 kg" : `${g} g`;
 
   function status(d) {
@@ -77,8 +81,8 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
     const visible = () => p.products.map((x, i) => [x, i]).filter(([x]) => showAll || x.mapping.coffee || !x.reviewed && x.mapping.pack !== "ignore");
     const row = ([x, i]) => { const m = x.mapping, other = m.pack !== "ignore" && !m.coffee;
       return html`<tr data-shop-row="${i}"><th scope="row">${x.product}<small>${n(x.qty)} sold${x.first ? ` · ${day(x.first)}–${day(x.last)}` : ""}</small>${!x.reviewed && m.coffee ? html`<span class="pill warn">Check</span>` : ""}</th>
-        <td><select data-map-coffee aria-label="Coffee for ${x.product}"><option value="">Not coffee</option>${coffees.map(c => html`<option value="${c.id}" ${m.coffee === c.id ? raw("selected") : ""}>${c.title}</option>`)}<option value="other" ${other ? raw("selected") : ""}>Another coffee…</option></select>
-          <input data-map-title type="text" maxlength="120" placeholder="Coffee name" value="${other ? m.title : ""}" aria-label="Coffee name for ${x.product}" ${other ? "" : raw("hidden")}></td>
+        <td><select data-map-coffee aria-label="Coffee for ${x.product}"><option value="">Not coffee</option>${coffees.map(c => html`<option value="${c.id}" ${m.coffee === c.id ? raw("selected") : ""}>${c.title}</option>`)}<option value="other" ${other ? raw("selected") : ""}>Past coffee (not on the website)</option></select>
+          <input data-map-title type="text" maxlength="120" placeholder="Coffee name" value="${other ? m.title : pastName(x.product)}" aria-label="Coffee name for ${x.product}" ${other ? "" : raw("hidden")}></td>
         <td><select data-map-pack aria-label="Bag size for ${x.product}">${[["quarter", "250 g bag"], ["half", "500 g bag"], ["kilo", "1 kg bag"], ["other", "Other weight"]].map(([v, l]) => html`<option value="${v}" ${m.pack === v ? raw("selected") : ""}>${l}</option>`)}</select>
           <input data-map-grams type="number" min="1" max="100000" placeholder="g each" value="${m.pack === "other" ? m.grams : ""}" aria-label="Grams per bag for ${x.product}" ${m.pack === "other" ? "" : raw("hidden")}></td></tr>`; };
     const body = () => html`<div class="ins-table-wrap"><table class="ins-table ins-map"><thead><tr><th scope="col">Zettle product</th><th scope="col">Coffee</th><th scope="col">Bag</th></tr></thead><tbody id="shopMapRows">${visible().map(row)}</tbody></table></div>`;
@@ -88,7 +92,7 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
       put(holder, body());
       document.querySelectorAll("[data-shop-row]").forEach(tr => { tr.querySelector("[data-map-pack]").disabled = !tr.querySelector("[data-map-coffee]").value; });
     };
-    openSheet(html`<div class="w-sheet ins-products"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Zettle products</h2><p class="hint">Which coffee and bag size each product sold in the shops is. Drinks, food and anything else stay as Not coffee. Saving marks every product shown as checked.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
+    openSheet(html`<div class="w-sheet ins-products"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Zettle products</h2><p class="hint">Which coffee and bag size each product sold in the shops is. Drinks, food and anything else stay as Not coffee. A coffee you no longer sell is a Past coffee: it counts under its own name without being on the website. Saving marks every product shown as checked.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
       <label class="check"><input type="checkbox" id="shopShowAll"> Show every product (${p.products.length})</label>
       <div id="shopMapHolder">${body()}</div>
       <p class="err" id="shopMapErr" role="alert" hidden></p>
@@ -110,6 +114,11 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
     sheet?.addEventListener("change", e => {
       if (e.target.id === "shopShowAll") { showAll = e.target.checked; draw(); return; }
       const tr = e.target.closest?.("[data-shop-row]"); if (!tr) return;
+      if (e.target.matches("[data-map-coffee]") && e.target.value === "other") {
+        const product = p.products[Number(tr.dataset.shopRow)].product, title = tr.querySelector("[data-map-title]"), pack = pastPack(product);
+        if (!title.value.trim()) title.value = pastName(product);
+        if (pack) tr.querySelector("[data-map-pack]").value = pack;
+      }
       tr.querySelector("[data-map-title]").hidden = tr.querySelector("[data-map-coffee]").value !== "other";
       tr.querySelector("[data-map-grams]").hidden = tr.querySelector("[data-map-pack]").value !== "other";
       tr.querySelector("[data-map-pack]").disabled = !tr.querySelector("[data-map-coffee]").value;
