@@ -533,6 +533,7 @@ test('cold Admin visits stay inside per-hub script and stylesheet budgets', asyn
   ['wholesale/orders/all', 'wholesale', 19, 975, 260],
   ['roasting', 'roasting', 12, 605, 165],
   ['schedule', 'people', 13, 570, 155],
+  ['parts', 'parts', 16, 680, 185],
  ];
  for (const [route, script, maxFiles, maxSource, maxGzip] of budgets) {
   const ctx = await context(), page = await ctx.newPage(), paths = new Set();

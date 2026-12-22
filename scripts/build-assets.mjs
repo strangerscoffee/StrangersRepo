@@ -37,7 +37,7 @@ const retainedGraphs = new Set();
 const independentScripts = new Set([
   'errors.js', 'claude-shim.js', 'diary/core.js', 'diary/today.js', 'diary/records.js', 'diary/maintenance.js', 'diary/shell.js',
   'admin/boot.js', 'admin/admin.js', 'orders/orders.js', 'shared/wholesale-preparation.js', 'wholesale/terms.js',
-  'pinpad.js', 'shared/core.js', 'shared/focus.js', 'shared/passkeys.js', 'shared/staff-navigation.js',
+  'pinpad.js', 'shared/core.js', 'shared/parts.js', 'shared/focus.js', 'shared/passkeys.js', 'shared/staff-navigation.js',
 ]);
 const staffStylesheet = /^(?:(?:app|theme|ui)|(?:admin|diary|orders|rota|shared|wholesale)\/[-\w]+)\.css$/;
 

@@ -1,0 +1,411 @@
+/* Made from source.mjs, do not edit. Change scripts/design/source.mjs, then run npm run design. */
+@layer reset, tokens, parts, layout, site;
+
+@layer tokens{
+  /* Colours and depth, light and dark. */
+  :root{
+    --sc-page:#edf1f6; /* behind everything */
+    --sc-surface:#ffffff; /* solid boxes, windows and rows */
+    --sc-sunk:rgba(118,128,148,.12); /* tracks, insets and fields that can’t be changed, over any other fill */
+    --sc-chosen:#ffffff; /* the selected option in a switch or tab row */
+    --sc-glass:rgba(255,255,255,.6); /* panels over the page; add the blur */
+    --sc-glass-thick:rgba(255,255,255,.8); /* bars and menus over anything; over photos use the text colour only */
+    --sc-text:#0b1220; /* words */
+    --sc-quiet:#4d5767; /* hints, labels and placeholders, never faded further */
+    --sc-accent:#0062cc; /* main buttons, ticks and selected outlines */
+    --sc-accent-hover:#005cc0; /* a main button under the pointer */
+    --sc-on-accent:#ffffff; /* words on accent, or on ok, warn or bad used as a solid fill */
+    --sc-accent-text:#0059ba; /* links and quiet button labels */
+    --sc-accent-soft:#e6effa; /* quiet buttons and information */
+    --sc-accent-soft-hover:#d1e3f6; /* a quiet button under the pointer */
+    --sc-ok:#166a36; /* done, in range, paid */
+    --sc-ok-soft:#dcf5e3; /* behind ok */
+    --sc-warn:#835000; /* due, part done, needs a look */
+    --sc-warn-soft:#ffecce; /* behind warn */
+    --sc-bad:#b32117; /* overdue, out of range, removing */
+    --sc-bad-soft:#ffe4e2; /* behind bad */
+    --sc-line:rgba(60,72,92,.15); /* dividers and the edges of boxes */
+    --sc-glass-edge:rgba(255,255,255,.8); /* the edge of glass */
+    --sc-control-line:#6c7789; /* the border of a field, tick box or stepper, and a switch that is off */
+    --sc-focus:#4d5767; /* the ring round whatever the keyboard is on */
+    --sc-switch-on:#279a4b; /* a switch that is on */
+    --sc-thumb:#ffffff; /* the knob of a switch */
+    --sc-hover:rgba(11,18,32,.05); /* laid over a row or menu item under the pointer */
+    --sc-pressed:rgba(11,18,32,.1); /* laid over a row or menu item being pressed */
+    --sc-scrim:rgba(0,0,0,.3); /* dims the page behind a window */
+    --sc-ambient:radial-gradient(42% 38% at 8% 4%,rgba(0,122,255,.20),transparent 70%),radial-gradient(36% 32% at 96% 14%,rgba(48,209,178,.16),transparent 70%),radial-gradient(48% 40% at 78% 96%,rgba(255,159,10,.13),transparent 70%),radial-gradient(40% 36% at 4% 80%,rgba(175,82,222,.10),transparent 70%); /* the soft colours in the corners of the page */
+    --sc-shine:inset 0 1px 0 rgba(255,255,255,.95),inset 0 0 0 .5px rgba(255,255,255,.5); /* the bright top edge of glass; put it before a lift or float */
+    --sc-nudge:0 1px 5px rgba(0,0,0,.1); /* the shadow of a selected option */
+    --sc-lift:0 1px 2px rgba(16,24,40,.05),0 10px 30px -8px rgba(16,24,40,.12); /* the shadow of a panel */
+    --sc-float:0 2px 6px rgba(16,24,40,.08),0 18px 40px -10px rgba(16,24,40,.22); /* the shadow of a bar, menu or window */
+    --sc-blur:blur(24px) saturate(180%); /* backdrop-filter for glass */
+    --sc-scrim-blur:blur(6px); /* backdrop-filter for the scrim */
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --sc-page:#05070b;
+      --sc-surface:#1a1f27;
+      --sc-sunk:rgba(255,255,255,.07);
+      --sc-chosen:#30363e;
+      --sc-glass:rgba(36,42,52,.52);
+      --sc-glass-thick:rgba(30,35,44,.82);
+      --sc-text:#f2f5f9;
+      --sc-quiet:#a2acba;
+      --sc-accent:#4ea4ff;
+      --sc-accent-hover:#499af0;
+      --sc-on-accent:#03101f;
+      --sc-accent-text:#4ea4ff;
+      --sc-accent-soft:#22344a;
+      --sc-accent-soft-hover:#1c2c40;
+      --sc-ok:#52d67f;
+      --sc-ok-soft:#1e3f30;
+      --sc-warn:#ffc35c;
+      --sc-warn-soft:#433622;
+      --sc-bad:#ff7a70;
+      --sc-bad-soft:#43262a;
+      --sc-line:rgba(255,255,255,.12);
+      --sc-glass-edge:rgba(255,255,255,.13);
+      --sc-control-line:#768398;
+      --sc-focus:#a2acba;
+      --sc-switch-on:#279a4b;
+      --sc-thumb:#ffffff;
+      --sc-hover:rgba(242,245,249,.04);
+      --sc-pressed:rgba(242,245,249,.07);
+      --sc-scrim:rgba(0,0,0,.3);
+      --sc-ambient:radial-gradient(42% 38% at 8% 4%,rgba(10,132,255,.28),transparent 70%),radial-gradient(36% 32% at 96% 14%,rgba(48,209,178,.16),transparent 70%),radial-gradient(48% 40% at 78% 96%,rgba(255,159,10,.12),transparent 70%),radial-gradient(40% 36% at 4% 80%,rgba(191,90,242,.16),transparent 70%);
+      --sc-shine:inset 0 1px 0 rgba(255,255,255,.14),inset 0 0 0 .5px rgba(255,255,255,.06);
+      --sc-nudge:0 1px 5px rgba(0,0,0,.1);
+      --sc-lift:0 1px 2px rgba(0,0,0,.3),0 12px 32px -10px rgba(0,0,0,.6);
+      --sc-float:0 2px 8px rgba(0,0,0,.4),0 20px 44px -10px rgba(0,0,0,.7);
+      --sc-blur:blur(24px) saturate(180%);
+      --sc-scrim-blur:blur(6px);
+    }
+  }
+  :root[data-theme="dark"]{
+    --sc-page:#05070b;
+    --sc-surface:#1a1f27;
+    --sc-sunk:rgba(255,255,255,.07);
+    --sc-chosen:#30363e;
+    --sc-glass:rgba(36,42,52,.52);
+    --sc-glass-thick:rgba(30,35,44,.82);
+    --sc-text:#f2f5f9;
+    --sc-quiet:#a2acba;
+    --sc-accent:#4ea4ff;
+    --sc-accent-hover:#499af0;
+    --sc-on-accent:#03101f;
+    --sc-accent-text:#4ea4ff;
+    --sc-accent-soft:#22344a;
+    --sc-accent-soft-hover:#1c2c40;
+    --sc-ok:#52d67f;
+    --sc-ok-soft:#1e3f30;
+    --sc-warn:#ffc35c;
+    --sc-warn-soft:#433622;
+    --sc-bad:#ff7a70;
+    --sc-bad-soft:#43262a;
+    --sc-line:rgba(255,255,255,.12);
+    --sc-glass-edge:rgba(255,255,255,.13);
+    --sc-control-line:#768398;
+    --sc-focus:#a2acba;
+    --sc-switch-on:#279a4b;
+    --sc-thumb:#ffffff;
+    --sc-hover:rgba(242,245,249,.04);
+    --sc-pressed:rgba(242,245,249,.07);
+    --sc-scrim:rgba(0,0,0,.3);
+    --sc-ambient:radial-gradient(42% 38% at 8% 4%,rgba(10,132,255,.28),transparent 70%),radial-gradient(36% 32% at 96% 14%,rgba(48,209,178,.16),transparent 70%),radial-gradient(48% 40% at 78% 96%,rgba(255,159,10,.12),transparent 70%),radial-gradient(40% 36% at 4% 80%,rgba(191,90,242,.16),transparent 70%);
+    --sc-shine:inset 0 1px 0 rgba(255,255,255,.14),inset 0 0 0 .5px rgba(255,255,255,.06);
+    --sc-nudge:0 1px 5px rgba(0,0,0,.1);
+    --sc-lift:0 1px 2px rgba(0,0,0,.3),0 12px 32px -10px rgba(0,0,0,.6);
+    --sc-float:0 2px 8px rgba(0,0,0,.4),0 20px 44px -10px rgba(0,0,0,.7);
+    --sc-blur:blur(24px) saturate(180%);
+    --sc-scrim-blur:blur(6px);
+  }
+  :root ::backdrop{
+    --sc-scrim:rgba(0,0,0,.3);
+    --sc-scrim-blur:blur(6px);
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]) ::backdrop{
+      --sc-scrim:rgba(0,0,0,.3);
+      --sc-scrim-blur:blur(6px);
+    }
+  }
+  :root[data-theme="dark"] ::backdrop{
+    --sc-scrim:rgba(0,0,0,.3);
+    --sc-scrim-blur:blur(6px);
+  }
+
+  /* Only a page that has moved over (it names its site) tells the browser it has a dark mode. */
+  :root[data-site="shop"],:root[data-site="trade"],:root[data-site="staff"],:root[data-site="admin"]{
+    color-scheme:light dark;
+  }
+  :root[data-site="shop"][data-theme="light"],:root[data-site="trade"][data-theme="light"],:root[data-site="staff"][data-theme="light"],:root[data-site="admin"][data-theme="light"]{
+    color-scheme:light;
+  }
+  :root[data-site="shop"][data-theme="dark"],:root[data-site="trade"][data-theme="dark"],:root[data-site="staff"][data-theme="dark"],:root[data-site="admin"][data-theme="dark"]{
+    color-scheme:dark;
+  }
+
+  /* The same on every site. */
+  :root{
+    --sc-type-tiny:0.6875rem; /* badges and small counts */
+    --sc-type-caption:0.75rem; /* capital labels and dates */
+    --sc-type-note:0.8125rem; /* notes and tabs */
+    --sc-type-label:0.875rem; /* button labels */
+    --sc-type-detail:0.9375rem; /* prices in a line */
+    --sc-type-input:1rem; /* fields */
+    --sc-type-lead:1.0625rem; /* headings on a card */
+    --sc-type-heading:1.125rem; /* headings in a list */
+    --sc-type-section:1.25rem; /* headings in a small space */
+    --sc-type-window:1.375rem; /* headings of windows */
+    --sc-type-name:1.75rem; /* a coffee’s name */
+    --sc-weight-normal:400; /* running text */
+    --sc-weight-medium:500; /* a little firmer */
+    --sc-weight-strong:600; /* buttons and labels */
+    --sc-weight-firm:650; /* card headings, statuses and selected options */
+    --sc-weight-title:700; /* section headings and totals */
+    --sc-weight-page:800; /* the page’s own heading */
+    --sc-leading-flat:1; /* icons and single figures */
+    --sc-leading-tight:1.15; /* large headings */
+    --sc-leading-snug:1.3; /* small headings, buttons and rows */
+    --sc-leading-normal:1.5; /* running text */
+    --sc-tracking-text:-.006em; /* running text */
+    --sc-tracking-title:-.025em; /* headings and totals */
+    --sc-tracking-page:-.035em; /* the page’s own heading */
+    --sc-tracking-caps:.06em; /* capital labels */
+    --sc-space-1:2px; /* between a word and its hint */
+    --sc-space-2:4px; /* inside a tab row */
+    --sc-space-3:6px; /* between small labels */
+    --sc-space-4:8px; /* between buttons */
+    --sc-space-5:10px; /* between an icon and its words */
+    --sc-space-6:12px; /* between rows */
+    --sc-space-7:16px; /* between groups */
+    --sc-space-8:20px; /* inside a window on a phone */
+    --sc-space-9:24px; /* inside a window */
+    --sc-space-10:32px; /* between parts of a page */
+    --sc-corner-tick:7px; /* tick boxes */
+    --sc-corner-small:10px; /* menu items and number boxes */
+    --sc-corner-inner:16px; /* insets, banners and pictures inside a panel */
+    --sc-corner-menu:18px; /* menus */
+    --sc-corner-window:26px; /* windows and large cards */
+    --sc-corner-pill:99px; /* buttons, statuses and tab rows */
+    --sc-corner-round:50%; /* circles */
+    --sc-speed-press:130ms; /* a button pressed */
+    --sc-speed-close:150ms; /* something closing */
+    --sc-speed-content:200ms; /* something unfolding */
+    --sc-speed-spin:800ms; /* one turn of a busy ring */
+    --sc-speed-sweep:1600ms; /* one pass over a loading shape */
+    --sc-ease-out:cubic-bezier(.22,1,.36,1); /* ordinary movement */
+    --sc-ease-spring:cubic-bezier(.23,1.12,.36,1); /* a press or a tick */
+    --sc-ring-width:2px; /* the keyboard ring */
+    --sc-ring-gap:2px; /* between the ring and what it’s round */
+    --sc-touch-target:44px; /* the least height and width of anything tapped */
+    --sc-font-text:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,"Segoe UI",Roboto,sans-serif; /* words */
+    --sc-font-title:-apple-system,BlinkMacSystemFont,"SF Pro Display",system-ui,"Segoe UI",Roboto,sans-serif; /* headings */
+    --sc-font-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace; /* long references */
+  }
+
+  /* How each site feels. */
+  [data-site="shop"]{
+    --sc-text-size:1.0625rem; /* ordinary words */
+    --sc-title-size:1.875rem; /* the heading of a page section or window */
+    --sc-small-size:0.875rem; /* hints and labels */
+    --sc-control-size:50px; /* the height of a button or field (never under 44px on a touch screen) */
+    --sc-pad-control-size:22px; /* space at each end of a button */
+    --sc-gap-size:18px; /* space between things */
+    --sc-pad-size:20px; /* space inside a panel */
+    --sc-panel-size:26px; /* panel corners */
+    --sc-field-size:14px; /* field corners */
+    --sc-picture-size:210px; /* the height of a coffee photo (0: no photo) */
+    --sc-move-size:420ms; /* how long a window or menu takes to open */
+  }
+  :where(:root),[data-site="trade"]{
+    --sc-text-size:1rem;
+    --sc-title-size:1.375rem;
+    --sc-small-size:0.8125rem;
+    --sc-control-size:46px;
+    --sc-pad-control-size:17px;
+    --sc-gap-size:14px;
+    --sc-pad-size:20px;
+    --sc-panel-size:22px;
+    --sc-field-size:12px;
+    --sc-picture-size:300px;
+    --sc-move-size:250ms;
+  }
+  [data-site="staff"]{
+    --sc-text-size:0.9375rem;
+    --sc-title-size:1.3125rem;
+    --sc-small-size:0.8125rem;
+    --sc-control-size:44px;
+    --sc-pad-control-size:16px;
+    --sc-gap-size:10px;
+    --sc-pad-size:14px;
+    --sc-panel-size:18px;
+    --sc-field-size:12px;
+    --sc-picture-size:0px;
+    --sc-move-size:180ms;
+  }
+  [data-site="admin"]{
+    --sc-text-size:0.875rem;
+    --sc-title-size:1.125rem;
+    --sc-small-size:0.78125rem;
+    --sc-control-size:38px;
+    --sc-pad-control-size:14px;
+    --sc-gap-size:8px;
+    --sc-pad-size:12px;
+    --sc-panel-size:14px;
+    --sc-field-size:10px;
+    --sc-picture-size:0px;
+    --sc-move-size:120ms;
+  }
+  @media (max-width: 700px){
+    :where(:root),[data-site="trade"]{
+      --sc-pad-size:16px;
+      --sc-panel-size:20px;
+      --sc-picture-size:244px;
+    }
+  }
+  @media (any-pointer: coarse){
+    [data-site="admin"]{
+      --sc-control-size:44px;
+    }
+  }
+
+  /* Worked out from the site’s own values. */
+  :where(:root),[data-site="shop"],[data-site="trade"],[data-site="staff"],[data-site="admin"]{
+    --sc-lead-size:calc(var(--sc-text-size) + .0625rem); /* introductions */
+    --sc-figure-size:min(calc(var(--sc-title-size) + .1875rem),1.75rem); /* totals and prices */
+    --sc-page-title-size:min(calc(var(--sc-gap-size) * 3 + 1rem - 16px),clamp(2rem,6vw,2.625rem)); /* the page’s own heading */
+  }
+
+  /* Words typed into a field: the site’s own size, but never under 16px on a phone or touch screen, where iPhones zoom in. */
+  :where(:root),[data-site="shop"],[data-site="trade"],[data-site="staff"],[data-site="admin"]{
+    --sc-input-size:var(--sc-text-size);
+  }
+  @media (max-width: 700px),(any-pointer: coarse){
+    [data-site="staff"],[data-site="admin"]{
+      --sc-input-size:max(16px,1rem);
+    }
+  }
+
+  /* What people have asked their device for. */
+  @media (prefers-reduced-motion: reduce){
+    :root{
+      --sc-speed-press:0ms;
+      --sc-speed-close:0ms;
+      --sc-speed-content:0ms;
+      --sc-speed-spin:0ms;
+      --sc-speed-sweep:0ms;
+    }
+    :where(:root),[data-site="shop"],[data-site="trade"],[data-site="staff"],[data-site="admin"]{
+      --sc-move-size:0ms;
+    }
+  }
+  @media (prefers-contrast: more){
+    :root{
+      --sc-glass:#ffffff;
+      --sc-glass-thick:#ffffff;
+      --sc-quiet:#333a46;
+      --sc-line:rgba(11,18,32,.45);
+      --sc-glass-edge:rgba(11,18,32,.35);
+      --sc-control-line:#333a46;
+      --sc-focus:#0b1220;
+      --sc-thumb:#ffffff;
+    }
+  }
+  @media (prefers-color-scheme: dark) and (prefers-contrast: more){
+    :root:not([data-theme="light"]){
+      --sc-glass:#1a1f27;
+      --sc-glass-thick:#1a1f27;
+      --sc-quiet:#c7cace;
+      --sc-line:rgba(242,245,249,.45);
+      --sc-glass-edge:rgba(242,245,249,.35);
+      --sc-control-line:#c7cace;
+      --sc-focus:#f2f5f9;
+      --sc-thumb:#05070b;
+    }
+  }
+  @media (prefers-contrast: more){
+    :root[data-theme="dark"]{
+      --sc-glass:#1a1f27;
+      --sc-glass-thick:#1a1f27;
+      --sc-quiet:#c7cace;
+      --sc-line:rgba(242,245,249,.45);
+      --sc-glass-edge:rgba(242,245,249,.35);
+      --sc-control-line:#c7cace;
+      --sc-focus:#f2f5f9;
+      --sc-thumb:#05070b;
+    }
+  }
+  @media (prefers-reduced-transparency: reduce){
+    :root,:root:not([data-theme="light"]),:root[data-theme="dark"]{
+      --sc-glass:var(--sc-surface);
+      --sc-glass-thick:var(--sc-surface);
+      --sc-ambient:none;
+      --sc-blur:none;
+      --sc-scrim-blur:none;
+    }
+    :root ::backdrop,:root:not([data-theme="light"]) ::backdrop,:root[data-theme="dark"] ::backdrop{
+      --sc-scrim-blur:none;
+    }
+  }
+  @media (forced-colors: active){
+    :root,:root:not([data-theme="light"]),:root[data-theme="dark"]{
+      --sc-line:CanvasText;
+      --sc-glass-edge:CanvasText;
+      --sc-control-line:ButtonText;
+      --sc-focus:Highlight;
+      --sc-ambient:none;
+    }
+  }
+  @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+    :root,:root:not([data-theme="light"]),:root[data-theme="dark"]{
+      --sc-glass:var(--sc-surface);
+      --sc-glass-thick:var(--sc-surface);
+    }
+  }
+
+  /* Paper is always light and flat. */
+  @media print{
+    :root,:root:not([data-theme="light"]),:root[data-theme="dark"]{
+      --sc-page:#ffffff;
+      --sc-surface:#ffffff;
+      --sc-sunk:rgba(118,128,148,.12);
+      --sc-chosen:#ffffff;
+      --sc-text:#0b1220;
+      --sc-quiet:#4d5767;
+      --sc-accent:#0062cc;
+      --sc-accent-hover:#005cc0;
+      --sc-on-accent:#ffffff;
+      --sc-accent-text:#0059ba;
+      --sc-accent-soft:#e6effa;
+      --sc-accent-soft-hover:#d1e3f6;
+      --sc-ok:#166a36;
+      --sc-ok-soft:#dcf5e3;
+      --sc-warn:#835000;
+      --sc-warn-soft:#ffecce;
+      --sc-bad:#b32117;
+      --sc-bad-soft:#ffe4e2;
+      --sc-line:rgba(60,72,92,.15);
+      --sc-glass-edge:rgba(255,255,255,.8);
+      --sc-control-line:#6c7789;
+      --sc-focus:#4d5767;
+      --sc-switch-on:#279a4b;
+      --sc-thumb:#ffffff;
+      --sc-hover:rgba(11,18,32,.05);
+      --sc-pressed:rgba(11,18,32,.1);
+      --sc-scrim:rgba(0,0,0,.3);
+      --sc-glass:var(--sc-surface);
+      --sc-glass-thick:var(--sc-surface);
+      --sc-ambient:none;
+      --sc-blur:none;
+      --sc-scrim-blur:none;
+      --sc-shine:none;
+      --sc-nudge:none;
+      --sc-lift:none;
+      --sc-float:none;
+    }
+    :root[data-site="shop"],:root[data-site="trade"],:root[data-site="staff"],:root[data-site="admin"],:root[data-site="shop"][data-theme],:root[data-site="trade"][data-theme],:root[data-site="staff"][data-theme],:root[data-site="admin"][data-theme]{
+      color-scheme:light;
+    }
+  }
+}

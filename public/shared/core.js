@@ -231,9 +231,9 @@
   const initials = (n) => String(n || "?").split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
 
   // A short message in #toast. With an action (e.g. ["Undo", fn]) it stays longer and shows a button. ms: how long a
-  // message without an action stays.
+  // message without an action stays. actionMs: how long one with an action does.
   let toastTimer;
-  function makeToast(ms = 3200) {
+  function makeToast(ms = 3200, actionMs = 7000) {
     return function toast(m, action) {
       const t = $("#toast");
       const hide = () => { clearTimeout(toastTimer); t.hidden = true; };
@@ -246,7 +246,7 @@
         toastTimer = setTimeout(() => {
           if (button && (button === document.activeElement || (matchMedia("(any-hover: hover)").matches && button.matches(":hover")))) return;
           hide();
-        }, action ? 7000 : ms);
+        }, action ? actionMs : ms);
       };
       if (button) {
         // Give the user time to activate Undo. Start its timeout afresh when they move away.

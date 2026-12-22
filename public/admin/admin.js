@@ -7,7 +7,7 @@
   const { $, goSignIn, signOut, monday, londonToday } = SC;
 
   /* ---------- safe HTML: every ${value} is escaped unless it's itself html`` or an icon ---------- */
-  const RAW = Symbol("raw");
+  const RAW = Symbol.for("sc.html"); // Shared with /shared/parts.js.
   const raw = (s) => ({ [RAW]: String(s) });
   const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const part = (v) => (v == null || v === false ? "" : Array.isArray(v) ? v.map(part).join("") : typeof v === "object" && RAW in v ? v[RAW] : esc(v));
@@ -314,7 +314,7 @@
     ["System", [["reliability", "Reliability and deployment", "release"], ["system-health", "System health", "shield"], ["activity", "Activity", "pulse"], ["settings", "Settings", "tune"]]],
   ];
   const TABS = [["overview", "Today", "grid"], ["crm", "Customers", "people"], ["wholesale", "Orders", "parcel"], ["roasting", "Roastery", "coffee"], ["schedule", "People", "team"]];
-  const PAGE_LABELS = new Map([...NAV_GROUPS.flatMap(([, items]) => items), ...TABS, ["people","Team"], ["more","More"]].map(([id, title]) => [id, title]));
+  const PAGE_LABELS = new Map([...NAV_GROUPS.flatMap(([, items]) => items), ...TABS, ["people","Team"], ["more","More"], ["parts","Shared parts"]].map(([id, title]) => [id, title]));
   const activeTab = () => {
     if (S.page === "payment-hub") return paymentHubRoute?.view === "reconciliation" &&
       new URLSearchParams(paymentHubRoute.query).get("tool") === "payroll" ? "schedule" : "crm";
@@ -2419,6 +2419,11 @@
           },
         });
       }
+      if (nextPage === "parts") {
+        const { ready, dispose } = (window.AdminParts || unavailable("parts")).mount($("#sharedParts"));
+        crmDispose = dispose;
+        await ready;
+      }
       if (nextPage === "settings") {
         settingsUI.mounted(focusContent, settingsFocus);
         if (settingsSite && !keepScroll) {
@@ -2542,6 +2547,7 @@
     initializedSections.delete("roasting");
   }
   const sectionGroups = {
+    parts: "parts",
     roasting: "roasting", reliability: "reliability", overview: "overview", wholesale: "wholesale", "payment-hub": "payment-hub", consumer: "consumer", sickness: "sickness", crm: "crm", settings: "settings",
     schedule: "schedule", people: "team", sites: "team", activity: "team", security: "team", data: "team",
   };
@@ -3207,6 +3213,8 @@
     const active = $(".rel-tabs [aria-pressed=true]")?.dataset.id || "services";
     return window.AdminReliability({ html, svg, head, cards: systemHealthCards, states: systemHealthStates, time: systemHealthTime }, data, active);
   };
+
+  VIEWS.parts = () => html`${head("Shared parts", "Everything the sites are made of, in light and dark. Nothing here is real, and nothing is saved.")}<div id="sharedParts"></div>`;
 
   VIEWS["system-health"] = async read => {
     const { checkedAt, checks } = await read("/api/admin/system-health");
@@ -3884,12 +3892,14 @@
         <button type="button" data-sheet="personalise">${svg("star")}Personalise dashboard</button>
         <button type="button" data-sheet="settings">${svg("tune")}Settings</button>
         <button type="button" data-sheet="account-settings">${svg("key")}Account &amp; sign-in</button>
+        <button type="button" data-sheet="parts">${svg("grid")}Shared parts</button>
         <button type="button" class="danger" data-sheet="logout">${svg("out")}Sign out</button>
       </div>`, a => {
         if (a === "logout") return act("logout");
         closeSheet();
         if (a === "personalise") editDashboard(opener);
         else if (a === "settings" || a === "account-settings") goSettings(a === "settings" ? "" : "account");
+        else if (a === "parts") { saveRoute(); void show("parts", { focusContent: true }); }
       }, opener);
   }
 
@@ -4120,7 +4130,7 @@
   const typing = () => document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
   function watchAdminChanges() {
     SC.watchChanges(15000, (c) => S.scheduleRoute ? c.rota : `${c.accounts}.${c.rota}.${S.page === "overview" || S.page === "activity" ? c.docs : ""}`,
-      () => !!S.me && (!S.scheduleRoute || plannerState?.canRefresh()) && !["consumer", "crm", "settings", "system-health", "reliability"].includes(S.page) &&
+      () => !!S.me && (!S.scheduleRoute || plannerState?.canRefresh()) && !["consumer", "crm", "settings", "system-health", "reliability", "parts"].includes(S.page) &&
         (S.page !== "wholesale" || wholesale?.canAutoRefresh?.() !== false) &&
         $("#scrim").hidden && !$("#iwRecovery, dialog[open]") &&
         // These full-page editors own their drafts across focus changes. They verify

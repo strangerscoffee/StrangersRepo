@@ -13,10 +13,12 @@ const plain = value => ({ type: "text", value });
 
 // All three production hostnames are dispatched inside one temporary Worker, so
 // they share the editor binding. No request reaches the deployed sites.
-export async function startEditorFixture({ retailWorker, assetsDirectory = ROOT + "/public", bindings = {}, setupAdmin = true } = {}) {
+// The picture check (scripts/pictures/site.mjs) runs another copy of the project from root, with its own build
+// options for a fixed clock and its own stand-in for outside services.
+export async function startEditorFixture({ retailWorker, root = ROOT, assetsDirectory = root + "/public", bindings = {}, setupAdmin = true, buildOptions = {}, outbound } = {}) {
   const { outputFiles: [bundle] } = await build({
-    absWorkingDir: ROOT, entryPoints: ["src/index.ts"], bundle: true, write: false,
-    format: "esm", platform: "browser", target: "es2022", external: ["cloudflare:*"],
+    absWorkingDir: root, entryPoints: ["src/index.ts"], bundle: true, write: false,
+    format: "esm", platform: "browser", target: "es2022", external: ["cloudflare:*"], ...buildOptions,
   });
   const name = "consumer-editor-integration";
   const runtime = new Miniflare({
@@ -24,7 +26,7 @@ export async function startEditorFixture({ retailWorker, assetsDirectory = ROOT 
     workers: [{
       config: {
         name, compatibilityDate: "2026-10-01",
-        manifest: { modulesRoot: ROOT, mainModule: "editor-fixture.mjs", modules: { "editor-fixture.mjs": { type: "esm", contents: bundle.text } } },
+        manifest: { modulesRoot: root, mainModule: "editor-fixture.mjs", modules: { "editor-fixture.mjs": { type: "esm", contents: bundle.text } } },
         assets: { directory: assetsDirectory, runWorkerFirst: true, hasUserWorker: true },
         exports: {
           LiveHub: { type: "durable-object", storage: "sqlite" },
@@ -41,7 +43,7 @@ export async function startEditorFixture({ retailWorker, assetsDirectory = ROOT 
       },
       // Stub optional account and stock reads. Catch any attempt to place an
       // order or contact an integration in the editor preview.
-      dev: { outboundService: retailWorker ? { type: "worker", worker: retailWorker.config.name } : { type: "fetcher", handler: request => {
+      dev: { outboundService: retailWorker ? { type: "worker", worker: retailWorker.config.name } : { type: "fetcher", handler: outbound ?? (request => {
         if (new URL(request.url).pathname === "/consumer-bridge/catalogue" && request.method === "GET") {
           return WorkerResponse.json({ products: products.map(product => ({...product, available:true})) });
         }
@@ -49,7 +51,7 @@ export async function startEditorFixture({ retailWorker, assetsDirectory = ROOT 
           return WorkerResponse.json({ unavailable: [] });
         }
         return WorkerResponse.json({ message: "Local fixture" }, {status: 503});
-      } } },
+      }) } },
     }, ...(retailWorker ? [retailWorker] : [])],
   });
   const request = (origin, path, method = "GET", body, cookie, headers = {}) => runtime.dispatchFetch(origin + path, {
