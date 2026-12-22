@@ -51,6 +51,7 @@ before(async () => {
       ai.push(body);
       const email = body.messages.at(-1).content;
       const reading = /nothing to order/.test(email) ? { isOrder: false, usual: false, items: [], delivery: "", location: "", reference: "", notes: "", summary: "A question about deliveries." }
+        : /not sure yet/.test(email) ? { isOrder: false, usual: false, items: [{ coffee: "Brazil Fazenda Bom Jesus Natural", size: "1kg", grind: "", quantity: 2 }], delivery: "", location: "", reference: "", notes: "", summary: "Thinking about Brazil." }
         : { isOrder: true, usual: false, items: [{ coffee: "Brazil Fazenda Bom Jesus Natural", size: "1kg", grind: "espresso", quantity: 2 }], delivery: "", location: "", reference: "PO-7", notes: "", summary: "2 × 1 kg Brazil for espresso." };
       rs.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ response: reading, usage: { prompt_tokens: 900, completion_tokens: 120 } }));
       return;
@@ -154,9 +155,20 @@ test("after the trial: placing the draft records who approved it, once", async (
   assert.ok(done.some((e) => e.id === row.id && e.approvedBy === "Pat Packer"));
 });
 
-test("closing without placing needs a reason; it can be reopened; something that isn't an order needs attention", async () => {
+test("plainly not an order closes by itself; a doubtful one waits; closing needs a reason; either can be reopened", async () => {
+  // Read as not an order with no coffees (a reply about an invoice, a question): closed automatically, no Slack post.
   await mail({ subject: "Question", body: "Hi, nothing to order today, just wondering about Christmas deliveries." });
-  const row = await settled("Question");
+  const auto = await settled("Question");
+  assert.deepEqual([auto.state, auto.dismissed_by, auto.dismissed_reason], ["dismissed", "Automatic", "Not an order (checked automatically)"]);
+  assert.equal(srv.sql(`SELECT COUNT(*) AS n FROM slack_order_posts WHERE order_id LIKE 'email-order:${auto.id}:%'`)[0].n, 0);
+  assert.ok(!(await ok("GET", "/api/staff-orders/email-orders", undefined, STAFF)).body.emails.some((e) => e.id === auto.id), "not in Waiting");
+  assert.ok((await ok("GET", "/api/staff-orders/email-orders?show=done", undefined, STAFF)).body.emails.some((e) => e.id === auto.id && e.dismissedBy === "Automatic"));
+  const back = (await ok("POST", `/api/staff-orders/email-orders/${auto.id}/reopen`, { ifVersion: auto.version }, STAFF)).body.email;
+  assert.equal(back.state, "attention", "reopened if it was an order after all");
+
+  // Doubtful but it mentions coffee: waits for staff.
+  await mail({ subject: "Maybe", body: "We're not sure yet, might want 2 kg of the Brazil." });
+  const row = await settled("Maybe");
   assert.equal(row.state, "attention");
   assert.match(row.problems, /may not be an order/);
   assert.match(srv.sql(`SELECT payload FROM slack_order_posts WHERE order_id LIKE 'email-order:${row.id}:%'`)[0].payload, /needs attention/);

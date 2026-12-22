@@ -2,6 +2,12 @@
 // can review. No imports, so the tests load it directly. Nothing here places an order: a person approves each draft
 // through "New order for a customer".
 
+export const NOT_AN_ORDER = "This email may not be an order. Check it before doing anything.";
+/** Read as not an order and no coffees found in it (a reply, thanks, a question about an invoice): closed by itself. */
+export const plainlyNotAnOrder = (draft: { lines: unknown[]; unmatched: unknown[]; problems: string[] } | null) =>
+  !!draft && !draft.lines.length && !draft.unmatched.length && draft.problems.includes(NOT_AN_ORDER);
+export const NOT_ORDER_REASON = "Not an order (checked automatically)";
+
 export type Pack = "quarter" | "kilo";
 export interface Product { id: string; title: string; packs: Pack[]; grinds: { id: string; label: string; hint?: string }[]; inStock: boolean; yours?: boolean }
 export interface Location { id: string; name: string; address?: string; postcode?: string }
@@ -127,7 +133,7 @@ export function buildDraft(reading: Reading, products: Product[], past: PastOrde
   const lastLine = (productId: string) => past.flatMap(o => o.lines).find(l => l.productId === productId);
   const fromPrevious: string[] = [], problems: string[] = [], lines: DraftLine[] = [], unmatched: Draft["unmatched"] = [];
   const last = past[0];
-  if (!reading.isOrder) problems.push("This email may not be an order. Check it before doing anything.");
+  if (!reading.isOrder) problems.push(NOT_AN_ORDER);
   let items = reading.items.filter(i => i.coffee.trim() || i.quantity);
   if (!items.length && reading.usual && last) {
     // "Same as usual" or "same as last week": the bags of their last order, marked as such.

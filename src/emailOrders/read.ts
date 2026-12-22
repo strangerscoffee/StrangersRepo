@@ -6,7 +6,7 @@ import { type Env } from "../http";
 import { runOrderNotifications } from "../workers/notificationClient";
 import { slackOrderDeliveryAvailable } from "../slackOrders";
 import { slackPostTime } from "../slackOrderText";
-import { buildDraft, coffeesForEmail, neuronsFor, newPart, parseReading, possibleDuplicates, type Reading } from "./match";
+import { buildDraft, coffeesForEmail, neuronsFor, NOT_ORDER_REASON, plainlyNotAnOrder, newPart, parseReading, possibleDuplicates, type Reading } from "./match";
 import { customerContext, draftOf, parsed, pastOrders, productsFor, readRow, reserve, settings, settle, type Row } from "./store";
 
 export const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
@@ -143,7 +143,16 @@ async function finish(env: Env, row: Row, draft: ReturnType<typeof buildDraft> |
     for (const d of possibleDuplicates(draft.lines, asOrders, row.received_at)) duplicates.push({ emailId: d.orderId, createdAt: d.createdAt });
   }
   if (duplicates.length) problems = [...problems, "This may be a duplicate: check the earlier order or email."];
-  const state = problems.length || !draft?.lines.length ? "attention" : "waiting", at = Date.now();
+  const at = Date.now();
+  // Plainly not an order (the owner's request, 22 Dec 2026): read as not an order with no coffees in it, such as a
+  // reply about an invoice. Closed by itself, with no Slack post; it's under "Placed and closed" to reopen.
+  if (plainlyNotAnOrder(draft ? { ...draft, problems } : null)) {
+    await env.DB.prepare(`UPDATE email_orders SET state='dismissed', dismissed_by='Automatic', dismissed_at=?, dismissed_reason=?, draft=?, problems=?, duplicates='[]', ai=?, trial=?,
+      attempts=attempts+1, version=version+1, updated_at=? WHERE id=? AND state='reading'`)
+      .bind(at, NOT_ORDER_REASON, JSON.stringify(draft), JSON.stringify(problems), JSON.stringify(ai), config.trial ? 1 : 0, at, row.id).run();
+    return;
+  }
+  const state = problems.length || !draft?.lines.length ? "attention" : "waiting";
   const done = await env.DB.prepare("UPDATE email_orders SET state=?, draft=?, problems=?, duplicates=?, ai=?, trial=?, attempts=attempts+1, version=version+1, updated_at=? WHERE id=? AND state='reading'")
     .bind(state, draft ? JSON.stringify(draft) : null, JSON.stringify(problems), JSON.stringify(duplicates), JSON.stringify(ai), config.trial ? 1 : 0, at, row.id).run();
   if (!done.meta.changes) return;
