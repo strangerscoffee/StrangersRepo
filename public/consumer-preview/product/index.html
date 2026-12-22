@@ -25,32 +25,32 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <div class="storefront-header">
-<div class="notice"><a href="/shipping/">Free shipping on orders over £45</a></div>
+<div class="notice"><a href="/shipping/" data-edit="shared.announcement">Free shipping on orders over £45</a></div>
 <header class="site-header">
   <div class="container nav-inner">
-    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop" aria-current="page">Online shop</a><a href="/location/" data-menu-link="locations">Locations</a><a href="/about/" data-menu-link="about">About</a><a href="/brewguides/" data-menu-link="guides">Brew guides</a><button class="text-button" type="button" data-find>Find my coffee</button></nav>
+    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.header-logo"></a>
+    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop" aria-current="page" data-edit="shared.header-shop">Online shop</a><a href="/location/" data-menu-link="locations" data-edit="shared.header-locations">Locations</a><a href="/about/" data-menu-link="about" data-edit="shared.header-about">About</a><a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides">Brew guides</a><button class="text-button" type="button" data-find data-edit="shared.find-label">Find my coffee</button></nav>
     <div class="header-actions">
       <a class="account-link" href="/account/" aria-label="My account">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="7.5" r="3.5"/><path d="M5 21v-1.4a7 7 0 0 1 14 0V21"/></svg>
       </a>
       <button class="bag-button" type="button" aria-label="Cart" data-bag>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 8h14l1.5 13h-17L5 8Z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg>
-        <span class="bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
+        <span class="bag-label" data-edit="shared.bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
       </button>
       <button class="menu-button" id="menu-button" type="button" aria-controls="mobile-menu" aria-expanded="false">
-        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only">Menu</span>
+        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only" data-edit="shared.menu-label">Menu</span>
       </button>
     </div>
   </div>
   <nav id="mobile-menu" class="mobile-menu" aria-label="Mobile navigation" inert hidden>
     <div class="container mobile-links">
-      <a href="/coffee/" data-menu-link="shop" aria-current="page">Online shop</a>
-      <button class="text-button" type="button" data-find>Find my coffee</button>
-      <a href="/location/" data-menu-link="locations">Locations</a>
-      <a href="/brewguides/" data-menu-link="guides">Brew guides</a>
-      <a href="/about/" data-menu-link="about">About</a>
-      <a href="/account/" data-menu-link="account">My account</a>
+      <a href="/coffee/" data-menu-link="shop" aria-current="page" data-edit="shared.header-shop@menu">Online shop</a>
+      <button class="text-button" type="button" data-find data-edit="shared.find-label@menu">Find my coffee</button>
+      <a href="/location/" data-menu-link="locations" data-edit="shared.header-locations@menu">Locations</a>
+      <a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides@menu">Brew guides</a>
+      <a href="/about/" data-menu-link="about" data-edit="shared.header-about@menu">About</a>
+      <a href="/account/" data-menu-link="account" data-edit="shared.account-label">My account</a>
     </div>
   </nav>
 </header>
@@ -63,11 +63,11 @@
 <footer class="site-footer">
   <div class="container footer-inner">
     <div class="footer-identity">
-      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-      <div class="footer-identity-copy"><p>Roasted in Norwich.</p></div>
+      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.footer-logo"></a>
+      <div class="footer-identity-copy"><p data-edit="shared.footer-name">Roasted in Norwich.</p></div>
     </div>
-    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore">Explore</h2><a href="/coffee/" aria-current="page">Online shop</a><a href="/location/">Locations</a><a href="/about/">About</a><a href="/brewguides/">Brew guides</a></nav>
-    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care">Customer care</h2><a href="/contact/">Contact</a><a href="/shipping/">Shipping &amp; returns</a><a href="/privacy-policy/">Privacy policy</a><a href="/terms-conditions/">Terms &amp; conditions</a></nav>
+    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore" data-edit="shared.explore">Explore</h2><a href="/coffee/" aria-current="page" data-edit="shared.explore-shop">Online shop</a><a href="/location/" data-edit="shared.explore-locations">Locations</a><a href="/about/" data-edit="shared.explore-about">About</a><a href="/brewguides/" data-edit="shared.explore-guides">Brew guides</a></nav>
+    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care" data-edit="shared.care">Customer care</h2><a href="/contact/" data-edit="shared.care-contact">Contact</a><a href="/shipping/" data-edit="shared.care-shipping">Shipping &amp; returns</a><a href="/privacy-policy/" data-edit="shared.care-privacy">Privacy policy</a><a href="/terms-conditions/" data-edit="shared.care-terms">Terms &amp; conditions</a></nav>
   </div>
 </footer>
 

@@ -1,4 +1,4 @@
-import { validateDocument } from "../public/consumer-preview/assets/editor-model.js";
+import { documentBeforeNames, namedDocument, placedDocument, validateDocument } from "../public/consumer-preview/assets/editor-model.js";
 import { displayProducts, readConsumerCatalogue, type RetailProduct } from "./consumerCatalogue";
 import { readPublishedConsumerEditor } from "./consumerEditorClient";
 import { ApiError, type Env, invalid, json, readJson } from "./http";
@@ -181,11 +181,14 @@ async function approvedDesign(env: Env): Promise<Design> {
   if (!release || !Number.isSafeInteger(release.revision) || release.revision <= 0) {
     throw new ApiError(409, "no_editor_release", "Publish the design in the storefront editor first.");
   }
-  return publicDesign(release);
+  // Filed the way every earlier version of the site can read. Reading it gives each edit its name again.
+  const { revision, document } = publicDesign(release);
+  return { revision, document: documentBeforeNames(document) };
 }
 
 function publicDesign(release: Design): Design {
-  const document = validateDocument(release.document);
+  // An edition saved before places had names still opens. Only what has a place is ever published.
+  const document = placedDocument(validateDocument(namedDocument(release.document)));
   delete document.pages.account;
   delete document.pages.checkout;
   return {revision: release.revision, document};

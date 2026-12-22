@@ -103,6 +103,8 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
   let layoutRoot;
   let endMarker;
   const anchors = new Map();
+  // Each section's movable block, remembered while its anchor marks where the page first put it.
+  const blocks = new Map();
   const widgets = new Map();
   let observer;
   let pending = false;
@@ -206,18 +208,25 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
     }
   }
 
+  // A section can sit inside plain wrappers. What moves is the largest block holding that section and no other.
+  function sectionBlock(root, node, natives) {
+    let block = node;
+    while (block.parentNode !== root && ![...natives.values()].some(other => other !== node && block.parentNode.contains(other))) block = block.parentNode;
+    return block;
+  }
+
   // Preserve every native element, its form listeners and unrelated siblings. Original slots
   // stay in the DOM so Undo can restore layout without re-creating account/checkout controls.
   function setSections(key, meta, settings) {
     const root = doc.querySelector(meta.root || 'main');
     if (!root) return;
     if (layoutRoot !== root) {
-      layoutRoot = root; anchors.clear(); widgets.clear(); endMarker = null;
+      layoutRoot = root; anchors.clear(); blocks.clear(); widgets.clear(); endMarker = null;
     }
     const natives = new Map();
     for (const section of meta.sections) {
       const node = root.querySelector(section.selector);
-      if (!node || node.parentNode !== root) continue;
+      if (!node) continue;
       natives.set(section.id, node);
       node.dataset.consumerLayoutId = section.id;
       mark(node, key, {section:section.id});
@@ -232,13 +241,15 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
     if (!settings.sections?.length && !page.mobile?.sections?.length && !template?.mobile?.sections?.length &&
         !settings.widgets?.length && !anchors.size && !widgets.size) return;
     // A dynamic product render can replace the entire contents of its root at any time.
-    for (const [id, anchor] of anchors) if (anchor.parentNode !== root || !natives.has(id)) {
-      anchor.remove(); anchors.delete(id);
+    for (const [id, anchor] of anchors) if (!root.contains(anchor) || !blocks.get(id).contains(natives.get(id) ?? null)) {
+      anchor.remove(); anchors.delete(id); blocks.delete(id);
     }
-    for (const [id, node] of natives) if (!anchors.has(id)) {
+    const placed = [...natives].filter(([id]) => !anchors.has(id)).map(([id, node]) => [id, sectionBlock(root, node, natives)]);
+    for (const [id, block] of placed) {
       const slot = doc.createComment('native section');
-      node.before(slot);
+      block.before(slot);
       anchors.set(id, slot);
+      blocks.set(id, block);
     }
     if (!endMarker || endMarker.parentNode !== root) {
       endMarker = doc.createComment('added sections');
@@ -278,8 +289,8 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
       }
     }
     const order = orderedSections(meta, page, template, Boolean(mobileScreen?.matches));
-    const ordered = order.map(id => natives.get(id) || widgets.get(id)?.node).filter(Boolean);
-    const slots = [...root.childNodes].filter(node => node.nodeType === 8 && [...anchors.values()].includes(node));
+    const ordered = order.map(id => blocks.get(id) || widgets.get(id)?.node).filter(Boolean);
+    const slots = [...anchors.values()].sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1);
     // Place each entry after its slot, then any extras immediately before the tail marker.
     for (let i = 0; i < ordered.length; i++) {
       const node = ordered[i];
@@ -439,7 +450,7 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
       paintSelection();
     } finally {
       if (observer && !dead) observer.observe(doc.body, {subtree:true, childList:true, characterData:true, attributes:true,
-        attributeFilter:['src','srcset','alt','data-view','open','aria-pressed','data-gallery-current','data-auth-mode','hidden']});
+        attributeFilter:['data-edit','src','srcset','alt','data-view','open','aria-pressed','data-gallery-current','data-auth-mode','hidden']});
     }
   }
   function schedule() {
@@ -552,7 +563,7 @@ export function presentation(doc, scope, initial, description, onPick, commerce)
       dead = true;
       mobileScreen?.removeEventListener('change',schedule);
       doc.removeEventListener('retail-catalogue-updated',schedule);
-      observer?.disconnect(); activeNodes.clear(); widgets.clear(); anchors.clear();
+      observer?.disconnect(); activeNodes.clear(); widgets.clear(); anchors.clear(); blocks.clear();
       for (const node of targets.keys()) unmark(node);
       if (preview) for (const node of doc.querySelectorAll('[data-consumer-selected],[data-consumer-hovered]')) unmark(node);
       targets.clear();

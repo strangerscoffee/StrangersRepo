@@ -23,7 +23,7 @@ export function collectionPickerMarkup(cafes, cafe, date) {
     <input type="date" name="collectionDate" id="retail-checkout-collection-date" value="${html(date ?? '')}" required>
   </div>
   <fieldset id="retail-checkout-cafe" class="retail-collection-locations">
-    <legend>Choose a café</legend>
+    <legend data-edit="checkout.cafe-label">Choose a café</legend>
     ${cafes.map(place => `<label class="retail-collection-location" data-collection-cafe="${html(place.id)}">
     <input type="radio" name="cafe" value="${html(place.id)}"${place.id === cafe ? ' checked' : ''} required>
     <span><strong>${html(place.name)}</strong><small>${html(place.address)}</small></span>

@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
-import { emptyDocument, referencedMedia, validateDocument, validateLayoutChanges } from "../public/consumer-preview/assets/editor-model.js";
+import { documentBeforeNames, emptyDocument, keepUnplaced, namedDocument, placedDocument, referencedMedia, spareEdits, unplacedEdits,
+  validateDocument, validateLayoutChanges } from "../public/consumer-preview/assets/editor-model.js";
 import { ApiError, type Env, errorResponse, invalid, json, readJson } from "./http";
 import { editorMediaPath } from "./consumerEditorClient";
 import { MAX_PHOTO_BYTES, readEditorPhoto } from "./consumerEditorPhoto";
@@ -10,10 +11,18 @@ type ReleaseRow = { version: number; document: string; publishedAt: string };
 const MAX_DOCUMENT_BYTES = 512 * 1024;
 const MAX_MEDIA_COUNT = 150;
 const RETAINED_RELEASES = 20;
+/** Whether two designs show customers the same thing. Edits with no place on the page aren't shown. */
+const sameDesign = (a: EditorDocument, b: EditorDocument) => JSON.stringify(placedDocument(a)) === JSON.stringify(placedDocument(b));
 const notFound = () => new ApiError(404, "not_found", "Storefront content not found.");
 
 /** All mutable storefront content lives in a single consumer-only SQLite object. Transactions
- * compare revisions and switch the public snapshot together. No sessions or orders live here. */
+ * compare revisions and switch the public snapshot together. No sessions or orders live here.
+ *
+ * `editor_state.draft` and `releases.document` keep each saved edit under the first name its place ever had
+ * (documentBeforeNames), which every version of the site can read. Each version works out today's names as it reads, so
+ * going back to an earlier version and forward again finds every edit. The editor is sent, and sends, the same filing:
+ * a tab opened on an earlier version keeps working. `spare_edits` holds the draft's second edits for one place, which
+ * that filing has no room for. */
 export class ConsumerEditorStore extends DurableObject<Env> {
   private readonly sql: SqlStorage;
 
@@ -26,7 +35,8 @@ export class ConsumerEditorStore extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, bytes INTEGER NOT NULL,
         created_at TEXT NOT NULL, content BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS photo_uses (version INTEGER NOT NULL, photo TEXT NOT NULL, PRIMARY KEY (version,photo));
-      CREATE INDEX IF NOT EXISTS photo_uses_photo ON photo_uses(photo)`);
+      CREATE INDEX IF NOT EXISTS photo_uses_photo ON photo_uses(photo);
+      CREATE TABLE IF NOT EXISTS spare_edits (id INTEGER PRIMARY KEY CHECK (id = 1), edits TEXT NOT NULL)`);
     const empty = JSON.stringify(emptyDocument());
     this.sql.exec("INSERT OR IGNORE INTO editor_state VALUES(1, 0, ?, 0)", empty);
     this.sql.exec("INSERT OR IGNORE INTO releases VALUES(0, ?, ?)", empty, new Date().toISOString());
@@ -36,11 +46,27 @@ export class ConsumerEditorStore extends DurableObject<Env> {
     return this.sql.exec<StateRow>("SELECT revision,draft,published_revision AS publishedRevision FROM editor_state WHERE id=1").one();
   }
 
+  private draft(stored: string): EditorDocument {
+    const spares = this.sql.exec<{edits: string}>("SELECT edits FROM spare_edits WHERE id=1").toArray()[0];
+    return namedDocument(JSON.parse(stored), spares && JSON.parse(spares.edits));
+  }
+
+  private release(version: number): EditorDocument | undefined {
+    const row = this.sql.exec<ReleaseRow>("SELECT version,document FROM releases WHERE version=?", version).toArray()[0];
+    return row && namedDocument(JSON.parse(row.document));
+  }
+
+  private saveDraft(revision: number, document: EditorDocument) {
+    this.sql.exec("UPDATE editor_state SET revision=?,draft=? WHERE id=1", revision, JSON.stringify(documentBeforeNames(document)));
+    this.sql.exec("INSERT OR REPLACE INTO spare_edits(id,edits) VALUES(1,?)", JSON.stringify(spareEdits(document)));
+  }
+
   private state() {
-    const { revision, draft, publishedRevision } = this.current();
-    const published = this.sql.exec<{document: string}>("SELECT document FROM releases WHERE version=?", publishedRevision).one();
+    const { revision, draft: stored, publishedRevision } = this.current();
+    const draft = this.draft(stored);
     return {
-      revision, draft: JSON.parse(draft), publishedRevision, hasUnpublishedChanges: draft !== published.document,
+      revision, draft: documentBeforeNames(placedDocument(draft)), unplaced: unplacedEdits(draft), publishedRevision,
+      hasUnpublishedChanges: !sameDesign(draft, this.release(publishedRevision)!),
       history: this.sql.exec("SELECT version,published_at AS publishedAt FROM releases ORDER BY version DESC").toArray(),
       media: this.sql.exec("SELECT id,name,type,bytes,created_at AS createdAt FROM photos ORDER BY created_at DESC,id").toArray(),
     };
@@ -57,39 +83,58 @@ export class ConsumerEditorStore extends DurableObject<Env> {
   }
 
   private update(path: string, body: Record<string, unknown>) {
-    const { revision, draft, publishedRevision } = this.current();
+    const { revision, draft: storedDraft, publishedRevision } = this.current();
+    const draft = this.draft(storedDraft);
     if (!Number.isSafeInteger(body.revision) || (body.revision as number) < 0) throw invalid("Include the editor revision.");
     if (body.revision !== revision) throw new ApiError(409, "editor_conflict", "Another admin has changed the storefront. Reload before saving.");
     if (path === "/") {
       let document: EditorDocument;
       try {
-        document = validateDocument(body.document);
-        validateLayoutChanges(JSON.parse(draft), document);
+        // Edits with no place come only from the store, or from this save when it holds two edits for one place.
+        validateDocument(body.document);
+        document = keepUnplaced(draft, validateDocument(placedDocument(body.document as EditorDocument)));
+        validateLayoutChanges(draft, document);
       }
       catch (error) { throw invalid(error instanceof TypeError ? error.message : "Check the storefront document."); }
-      const value = JSON.stringify(document);
-      if (value !== draft) {
+      if (JSON.stringify(document) !== JSON.stringify(draft)) {
         this.setPhotoUses(-1, [...referencedMedia(document)]);
-        this.sql.exec("UPDATE editor_state SET revision=revision+1,draft=? WHERE id=1", value);
+        this.saveDraft(revision + 1, document);
       }
     } else if (path === "/publish") {
-      const live = this.sql.exec<{document: string}>("SELECT document FROM releases WHERE version=?", publishedRevision).one();
-      if (draft !== live.document) {
+      if (!sameDesign(draft, this.release(publishedRevision)!)) {
         const version = revision + 1;
-        this.sql.exec("INSERT INTO releases(version,document,published_at) VALUES(?,?,?)", version, draft, new Date().toISOString());
+        this.sql.exec("INSERT INTO releases(version,document,published_at) VALUES(?,?,?)", version, storedDraft, new Date().toISOString());
         this.sql.exec("INSERT INTO photo_uses SELECT ?,photo FROM photo_uses WHERE version=-1", version);
         this.sql.exec("UPDATE editor_state SET revision=?,published_revision=? WHERE id=1", version, version);
         this.sql.exec("DELETE FROM releases WHERE version>0 AND version NOT IN (SELECT version FROM releases ORDER BY version DESC LIMIT ?)", RETAINED_RELEASES);
         this.sql.exec("DELETE FROM photo_uses WHERE version>=0 AND version NOT IN (SELECT version FROM releases)");
       }
+    } else if (path === "/remove-unplaced") {
+      const { page, name } = body;
+      const unplaced = typeof page === "string" && Object.hasOwn(draft.pages, page) ? draft.pages[page].unplaced : undefined;
+      if (!unplaced || typeof name !== "string" || !Object.hasOwn(unplaced, name)) {
+        throw new ApiError(404, "not_found", "This edit has already been removed, or has a place on the page.");
+      }
+      delete unplaced[name];
+      if (!Object.keys(unplaced).length) delete draft.pages[page as string].unplaced;
+      if (!Object.keys(draft.pages[page as string]).length) delete draft.pages[page as string];
+      const used = new Set(referencedMedia(draft));
+      for (const { photo } of this.sql.exec<{photo: string}>("SELECT photo FROM photo_uses WHERE version=-1").toArray()) {
+        if (!used.has(photo)) this.sql.exec("DELETE FROM photo_uses WHERE version=-1 AND photo=?", photo);
+      }
+      this.saveDraft(revision + 1, draft);
     } else {
       if (!Number.isSafeInteger(body.version) || (body.version as number) < 0) throw invalid("Choose a published version.");
-      const target = this.sql.exec<ReleaseRow>("SELECT document FROM releases WHERE version=?", body.version).toArray()[0];
+      const target = this.release(body.version as number);
       if (!target) throw notFound();
-      if (target.document !== draft) {
+      if (!sameDesign(target, draft)) {
+        const document = keepUnplaced(draft, target);
         this.sql.exec("DELETE FROM photo_uses WHERE version=-1");
         this.sql.exec("INSERT INTO photo_uses SELECT -1,photo FROM photo_uses WHERE version=?", body.version);
-        this.sql.exec("UPDATE editor_state SET revision=revision+1,draft=? WHERE id=1", target.document);
+        for (const id of referencedMedia(document)) {
+          this.sql.exec("INSERT OR IGNORE INTO photo_uses SELECT -1,id FROM photos WHERE id=?", id);
+        }
+        this.saveDraft(revision + 1, document);
       }
     }
     return json(this.state());
@@ -126,7 +171,8 @@ export class ConsumerEditorStore extends DurableObject<Env> {
       const row = this.sql.exec<ReleaseRow>(`SELECT r.version,r.document FROM editor_state s
         JOIN releases r ON r.version=s.published_revision WHERE s.id=1`).one();
       if (path === "/public" && !row.version) return new Response(null, {status: 204});
-      return json({revision: row.version, document: JSON.parse(row.document)});
+      const document = placedDocument(namedDocument(JSON.parse(row.document)));
+      return json({revision: row.version, document: path === "/public" ? document : documentBeforeNames(document)});
     }
     if (path.startsWith("/public/") && read) {
       const id = editorMediaPath.exec(path.slice("/public".length))?.[1];
@@ -147,7 +193,7 @@ export class ConsumerEditorStore extends DurableObject<Env> {
       });
     }
     const upload = action === "/media" && req.method === "POST";
-    const write = (action === "/" && req.method === "PUT") || (["/publish", "/restore"].includes(action) && req.method === "POST");
+    const write = (action === "/" && req.method === "PUT") || (["/publish", "/restore", "/remove-unplaced"].includes(action) && req.method === "POST");
     if (!upload && !write) throw notFound();
     const body = await readJson(req, upload ? Math.ceil(MAX_PHOTO_BYTES * 4 / 3) + 2048 : MAX_DOCUMENT_BYTES);
     if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("Send a storefront editing action.");

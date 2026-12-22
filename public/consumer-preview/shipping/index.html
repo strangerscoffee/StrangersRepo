@@ -27,101 +27,101 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <div class="storefront-header">
-<div class="notice"><a href="/shipping/">Free shipping on orders over £45</a></div>
+<div class="notice"><a href="/shipping/" data-edit="shared.announcement">Free shipping on orders over £45</a></div>
 <header class="site-header">
   <div class="container nav-inner">
-    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop">Online shop</a><a href="/location/" data-menu-link="locations">Locations</a><a href="/about/" data-menu-link="about">About</a><a href="/brewguides/" data-menu-link="guides">Brew guides</a><button class="text-button" type="button" data-find>Find my coffee</button></nav>
+    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.header-logo"></a>
+    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop" data-edit="shared.header-shop">Online shop</a><a href="/location/" data-menu-link="locations" data-edit="shared.header-locations">Locations</a><a href="/about/" data-menu-link="about" data-edit="shared.header-about">About</a><a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides">Brew guides</a><button class="text-button" type="button" data-find data-edit="shared.find-label">Find my coffee</button></nav>
     <div class="header-actions">
       <a class="account-link" href="/account/" aria-label="My account">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="7.5" r="3.5"/><path d="M5 21v-1.4a7 7 0 0 1 14 0V21"/></svg>
       </a>
       <button class="bag-button" type="button" aria-label="Cart" data-bag>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 8h14l1.5 13h-17L5 8Z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg>
-        <span class="bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
+        <span class="bag-label" data-edit="shared.bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
       </button>
       <button class="menu-button" id="menu-button" type="button" aria-controls="mobile-menu" aria-expanded="false">
-        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only">Menu</span>
+        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only" data-edit="shared.menu-label">Menu</span>
       </button>
     </div>
   </div>
   <nav id="mobile-menu" class="mobile-menu" aria-label="Mobile navigation" inert hidden>
     <div class="container mobile-links">
-      <a href="/coffee/" data-menu-link="shop">Online shop</a>
-      <button class="text-button" type="button" data-find>Find my coffee</button>
-      <a href="/location/" data-menu-link="locations">Locations</a>
-      <a href="/brewguides/" data-menu-link="guides">Brew guides</a>
-      <a href="/about/" data-menu-link="about">About</a>
-      <a href="/account/" data-menu-link="account">My account</a>
+      <a href="/coffee/" data-menu-link="shop" data-edit="shared.header-shop@menu">Online shop</a>
+      <button class="text-button" type="button" data-find data-edit="shared.find-label@menu">Find my coffee</button>
+      <a href="/location/" data-menu-link="locations" data-edit="shared.header-locations@menu">Locations</a>
+      <a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides@menu">Brew guides</a>
+      <a href="/about/" data-menu-link="about" data-edit="shared.header-about@menu">About</a>
+      <a href="/account/" data-menu-link="account" data-edit="shared.account-label">My account</a>
     </div>
   </nav>
 </header>
 </div>
 <main id="main" class="storefront-reading">
 <div class="container support-page support-policy support-policy--shipping">
-    <header class="support-heading support-policy-heading">
-      <h1>Shipping &amp; returns</h1>
-      <p class="support-intro">Delivery charges, estimated timings and how to return an order.</p>
+    <header class="support-heading support-policy-heading" data-edit="shipping.section-intro">
+      <h1 data-edit="shipping.intro-title">Shipping &amp; returns</h1>
+      <p class="support-intro" data-edit="shipping.intro-text">Delivery charges, estimated timings and how to return an order.</p>
     </header>
-    <nav class="support-quick-links" aria-label="Jump to a topic">
-    <a class="support-quick-link reading-arrow" href="#shipping-charges">
+    <nav class="support-quick-links" aria-label="Jump to a topic" data-edit="shipping.section-quick-links">
+    <a class="support-quick-link reading-arrow" href="#shipping-charges" data-edit="shipping.quick-delivery-charges">
       <span class="support-quick-title">Delivery charges</span>
       <span class="support-quick-detail">UK delivery from £3. Free on orders over £45.</span>
-    </a><a class="support-quick-link reading-arrow" href="#lost-or-missing-parcels">
+    </a><a class="support-quick-link reading-arrow" href="#lost-or-missing-parcels" data-edit="shipping.quick-missing-parcel">
       <span class="support-quick-title">Missing parcel</span>
       <span class="support-quick-detail">When to get in touch about a delivery.</span>
-    </a><a class="support-quick-link reading-arrow" href="#exchanges-and-refunds">
+    </a><a class="support-quick-link reading-arrow" href="#exchanges-and-refunds" data-edit="shipping.quick-returns-refunds">
       <span class="support-quick-title">Returns and refunds</span>
       <span class="support-quick-detail">Conditions for an exchange or refund.</span>
     </a>
   </nav>
 
-    <p class="support-preview-note">Preview checkout offers Royal Mail Tracked 48 from £3, estimated at 2–3 working days from dispatch. UK delivery is free on orders over £45, and Norwich café collection is free. Preview orders are for demonstration. The policy below applies to the live Strangers Coffee shop.</p>
-    <div class="support-policy-layout">
+    <p class="support-preview-note" data-edit="shipping.section-note">Preview checkout offers Royal Mail Tracked 48 from £3, estimated at 2–3 working days from dispatch. UK delivery is free on orders over £45, and Norwich café collection is free. Preview orders are for demonstration. The policy below applies to the live Strangers Coffee shop.</p>
+    <div class="support-policy-layout" data-edit="shipping.section-policy">
         <div class="support-index">
     <nav class="support-index-wide" aria-label="On this page">
-      <p>On this page</p>
-      <ul><li><a href="#strangers-coffee-delivery-returns-and-terms-of-service">Strangers Coffee Delivery, Returns and Terms of Service</a></li><li><a href="#delivery-information">Delivery Information</a></li><li><a href="#shipping-charges">Shipping Charges</a></li><li><a href="#shipping-details">Shipping Details</a></li><li><a href="#lost-or-missing-parcels">Lost or Missing Parcels</a></li><li><a href="#shipping-and-delivery-charges">Shipping and Delivery Charges</a></li><li><a href="#delivery-schedule">Delivery Schedule</a></li><li><a href="#international-shipping">International Shipping</a></li><li><a href="#exchanges-and-refunds">Exchanges and refunds</a></li><li><a href="#address-errors">Address Errors</a></li><li><a href="#non-defective-returns">Non-Defective Returns</a></li><li><a href="#custom-orders">Custom Orders</a></li><li><a href="#hygiene-policy">Hygiene Policy</a></li><li><a href="#order-inspection">Order Inspection</a></li></ul>
+      <p data-edit="shipping.index-title">On this page</p>
+      <ul><li><a href="#strangers-coffee-delivery-returns-and-terms-of-service" data-edit="shipping.index-strangers-coffee-delivery-returns">Strangers Coffee Delivery, Returns and Terms of Service</a></li><li><a href="#delivery-information" data-edit="shipping.index-delivery-information">Delivery Information</a></li><li><a href="#shipping-charges" data-edit="shipping.index-shipping-charges">Shipping Charges</a></li><li><a href="#shipping-details" data-edit="shipping.index-shipping-details">Shipping Details</a></li><li><a href="#lost-or-missing-parcels" data-edit="shipping.index-lost-missing-parcels">Lost or Missing Parcels</a></li><li><a href="#shipping-and-delivery-charges" data-edit="shipping.index-shipping-delivery-charges">Shipping and Delivery Charges</a></li><li><a href="#delivery-schedule" data-edit="shipping.index-delivery-schedule">Delivery Schedule</a></li><li><a href="#international-shipping" data-edit="shipping.index-international-shipping">International Shipping</a></li><li><a href="#exchanges-and-refunds" data-edit="shipping.index-exchanges-refunds">Exchanges and refunds</a></li><li><a href="#address-errors" data-edit="shipping.index-address-errors">Address Errors</a></li><li><a href="#non-defective-returns" data-edit="shipping.index-non-defective-returns">Non-Defective Returns</a></li><li><a href="#custom-orders" data-edit="shipping.index-custom-orders">Custom Orders</a></li><li><a href="#hygiene-policy" data-edit="shipping.index-hygiene-policy">Hygiene Policy</a></li><li><a href="#order-inspection" data-edit="shipping.index-order-inspection">Order Inspection</a></li></ul>
     </nav>
     <details class="support-index-small">
-      <summary>On this page</summary>
-      <nav aria-label="On this page"><ul><li><a href="#strangers-coffee-delivery-returns-and-terms-of-service">Strangers Coffee Delivery, Returns and Terms of Service</a></li><li><a href="#delivery-information">Delivery Information</a></li><li><a href="#shipping-charges">Shipping Charges</a></li><li><a href="#shipping-details">Shipping Details</a></li><li><a href="#lost-or-missing-parcels">Lost or Missing Parcels</a></li><li><a href="#shipping-and-delivery-charges">Shipping and Delivery Charges</a></li><li><a href="#delivery-schedule">Delivery Schedule</a></li><li><a href="#international-shipping">International Shipping</a></li><li><a href="#exchanges-and-refunds">Exchanges and refunds</a></li><li><a href="#address-errors">Address Errors</a></li><li><a href="#non-defective-returns">Non-Defective Returns</a></li><li><a href="#custom-orders">Custom Orders</a></li><li><a href="#hygiene-policy">Hygiene Policy</a></li><li><a href="#order-inspection">Order Inspection</a></li></ul></nav>
+      <summary data-edit="shipping.index-small-title">On this page</summary>
+      <nav aria-label="On this page"><ul><li><a href="#strangers-coffee-delivery-returns-and-terms-of-service" data-edit="shipping.index-small-strangers-coffee-delivery-returns">Strangers Coffee Delivery, Returns and Terms of Service</a></li><li><a href="#delivery-information" data-edit="shipping.index-small-delivery-information">Delivery Information</a></li><li><a href="#shipping-charges" data-edit="shipping.index-small-shipping-charges">Shipping Charges</a></li><li><a href="#shipping-details" data-edit="shipping.index-small-shipping-details">Shipping Details</a></li><li><a href="#lost-or-missing-parcels" data-edit="shipping.index-small-lost-missing-parcels">Lost or Missing Parcels</a></li><li><a href="#shipping-and-delivery-charges" data-edit="shipping.index-small-shipping-delivery-charges">Shipping and Delivery Charges</a></li><li><a href="#delivery-schedule" data-edit="shipping.index-small-delivery-schedule">Delivery Schedule</a></li><li><a href="#international-shipping" data-edit="shipping.index-small-international-shipping">International Shipping</a></li><li><a href="#exchanges-and-refunds" data-edit="shipping.index-small-exchanges-refunds">Exchanges and refunds</a></li><li><a href="#address-errors" data-edit="shipping.index-small-address-errors">Address Errors</a></li><li><a href="#non-defective-returns" data-edit="shipping.index-small-non-defective-returns">Non-Defective Returns</a></li><li><a href="#custom-orders" data-edit="shipping.index-small-custom-orders">Custom Orders</a></li><li><a href="#hygiene-policy" data-edit="shipping.index-small-hygiene-policy">Hygiene Policy</a></li><li><a href="#order-inspection" data-edit="shipping.index-small-order-inspection">Order Inspection</a></li></ul></nav>
     </details>
   </div>
-        <article class="support-policy-copy" aria-label="Shipping &amp; returns"><div class="support-clause"><h2 id="strangers-coffee-delivery-returns-and-terms-of-service">Strangers Coffee Delivery, Returns and Terms of Service</h2>
-<p>We hope you love shopping with Strangers Coffee. Here are our delivery and returns policies to help make sure we meet your expectations.</p></div><div class="support-clause"><h2 id="delivery-information">Delivery Information</h2>
-<p><strong>We use Royal Mail 48h Tracked± as standard <br></strong>This is not a guaranteed 48 hour delivery service and may take longer to arrive.</p></div><div class="support-clause"><h2 id="shipping-charges">Shipping Charges</h2>
-<ul><li>Orders under 499g: £3 delivery charge</li><li>Orders over 499g: £3.50 delivery charge</li><li>Orders over £45: Free shipping, either Royal Mail 48h Tracked, Royal Mail 24h Tracked or Parcel Force 24h Tracked and Signed, depending on weight.</li></ul></div><div class="support-clause"><h2 id="shipping-details">Shipping Details</h2>
-<ul><li>Orders under 2kg are shipped via Royal Mail.</li><li>For faster delivery, select Royal Mail Tracked 24± during checkout at an additional cost of £4.50 per parcel. This is not a guaranteed 24 hour delivery service and may take longer to arrive.</li></ul>
-<p>±Royal Mail aims to deliver Tracked 24 the next working day and Tracked 48 within two to three working days. However, these time frames are estimates and not guaranteed. During peak times, these services may be slower.</p></div><div class="support-clause"><h2 id="lost-or-missing-parcels">Lost or Missing Parcels:</h2>
-<ul><li>Royal Mail will not consider an item lost or missing for 15 working days. Please contact us if you have not received your order within 10 working days after receiving your tracking email.</li></ul></div><div class="support-clause"><h2 id="shipping-and-delivery-charges">Shipping and Delivery Charges</h2>
-<ul><li>Shipping charges are based on weight and are added automatically at checkout. The final price will be in pounds sterling.</li></ul></div><div class="support-clause"><h2 id="delivery-schedule">Delivery Schedule</h2>
-<ul><li>Deliveries are made Monday to Saturday, excluding bank holidays.</li><li>Orders placed before 06.00 am GMT are estimated to be shipped the same day Monday - Friday.</li><li>Orders placed after 06.00 am GMT may be shipped the following day, or the following Monday if placed on a Friday, Saturday, or Sunday.</li><li>Orders placed on bank holidays will be shipped the next working day.</li><li>Orders may be picked and processed on either a Saturday or Sunday and will be shipped the next working day with our courier.</li></ul>
-<p>Note: Strangers Coffee Company cannot be held responsible for operational delays. </p>
-<p>We roast a minimum of three times a week, and all coffee orders will be fulfilled with the latest batch of coffee.</p></div><div class="support-clause"><h2 id="international-shipping">International Shipping</h2>
-<ul><li>We only ship to addresses in the United Kingdom unless special arrangements are made for international shipping. Free postage over £45 does not apply to international orders.</li></ul></div><div class="support-clause"><h2 id="exchanges-and-refunds">Exchanges and refunds</h2>
-<p>If when you receive your product(s), you are not completely satisfied you may return the items to us, within seven days for exchange or refund. Items must be in original un-opened packaging, in all original boxes, packaging materials, manuals blank warranty cards and all accessories and documents provided by the manufacturer. Items must be delivered back to Strangers Coffee Company, 10 Dove Street, Norwich, Norfolk, NR2 1DE. Please email sales@strangerscoffee.com with the reason for returning the package.</p>
-<p>We recommend all parcels being sent back to us are fully insured with proof of delivery. Strangers Coffee Company will not be held responsible for items lost or damaged in transit. <br>All shipping back to Strangers Coffee Company is paid for by the customers. We are unable to refund the customer any shipping costs.</p></div><div class="support-clause"><h2 id="address-errors">Address Errors</h2>
-<ul><li>If the wrong address is entered at checkout, re-delivery fees will be the customer's responsibility providing the order has already been fulfilled. The re-delivery fee will be at our standard shipping rate and the free shipping on orders of over £45 offer we apply will no longer be applicable.</li><li>If the order has not been fulfilled , please contact us as soon as possible with the correct address to be updated. If the order hasn’t been shipped, a re-delivery fee won’t be applied.</li></ul></div><div class="support-clause"><h2 id="non-defective-returns">Non-Defective Returns</h2>
-<p>Any products returned found not to be defective and tampered with by the customer will not be replaced and returned at the cost of the customer. </p></div><div class="support-clause"><h2 id="custom-orders">Custom Orders</h2>
-<p>Ground coffee is considered a custom order. Once your coffee has been ground, we are unable to exchange, refund or regrind it unless an error has occurred on our part. If you are unsure about the grind size, we recommend contacting us via our contact form or purchasing a smaller 250g retail bag before committing to a larger quantity.</p></div><div class="support-clause"><h2 id="hygiene-policy">Hygiene Policy</h2>
-<p>For reasons of hygiene, refunds and exchanges are not available for used products. This doesn't apply to faulty goods, any faulty products will be exchanged.</p></div><div class="support-clause"><h2 id="order-inspection">Order Inspection</h2>
-<p>We try to ensure your order is fulfilled correctly and in pristine condition, please check your products on delivery. If you are not happy with the products in their condition please get in contact so we can exchange or refund the item(s). </p></div></article>
+        <article class="support-policy-copy" aria-label="Shipping &amp; returns"><div class="support-clause"><h2 id="strangers-coffee-delivery-returns-and-terms-of-service" data-edit="shipping.strangers-coffee-delivery-returns-and-terms-of-service">Strangers Coffee Delivery, Returns and Terms of Service</h2>
+<p data-edit="shipping.strangers-coffee-delivery-returns-and-terms-of-service-text">We hope you love shopping with Strangers Coffee. Here are our delivery and returns policies to help make sure we meet your expectations.</p></div><div class="support-clause"><h2 id="delivery-information" data-edit="shipping.delivery-information">Delivery Information</h2>
+<p data-edit="shipping.delivery-information-text"><strong>We use Royal Mail 48h Tracked± as standard <br></strong>This is not a guaranteed 48 hour delivery service and may take longer to arrive.</p></div><div class="support-clause"><h2 id="shipping-charges" data-edit="shipping.shipping-charges">Shipping Charges</h2>
+<ul><li data-edit="shipping.shipping-charges-point-1">Orders under 499g: £3 delivery charge</li><li data-edit="shipping.shipping-charges-point-2">Orders over 499g: £3.50 delivery charge</li><li data-edit="shipping.shipping-charges-point-3">Orders over £45: Free shipping, either Royal Mail 48h Tracked, Royal Mail 24h Tracked or Parcel Force 24h Tracked and Signed, depending on weight.</li></ul></div><div class="support-clause"><h2 id="shipping-details" data-edit="shipping.shipping-details">Shipping Details</h2>
+<ul><li data-edit="shipping.shipping-details-point-1">Orders under 2kg are shipped via Royal Mail.</li><li data-edit="shipping.shipping-details-point-2">For faster delivery, select Royal Mail Tracked 24± during checkout at an additional cost of £4.50 per parcel. This is not a guaranteed 24 hour delivery service and may take longer to arrive.</li></ul>
+<p data-edit="shipping.shipping-details-text">±Royal Mail aims to deliver Tracked 24 the next working day and Tracked 48 within two to three working days. However, these time frames are estimates and not guaranteed. During peak times, these services may be slower.</p></div><div class="support-clause"><h2 id="lost-or-missing-parcels" data-edit="shipping.lost-or-missing-parcels">Lost or Missing Parcels:</h2>
+<ul><li data-edit="shipping.lost-or-missing-parcels-point">Royal Mail will not consider an item lost or missing for 15 working days. Please contact us if you have not received your order within 10 working days after receiving your tracking email.</li></ul></div><div class="support-clause"><h2 id="shipping-and-delivery-charges" data-edit="shipping.shipping-and-delivery-charges">Shipping and Delivery Charges</h2>
+<ul><li data-edit="shipping.shipping-and-delivery-charges-point">Shipping charges are based on weight and are added automatically at checkout. The final price will be in pounds sterling.</li></ul></div><div class="support-clause"><h2 id="delivery-schedule" data-edit="shipping.delivery-schedule">Delivery Schedule</h2>
+<ul><li data-edit="shipping.delivery-schedule-point-1">Deliveries are made Monday to Saturday, excluding bank holidays.</li><li data-edit="shipping.delivery-schedule-point-2">Orders placed before 06.00 am GMT are estimated to be shipped the same day Monday - Friday.</li><li data-edit="shipping.delivery-schedule-point-3">Orders placed after 06.00 am GMT may be shipped the following day, or the following Monday if placed on a Friday, Saturday, or Sunday.</li><li data-edit="shipping.delivery-schedule-point-4">Orders placed on bank holidays will be shipped the next working day.</li><li data-edit="shipping.delivery-schedule-point-5">Orders may be picked and processed on either a Saturday or Sunday and will be shipped the next working day with our courier.</li></ul>
+<p data-edit="shipping.delivery-schedule-text-1">Note: Strangers Coffee Company cannot be held responsible for operational delays. </p>
+<p data-edit="shipping.delivery-schedule-text-2">We roast a minimum of three times a week, and all coffee orders will be fulfilled with the latest batch of coffee.</p></div><div class="support-clause"><h2 id="international-shipping" data-edit="shipping.international-shipping">International Shipping</h2>
+<ul><li data-edit="shipping.international-shipping-point">We only ship to addresses in the United Kingdom unless special arrangements are made for international shipping. Free postage over £45 does not apply to international orders.</li></ul></div><div class="support-clause"><h2 id="exchanges-and-refunds" data-edit="shipping.exchanges-and-refunds">Exchanges and refunds</h2>
+<p data-edit="shipping.exchanges-and-refunds-text-1">If when you receive your product(s), you are not completely satisfied you may return the items to us, within seven days for exchange or refund. Items must be in original un-opened packaging, in all original boxes, packaging materials, manuals blank warranty cards and all accessories and documents provided by the manufacturer. Items must be delivered back to Strangers Coffee Company, 10 Dove Street, Norwich, Norfolk, NR2 1DE. Please email sales@strangerscoffee.com with the reason for returning the package.</p>
+<p data-edit="shipping.exchanges-and-refunds-text-2">We recommend all parcels being sent back to us are fully insured with proof of delivery. Strangers Coffee Company will not be held responsible for items lost or damaged in transit. <br>All shipping back to Strangers Coffee Company is paid for by the customers. We are unable to refund the customer any shipping costs.</p></div><div class="support-clause"><h2 id="address-errors" data-edit="shipping.address-errors">Address Errors</h2>
+<ul><li data-edit="shipping.address-errors-point-1">If the wrong address is entered at checkout, re-delivery fees will be the customer's responsibility providing the order has already been fulfilled. The re-delivery fee will be at our standard shipping rate and the free shipping on orders of over £45 offer we apply will no longer be applicable.</li><li data-edit="shipping.address-errors-point-2">If the order has not been fulfilled , please contact us as soon as possible with the correct address to be updated. If the order hasn’t been shipped, a re-delivery fee won’t be applied.</li></ul></div><div class="support-clause"><h2 id="non-defective-returns" data-edit="shipping.non-defective-returns">Non-Defective Returns</h2>
+<p data-edit="shipping.non-defective-returns-text">Any products returned found not to be defective and tampered with by the customer will not be replaced and returned at the cost of the customer. </p></div><div class="support-clause"><h2 id="custom-orders" data-edit="shipping.custom-orders">Custom Orders</h2>
+<p data-edit="shipping.custom-orders-text">Ground coffee is considered a custom order. Once your coffee has been ground, we are unable to exchange, refund or regrind it unless an error has occurred on our part. If you are unsure about the grind size, we recommend contacting us via our contact form or purchasing a smaller 250g retail bag before committing to a larger quantity.</p></div><div class="support-clause"><h2 id="hygiene-policy" data-edit="shipping.hygiene-policy">Hygiene Policy</h2>
+<p data-edit="shipping.hygiene-policy-text">For reasons of hygiene, refunds and exchanges are not available for used products. This doesn't apply to faulty goods, any faulty products will be exchanged.</p></div><div class="support-clause"><h2 id="order-inspection" data-edit="shipping.order-inspection">Order Inspection</h2>
+<p data-edit="shipping.order-inspection-text">We try to ensure your order is fulfilled correctly and in pristine condition, please check your products on delivery. If you are not happy with the products in their condition please get in contact so we can exchange or refund the item(s). </p></div></article>
       </div>
-    <nav class="support-related" aria-labelledby="support-related-title">
-    <h2 id="support-related-title">More help</h2>
-    <ul><li><a href="/contact/">Contact</a></li><li><a href="/privacy-policy/">Privacy policy</a></li><li><a href="/terms-conditions/">Terms &amp; conditions</a></li></ul>
+    <nav class="support-related" aria-labelledby="support-related-title" data-edit="shipping.section-links">
+    <h2 id="support-related-title" data-edit="shipping.support-related-title">More help</h2>
+    <ul><li><a href="/contact/" data-edit="shipping.more-contact">Contact</a></li><li><a href="/privacy-policy/" data-edit="shipping.more-privacy-policy">Privacy policy</a></li><li><a href="/terms-conditions/" data-edit="shipping.more-terms-conditions">Terms &amp; conditions</a></li></ul>
   </nav>
   </div>
 </main>
 <footer class="site-footer">
   <div class="container footer-inner">
     <div class="footer-identity">
-      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-      <div class="footer-identity-copy"><p>Roasted in Norwich.</p></div>
+      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.footer-logo"></a>
+      <div class="footer-identity-copy"><p data-edit="shared.footer-name">Roasted in Norwich.</p></div>
     </div>
-    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore">Explore</h2><a href="/coffee/">Online shop</a><a href="/location/">Locations</a><a href="/about/">About</a><a href="/brewguides/">Brew guides</a></nav>
-    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care">Customer care</h2><a href="/contact/">Contact</a><a href="/shipping/" aria-current="page">Shipping &amp; returns</a><a href="/privacy-policy/">Privacy policy</a><a href="/terms-conditions/">Terms &amp; conditions</a></nav>
+    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore" data-edit="shared.explore">Explore</h2><a href="/coffee/" data-edit="shared.explore-shop">Online shop</a><a href="/location/" data-edit="shared.explore-locations">Locations</a><a href="/about/" data-edit="shared.explore-about">About</a><a href="/brewguides/" data-edit="shared.explore-guides">Brew guides</a></nav>
+    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care" data-edit="shared.care">Customer care</h2><a href="/contact/" data-edit="shared.care-contact">Contact</a><a href="/shipping/" aria-current="page" data-edit="shared.care-shipping">Shipping &amp; returns</a><a href="/privacy-policy/" data-edit="shared.care-privacy">Privacy policy</a><a href="/terms-conditions/" data-edit="shared.care-terms">Terms &amp; conditions</a></nav>
   </div>
 </footer>
 

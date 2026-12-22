@@ -28,81 +28,81 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <div class="storefront-header">
-<div class="notice"><a href="/shipping/">Free shipping on orders over £45</a></div>
+<div class="notice"><a href="/shipping/" data-edit="shared.announcement">Free shipping on orders over £45</a></div>
 <header class="site-header">
   <div class="container nav-inner">
-    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop">Online shop</a><a href="/location/" data-menu-link="locations">Locations</a><a href="/about/" data-menu-link="about">About</a><a href="/brewguides/" data-menu-link="guides">Brew guides</a><button class="text-button" type="button" data-find>Find my coffee</button></nav>
+    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.header-logo"></a>
+    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop" data-edit="shared.header-shop">Online shop</a><a href="/location/" data-menu-link="locations" data-edit="shared.header-locations">Locations</a><a href="/about/" data-menu-link="about" data-edit="shared.header-about">About</a><a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides">Brew guides</a><button class="text-button" type="button" data-find data-edit="shared.find-label">Find my coffee</button></nav>
     <div class="header-actions">
       <a class="account-link" href="/account/" aria-label="My account">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="7.5" r="3.5"/><path d="M5 21v-1.4a7 7 0 0 1 14 0V21"/></svg>
       </a>
       <button class="bag-button" type="button" aria-label="Cart" data-bag>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 8h14l1.5 13h-17L5 8Z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg>
-        <span class="bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
+        <span class="bag-label" data-edit="shared.bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
       </button>
       <button class="menu-button" id="menu-button" type="button" aria-controls="mobile-menu" aria-expanded="false">
-        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only">Menu</span>
+        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only" data-edit="shared.menu-label">Menu</span>
       </button>
     </div>
   </div>
   <nav id="mobile-menu" class="mobile-menu" aria-label="Mobile navigation" inert hidden>
     <div class="container mobile-links">
-      <a href="/coffee/" data-menu-link="shop">Online shop</a>
-      <button class="text-button" type="button" data-find>Find my coffee</button>
-      <a href="/location/" data-menu-link="locations">Locations</a>
-      <a href="/brewguides/" data-menu-link="guides">Brew guides</a>
-      <a href="/about/" data-menu-link="about">About</a>
-      <a href="/account/" data-menu-link="account">My account</a>
+      <a href="/coffee/" data-menu-link="shop" data-edit="shared.header-shop@menu">Online shop</a>
+      <button class="text-button" type="button" data-find data-edit="shared.find-label@menu">Find my coffee</button>
+      <a href="/location/" data-menu-link="locations" data-edit="shared.header-locations@menu">Locations</a>
+      <a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides@menu">Brew guides</a>
+      <a href="/about/" data-menu-link="about" data-edit="shared.header-about@menu">About</a>
+      <a href="/account/" data-menu-link="account" data-edit="shared.account-label">My account</a>
     </div>
   </nav>
 </header>
 </div>
 <main id="main" class="storefront-reading">
 <div class="container support-page support-contact">
-    <div class="support-contact-layout">
+    <div class="support-contact-layout" data-edit="contact.section-contact">
       <header class="support-heading support-contact-heading">
-        <h1>Get in Touch With Us</h1>
-        <div class="support-intro"><p>Have a question or want to provide feedback? We’d love to hear from you! Fill out our contact form and we’ll respond as soon as possible.</p></div>
-        <a class="support-inline-link" href="/shipping/">Delivery and returns information</a>
+        <h1 data-edit="contact.contact-title">Get in Touch With Us</h1>
+        <div class="support-intro"><p data-edit="contact.contact-text">Have a question or want to provide feedback? We’d love to hear from you! Fill out our contact form and we’ll respond as soon as possible.</p></div>
+        <a class="support-inline-link" href="/shipping/" data-edit="contact.contact-delivery">Delivery and returns information</a>
       </header>
 
       <form class="contact-form support-contact-form" id="contact-form" action="/contact/" method="post" aria-labelledby="contact-form-title" aria-describedby="contact-preview-note">
         <div class="support-form-heading">
-          <h2 id="contact-form-title">Contact Form</h2>
-          <p id="contact-preview-note">Use this form for help with the retail preview. For orders from our current online shop, use <a href="https://strangerscoffee.com/contact">the shop’s contact form</a>.</p>
+          <h2 id="contact-form-title" data-edit="contact.contact-form-title">Contact Form</h2>
+          <p id="contact-preview-note">Use this form for help with the retail preview. For orders from our current online shop, use <a href="https://strangerscoffee.com/contact" data-edit="contact.contact-form-shop">the shop’s contact form</a>.</p>
         </div>
         <fieldset class="contact-fields" disabled>
-          <div class="form-row"><div class="field"><label for="contact-firstName">First Name</label><input id="contact-firstName" name="firstName" maxlength="100" required type="text" autocomplete="given-name"></div><div class="field"><label for="contact-lastName">Last Name</label><input id="contact-lastName" name="lastName" maxlength="100" required type="text" autocomplete="family-name"></div></div>
-          <div class="field"><label for="contact-email">Email</label><input id="contact-email" name="email" maxlength="254" required type="email" autocomplete="email"></div><div class="field"><label for="contact-subject">Subject</label><input id="contact-subject" name="subject" maxlength="180" required type="text"></div><div class="field"><label for="contact-message">Message</label><textarea id="contact-message" name="message" maxlength="2000" required rows="4"></textarea></div>
-          <button class="button support-form-submit" type="submit">Send message</button>
+          <div class="form-row"><div class="field"><label for="contact-firstName" data-edit="contact.contact-first-name-label">First Name</label><input id="contact-firstName" name="firstName" maxlength="100" required type="text" autocomplete="given-name"></div><div class="field"><label for="contact-lastName" data-edit="contact.contact-last-name-label">Last Name</label><input id="contact-lastName" name="lastName" maxlength="100" required type="text" autocomplete="family-name"></div></div>
+          <div class="field"><label for="contact-email" data-edit="contact.contact-email-label">Email</label><input id="contact-email" name="email" maxlength="254" required type="email" autocomplete="email"></div><div class="field"><label for="contact-subject" data-edit="contact.contact-subject-label">Subject</label><input id="contact-subject" name="subject" maxlength="180" required type="text"></div><div class="field"><label for="contact-message" data-edit="contact.contact-message-label">Message</label><textarea id="contact-message" name="message" maxlength="2000" required rows="4"></textarea></div>
+          <button class="button support-form-submit" type="submit" data-edit="contact.contact-send">Send message</button>
         </fieldset>
         <p class="contact-status" id="contact-status" role="status" hidden></p>
         <noscript><p><a href="https://strangerscoffee.com/contact">Open the live contact form</a></p></noscript>
       </form>
 
       <aside class="support-visit" aria-labelledby="support-visit-title">
-        <div data-editorial-scene="pottergate"><img src="/consumer-preview/assets/pottergate.webp" data-consumer-image-key="a6e7c9964db1" alt="Strangers Coffee House on Pottergate in Norwich" width="740" height="470" loading="lazy"></div>
+        <div data-editorial-scene="pottergate"><img src="/consumer-preview/assets/pottergate.webp" alt="Strangers Coffee House on Pottergate in Norwich" width="740" height="470" loading="lazy" data-edit="contact.contact-photo"></div>
         <div class="support-visit-body">
-          <h2 id="support-visit-title">Visit us in Norwich</h2>
-          <a class="support-inline-link" href="/location/">Opening hours and directions</a>
+          <h2 id="support-visit-title" data-edit="contact.support-visit-title">Visit us in Norwich</h2>
+          <a class="support-inline-link" href="/location/" data-edit="contact.support-visit-action">Opening hours and directions</a>
         </div>
       </aside>
     </div>
-    <nav class="support-related" aria-labelledby="support-related-title">
-    <h2 id="support-related-title">More help</h2>
-    <ul><li><a href="/shipping/">Shipping &amp; returns</a></li><li><a href="/privacy-policy/">Privacy policy</a></li><li><a href="/terms-conditions/">Terms &amp; conditions</a></li></ul>
+    <nav class="support-related" aria-labelledby="support-related-title" data-edit="contact.section-links">
+    <h2 id="support-related-title" data-edit="contact.support-related-title">More help</h2>
+    <ul><li><a href="/shipping/" data-edit="contact.more-shipping-returns">Shipping &amp; returns</a></li><li><a href="/privacy-policy/" data-edit="contact.more-privacy-policy">Privacy policy</a></li><li><a href="/terms-conditions/" data-edit="contact.more-terms-conditions">Terms &amp; conditions</a></li></ul>
   </nav>
   </div>
 </main>
 <footer class="site-footer">
   <div class="container footer-inner">
     <div class="footer-identity">
-      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-      <div class="footer-identity-copy"><p>Roasted in Norwich.</p></div>
+      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.footer-logo"></a>
+      <div class="footer-identity-copy"><p data-edit="shared.footer-name">Roasted in Norwich.</p></div>
     </div>
-    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore">Explore</h2><a href="/coffee/">Online shop</a><a href="/location/">Locations</a><a href="/about/">About</a><a href="/brewguides/">Brew guides</a></nav>
-    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care">Customer care</h2><a href="/contact/" aria-current="page">Contact</a><a href="/shipping/">Shipping &amp; returns</a><a href="/privacy-policy/">Privacy policy</a><a href="/terms-conditions/">Terms &amp; conditions</a></nav>
+    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore" data-edit="shared.explore">Explore</h2><a href="/coffee/" data-edit="shared.explore-shop">Online shop</a><a href="/location/" data-edit="shared.explore-locations">Locations</a><a href="/about/" data-edit="shared.explore-about">About</a><a href="/brewguides/" data-edit="shared.explore-guides">Brew guides</a></nav>
+    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care" data-edit="shared.care">Customer care</h2><a href="/contact/" aria-current="page" data-edit="shared.care-contact">Contact</a><a href="/shipping/" data-edit="shared.care-shipping">Shipping &amp; returns</a><a href="/privacy-policy/" data-edit="shared.care-privacy">Privacy policy</a><a href="/terms-conditions/" data-edit="shared.care-terms">Terms &amp; conditions</a></nav>
   </div>
 </footer>
 

@@ -1,5 +1,5 @@
 import {
-  cataloguePageForKey, COFFEE_CHOICES, THEMES, LAYOUTS, WIDGET_TYPES, ASSETS, TEMPLATES, emptyDocument, imageUrl, referencedMedia, safeLink, validateDocument,
+  cataloguePageForKey, COFFEE_CHOICES, THEMES, LAYOUTS, WIDGET_TYPES, ASSETS, TEMPLATES, documentBeforeNames, emptyDocument, imageUrl, namedDocument, referencedMedia, safeLink, validateDocument,
 } from '/api/admin/consumer/editor/assets/editor-model.js';
 import { availability, products } from '/api/admin/consumer/editor/assets/products.js';
 import { hasPageSeo, seoInspector } from './consumer-editor-seo.js';
@@ -151,7 +151,7 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
   const productTemplate = (key = pick.scope) => key.startsWith('product:') ? draft.pages.product || {} : {};
   const lines = (mobile = mobileLayout()) => orderedSections(details(),shelf(),productTemplate(),mobile);
   const widgetFor = (id,key = pick.scope) => draft.pages[key]?.widgets?.find(item=>item.id===id) || productTemplate(key).widgets?.find(item=>item.id===id);
-  let bar, pageSelect, pageTools, statePicker, status, messages, saveButton, publishButton, undoButton, redoButton, canvasArea, stage, frame, frameMessage, inspector, inspectorBody, tabGroup, deviceGroup, actions;
+  let bar, pageSelect, pageTools, statePicker, status, messages, keptEdits, saveButton, publishButton, undoButton, redoButton, canvasArea, stage, frame, frameMessage, inspector, inspectorBody, tabGroup, deviceGroup, actions;
 
   function setNotice(text = '', error = false) {
     notice = text;
@@ -172,12 +172,30 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
     layoutScopeControl.disabled = busy;
     pageTools.inert = busy;
     inspector.inert = busy;
+    keptEdits.inert = busy;
     canvasArea.inert = busy;
     messages.hidden = !notice && !conflict;
     messages.classList.toggle('ce-error', problem || conflict);
     messages.replaceChildren();
     if (notice) messages.append(element('span', {}, notice));
     if (conflict) messages.append(button('Recover my edits', recoverEdits, 'soft sm'), button('Reload latest draft', reloadConflict, 'soft sm'));
+  }
+
+  // Saved edits whose place has gone from the page are kept and listed here, never put somewhere else.
+  function renderKept() {
+    if (!keptEdits) return;
+    const kept = Object.entries(state.unplaced || {}).flatMap(([key, edits]) =>
+      Object.entries(edits).map(([name, value]) => ({ key, name, value, label: pages()[key]?.label || key })));
+    keptEdits.hidden = !kept.length;
+    keptEdits.replaceChildren(...!kept.length ? [] : [
+      element('summary', {}, kept.length === 1 ? '1 saved edit has no place on the page' : kept.length + ' saved edits have no place on the page'),
+      help('Kept safe, but customers don’t see this. Copy anything you still want into the page, then remove it here.'),
+      element('ul', {}, ...kept.map(edit => {
+        const words = edit.value || 'Left empty';
+        return element('li', {}, element('span', {}, element('b', {}, edit.label), ' · ', words),
+          button('Remove', () => removeKept(edit), 'soft sm', { 'aria-label': 'Remove ' + edit.label + ' · ' + words.slice(0, 80) }));
+      })),
+    ]);
   }
 
   function remember(key = '') {
@@ -215,13 +233,14 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
   }
   function applyState(next, preserveUndo = false) {
     state = next;
-    draft = clone(next.draft || emptyDocument());
+    draft = namedDocument(clone(next.draft || emptyDocument()));
     saved = snapshot(draft);
     ensureScope();
     if (!preserveUndo) undo.length = redo.length = 0;
     lastField = '';
     conflict = false;
     if (pick.widget && !widgetFor(pick.widget)) pick = { scope: pick.scope };
+    renderKept();
     canvas?.update(draft);
   }
   async function operation(task) {
@@ -240,9 +259,11 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
       if (active) { renderInspector(); renderStatus(); }
     }
   }
+  // Designs travel in the filing every version of the site reads, so this tab can stay open over a new version.
+  const putDraft = document => api('PUT', endpoint, { revision: state.revision, document: documentBeforeNames(document) });
   async function saveDraft() {
     return operation(async () => {
-      const next = await api('PUT', endpoint, { revision: state.revision, document: validateDocument(draft) });
+      const next = await putDraft(validateDocument(draft));
       if (!active) return;
       applyState(next, true);
       setNotice('Draft saved. You can return to it before publishing.');
@@ -256,8 +277,9 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
       if (live.revision !== state.publishedRevision) {
         throw Object.assign(new Error('The storefront has changed since this draft was loaded.'), {code: 'editor_conflict'});
       }
-      const changes = buildPublishReview(live.document, reviewed, {
-        pages: {...editorPages(live.document), ...editorPages(reviewed)},
+      const published = namedDocument(live.document);
+      const changes = buildPublishReview(published, reviewed, {
+        pages: {...editorPages(published), ...editorPages(reviewed)},
         themes: THEMES, layouts: LAYOUTS, widgetTypes: WIDGET_TYPES, coffees, media: state.media,
         layoutTools: {orderedSections, effectiveStyle, SECTION_STYLES},
       });
@@ -269,13 +291,13 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
       });
       if (!approved || !active) return;
       if (isDirty()) {
-        const next = await api('PUT', endpoint, { revision: state.revision, document: reviewed });
+        const next = await putDraft(reviewed);
         if (!active) return;
         applyState(next, true);
       }
-      const published = await api('POST', endpoint + '/publish', { revision: state.revision });
+      const next = await api('POST', endpoint + '/publish', { revision: state.revision });
       if (!active) return;
-      applyState(published, true);
+      applyState(next, true);
       setNotice('Published to the consumer storefront.');
     });
     if (active && !publishButton.disabled && document.activeElement === document.body) publishButton.focus();
@@ -285,7 +307,7 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
       const latest = await api('GET',endpoint);
       if (!active) return;
       const collisions = [];
-      const merged = combineEdits(JSON.parse(saved),draft,latest.draft,[],collisions);
+      const merged = combineEdits(JSON.parse(saved),draft,namedDocument(latest.draft),[],collisions);
       if (collisions.length) {
         const summary = collisions.slice(0,4).map(path=>path.join(' › ')).join(', ');
         const agree = await confirmSheet({title:'Use your overlapping edits?', text:'Both drafts changed '+summary+
@@ -305,6 +327,18 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
       const next = await api('GET', endpoint);
       if (active) { applyState(next); setNotice('Latest draft loaded.'); }
     });
+  }
+  async function removeKept({ key, name, value, label }) {
+    if (!await confirmSheet({ title: 'Remove this saved edit?', text: label + ' · ' + (value.length > 200 ? value.slice(0, 200) + '…' : value || 'Left empty') + '. This can’t be undone. The page itself doesn’t change.', confirm: 'Remove edit', danger: true })) return;
+    await operation(async () => {
+      const next = await api('POST', endpoint + '/remove-unplaced', { revision: state.revision, page: key, name });
+      if (!active) return;
+      // The page's own edits are the same as before, so anything not saved yet stays in this tab.
+      state = next;
+      renderKept();
+      setNotice('Saved edit removed.');
+    });
+    if (active && !keptEdits.hidden && document.activeElement === document.body) keptEdits.querySelector('summary').focus();
   }
   async function restore(version) {
     if (!await confirmSheet({ title: 'Restore version ' + version + ' to draft?', text: 'This replaces the working draft and any unsaved edits. Customers will see it only after you publish.', confirm: 'Restore to draft' })) return;
@@ -1220,6 +1254,7 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
     pageTools = element('div', { class: 'ce-page-tools' });
     bar = element('div', { class: 'glass group ce-bar' }, field('Page or shared element', pageSelect), pageTools, actions);
     messages = element('div', { class: 'ce-message', role: 'status', hidden: '' });
+    keptEdits = element('details', { class: 'ce-kept', hidden: '' });
     deviceGroup = element('div', { class: 'seg ce-tabs', role: 'group', 'aria-label': 'Preview size' });
     for (const value of Object.keys(sizes)) deviceGroup.append(element('button', {
       type: 'button', 'data-device': value, onclick: () => chooseDevice(value),
@@ -1247,7 +1282,7 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
     canvasHeading.append(toolsJump);
     const back = button('View page preview', () => { canvasPanel.scrollIntoView({block:'start'}); deviceGroup.querySelector('[aria-pressed=true]')?.focus({preventScroll:true}); }, 'soft sm ce-mobile-action');
     inspector.append(back);
-    host.append(bar, messages, element('div', { class: 'ce-workspace' }, canvasPanel, inspector));
+    host.append(bar, messages, keptEdits, element('div', { class: 'ce-workspace' }, canvasPanel, inspector));
     direct = mountDirectEditor(host);
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver(fitPreview); resizeObserver.observe(canvasArea);
@@ -1255,6 +1290,7 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
     window.addEventListener('resize', fitPreview, { signal: usable.signal });
     refreshPageControls();
     chooseDevice(device,editSize);
+    renderKept();
     renderStatus();
     loadCanvas();
   }

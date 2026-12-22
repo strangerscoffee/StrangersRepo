@@ -59,12 +59,12 @@ test('native layout and artwork can be undone without replacing storefront contr
 test('canvas keeps the exact repeated photo selected across repaint and supports keyboard and icon hits', async () => {
   const page = await browser.newPage();
   try {
-    await page.setContent(`<header class="site-header"><button data-bag><svg width="20" height="20"></svg><span class="bag-label" hidden>Cart</span></button>
-      <button data-find hidden>Find my coffee</button></header>
-      <div class="notice"><a href="#shipping">Delivery</a></div>
-      <main><section id="top"><h1 id="hero-title" tabindex="-1">Coffee from <em>Norwich</em></h1>
-      <figure class="home-hero-image"><img width="50" height="50" alt="First"><img width="50" height="50" alt="Second"></figure>
-      <input type="checkbox"></section></main><dialog data-view="bag" id="dialog"><h2 id="dialog-title">Your cart</h2></dialog>`);
+    await page.setContent(`<header class="site-header"><button data-bag><svg width="20" height="20"></svg><span class="bag-label" hidden data-edit="shared.bag-label">Cart</span></button>
+      <button data-find hidden data-edit="shared.find-label">Find my coffee</button></header>
+      <div class="notice"><a href="#shipping" data-edit="shared.announcement">Delivery</a></div>
+      <main><section id="top"><h1 id="hero-title" tabindex="-1" data-edit="home.hero-title">Coffee from <em>Norwich</em></h1>
+      <figure class="home-hero-image"><img width="50" height="50" alt="First" data-edit="home.hero-photo"><img width="50" height="50" alt="Second" data-edit="home.hero-photo@second"></figure>
+      <input type="checkbox"></section></main><dialog data-view="bag" id="dialog"><h2 id="dialog-title" data-edit="cart.title">Your cart</h2></dialog>`);
     await page.addScriptTag({content:bundle});
     const result = await page.evaluate(() => {
       const design = {schema:1,theme:'heritage',pages:{}};

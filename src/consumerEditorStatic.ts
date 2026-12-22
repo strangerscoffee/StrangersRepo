@@ -25,6 +25,9 @@ function publicPhoto(value?: string) {
   return "";
 }
 
+// setAttribute escapes only quotes, so words such as "&amp;" would reach the shopper changed.
+const attributeText = (value: string) => value.replaceAll("&", "&amp;");
+
 export function applyStaticConsumerFields(html: HTMLRewriter, scope: string, page?: ConsumerEditorPage) {
   if (!page || !editorialScopes.has(scope)) return;
   for (const field of PAGES[scope].fields) {
@@ -35,8 +38,8 @@ export function applyStaticConsumerFields(html: HTMLRewriter, scope: string, pag
         if (field.inline) e.setInnerContent(inlineMarkup(formattedText(field.inline, value)), {html:true});
         else e.setInnerContent(value);
       }
-      else if (field.kind === "link") e.setAttribute("href", value);
-      else if (field.kind === "alt") e.setAttribute("alt", value);
+      else if (field.kind === "link") e.setAttribute("href", attributeText(value));
+      else if (field.kind === "alt") e.setAttribute("alt", attributeText(value));
       else if (field.kind === "image") {
         e.removeAttribute("srcset");
         const src = publicPhoto(value);

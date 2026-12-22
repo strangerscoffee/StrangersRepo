@@ -1,10 +1,11 @@
 import {SECTION_STYLES, orderedSections, crossesLockedSection} from './editor-layout.js';
 import { assetFiles, staticPages } from './editor-inventory.js';
 import { isReservedProductId, productPath, productRoutes } from './product-paths.js';
-import { brewLinkLabel, brewRecommendation, brewTitle, originPhotoAlts, productContent, productPhotoLabel } from './product-content.js';
+import { brewLinkLabel, brewRecommendation, brewTitle, productContent, productPhotoLabel } from './product-content.js';
 import { products } from './products.js';
 import { authModes } from './account.js';
-import { finderOptions } from './finder.js';
+import { finderOptionName, finderOptions } from './finder.js';
+import { currentName, firstName, isRetired, placeSelector } from './editor-names.js';
 
 export const THEMES = Object.freeze({ heritage: 'Strangers green', espresso: 'Espresso', oat: 'Oat', sage: 'Sage' });
 export const LAYOUTS = Object.freeze({ standard: 'Standard', wide: 'Wide', compact: 'Compact' });
@@ -15,11 +16,6 @@ export const WIDGET_TYPES = Object.freeze({
 export const ASSETS = Object.freeze(assetFiles);
 export const COFFEE_CHOICES = products.filter(p => !p.category).map(({id, name}) => ({id,name}));
 const externalGiftCards = new Set(['online-gift-card', 'in-store-gift-card']);
-// Saved designs can still contain copy from the retired greeting and sidebar.
-const retiredAccountFields = new Set([
-  'text-598be641325f', 'account-saved-title', 'account-saved-address-title',
-  'account-help-title', 'text-3febee9465f6', 'text-a36f65d6b2d1',
-]);
 const productIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const TEMPLATES = {
   collection: { label: 'Coffee collection', widgets: [
@@ -40,197 +36,185 @@ export const TEMPLATES = {
   ] },
 };
 
-const field = (id, label, selector, value, kind = 'text', section) =>
-  ({ id, label, selector, default: value, kind, section });
-function photo(id, label, selector, reference = '', alt = '', section) {
-  return [field(id, label, selector, reference, 'image', section),
-    field(id + '-alt', label + ' · alternative text', selector, alt, 'alt', section)];
+// Each field is found by the fixed name of its place on the page (data-edit in the HTML), never by where it sits.
+// A place can hold more than one field: a link's words and address, or a photograph and its description.
+const field = (id, label, place, value, kind = 'text', section) =>
+  ({ id, label, place, selector: placeSelector(place), default: value, kind, section });
+function photo(id, label, place, reference = '', alt = '', section) {
+  return [field(id, label, place, reference, 'image', section),
+    field(id + '-alt', label + ' · alternative text', place, alt, 'alt', section)];
 }
-const link = (id, label, selector, href) => field(id, label, selector, href, 'link');
+const link = (id, label, place, href) => field(id, label, place, href, 'link');
+// Most places share their field's name.
+const captions = (page, definitions) => definitions.map(([id, label, copy]) => field(id, label, page + '.' + id, copy));
 
 function sharedFields() {
   const fields = [
-    field('announcement', 'Announcement', '.notice > a', 'Free shipping on orders over £45'),
-    link('announcement-link', 'Announcement · link', '.notice > a', '/shipping/'),
-    ...photo('header-logo', 'Header logo', '.site-header .brand img', 'asset:mark.svg', 'Strangers Coffee Company'),
-    ...photo('footer-logo', 'Footer logo', '.footer-brand img', 'asset:mark.svg', 'Strangers Coffee Company'),
-    field('account-label', 'My account link', '.mobile-links > a[data-menu-link="account"]', 'My account'),
-    field('menu-label', 'Mobile menu accessible label', '.site-header .menu-button .sr-only', 'Menu'),
-    field('footer-name', 'Footer brand line', '.footer-identity-copy p', 'Roasted in Norwich.'),
-    field('explore', 'Explore navigation heading', '#footer-explore', 'Explore'),
-    field('care', 'Customer care heading', '#footer-care', 'Customer care'),
-    field('bag-label', 'Cart button', '.site-header .bag-label', 'Cart'),
-    field('find-label', 'Coffee finder button', '.site-header [data-find]', 'Find my coffee'),
+    field('announcement', 'Announcement', 'shared.announcement', 'Free shipping on orders over £45'),
+    link('announcement-link', 'Announcement · link', 'shared.announcement', '/shipping/'),
+    ...photo('header-logo', 'Header logo', 'shared.header-logo', 'asset:mark.svg', 'Strangers Coffee Company'),
+    ...photo('footer-logo', 'Footer logo', 'shared.footer-logo', 'asset:mark.svg', 'Strangers Coffee Company'),
+    field('account-label', 'My account link', 'shared.account-label', 'My account'),
+    field('menu-label', 'Mobile menu accessible label', 'shared.menu-label', 'Menu'),
+    field('footer-name', 'Footer brand line', 'shared.footer-name', 'Roasted in Norwich.'),
+    field('explore', 'Explore navigation heading', 'shared.explore', 'Explore'),
+    field('care', 'Customer care heading', 'shared.care', 'Customer care'),
+    field('bag-label', 'Cart button', 'shared.bag-label', 'Cart'),
+    field('find-label', 'Coffee finder button', 'shared.find-label', 'Find my coffee'),
   ];
   // The desktop and mobile headers share editor fields even when their link order differs.
   const groups = [
-    ['header', '.site-header', [['shop','Online shop','/coffee/'],['locations','Locations','/location/'],['about','About','/about/'],['guides','Brew guides','/brewguides/']]],
-    ['explore', '.site-footer nav[aria-labelledby="footer-explore"]', [['shop','Online shop','/coffee/'],['locations','Locations','/location/'],['about','About','/about/'],['guides','Brew guides','/brewguides/']]],
-    ['care', '.site-footer nav[aria-labelledby="footer-care"]', [['contact','Contact','/contact/'],['shipping','Shipping & returns','/shipping/'],['privacy','Privacy policy','/privacy-policy/'],['terms','Terms & conditions','/terms-conditions/']]],
+    ['header', [['shop','Online shop','/coffee/'],['locations','Locations','/location/'],['about','About','/about/'],['guides','Brew guides','/brewguides/']]],
+    ['explore', [['shop','Online shop','/coffee/'],['locations','Locations','/location/'],['about','About','/about/'],['guides','Brew guides','/brewguides/']]],
+    ['care', [['contact','Contact','/contact/'],['shipping','Shipping & returns','/shipping/'],['privacy','Privacy policy','/privacy-policy/'],['terms','Terms & conditions','/terms-conditions/']]],
   ];
-  for (const [area, parent, items] of groups) {
-    items.forEach(([key, label, url], index) => {
-      const selector = area === 'header' ? parent + ' a[data-menu-link="' + key + '"]'
-        : parent + ' > a:nth-of-type(' + (index + 1) + ')';
-      fields.push(field(area + '-' + key, area + ' · ' + label, selector, label),
-        link(area + '-' + key + '-link', area + ' · ' + label + ' destination', selector, url));
-    });
+  for (const [area, items] of groups) {
+    for (const [key, label, url] of items) {
+      const id = area + '-' + key;
+      fields.push(field(id, area + ' · ' + label, 'shared.' + id, label),
+        link(id + '-link', area + ' · ' + label + ' destination', 'shared.' + id, url));
+    }
   }
   return fields;
 }
 
-const finder = '#dialog[data-view="finder"] ';
-const bag = '#dialog[data-view="bag"] ';
-const finderFields = [
-  field('title', 'Finder title', finder + '#dialog-title', 'Find my coffee'),
-  field('match-title', 'Match heading', finder + '.finder-result-head h3', 'Your coffee match'),
-  field('alternatives', 'Alternatives heading', finder + '#finder-others', 'Also worth trying'),
-  field('change', 'Change answers', finder + '.finder-change', 'Change answers'),
-];
+const finderFields = captions('finder', [
+  ['title', 'Finder title', 'Find my coffee'],
+  ['match-title', 'Match heading', 'Your coffee match'],
+  ['alternatives', 'Alternatives heading', 'Also worth trying'],
+  ['change', 'Change answers', 'Change answers'],
+]);
 for (const [step, heading, intro, next] of [
   ['brew','How do you brew?', 'We’ll suggest a grind for your setup.', 'Continue to taste'],
   ['taste','What flavours do you enjoy?', 'Pick the flavours you’d like in your cup.', 'Find my match'],
 ]) {
-  const selector = finder + '.finder-stage[data-step="' + step + '"] ';
-  const actions = finder + '#panel-actions [data-step="' + step + '"] ';
-  finderFields.push(field(step+'-title', step+' · heading',selector+'.finder-heading',heading),
-    field(step+'-intro',step+' · introduction',selector+'.finder-intro',intro),
-    field(step+'-next',step+' · continue button',actions+'.finder-next',next),
-    ...photo(step+'-image',step+' · photograph',selector+'.finder-visual img','asset:finder-'+step+'.webp'));
+  finderFields.push(...captions('finder', [[step+'-title', step+' · heading',heading], [step+'-intro',step+' · introduction',intro],
+    [step+'-next',step+' · continue button',next]]),
+  ...photo(step+'-image',step+' · photograph','finder.'+step+'-image','asset:finder-'+step+'.webp'));
 }
-const cartFields = [
-  field('title', 'Cart title', bag + '#dialog-title', 'Your cart'),
-  field('empty-title', 'Empty cart heading', bag + '.empty-bag h3', 'Your cart is empty.'),
-  field('empty-copy', 'Empty cart description', bag + '.empty-bag > p:not(.cart-notice)', 'Start with one of the coffees on the shelf.'),
-  field('empty-action', 'Browse button', bag + '.empty-bag [data-keep-shopping]', 'Browse coffee'),
-  field('keep-shopping', 'Continue shopping button', bag + '#panel-actions [data-keep-shopping]', 'Keep shopping'),
-];
-const checkoutFields = [
-  field('details-heading', 'Delivery and contact heading', '#retail-checkout-stage-title', 'Delivery and contact'),
-  field('review-heading', 'Order review heading', '#retail-review-title', 'Review your order'),
-  field('summary-heading', 'Order summary heading', '#retail-summary-heading, .retail-checkout-summary-mobile > span', 'Order summary'),
-  field('empty-heading', 'Empty checkout heading', '#retail-checkout .retail-checkout-message:has(a[href="/coffee/"]) h2', 'Your cart is empty'),
-  field('empty-intro', 'Empty checkout description', '#retail-checkout .retail-checkout-message:has(a[href="/coffee/"]) p', 'Choose a coffee to begin.'),
-];
-// The editable labels live alongside native controls, leaving personal values, rates, prices and order status intact.
-function captions(prefix, definitions) {
-  return definitions.map(([id,label,selector,copy]) => field(id,label,prefix+selector,copy));
-}
-
 for (const [group, options] of Object.entries(finderOptions)) {
   for (const {value, label, detail} of options) {
-    const id = group+'-'+value.toLowerCase().replace(/[^a-z0-9]+/g,'-');
-    const option = finder+'input[name="'+group+'"][value="'+value+'"] + .finder-option-copy';
-    const answer = finder+'[data-finder-answer="'+group+'"][data-value="'+value+'"]';
-    finderFields.push(field(id+'-label',group+' choice · '+label,option+' > strong, '+answer,label));
-    if (detail) finderFields.push(field(id+'-detail',group+' description · '+label,option+' > small',detail));
+    const id = finderOptionName(group, value);
+    finderFields.push(...captions('finder', [[id+'-label',group+' choice · '+label,label]]));
+    if (detail) finderFields.push(...captions('finder', [[id+'-detail',group+' description · '+label,detail]]));
   }
 }
-finderFields.push(...captions(finder,[
-  ['caffeine-legend','Caffeine question','.finder-caffeine legend','Caffeine preference'],
-  ['taste-back','Taste step · back button','[data-step="taste"] .finder-back','Back'],
-  ['details-link','Coffee details link','.finder-best-actions a','Coffee details'],
-  ['add-label','Add button · label before the bag size and price','[data-finder-add-label]','Add'],
-  ['add-flight','Tasting flight · label before the price','[data-finder-flight-label]','Add flight'],
-  ['flight-copy','Tasting flight · description','.finder-flight h5 + p','Try Bom Jesus, Rocko Mountain and Anserma side by side.'],
-  ...['Brew','Taste','Match'].map((name,i)=>['progress-'+name.toLowerCase(),'Progress · '+name,'.finder-progress > li:nth-child('+(i+1)+')',name]),
+finderFields.push(...captions('finder', [
+  ['caffeine-legend','Caffeine question','Caffeine preference'],
+  ['taste-back','Taste step · back button','Back'],
+  ['details-link','Coffee details link','Coffee details'],
+  ['add-label','Add button · label before the bag size and price','Add'],
+  ['add-flight','Tasting flight · label before the price','Add flight'],
+  ['flight-copy','Tasting flight · description','Try Bom Jesus, Rocko Mountain and Anserma side by side.'],
+  ...['Brew','Taste','Match'].map(name=>['progress-'+name.toLowerCase(),'Progress · '+name,name]),
 ]));
 
-cartFields.push(...captions(bag,[
-  ['checkout','Checkout link','.drawer-actions a[data-checkout]','Checkout'],
-  ['resume-checkout','Resume checkout button','.drawer-actions [data-return-checkout]','Resume checkout'],
-  ['remove','Remove item button','[data-cart-remove-label]','Remove'],
-  ['subtotal','Subtotal label','.totals > div:first-child dt','Subtotal'],
-  ['shipping','Delivery charge label','.totals[data-fulfilment="delivery"] > div:nth-child(2) dt','Royal Mail Tracked 48'],
-  ['total','Grand total label','.grand-total dt, ' + bag + '.cart-dock-total > span','Total'],
-]));
-
-checkoutFields.push(...captions('#retail-checkout ',[
-  ['fulfilment-legend','Fulfilment question','#retail-checkout-form > fieldset:first-child legend','Delivery or collection'],
-  ['details-legend','Contact section heading','#retail-checkout-contact legend','Contact details'],
-  ['address-legend','Delivery address section heading','#retail-checkout-delivery legend','Delivery address'],
-  ['collection-legend','Collection section heading','#retail-checkout-collection legend','Collection location'],
-  ['guest-intro','Guest checkout introduction','.retail-checkout-guest p','Continue as a guest.'],
-  ['guest-signin','Guest sign-in link','.retail-checkout-guest [data-checkout-signin]','Sign in'],
-  ['name-label','Contact name label','label[for="retail-checkout-name"]','Full name'],
-  ['email-label','Contact email label','label[for="retail-checkout-email"]','Email address'],
-  ['phone-label','Telephone number label','label[for="retail-checkout-phone"] > span','Phone'],
-  ['phone-optional','Telephone optional label','label[for="retail-checkout-phone"] > small','Optional'],
-  ['street-label','Street address label','label[for="retail-checkout-address"]','Street address'],
-  ['town-label','Town or city label','label[for="retail-checkout-town"]','Town or city'],
-  ['postcode-label','Postcode label','label[for="retail-checkout-postcode"]','UK postcode'],
-  ['cafe-label','Café selection label','#retail-checkout-cafe legend','Choose a café'],
-  ['sample-action','Sample details button','[data-checkout-sample]','Fill sample details'],
-  ['express-heading','Express checkout heading','#retail-checkout-express-title','Express checkout'],
-  ['express-intro','Express checkout instructions','#retail-checkout-express-hint','Review the details filled in below.'],
-  ['express-action','Express checkout button','[data-checkout-express]','Express review'],
-  ['saved-address-action','Saved address suggestion','[data-checkout-address] > strong','Use saved address'],
-  ['estimated-dispatch-label','Estimated dispatch label','.retail-checkout-delivery-dates > div:first-child dt','Estimated dispatch'],
-  ['estimated-delivery-label','Estimated delivery label','.retail-checkout-delivery-dates > div:last-child dt','Estimated delivery'],
-  ['recovery-heading','Order recovery heading','.retail-checkout-recovery:has([data-retry-retail-order]) #retail-recover-heading','Confirm your test order'],
-  ['recovery-action','Order recovery button','[data-retry-retail-order]','Confirm order'],
-  ['back-to-cart','Back to cart button','.retail-checkout-cart[data-bag]','Back to cart'],
-  ['review-action','Review order button','button[form="retail-checkout-form"]','Review order'],
-  ['edit-action','Edit details button','[data-checkout-edit]','Edit details'],
-  ['place-action','Place test order button','[data-place-retail-order]','Place test order'],
-  ['review-instruction','Review stage instruction','#retail-review-title ~ p','Check your details before placing the test order.'],
-  ['review-delivery','Review · UK delivery heading','[data-review-method="delivery"]','UK delivery'],
-  ['review-collection','Review · collection heading','[data-review-method="collection"]','Norwich collection'],
-  ['contact-summary','Review and receipt · contact details heading','[data-contact-heading]','Contact details'],
-  ['processing-heading','Processing screen heading','.retail-checkout-processing h2','Preparing your receipt'],
-  ['confirmed-heading','Confirmation screen heading','[data-order-confirmed]','Your test order is confirmed.'],
-  ['updates-heading','Receipt · timeline heading','[data-updates-heading]','Delivery progress'],
-  ['receipt-delivery','Receipt · delivery heading','[data-receipt-method="delivery"]','Delivery address'],
-  ['receipt-collection','Receipt · collection heading','[data-receipt-method="collection"]','Collection location'],
-  ['refresh-action','Receipt · refresh button','[data-checkout-refresh]','Refresh order status'],
-  ['tracking-copy','Receipt · copy link button','[data-copy-tracking]','Copy private order link'],
-  ['account-action','Receipt · view account link','.retail-confirmation-footer a[href="/account/#orders"]','View My account'],
-  ['continue-shopping','Receipt · continue shopping link','.retail-confirmation-footer a[href="/coffee/"]','Continue shopping'],
-  ['empty-action','Empty checkout · shop link','.retail-checkout-message > a[href="/coffee/"]','Shop coffee'],
-  ['subtotal','Order summary subtotal label','.totals > div:first-child dt','Subtotal'],
-  ...['Details','Review','Confirmation'].map((name,i)=>['step-'+name.toLowerCase(),'Checkout progress · '+name,'.retail-checkout-progress li:nth-child('+(i+1)+') [data-step-caption]',name]),
-]));
-checkoutFields.push(field('total','Order total label','#retail-checkout .grand-total dt, #retail-checkout .retail-checkout-action-total > small','Total'));
+const cartFields = captions('cart', [
+  ['title', 'Cart title', 'Your cart'],
+  ['empty-title', 'Empty cart heading', 'Your cart is empty.'],
+  ['empty-copy', 'Empty cart description', 'Start with one of the coffees on the shelf.'],
+  ['empty-action', 'Browse button', 'Browse coffee'],
+  ['keep-shopping', 'Continue shopping button', 'Keep shopping'],
+  ['checkout','Checkout link','Checkout'],
+  ['resume-checkout','Resume checkout button','Resume checkout'],
+  ['remove','Remove item button','Remove'],
+  ['subtotal','Subtotal label','Subtotal'],
+  ['shipping','Delivery charge label','Royal Mail Tracked 48'],
+  ['total','Grand total label','Total'],
+]);
+// The editable labels live alongside native controls, leaving personal values, rates, prices and order status intact.
+const checkoutFields = captions('checkout', [
+  ['details-heading', 'Delivery and contact heading', 'Delivery and contact'],
+  ['review-heading', 'Order review heading', 'Review your order'],
+  ['summary-heading', 'Order summary heading', 'Order summary'],
+  ['empty-heading', 'Empty checkout heading', 'Your cart is empty'],
+  ['empty-intro', 'Empty checkout description', 'Choose a coffee to begin.'],
+  ['fulfilment-legend','Fulfilment question','Delivery or collection'],
+  ['details-legend','Contact section heading','Contact details'],
+  ['address-legend','Delivery address section heading','Delivery address'],
+  ['collection-legend','Collection section heading','Collection location'],
+  ['guest-intro','Guest checkout introduction','Continue as a guest.'],
+  ['guest-signin','Guest sign-in link','Sign in'],
+  ['name-label','Contact name label','Full name'],
+  ['email-label','Contact email label','Email address'],
+  ['phone-label','Telephone number label','Phone'],
+  ['phone-optional','Telephone optional label','Optional'],
+  ['street-label','Street address label','Street address'],
+  ['town-label','Town or city label','Town or city'],
+  ['postcode-label','Postcode label','UK postcode'],
+  ['cafe-label','Café selection label','Choose a café'],
+  ['sample-action','Sample details button','Fill sample details'],
+  ['express-heading','Express checkout heading','Express checkout'],
+  ['express-intro','Express checkout instructions','Review the details filled in below.'],
+  ['express-action','Express checkout button','Express review'],
+  ['saved-address-action','Saved address suggestion','Use saved address'],
+  ['estimated-dispatch-label','Estimated dispatch label','Estimated dispatch'],
+  ['estimated-delivery-label','Estimated delivery label','Estimated delivery'],
+  ['recovery-heading','Order recovery heading','Confirm your test order'],
+  ['recovery-action','Order recovery button','Confirm order'],
+  ['back-to-cart','Back to cart button','Back to cart'],
+  ['review-action','Review order button','Review order'],
+  ['edit-action','Edit details button','Edit details'],
+  ['place-action','Place test order button','Place test order'],
+  ['review-instruction','Review stage instruction','Check your details before placing the test order.'],
+  ['review-delivery','Review · UK delivery heading','UK delivery'],
+  ['review-collection','Review · collection heading','Norwich collection'],
+  ['contact-summary','Review and receipt · contact details heading','Contact details'],
+  ['processing-heading','Processing screen heading','Preparing your receipt'],
+  ['confirmed-heading','Confirmation screen heading','Your test order is confirmed.'],
+  ['updates-heading','Receipt · timeline heading','Delivery progress'],
+  ['receipt-delivery','Receipt · delivery heading','Delivery address'],
+  ['receipt-collection','Receipt · collection heading','Collection location'],
+  ['refresh-action','Receipt · refresh button','Refresh order status'],
+  ['tracking-copy','Receipt · copy link button','Copy private order link'],
+  ['account-action','Receipt · view account link','View My account'],
+  ['continue-shopping','Receipt · continue shopping link','Continue shopping'],
+  ['empty-action','Empty checkout · shop link','Shop coffee'],
+  ['subtotal','Order summary subtotal label','Subtotal'],
+  ...['Details','Review','Confirmation'].map(name=>['step-'+name.toLowerCase(),'Checkout progress · '+name,name]),
+  ['total','Order total label','Total'],
+]);
 for (const [method, label, help, estimate] of [
   ['delivery','UK delivery','Royal Mail Tracked 48','Usually 2–3 working days from dispatch'],
   ['collection','Collect in Norwich','Café collection','Collect from your chosen location once it’s ready'],
-]) {
-  const option = '#retail-checkout-form input[name="method"][value="'+method+'"] + span';
-  checkoutFields.push(field(method+'-option',method+' · fulfilment option',option+' > strong',label),
-    field(method+'-help',method+' · fulfilment help',option+' > small',help),
-    field(method+'-estimate',method+' · order summary help','#retail-checkout .retail-checkout-delivery-note[data-method="'+method+'"]',estimate));
-}
+]) checkoutFields.push(...captions('checkout', [
+  [method+'-option',method+' · fulfilment option',label],
+  [method+'-help',method+' · fulfilment help',help],
+  [method+'-estimate',method+' · order summary help',estimate],
+]));
 
 const productSections = [
-  { id: 'crumb', label: 'Breadcrumbs', selector: '.retail-product-crumb' },
-  { id: 'intro', label: 'Photographs and purchase options', selector: '.retail-product-intro', locked: true },
-  { id: 'producer', label: 'Tasting profile, producer and brew guide', selector: '#producer' },
-  { id: 'related', label: 'Related coffees', selector: '[data-product-related-section]' },
+  { id: 'crumb', label: 'Breadcrumbs', selector: '[data-edit="product.section-crumb"]' },
+  { id: 'intro', label: 'Photographs and purchase options', selector: '[data-edit="product.section-intro"]', locked: true },
+  { id: 'producer', label: 'Tasting profile, producer and brew guide', selector: '[data-edit="product.section-producer"]' },
+  { id: 'related', label: 'Related coffees', selector: '[data-edit="product.section-related"]' },
 ];
 function brewFields(product) {
   const { description, image, alt } = brewRecommendation(product);
   return [
-    field('brew-title', 'Brew guide heading', '.retail-product-brew h2', brewTitle, 'text', 'producer'),
-    field('brew-copy', 'Brewing instructions', '.retail-product-brew h2 + p', description, 'text', 'producer'),
-    ...photo('brew-image', 'Brew guide photograph', '.retail-product-brew img', 'asset:'+image, alt, 'producer'),
+    field('brew-title', 'Brew guide heading', 'product.brew-title', brewTitle, 'text', 'producer'),
+    field('brew-copy', 'Brewing instructions', 'product.brew-copy', description, 'text', 'producer'),
+    ...photo('brew-image', 'Brew guide photograph', 'product.brew-image', 'asset:'+image, alt, 'producer'),
   ];
 }
-const productTitleSelector = '.retail-product-copy h1, .retail-product-crumb [aria-current="page"], .retail-product-figure figcaption > span:first-child';
+// These links' words and addresses were filed separately, so the address's field isn't the place's name with -link.
 const defaultProductFields = [
-  field('size-label', 'Size selector label', '.retail-product-form legend', 'Bag size'),
-  field('add-to-cart', 'Add to cart button', '.retail-product-purchase button[type="submit"]', 'Add to cart'),
-  field('quantity-label', 'Quantity label', 'label[for="retail-product-quantity"]', 'Quantity'),
-  field('grind-label', 'Grind label', 'label[for="retail-product-grind"]', 'Grind'),
-  field('related-title', 'Related coffees heading', '[data-product-related-section] h2', 'You might also like'),
-  field('producer-label', 'Producer label', '.retail-product-origin .eyebrow', 'From the producer'),
-  field('producer-title', 'Producer title', '.retail-product-origin h2', 'Meet the coffee'),
-  field('brew-label', 'Brew guide label', '.retail-product-brew .eyebrow', 'Brew at home'),
-  field('brew-guide', 'Brew guide link label', '[data-brew-guide]', brewLinkLabel),
-  link('brew-link','Brew guide destination','[data-brew-guide]','/brewguides/'),
-  field('delivery-label','Delivery information label','.retail-product-delivery a:first-child','UK delivery and returns'),
-  link('delivery-link','Delivery information destination','.retail-product-delivery a:first-child','/shipping/'),
-  link('collection-link','Collection information destination','.retail-product-delivery a:last-child','/location/'),
-  field('collection-label','Collection information label','.retail-product-delivery a:last-child','Norwich collection'),
+  ...captions('product', [
+    ['size-label', 'Size selector label', 'Bag size'],
+    ['add-to-cart', 'Add to cart button', 'Add to cart'],
+    ['quantity-label', 'Quantity label', 'Quantity'],
+    ['grind-label', 'Grind label', 'Grind'],
+    ['related-title', 'Related coffees heading', 'You might also like'],
+    ['producer-label', 'Producer label', 'From the producer'],
+    ['producer-title', 'Producer title', 'Meet the coffee'],
+    ['brew-label', 'Brew guide label', 'Brew at home'],
+    ['brew-guide', 'Brew guide link label', brewLinkLabel],
+  ]),
+  link('brew-link','Brew guide destination','product.brew-guide','/brewguides/'),
+  field('delivery-label','Delivery information label','product.delivery-label','UK delivery and returns'),
+  link('delivery-link','Delivery information destination','product.delivery-label','/shipping/'),
+  link('collection-link','Collection information destination','product.collection-label','/location/'),
+  field('collection-label','Collection information label','product.collection-label','Norwich collection'),
 ];
 function productFieldSection(f) {
   if (f.id === 'related-title') return 'related';
@@ -243,28 +227,28 @@ const firstProductSlug = Object.keys(productRoutes).find(slug => productRoutes[s
 
 export const PAGES = {
   shared: { label: 'Header and footer', path: '/', root: 'body', fields: sharedFields(), sections: [], widgets: false },
-  ...staticPages,
+  ...Object.fromEntries(Object.entries(staticPages).map(([key, page]) => [key, {...page,
+    fields: page.fields.map(({place, ...item}) => ({...item, place: key + '.' + place, selector: placeSelector(key + '.' + place)}))}])),
   product: { label: 'Product page template', path: '/coffee/p/'+firstProductSlug+'/', root: 'main', sections: productSections, fields: defaultProductFields },
   finder: { label: 'Coffee finder', path: '/', root: '#dialog[data-view="finder"]', sections: [], fields: finderFields, widgets: false },
   cart: { label: 'Cart drawer', path: '/', root: '#dialog[data-view="bag"]', sections: [], fields: cartFields, widgets: false },
 };
-PAGES.home.fields.push(field('featured-action', 'Featured coffee · product button', '#home-roasting-grid .home-coffee-actions a', 'View coffee', 'text', 'featured'));
+PAGES.home.fields.push(field('featured-action', 'Featured coffee · product button', 'home.featured-action', 'View coffee', 'text', 'featured'));
 PAGES.shop.fields.push(
-  field('quick-view-action', 'Coffee card · quick view button', '#products .product-quick-view', 'Quick view', 'text', 'catalogue'),
-  field('product-action', 'Coffee card · product button', '#products .product-open-full', 'View coffee', 'text', 'catalogue'),
-  field('product-action-short', 'Coffee card · compact product button', '#products .product-open-short', 'View', 'text', 'catalogue'),
+  field('quick-view-action', 'Coffee card · quick view button', 'shop.quick-view-action', 'Quick view', 'text', 'catalogue'),
+  field('product-action', 'Coffee card · product button', 'shop.product-action', 'View coffee', 'text', 'catalogue'),
+  field('product-action-short', 'Coffee card · compact product button', 'shop.product-action-short', 'View', 'text', 'catalogue'),
 );
-PAGES.account.fields.push(field('account-heading', 'Account loading and retry title', '#account-access:has(#account-auth[hidden]) #account-access-title', 'My account', 'text', 'access'));
+PAGES.account.fields.push(field('account-heading', 'Account loading and retry title', 'account.account-heading', 'My account', 'text', 'access'));
 PAGES.checkout.fields.push(
-  field('checkout-heading', 'Checkout page title', '.retail-checkout-page:has(#retail-checkout-form,.retail-review-card,.retail-checkout-processing,.retail-checkout-recovery,[data-checkout-empty]) #retail-checkout-heading', 'Checkout', 'text', 'heading'),
-  field('confirmation-heading', 'Confirmation page title', '.retail-checkout-page:has([data-order-confirmed]) #retail-checkout-heading', 'Order confirmation', 'text', 'heading'),
+  field('checkout-heading', 'Checkout page title', 'checkout.checkout-heading', 'Checkout', 'text', 'heading'),
+  field('confirmation-heading', 'Confirmation page title', 'checkout.confirmation-heading', 'Order confirmation', 'text', 'heading'),
 );
 PAGES.checkout.fields.push(...checkoutFields.map(f=>({...f,section:'checkout'})));
 for (const [mode, settings] of Object.entries(authModes)) {
-  const scope = '#account-access:has(#account-auth-form[data-auth-mode="'+mode+'"]:not([hidden])) ';
-  PAGES.account.fields.push(field(mode+'-heading',mode+' · heading',scope+'#account-access-title',settings.heading,'text','access'),
-    field(mode+'-copy',mode+' · description',scope+'#account-access-copy',settings.copy,'text','access'),
-    field(mode+'-submit',mode+' · submit label',scope+'#account-auth-submit',settings.submit,'text','access'));
+  for (const [part, name] of [['heading','heading'],['copy','description'],['submit','submit label']]) {
+    PAGES.account.fields.push(field(mode+'-'+part,mode+' · '+name,'account.'+mode+'-'+part,settings[part],'text','access'));
+  }
 }
 for (const [slug, {id, name}] of Object.entries(productRoutes)) {
   const product = products.find(item => item.id === id);
@@ -283,8 +267,8 @@ for (const [slug, {id, name}] of Object.entries(productRoutes)) {
       if (f.id.startsWith('brew-')) return isCoffee;
       return Boolean(product);
     }),
-    field('product-title', 'Product title', productTitleSelector, name),
-    field('product-description', 'Product description', '.retail-product-copy h1 + .retail-product-lede', intro),
+    field('product-title', 'Product title', 'product.product-title', name),
+    field('product-description', 'Product description', 'product.product-description', intro),
   ];
   const photos = [
     {file:image,alt:product?.category==='flight'?'Strangers Coffee Roastery':name},
@@ -292,42 +276,39 @@ for (const [slug, {id, name}] of Object.entries(productRoutes)) {
     ...products.filter(item => product?.contents?.includes(item.id)).map(p => ({ file:p.image.split('/').pop(), alt:p.name })),
   ];
   photos.forEach((p,i) => {
-    const selector='[data-gallery-main][data-gallery-current="'+i+'"], [data-gallery-index="'+i+'"] img'
-      + (Object.hasOwn(originPhotoAlts,p.file) ? ', [data-origin-photo="'+i+'"]' : '');
-    fields.push(...photo(i?'gallery-'+i:'product-image',i?'Gallery photograph '+(i+1):'Primary product photograph',selector,'asset:'+p.file,p.alt,'intro'));
+    const id = i ? 'gallery-'+i : 'product-image';
+    fields.push(...photo(id,i?'Gallery photograph '+(i+1):'Primary product photograph','product.'+id,'asset:'+p.file,p.alt,'intro'));
   });
   if (isCoffee) {
     fields.push(...brewFields(product));
-    if (producer) fields.push(field('producer-intro','Producer introduction','.retail-origin-copy > h2 + p',producer));
+    if (producer) fields.push(field('producer-intro','Producer introduction','product.producer-intro',producer));
     for (const [index, [title, value]] of provenance.entries()) {
-      const row='.retail-product-origin dl > div:nth-of-type('+(index+1)+') ';
-      fields.push(field('provenance-label-'+(index+1),'Provenance · '+title+' label',row+'dt',title),
-        field('provenance-value-'+(index+1),'Provenance · '+title,row+'dd',value));
+      const row = (part, label, copy) => field('provenance-'+part+'-'+(index+1),label,'product.provenance-'+part+'-'+(index+1),copy);
+      fields.push(row('label','Provenance · '+title+' label',title), row('value','Provenance · '+title,value));
     }
     for (const [index, note] of product.notes.entries()) {
-      fields.push(field('note-'+(index+1),'Tasting note '+(index+1),'[data-taste-note="'+index+'"]',note,'text','producer'));
+      fields.push(field('note-'+(index+1),'Tasting note '+(index+1),'product.note-'+(index+1),note,'text','producer'));
     }
     for (const [index, paragraph] of (details.story || []).slice(1).entries()) {
-      fields.push(field('producer-paragraph-'+(index+1),'Producer story · paragraph '+(index+1),'[data-producer-paragraph="'+(index+1)+'"]',paragraph));
+      fields.push(field('producer-paragraph-'+(index+1),'Producer story · paragraph '+(index+1),'product.producer-paragraph-'+(index+1),paragraph));
     }
   }
   const sections = productSections.filter(section =>
     section.id === 'producer' ? isCoffee : section.id === 'related' ? Boolean(product) : true);
   if (product?.category === 'flight') {
-    const selector = '[data-product-flight-section]';
-    sections.splice(2,0,{id:'contents',label:'In the flight',selector});
-    fields.push(field('flight-heading','Flight contents heading',selector+' h2','In the flight'));
+    sections.splice(2,0,{id:'contents',label:'In the flight',selector:'[data-edit="product.section-contents"]'});
+    fields.push(field('flight-heading','Flight contents heading','product.flight-heading','In the flight'));
   }
   if (!product) {
-    fields.push(field('voucher-buy', 'Gift card purchase button', '.retail-voucher-actions .button', 'Buy on the Strangers shop'),
-      field('voucher-terms-label', 'Gift voucher terms label', '.retail-voucher-actions a:last-child', 'Gift voucher terms'),
-      link('voucher-terms-link', 'Gift voucher terms destination', '.retail-voucher-actions a:last-child', '/terms-conditions/'));
-    fields.push(field('voucher-note','Gift card redemption note','.retail-product-copy p.retail-product-lede + p',id==='online-gift-card'?'Online gift cards have no expiry date and can be redeemed in our online shop.':'It can be redeemed in our shops.'));
+    fields.push(field('voucher-buy', 'Gift card purchase button', 'product.voucher-buy', 'Buy on the Strangers shop'),
+      field('voucher-terms-label', 'Gift voucher terms label', 'product.voucher-terms-label', 'Gift voucher terms'),
+      link('voucher-terms-link', 'Gift voucher terms destination', 'product.voucher-terms-label', '/terms-conditions/'));
+    fields.push(field('voucher-note','Gift card redemption note','product.voucher-note',id==='online-gift-card'?'Online gift cards have no expiry date and can be redeemed in our online shop.':'It can be redeemed in our shops.'));
   }
   for (const f of fields) f.section ||= productFieldSection(f);
   PAGES['product:'+id] = { label:name, path:'/coffee/p/'+slug+'/',root:'main',sections,fields };
 }
-// Catalogue products created after a release use the same fixed, server-owned selectors.
+// Catalogue products created after a release use the same fixed names.
 // Their default copy/photos come from the current catalogue and never become saved overrides.
 export function cataloguePageForKey(key, product) {
   if (typeof key !== 'string' || !key.startsWith('product:')) return null;
@@ -336,19 +317,18 @@ export function cataloguePageForKey(key, product) {
   if (Object.hasOwn(PAGES,key)) return PAGES[key];
   const item = product === undefined ? products.find(row => row.id === id) : product;
   const name = item?.name || id;
-  const selector = '[data-gallery-main][data-gallery-current="0"], [data-gallery-index="0"] img';
   const file = item?.image?.split('/').pop();
   const fields = [...defaultProductFields, ...brewFields(item),
-    field('producer-intro', 'Producer introduction', '.retail-origin-copy > h2 + p', item?.story || '', 'text', 'producer'),
-    field('product-title', 'Product title', productTitleSelector, name, 'text', 'intro'),
-    field('product-description', 'Product description', '.retail-product-copy h1 + .retail-product-lede', item?.shortCopy || '', 'text', 'intro'),
-    ...photo('product-image', 'Primary product photograph', selector, ASSETS.includes(file) ? 'asset:'+file : '', name, 'intro'),
+    field('producer-intro', 'Producer introduction', 'product.producer-intro', item?.story || '', 'text', 'producer'),
+    field('product-title', 'Product title', 'product.product-title', name, 'text', 'intro'),
+    field('product-description', 'Product description', 'product.product-description', item?.shortCopy || '', 'text', 'intro'),
+    ...photo('product-image', 'Primary product photograph', 'product.product-image', ASSETS.includes(file) ? 'asset:'+file : '', name, 'intro'),
   ];
   // The Products form supports twelve notes. Persist a saved override even if the merchant
   // later shortens this product's list, while only presenting its actual notes in the editor.
   const noteCount = item ? (item.notes?.length || 0) : 12;
   for (let i = 0; i < noteCount; i++) {
-    fields.push(field('note-'+(i+1), 'Tasting note '+(i+1), '[data-taste-note="'+i+'"]', item?.notes[i] || '', 'text', 'producer'));
+    fields.push(field('note-'+(i+1), 'Tasting note '+(i+1), 'product.note-'+(i+1), item?.notes[i] || '', 'text', 'producer'));
   }
   return {label:name, path:productPath({id}), root:'main', sections:productSections, fields};
 }
@@ -491,6 +471,98 @@ export function validateLayoutChanges(previous, next) {
   }
 }
 
+// Every place that can hold a saved edit on a page, or null for a page the site doesn't know.
+function placesOn(key) {
+  const def = Object.hasOwn(PAGES,key) ? PAGES[key] : customPageForKey(key) || cataloguePageForKey(key, null);
+  return def && new Map(def.fields.map(f => [f.id, f]));
+}
+const plain = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// A second edit for a place that already has one is filed as "<name>~1", so it can never be taken for the place's own.
+const spareName = /~\d+$/;
+function addSpare(unplaced, id, value) {
+  const base = id.replace(spareName, '') + '~';
+  if (Object.entries(unplaced).some(([other, kept]) => other.startsWith(base) && kept === value)) return;
+  let n = 1;
+  while (Object.hasOwn(unplaced, base + n)) n++;
+  unplaced[base + n] = value;
+}
+
+/**
+ * A stored design as this version of the site reads it: every saved edit under its place's name today. An edit with
+ * no place (a name this site doesn't know, or one taken off the page) and a second edit for a place that has one are
+ * kept in the page's `unplaced`. They're listed in the editor and never put on the page. `spares` are the second edits
+ * kept beside the stored design (spareEdits).
+ */
+export function namedDocument(stored, spares = {}) {
+  if (!plain(stored) || !plain(stored.pages)) return stored;
+  const pages = {};
+  for (const [key, page] of Object.entries(stored.pages)) {
+    const places = plain(page) && plain(page.fields) ? placesOn(key) : null;
+    if (!places) { pages[key] = page; continue; }
+    const fields = {}, unplaced = plain(page.unplaced) ? {...page.unplaced} : {};
+    for (const [id, value] of Object.entries(page.fields)) {
+      const name = places.has(id) ? id : currentName(key, id);
+      const today = name !== id && Object.hasOwn(page.fields, name) ? page.fields[name] : fields[name];
+      if (!places.has(name)) unplaced[id] = value;
+      else if (today === undefined) fields[name] = value;
+      else if (today !== value) addSpare(unplaced, id, value);
+    }
+    pages[key] = {...page, fields};
+    if (!Object.keys(fields).length && Object.keys(page.fields).length) delete pages[key].fields;
+    if (Object.keys(unplaced).length) pages[key].unplaced = unplaced;
+  }
+  return keepUnplaced({pages: Object.fromEntries(Object.entries(spares).map(([key, unplaced]) => [key, {unplaced}]))}, {...stored, pages});
+}
+/**
+ * The same design in its first filing, which every version of the site reads: each edit under the first name its place
+ * ever had. It's how designs are stored and how they travel to and from the editor, so an earlier or later version, or
+ * a tab opened on one, finds every edit. An edit with no place here stays in it under its own name, because another
+ * version may have the place. Second edits are left out (spareEdits).
+ */
+export function documentBeforeNames(document) {
+  const pages = {};
+  for (const [key, {unplaced, ...page}] of Object.entries(document.pages)) {
+    const kept = Object.entries(unplaced || {}).filter(([id]) => !spareName.test(id));
+    if (page.fields || kept.length) {
+      page.fields = Object.fromEntries([...Object.entries(page.fields || {}).map(([id, value]) => [firstName(key, id), value]), ...kept]);
+    }
+    pages[key] = page;
+  }
+  return {...document, pages};
+}
+/** Every edit with no place, by page. */
+export function unplacedEdits(document) {
+  return Object.fromEntries(Object.entries(document.pages).filter(([, page]) => page.unplaced).map(([key, page]) => [key, page.unplaced]));
+}
+/** The second edits, which the first filing has no room for, by page. */
+export function spareEdits(document) {
+  return Object.fromEntries(Object.entries(unplacedEdits(document))
+    .map(([key, unplaced]) => [key, Object.fromEntries(Object.entries(unplaced).filter(([id]) => spareName.test(id)))])
+    .filter(([, unplaced]) => Object.keys(unplaced).length));
+}
+/** What customers can be sent: the design without anything that has no place on the page. */
+export function placedDocument(document) {
+  return {...document, pages: Object.fromEntries(Object.entries(document.pages)
+    .map(([key, {unplaced, ...page}]) => [key, page, Boolean(unplaced)])
+    .filter(([, page, kept]) => !kept || Object.keys(page).length)
+    .map(([key, page]) => [key, page]))};
+}
+/** The next design with the stored one's unplaced edits added to its own. Nothing is dropped: two under one name are both kept. */
+export function keepUnplaced(stored, next) {
+  const pages = {...next.pages};
+  for (const [key, {unplaced}] of Object.entries(stored.pages)) {
+    if (!unplaced || !Object.hasOwn(pages, key) && key.startsWith('custom:')) continue;
+    const kept = {...pages[key]?.unplaced};
+    for (const [id, value] of Object.entries(unplaced)) {
+      if (!Object.hasOwn(kept, id)) kept[id] = value;
+      else if (kept[id] !== value) addSpare(kept, id, value);
+    }
+    pages[key] = {...pages[key], unplaced: kept};
+  }
+  return {...next, pages};
+}
+
 export function validateDocument(raw) {
   const doc=record(raw,'storefront document');
   allowedKeys(doc,['schema','theme','pages'],'document');
@@ -503,7 +575,7 @@ export function validateDocument(raw) {
     const def=Object.hasOwn(PAGES,key)?PAGES[key]:custom || cataloguePageForKey(key, null);
     if (!def) invalid('Unknown storefront page.');
     const page=record(rawPage,'page settings');
-    const pageKeys=['theme','layout','sectionLayouts','sectionStyles','mobile','fields','sections','hidden','widgets'];
+    const pageKeys=['theme','layout','sectionLayouts','sectionStyles','mobile','fields','unplaced','sections','hidden','widgets'];
     if (custom) pageKeys.push('title','inNavigation');
     if (!['finder','cart','shared'].includes(key)) pageKeys.push('meta');
     allowedKeys(page,pageKeys,def.label);
@@ -592,11 +664,28 @@ export function validateDocument(raw) {
       const fields=record(page.fields,'content fields');
       const definitions=new Map(def.fields.map(f=>[f.id,f]));
       out.fields={};
+      const unplaced={};
       for (const [id,value] of Object.entries(fields)) {
-        const f=definitions.get(id);
-        if (!f && key === 'account' && retiredAccountFields.has(id)) continue;
-        if (!f) invalid('Unknown content field on '+def.label+'.');
-        out.fields[id]=f.kind==='image'?imageValue(value):f.kind==='link'?safeLink(value,pages):textValue(value,f.kind==='alt'?500:16000,f.label);
+        // An editing tab opened before a place was renamed still sends its earlier name.
+        const name=definitions.has(id)?id:currentName(key,id);
+        const f=definitions.get(name);
+        if (!f && !isRetired(key,id) && !isRetired(key,name)) invalid('Unknown content field on '+def.label+'.');
+        if (!f) { unplaced[id]=textValue(value,16000,'an earlier edit'); continue; }
+        const today=name!==id && Object.hasOwn(fields,name) ? fields[name] : out.fields[name];
+        if (today!==undefined) {
+          if (today!==value) addSpare(unplaced,id,textValue(value,16000,'an earlier edit'));
+          continue;
+        }
+        out.fields[name]=f.kind==='image'?imageValue(value):f.kind==='link'?safeLink(value,pages):textValue(value,f.kind==='alt'?500:16000,f.label);
+      }
+      if (Object.keys(unplaced).length) out.unplaced=unplaced;
+    }
+    if (Object.hasOwn(page,'unplaced')) {
+      const unplaced=record(page.unplaced,'edits without a place');
+      if (Object.keys(unplaced).length>500) invalid('Check the edits without a place on '+def.label+'.');
+      for (const [id,value] of Object.entries(unplaced)) {
+        if (!/^[a-z0-9][a-z0-9-]{0,79}(?:~[1-9]\d{0,2})?$/.test(id)) invalid('Unknown content field on '+def.label+'.');
+        (out.unplaced ||= {})[id]=textValue(value,16000,'an earlier edit');
       }
     }
     result.pages[key]=out;
@@ -613,6 +702,8 @@ export function referencedMedia(doc) {
   for (const [key,page] of Object.entries(doc.pages)) {
     const def=PAGES[key] || cataloguePageForKey(key);
     for (const field of def?.fields || []) if (field.kind==='image') collect(page.fields?.[field.id]);
+    // A photograph whose place has gone is still kept.
+    for (const value of Object.values(page.unplaced || {})) collect(value);
     collect(page.meta?.socialImage);
     for (const widget of page.widgets || []) collect(widget.image);
   }

@@ -27,124 +27,124 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <div class="storefront-header">
-<div class="notice"><a href="/shipping/">Free shipping on orders over £45</a></div>
+<div class="notice"><a href="/shipping/" data-edit="shared.announcement">Free shipping on orders over £45</a></div>
 <header class="site-header">
   <div class="container nav-inner">
-    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop">Online shop</a><a href="/location/" data-menu-link="locations" aria-current="page">Locations</a><a href="/about/" data-menu-link="about">About</a><a href="/brewguides/" data-menu-link="guides">Brew guides</a><button class="text-button" type="button" data-find>Find my coffee</button></nav>
+    <a class="brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.header-logo"></a>
+    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop" data-edit="shared.header-shop">Online shop</a><a href="/location/" data-menu-link="locations" aria-current="page" data-edit="shared.header-locations">Locations</a><a href="/about/" data-menu-link="about" data-edit="shared.header-about">About</a><a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides">Brew guides</a><button class="text-button" type="button" data-find data-edit="shared.find-label">Find my coffee</button></nav>
     <div class="header-actions">
       <a class="account-link" href="/account/" aria-label="My account">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="7.5" r="3.5"/><path d="M5 21v-1.4a7 7 0 0 1 14 0V21"/></svg>
       </a>
       <button class="bag-button" type="button" aria-label="Cart" data-bag>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 8h14l1.5 13h-17L5 8Z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/></svg>
-        <span class="bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
+        <span class="bag-label" data-edit="shared.bag-label">Cart</span><span class="bag-count" id="bag-count">0</span>
       </button>
       <button class="menu-button" id="menu-button" type="button" aria-controls="mobile-menu" aria-expanded="false">
-        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only">Menu</span>
+        <span class="menu-icon" aria-hidden="true"></span><span class="sr-only" data-edit="shared.menu-label">Menu</span>
       </button>
     </div>
   </div>
   <nav id="mobile-menu" class="mobile-menu" aria-label="Mobile navigation" inert hidden>
     <div class="container mobile-links">
-      <a href="/coffee/" data-menu-link="shop">Online shop</a>
-      <button class="text-button" type="button" data-find>Find my coffee</button>
-      <a href="/location/" data-menu-link="locations" aria-current="page">Locations</a>
-      <a href="/brewguides/" data-menu-link="guides">Brew guides</a>
-      <a href="/about/" data-menu-link="about">About</a>
-      <a href="/account/" data-menu-link="account">My account</a>
+      <a href="/coffee/" data-menu-link="shop" data-edit="shared.header-shop@menu">Online shop</a>
+      <button class="text-button" type="button" data-find data-edit="shared.find-label@menu">Find my coffee</button>
+      <a href="/location/" data-menu-link="locations" aria-current="page" data-edit="shared.header-locations@menu">Locations</a>
+      <a href="/brewguides/" data-menu-link="guides" data-edit="shared.header-guides@menu">Brew guides</a>
+      <a href="/about/" data-menu-link="about" data-edit="shared.header-about@menu">About</a>
+      <a href="/account/" data-menu-link="account" data-edit="shared.account-label">My account</a>
     </div>
   </nav>
 </header>
 </div>
 <main id="main" class="storefront-reading">
-<section class="container editorial-intro visit-intro" aria-labelledby="visit-page-title">
+<section class="container editorial-intro visit-intro" aria-labelledby="visit-page-title" data-edit="locations.section-intro">
   <div class="editorial-heading">
-    <p class="eyebrow">Opening Hours and Where to Find Us</p>
-    <h1 id="visit-page-title">Strangers Coffee Shop Locations</h1>
+    <p class="eyebrow" data-edit="locations.intro-eyebrow">Opening Hours and Where to Find Us</p>
+    <h1 id="visit-page-title" data-edit="locations.visit-page-title">Strangers Coffee Shop Locations</h1>
   </div>
   <nav class="visit-shortcuts" aria-label="Jump to a Norwich location">
-    <ul><li><a href="#dove-street">
+    <ul><li><a href="#dove-street" data-edit="locations.shortcuts-dove-street">
   <span>Dove Street</span>
   <small>10 Dove Street</small>
-</a></li><li><a href="#pottergate">
+</a></li><li><a href="#pottergate" data-edit="locations.shortcuts-pottergate">
   <span>Pottergate</span>
   <small>21 Pottergate</small>
-</a></li><li><a href="#all-saints-green">
+</a></li><li><a href="#all-saints-green" data-edit="locations.shortcuts-all-saints-green">
   <span>All Saints Green</span>
   <small>14 All Saints Green</small>
 </a></li></ul>
   </nav>
 </section>
-<section class="container visit-list" aria-label="Norwich cafés">
+<section class="container visit-list" aria-label="Norwich cafés" data-edit="locations.section-locations">
   <article class="visit-card" id="dove-street" aria-labelledby="dove-street-title">
   <div class="visit-card-copy">
     <header class="visit-card-identity">
-      <h2 id="dove-street-title">Strangers Coffee Roasters</h2>
+      <h2 id="dove-street-title" data-edit="locations.dove-street-title">Strangers Coffee Roasters</h2>
       <address>10 Dove Street, Norwich, Norfolk, NR2&nbsp;1DE</address>
-      <p class="visit-card-service">OPEN FOR TAKEAWAY</p>
+      <p class="visit-card-service" data-edit="locations.dove-street-service">OPEN FOR TAKEAWAY</p>
     </header>
     <section class="visit-hours" aria-labelledby="dove-street-title dove-street-hours">
-      <h3 id="dove-street-hours">Opening Hours</h3>
-      <ul><li><span>Monday - Saturday </span><span>8.30am - 4.30pm</span></li>
-<li><span>Sunday </span><span>10.30am - 3.30pm</span></li></ul>
+      <h3 id="dove-street-hours" data-edit="locations.dove-street-hours">Opening Hours</h3>
+      <ul><li data-edit="locations.dove-street-hours-line-1"><span>Monday - Saturday </span><span>8.30am - 4.30pm</span></li>
+<li data-edit="locations.dove-street-hours-line-2"><span>Sunday </span><span>10.30am - 3.30pm</span></li></ul>
     </section>
-    <a class="button" href="https://www.google.com/maps/search/?api=1&amp;query=10%20Dove%20Street%2C%20Norwich%2C%20Norfolk%2C%20NR2%201DE" target="_blank" rel="noopener noreferrer" aria-label="Get directions to Strangers Coffee Roasters">Get directions</a>
+    <a class="button" href="https://www.google.com/maps/search/?api=1&amp;query=10%20Dove%20Street%2C%20Norwich%2C%20Norfolk%2C%20NR2%201DE" target="_blank" rel="noopener noreferrer" aria-label="Get directions to Strangers Coffee Roasters" data-edit="locations.dove-street-directions">Get directions</a>
   </div>
-  <figure class="visit-card-image" data-editorial-scene="dove"><img src="/consumer-preview/assets/dove-street.webp" alt="Coffee coming out of the roaster at Dove Street" width="750" height="646" loading="lazy" decoding="async"></figure>
+  <figure class="visit-card-image" data-editorial-scene="dove"><img src="/consumer-preview/assets/dove-street.webp" alt="Coffee coming out of the roaster at Dove Street" width="750" height="646" loading="lazy" decoding="async" data-edit="locations.dove-street-photo"></figure>
 </article>
 <article class="visit-card" id="pottergate" aria-labelledby="pottergate-title">
   <div class="visit-card-copy">
     <header class="visit-card-identity">
-      <h2 id="pottergate-title">Strangers Coffee House</h2>
+      <h2 id="pottergate-title" data-edit="locations.pottergate-title">Strangers Coffee House</h2>
       <address>21 Pottergate, Norwich, Norfolk, NR2&nbsp;1DS</address>
-      <p class="visit-card-service">INSIDE &amp; OUTSIDE SEATING AVAILABLE &amp; TAKEAWAY</p>
+      <p class="visit-card-service" data-edit="locations.pottergate-service">INSIDE &amp; OUTSIDE SEATING AVAILABLE &amp; TAKEAWAY</p>
     </header>
     <section class="visit-hours" aria-labelledby="pottergate-title pottergate-hours">
-      <h3 id="pottergate-hours">Opening Hours</h3>
-      <ul><li><span>Monday - Saturday </span><span>8.30am - 4.30pm</span></li>
-<li><span>Sunday </span><span>9am - 3pm</span></li></ul>
+      <h3 id="pottergate-hours" data-edit="locations.pottergate-hours">Opening Hours</h3>
+      <ul><li data-edit="locations.pottergate-hours-line-1"><span>Monday - Saturday </span><span>8.30am - 4.30pm</span></li>
+<li data-edit="locations.pottergate-hours-line-2"><span>Sunday </span><span>9am - 3pm</span></li></ul>
     </section>
-    <a class="button" href="https://www.google.com/maps/search/?api=1&amp;query=21%20Pottergate%2C%20Norwich%2C%20Norfolk%2C%20NR2%201DS" target="_blank" rel="noopener noreferrer" aria-label="Get directions to Strangers Coffee House">Get directions</a>
+    <a class="button" href="https://www.google.com/maps/search/?api=1&amp;query=21%20Pottergate%2C%20Norwich%2C%20Norfolk%2C%20NR2%201DS" target="_blank" rel="noopener noreferrer" aria-label="Get directions to Strangers Coffee House" data-edit="locations.pottergate-directions">Get directions</a>
   </div>
-  <figure class="visit-card-image" data-editorial-scene="pottergate"><img src="/consumer-preview/assets/pottergate.webp" alt="Strangers Coffee House on Pottergate" width="750" height="646" loading="lazy" decoding="async"></figure>
+  <figure class="visit-card-image" data-editorial-scene="pottergate"><img src="/consumer-preview/assets/pottergate.webp" alt="Strangers Coffee House on Pottergate" width="750" height="646" loading="lazy" decoding="async" data-edit="locations.pottergate-photo"></figure>
 </article>
 <article class="visit-card" id="all-saints-green" aria-labelledby="all-saints-green-title">
   <div class="visit-card-copy">
     <header class="visit-card-identity">
-      <h2 id="all-saints-green-title">Strangers Coffee All Saints Green</h2>
+      <h2 id="all-saints-green-title" data-edit="locations.all-saints-green-title">Strangers Coffee All Saints Green</h2>
       <address>14 All Saints Green, Norwich, Norfolk, NR1&nbsp;3NA</address>
-      <p class="visit-card-service">OPEN FOR TAKEAWAY</p>
+      <p class="visit-card-service" data-edit="locations.all-saints-green-service">OPEN FOR TAKEAWAY</p>
     </header>
     <section class="visit-hours" aria-labelledby="all-saints-green-title all-saints-green-hours">
-      <h3 id="all-saints-green-hours">Opening Hours</h3>
-      <ul><li><span>Monday - Friday </span><span>8am - 4pm</span></li>
-<li><span>Saturday </span><span>8.30am - 4.30pm</span></li>
-<li><span>Sunday </span><span>10.30am - 3.30pm</span></li></ul>
+      <h3 id="all-saints-green-hours" data-edit="locations.all-saints-green-hours">Opening Hours</h3>
+      <ul><li data-edit="locations.all-saints-green-hours-line-1"><span>Monday - Friday </span><span>8am - 4pm</span></li>
+<li data-edit="locations.all-saints-green-hours-line-2"><span>Saturday </span><span>8.30am - 4.30pm</span></li>
+<li data-edit="locations.all-saints-green-hours-line-3"><span>Sunday </span><span>10.30am - 3.30pm</span></li></ul>
     </section>
-    <a class="button" href="https://www.google.com/maps/search/?api=1&amp;query=14%20All%20Saints%20Green%2C%20Norwich%2C%20Norfolk%2C%20NR1%203NA" target="_blank" rel="noopener noreferrer" aria-label="Get directions to Strangers Coffee All Saints Green">Get directions</a>
+    <a class="button" href="https://www.google.com/maps/search/?api=1&amp;query=14%20All%20Saints%20Green%2C%20Norwich%2C%20Norfolk%2C%20NR1%203NA" target="_blank" rel="noopener noreferrer" aria-label="Get directions to Strangers Coffee All Saints Green" data-edit="locations.all-saints-green-directions">Get directions</a>
   </div>
-  <figure class="visit-card-image" data-editorial-scene="all-saints"><img src="/consumer-preview/assets/all-saints-green.webp" alt="Strangers Coffee at All Saints Green" width="750" height="693" loading="lazy" decoding="async"></figure>
+  <figure class="visit-card-image" data-editorial-scene="all-saints"><img src="/consumer-preview/assets/all-saints-green.webp" alt="Strangers Coffee at All Saints Green" width="750" height="693" loading="lazy" decoding="async" data-edit="locations.all-saints-green-photo"></figure>
 </article>
 </section>
-<section class="container editorial-reading" aria-labelledby="visit-reading-title">
-  <h2 id="visit-reading-title">Coffee in Norwich</h2>
+<section class="container editorial-reading" aria-labelledby="visit-reading-title" data-edit="locations.section-story">
+  <h2 id="visit-reading-title" data-edit="locations.visit-reading-title">Coffee in Norwich</h2>
   <div class="editorial-copy">
-    <p>Discover Strangers Coffee Company, one of Norwich’s leading independent speciality coffee roasters and cafés. We’re passionate about serving exceptional coffee, responsibly sourced beans and expertly crafted espresso or filter drinks in the heart of Norwich.</p>
-<p>Visit any of our Norwich coffee shop locations to enjoy freshly brewed coffee prepared by our knowledgeable baristas, whether you prefer an espresso, flat white, filter coffee or your ‘usual’. Check our opening hours to plan your next coffee break, catch-up or takeaway coffee stop.</p>
-<p>Love the coffee you drink in our cafés? Take the experience home with our freshly roasted whole coffee beans or ground coffee, ideal for espresso machines, cafetières, pour-over brewing and other home brewing methods.</p>
-    <a class="button outline" href="/coffee/">Online shop</a>
+    <p data-edit="locations.story-text-1">Discover Strangers Coffee Company, one of Norwich’s leading independent speciality coffee roasters and cafés. We’re passionate about serving exceptional coffee, responsibly sourced beans and expertly crafted espresso or filter drinks in the heart of Norwich.</p>
+<p data-edit="locations.story-text-2">Visit any of our Norwich coffee shop locations to enjoy freshly brewed coffee prepared by our knowledgeable baristas, whether you prefer an espresso, flat white, filter coffee or your ‘usual’. Check our opening hours to plan your next coffee break, catch-up or takeaway coffee stop.</p>
+<p data-edit="locations.story-text-3">Love the coffee you drink in our cafés? Take the experience home with our freshly roasted whole coffee beans or ground coffee, ideal for espresso machines, cafetières, pour-over brewing and other home brewing methods.</p>
+    <a class="button outline" href="/coffee/" data-edit="locations.story-online-shop">Online shop</a>
   </div>
 </section>
 </main>
 <footer class="site-footer">
   <div class="container footer-inner">
     <div class="footer-identity">
-      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-      <div class="footer-identity-copy"><p>Roasted in Norwich.</p></div>
+      <a class="brand footer-brand" href="/" aria-label="Strangers Coffee Company home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company" data-edit="shared.footer-logo"></a>
+      <div class="footer-identity-copy"><p data-edit="shared.footer-name">Roasted in Norwich.</p></div>
     </div>
-    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore">Explore</h2><a href="/coffee/">Online shop</a><a href="/location/" aria-current="page">Locations</a><a href="/about/">About</a><a href="/brewguides/">Brew guides</a></nav>
-    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care">Customer care</h2><a href="/contact/">Contact</a><a href="/shipping/">Shipping &amp; returns</a><a href="/privacy-policy/">Privacy policy</a><a href="/terms-conditions/">Terms &amp; conditions</a></nav>
+    <nav aria-labelledby="footer-explore"><h2 class="footer-nav-title" id="footer-explore" data-edit="shared.explore">Explore</h2><a href="/coffee/" data-edit="shared.explore-shop">Online shop</a><a href="/location/" aria-current="page" data-edit="shared.explore-locations">Locations</a><a href="/about/" data-edit="shared.explore-about">About</a><a href="/brewguides/" data-edit="shared.explore-guides">Brew guides</a></nav>
+    <nav aria-labelledby="footer-care"><h2 class="footer-nav-title" id="footer-care" data-edit="shared.care">Customer care</h2><a href="/contact/" data-edit="shared.care-contact">Contact</a><a href="/shipping/" data-edit="shared.care-shipping">Shipping &amp; returns</a><a href="/privacy-policy/" data-edit="shared.care-privacy">Privacy policy</a><a href="/terms-conditions/" data-edit="shared.care-terms">Terms &amp; conditions</a></nav>
   </div>
 </footer>
 

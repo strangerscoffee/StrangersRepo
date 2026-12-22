@@ -3,7 +3,7 @@ import {mkdir} from 'node:fs/promises';
 import {after, before, test} from 'node:test';
 import {chromium} from 'playwright';
 import {admin, retail, wholesale, editorPath, openLocalBrowser, startEditorFixture} from './editor-integration-fixture.mjs';
-import {PAGES, emptyDocument} from '../public/consumer-preview/assets/editor-model.js';
+import {PAGES, emptyDocument, namedDocument} from '../public/consumer-preview/assets/editor-model.js';
 
 let fixture, browser;
 before(async () => {
@@ -71,7 +71,7 @@ for (const [name, viewport] of [['desktop', {width:1440,height:960}], ['mobile',
       await sheet.getByRole('button', {name:'Publish storefront',exact:true}).click();
       await page.getByText('Published to the consumer storefront.', {exact:true}).waitFor();
       edited.pages.home.fields[hero.id] = newTitle;
-      assert.deepEqual((await adminRequest('/published')).document, edited);
+      assert.deepEqual(namedDocument((await adminRequest('/published')).document), edited);
 
       await field.fill('An edit after publishing');
       await publish.click();
@@ -82,7 +82,7 @@ for (const [name, viewport] of [['desktop', {width:1440,height:960}], ['mobile',
       await sheet.getByRole('button', {name:'Publish storefront',exact:true}).click();
       await page.getByRole('button', {name:'Recover my edits'}).waitFor();
       assert.equal(await field.inputValue(),'An edit after publishing');
-      assert.deepEqual((await adminRequest('/published')).document, edited);
+      assert.deepEqual(namedDocument((await adminRequest('/published')).document), edited);
     } finally { await context.close(); }
   });
 }

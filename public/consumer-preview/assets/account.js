@@ -432,6 +432,15 @@ export function setupAccount(root, reorder) {
   let authPending = false;
   let authMode = null;
 
+  // The sign-in panel shows a different heading, text and button for each mode. Each wording keeps its own
+  // fixed editor name (docs/shop-editor.md).
+  function nameAccess(place) {
+    for (const [node, part] of [[accessTitle, 'heading'], [accessCopy, 'copy'], [authSubmit, 'submit']]) {
+      if (place && (place !== 'account' || part === 'heading')) node.dataset.edit = `account.${place}-${part}`;
+      else delete node.dataset.edit;
+    }
+  }
+
   function setAuthLinks(modes) {
     authLinks.replaceChildren(...modes.map(mode => {
       const link = document.createElement('a');
@@ -445,6 +454,7 @@ export function setupAccount(root, reorder) {
 
   function showAccessStatus(message, showRetry = false) {
     accessTitle.textContent = 'My account';
+    nameAccess('account');
     accessCopy.textContent = '';
     accessStatus.classList.remove('sr-only');
     accessStatus.textContent = message;
@@ -503,6 +513,7 @@ export function setupAccount(root, reorder) {
     const missingToken = linked && !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(token ?? '');
 
     authPanel.hidden = false;
+    nameAccess(missingToken ? '' : mode);
     accessTitle.textContent = missingToken ? 'Request a new link' : config.heading;
     accessCopy.textContent = missingToken ? 'This email link is incomplete or has already been opened.' : config.copy;
     accessStatus.textContent = message;
@@ -524,6 +535,7 @@ export function setupAccount(root, reorder) {
     const focusNotice = active === document.body || authForm.contains(active);
     authFields.replaceChildren();
     authForm.hidden = true;
+    nameAccess('');
     accessTitle.textContent = 'Check your email';
     accessCopy.textContent = mode === 'register'
       ? 'If this address can be used to create an account, we’ll send a setup link.'
