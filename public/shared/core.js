@@ -407,7 +407,7 @@
     location.replace("/signin?next=" + encodeURIComponent(next));
   }
   // Identity is immutable account ID + current role, never the display name used for diary attribution.
-  const SESSION_EVENT = "sc.session.event", LOGOUT_KEY = "sc.logout.pending", PREFIX = document.documentElement?.dataset?.cookiePrefix || "" /* staging only */, LOGOUT_COOKIE = PREFIX + "sfbb_logout_pending";
+  const SESSION_EVENT = "sc.session.event", LOGOUT_KEY = "sc.logout.pending", PREFIX = document.documentElement?.dataset?.cookiePrefix || "", LOGOUT_COOKIE = PREFIX + "sfbb_logout_pending";
   let sessionIdentity = null, sessionLocked = false, sessionInvalid = false, sessionGeneration = 0;
   let sessionCheck = null, sessionCheckedAt = 0, sessionEnabled = false, sessionSignedOut = goSignIn, logoutTask = null, cookieDomain = "";
   const sessionClearers = new Set(), sessionWaiters = new Set();
@@ -538,7 +538,7 @@
     if (!box && document.body) {
       box = el("dialog", { id: "sc-session-shield", role: "status", "aria-live": "polite" }, loadingView(message), el("button", { type: "button", onclick: retrySession, hidden: true }, "Try again"));
       box.addEventListener("cancel", event => event.preventDefault());
-      document.body.prepend(box); // Tab carries on from here once it closes: from the end of the page it would leave the page, which locks it again
+      document.body.prepend(box); // First, so Tab goes on into the page and not out of it
     }
     if (box) {
       box.toggleAttribute("data-quiet", quiet);
