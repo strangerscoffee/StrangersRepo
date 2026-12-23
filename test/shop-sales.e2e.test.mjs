@@ -101,6 +101,14 @@ for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 84
     await p.locator(".shop-all").getByText(/of espresso in drinks/).waitFor();
     await p.locator(".shop-all").getByText(/Discounts given £\d+ \(10% off full price\)/).waitFor();
     await p.locator(".shop-all").getByText(/Zettle fees £[\d.]+ \([\d.]+% of card\) · Paid into the bank £[\d.,]+/).waitFor();
+    // Hide figures blurs every shop's figures, not only All shops; shop names stay readable.
+    await p.evaluate(() => document.documentElement.setAttribute("data-hide-figures", ""));
+    const blur = await p.evaluate(() => [...document.querySelectorAll(".shop-card")].map(card => ({
+      name: getComputedStyle(card.querySelector("h4")).filter,
+      figures: [...card.querySelectorAll(".shop-money, .shop-change, .hint:not(.shop-more)")].map(e => getComputedStyle(e).filter) })));
+    assert.ok(blur.length >= 2, "shop cards and All shops");
+    for (const card of blur) { assert.equal(card.name, "none"); assert.ok(card.figures.length && card.figures.every(f => /blur/.test(f)), JSON.stringify(card)); }
+    await p.evaluate(() => document.documentElement.removeAttribute("data-hide-figures"));
     await noOverflow(p);
     await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"]').click();
     await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"][aria-pressed="true"]').waitFor();
