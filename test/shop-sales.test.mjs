@@ -110,3 +110,19 @@ test("the Roastery shop counts at wholesale prices; till sales stay apart in the
   assert.equal((await call("GET", "/api/admin/wholesale/insights/shops/retail?from=x&to=y")).status, 400);
 });
 
+
+test("any period with a comparison: each shop's totals, all shops together and day by day", async () => {
+  const d = await ok("GET", `/api/admin/wholesale/insights/shops?from=${back(2)}&to=${back(1)}&cfrom=${back(5)}&cto=${back(3)}`);
+  const perDay = { grams: 2 * 250 + 500 + 3 * 250, pence: 1800 + 1600 + 3 * 900, bags: 2 + 1 + 3 };
+  assert.deepEqual(site(d, "site-dove").total, { grams: 2 * 1000, pence: 2 * 3400, bags: 6 });
+  assert.deepEqual(site(d, "site-dove").compare, { grams: 3 * 1000, pence: 3 * 3400, bags: 9 });
+  assert.deepEqual(d.total, { grams: 2 * perDay.grams, pence: 2 * perDay.pence, bags: 2 * perDay.bags }, "left-out shops aren't in All shops");
+  assert.deepEqual(d.compareTotal, { grams: 3 * perDay.grams, pence: 3 * perDay.pence, bags: 3 * perDay.bags });
+  assert.deepEqual(d.days.map(x => x.day), [back(2), back(1)]);
+  assert.equal(d.compareDays.length, 3);
+  assert.equal(d.days[0].pence, perDay.pence);
+  const none = await ok("GET", `/api/admin/wholesale/insights/shops?from=${back(1)}&to=${back(1)}`);
+  assert.equal(none.compare, null); assert.equal(none.compareTotal, null); assert.equal(site(none, "site-dove").compare, null);
+  for (const q of [`from=${back(1)}&to=${back(2)}`, "from=2020-01-01&to=2026-12-01", `from=${back(1)}&to=${back(1)}&cfrom=x&cto=y`])
+    assert.equal((await call("GET", `/api/admin/wholesale/insights/shops?${q}`)).status, 400, q);
+});
