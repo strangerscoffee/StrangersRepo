@@ -166,7 +166,11 @@ for (const [name, viewport, scheme] of [["phone, light", { width: 390, height: 8
     const p = await ctx.newPage(), errors = []; p.on("pageerror", e => errors.push(String(e)));
     await p.goto(srv.base + "/admin#payment-hub/reconciliation?tool=sales");
     await p.locator('[data-act="wh-ins-sales-view"][data-id="retail"]').waitFor();
-    await p.getByText("Includes the Roastery shop at wholesale prices.").waitFor();
+    await p.getByText(/Businesses we invoice only/).waitFor();
+    await p.locator('[data-act="wh-ins-sales-shops"][data-id="all"]').click();
+    await p.getByText(/Includes our own shops at wholesale prices/).waitFor();
+    await p.locator('[data-act="wh-ins-sales-shops"][data-id="all"][aria-pressed="true"]').waitFor();
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "the switch fits");
     await p.locator('[data-act="wh-ins-sales-view"][data-id="retail"]').click();
     await p.getByRole("heading", { name: "Retail (shop tills)" }).waitFor();
     await p.locator(".ins-sales-detail").getByRole("heading", { name: /^Dove Street/ }).waitFor();
