@@ -27,8 +27,9 @@ export function defaultRole(name: string): ShopRole {
 }
 
 export interface ZettleLine { name?: unknown; variantName?: unknown; quantity?: unknown; unitPrice?: unknown }
-export interface ZettlePurchase { site?: { uuid?: unknown; displayName?: unknown } | null; products?: ZettleLine[] | null }
-export interface DayRow { site: string; product: string; qty: number; pence: number }
+export interface ZettlePurchase { site?: { uuid?: unknown; displayName?: unknown } | null; products?: ZettleLine[] | null; amount?: unknown }
+/** `pence`: what was charged, after discounts (the owner's request, 23 Dec 2026); `discount`: what discounts took off. */
+export interface DayRow { site: string; product: string; qty: number; pence: number; discount: number }
 export interface SiteSeen { uuid: string; name: string }
 
 /** A product's name as sold: its name, plus the option chosen (often the bag size) when there is one. */
@@ -38,21 +39,30 @@ export function productName(line: ZettleLine) {
   return (variant && variant.toLowerCase() !== name.toLowerCase() ? `${name} – ${variant}` : name).slice(0, 160);
 }
 
-/** One day's receipts → totals per shop and product. Refunds carry negative quantities, so they take sales back. */
+/** One day's receipts → totals per shop and product. Refunds carry negative quantities, so they take sales back.
+ *  Each line is counted at what was charged: the receipt's own total (`amount`, after line and whole-receipt
+ *  discounts) shared over its lines by their full prices, the rest being discount. Never more than the full price,
+ *  so anything added on top (a tip) isn't counted as a sale. */
 export function aggregateDay(purchases: ZettlePurchase[]) {
   const rows = new Map<string, DayRow>(), sites = new Map<string, string>();
   for (const p of purchases) {
     const uuid = typeof p.site?.uuid === "string" && /^[\w-]{1,64}$/.test(p.site.uuid) ? p.site.uuid : "none";
     const name = typeof p.site?.displayName === "string" && p.site.displayName.trim() ? p.site.displayName.trim().slice(0, 80) : "No shop recorded";
     sites.set(uuid, name);
-    for (const line of p.products || []) {
+    const lines = (p.products || []).flatMap(line => {
       const qty = Number(line.quantity), price = Number(line.unitPrice);
-      if (!Number.isFinite(qty) || qty === 0) continue;
-      const product = productName(line), key = uuid + "\u0000" + product;
-      const row = rows.get(key) || { site: uuid, product, qty: 0, pence: 0 };
-      row.qty += qty; row.pence += Number.isFinite(price) ? Math.round(qty * price) : 0;
+      return Number.isFinite(qty) && qty !== 0 ? [{ product: productName(line), qty, full: Number.isFinite(price) ? Math.round(qty * price) : 0 }] : [];
+    });
+    const gross = lines.reduce((t, l) => t + l.full, 0), amount = Number(p.amount);
+    const charged = !Number.isFinite(amount) || !gross ? gross : gross > 0 ? Math.max(0, Math.min(gross, Math.round(amount))) : Math.min(0, Math.max(gross, Math.round(amount)));
+    let left = charged;
+    lines.forEach((l, i) => {
+      const pence = i === lines.length - 1 ? left : gross ? Math.round(l.full * charged / gross) : 0;
+      left -= pence;
+      const key = uuid + "\u0000" + l.product, row = rows.get(key) || { site: uuid, product: l.product, qty: 0, pence: 0, discount: 0 };
+      row.qty += l.qty; row.pence += pence; row.discount += l.full - pence;
       rows.set(key, row);
-    }
+    });
   }
   return { rows: [...rows.values()].filter(r => r.qty !== 0 || r.pence !== 0), sites: [...sites].map(([uuid, name]): SiteSeen => ({ uuid, name })) };
 }

@@ -19,7 +19,7 @@ before(async () => {
     rs.setHeader("content-type", "application/json");
     if (rq.url === "/token") return rs.end(JSON.stringify({ access_token: "tok" }));
     if (rq.url.startsWith("/purchases/v2")) return rs.end(JSON.stringify({ purchases: [
-      { site: { uuid: "dove", displayName: "Dove Street" }, products: [{ name: "Bom Jesus", variantName: "500g", quantity: "1", unitPrice: 1600 }, { name: "Flat White", quantity: "2", unitPrice: 350 }] },
+      { site: { uuid: "dove", displayName: "Dove Street" }, amount: 2070, products: [{ name: "Bom Jesus", variantName: "500g", quantity: "1", unitPrice: 1600 }, { name: "Flat White", quantity: "2", unitPrice: 350 }] },
       { site: { uuid: "pot", displayName: "Pottergate" }, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "2", unitPrice: 900 }] },
       { site: { uuid: "jar", displayName: "Jarrolds" }, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "1", unitPrice: 900 }] },
     ] }));
@@ -98,6 +98,7 @@ for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 84
     await p.getByText(/compared with/).waitFor();
     await p.locator(".shop-all").getByRole("heading", { name: "All shops" }).waitFor();
     await p.locator(".shop-all").getByText(/of espresso in drinks/).waitFor();
+    await p.locator(".shop-all").getByText(/Discounts given £\d+ \(10% off full price\)/).waitFor();
     await noOverflow(p);
     await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"]').click();
     await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"][aria-pressed="true"]').waitFor();
