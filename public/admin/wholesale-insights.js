@@ -31,6 +31,11 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   // How each period is named in "… on the … before", "in the last …" and "… before".
   const PERIOD_WORDS = { mtd: { cmp: "the same days last month", now: "this month so far", before: "the same days last month" }, lastmonth: { cmp: "the month before", now: "last month", before: "the month before" } };
   let period = "13", measure = "pence", data = null, stock = {}, loadedAt = 0, loadedFor = null;
+  // Sales reports: billed customers only (the default), or including our own shops as if billed (the owner's request,
+  // 23 Dec 2026). Only Sales reports reads the billed figures; the roast plan and forecast always use everything.
+  let includeShops = false;
+  try { includeShops = localStorage.getItem("sc.admin.salesShops") === "all"; } catch { /* private browsing */ }
+  const billedView = () => workspace === "sales" && !includeShops;
   // One customer at a time (their key from the customer list), or everyone.
   let customer = null, workspace = "roast", operationsView = "roast", generation = 0, selection = 0;
   let accountingYear = "", accountingAccount = "", accountingMonth = "", viewRevision = 0, sessionRevision = 0;
@@ -38,21 +43,22 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   const roastExpanded = new Set();
   // Cache period and unit changes only while the report remains open. Roastery can change its inputs elsewhere.
   async function load(read) {
-    if (!$(".ins-workspace") || !data || loadedFor !== customer || Date.now() - loadedAt > 60000) {
-      const running = ++generation, requested = customer;
+    const scope = billedView() ? "billed" : "all", key = (customer || "") + "|" + scope, query = p => p.length ? "?" + p.join("&") : "";
+    if (!$(".ins-workspace") || !data || loadedFor !== key || Date.now() - loadedAt > 60000) {
+      const running = ++generation, requested = customer, billed = scope === "billed" ? ["billed=1"] : [];
       try {
-        const result = await read(root + (requested ? "?customer=" + encodeURIComponent(requested) : ""));
+        const result = await read(root + query([...(requested ? ["customer=" + encodeURIComponent(requested)] : []), ...billed]));
         if (running !== generation) return null;
         data = result;
       } catch (error) {
         if (running !== generation) return null;
         // A failed scoped read is not evidence that the customer disappeared.
         if (!requested || error.status !== 404 || error.code !== "not_found") throw error;
-        const result = await read(root);
+        const result = await read(root + query(billed));
         if (running !== generation) return null;
         customer = null; data = result; toast(error.message);
       }
-      loadedAt = Date.now(); loadedFor = customer;
+      loadedAt = Date.now(); loadedFor = (customer || "") + "|" + scope;
     }
     return data;
   }
@@ -702,7 +708,8 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     return html`<div class="ins-sales-register${salesDetailOpen ? " ins-sales-open" : ""}">
       <section class="group glass iw-panel ins-sales-queue" aria-label="Sales report controls"><div class="ph-work-head">
         <div class="segwrap ins-periods"><div class="seg" data-sc-slider="admin-insights-period" role="group" aria-label="Period">${PERIODS.map(([id, label]) => html`<button type="button" data-act="wh-ins-period" data-id="${id}" aria-pressed="${period === id}">${label}</button>`)}</div></div></div>
-        <section class="ph-queue-group"><h4>Wholesale sales by coffee</h4><p class="hint ins-sales-note">Includes the Roastery shop at wholesale prices. Till sales are under Retail.</p>
+        <div class="segwrap ins-shops-switch"><div class="seg" role="group" aria-label="Whose sales">${[["billed", "Billed customers"], ["all", "Including our shops"]].map(([id, label]) => html`<button type="button" data-act="wh-ins-sales-shops" data-id="${id}" aria-pressed="${String(includeShops === (id === "all"))}">${label}</button>`)}</div></div>
+        <section class="ph-queue-group"><h4>Wholesale sales by coffee</h4><p class="hint ins-sales-note">${includeShops ? "Includes our own shops at wholesale prices, as if they were billed. Till sales are under Retail." : `Businesses we invoice only. ${data.ownShops?.length ? `Our own shops (${data.ownShops.join(", ")} and the Roastery shop) are left out.` : "Our own shops are left out."}`}</p>
           ${rows.length ? html`<div class="iw-list">${rows.map(([key, values]) => html`<button class="item ph-row" type="button" data-act="wh-ins-sales-coffee" data-id="${key}" ${salesCoffee === key ? raw('data-selected="true" aria-current="true"') : ""}>
             <span class="ic acc" aria-hidden="true">${svg("coffee")}</span><span class="tx"><b>${titleOf(key)}</b><span class="ins-private-value">${kg(values[0])}</span></span><strong class="ins-private-value num">${money(values[1])}</strong></button>`)}</div>`
             : html`<p class="hint ins-sales-empty">${empty ? "No sales to show yet" : "No coffee sold in this period."}</p>`}</section>
@@ -1281,6 +1288,11 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
         }
       }
       if (name === "wh-ins-period" && PERIODS.some(([v]) => v === id) && period !== id) { period = id; await showSelection(); }
+      if (name === "wh-ins-sales-shops" && ["billed", "all"].includes(id) && includeShops !== (id === "all")) {
+        includeShops = id === "all";
+        try { localStorage.setItem("sc.admin.salesShops", id); } catch { /* private browsing */ }
+        await showSelection();
+      }
       if (name === "wh-ins-pick" && data) openPicker();
       if (name === "wh-ins-customer") await choose(id);
       if (name === "wh-ins-measure" && ["pence", "grams"].includes(id) && measure !== id) { measure = id; await showSelection(); }

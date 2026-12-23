@@ -452,3 +452,4 @@ html[data-hide-figures] .ins-sales-detail :is(.ins-section[aria-labelledby=insFc
 
 .shop-sales .shop-cats { flex-wrap: wrap; margin-top: 8px; }
 .shop-sales .shop-sub { margin: 12px 0 4px; font-size: 15px; }
+.ins-shops-switch{margin-top:8px}

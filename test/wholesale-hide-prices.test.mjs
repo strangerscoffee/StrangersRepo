@@ -65,3 +65,18 @@ test("Admin hides prices from one business: the page is told showPrices:false, n
 test("staff previews always show prices", async () => {
   assert.equal((await call("GET", "/api/wholesale/session")).body.showPrices, true);
 });
+
+test("Sales reports: billed customers leave our own shops out; everything else still counts them", async () => {
+  await setHidden(true);
+  const placed = await order([line("kilo", 6)]);
+  assert.equal(placed.result.status, 201, placed.result.text);
+  const has = report => report.customers.some(c => c.name === "Strangers Shop");
+  const all = (await call("GET", "/api/admin/wholesale/insights")).body;
+  assert.ok(has(all), "the roast plan and forecast count our own shops");
+  const billed = (await call("GET", "/api/admin/wholesale/insights?billed=1")).body;
+  assert.equal(billed.billed, true);
+  assert.deepEqual(billed.ownShops, ["Strangers Shop"]);
+  assert.ok(!has(billed), "billed customers only");
+  await setHidden(false);
+  assert.ok(has((await call("GET", "/api/admin/wholesale/insights?billed=1")).body), "a business we bill again counts again");
+});
