@@ -144,7 +144,8 @@ async function calculateInsights(env: Env, today: string, only: string | null, b
   const until = s.historyUntil && site.first && s.historyUntil > site.first ? site.first : s.historyUntil || site.first;
   const { lines: history, span, unreviewed } = await historyLines(env, until);
   // Shops whose Zettle sales count as demand (the Roastery shop by default), like a customer.
-  const shop = await (await import("./shopSales")).shopLines(env);
+  const shopSales = await import("./shopSales");
+  const [shop, espresso] = await Promise.all([shopSales.shopLines(env), only ? Promise.resolve(null) : shopSales.shopEspresso(env, today)]);
   // Billed customers only (the owner's request, 23 Dec 2026): Sales reports can leave out our own shops, whose coffee
   // is otherwise counted at wholesale prices as if billed: their trade orders, their QuickBooks history and the shops' tills.
   const own = billed ? await ownShops(env) : null;
@@ -165,6 +166,7 @@ async function calculateInsights(env: Env, today: string, only: string | null, b
   const proposal = forecastProposal(dispatch);
   const fingerprint = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(proposal)));
   const dispatchForecastKey = Array.from(new Uint8Array(fingerprint), byte => byte.toString(16).padStart(2, "0")).join("");
+  if (result.roast) (result.roast as any).espresso = espresso;
   return { ...result, dispatch, dispatchForecastKey, customer, palette, settings: s, billed, ...(own ? { ownShops: own.list } : {}), sources: { siteOrders: site.count, firstSiteOrder: site.first, historyRows: span?.n || 0, historyFirst: span?.first || null, historyLast: span?.last || null, historyUntil: until, historyUsed: history.length, shopLines: shop.length, unreviewedProducts: unreviewed } };
 }
 

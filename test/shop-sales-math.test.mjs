@@ -1,7 +1,7 @@
 // Shop sales from Zettle: the pure sums (src/shopSalesMath.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { aggregateDay, defaultRole, productName, ukMidnight, addDays, packOf, wholesaleBagPrice } from "../src/shopSalesMath.ts";
+import { aggregateDay, defaultRole, productName, ukMidnight, addDays, packOf, wholesaleBagPrice, espressoGrams } from "../src/shopSalesMath.ts";
 
 test("UK midnight is 00:00 GMT in winter and 23:00 UTC the day before in summer", () => {
   assert.equal(new Date(ukMidnight("2025-01-15")).toISOString(), "2025-01-15T00:00:00.000Z");
@@ -32,7 +32,7 @@ test("a day's receipts add up per shop and product, options name the bag, refund
     { products: [{ name: "Bom Jesus 500g", quantity: "1", unitPrice: 1600 }] },
   ]);
   const get = (site, product) => rows.find(r => r.site === site && r.product === product);
-  assert.deepEqual(get("dove", "Bom Jesus – 250g"), { site: "dove", product: "Bom Jesus – 250g", qty: 2, pence: 1800 });
+  assert.deepEqual(get("dove", "Bom Jesus – 250g"), { site: "dove", product: "Bom Jesus – 250g", qty: 2, pence: 1800, discount: 0 });
   assert.equal(get("pot", "Bom Jesus – 250g").qty, 3);
   assert.equal(get("none", "Bom Jesus 500g").qty, 1);
   assert.deepEqual(sites.map(s => s.name).sort(), ["Dove Street", "No shop recorded", "Pottergate"]);
@@ -50,5 +50,27 @@ test("wholesale bag prices: the coffee's own price, 500 g pro rata, past coffees
   assert.equal(price("a", 500), 1000);
   assert.equal(price(null, 1000), 2200, "average 1 kg price, white labels left out");
   assert.equal(price("gone", 250), (600 * 4 + 700 * 4) / 2 / 4, "average 250 g price per kg, back to a bag");
+});
+
+test("espresso in drinks: 19 g each espresso drink, nothing for filter, tea, plain chai or extras", () => {
+  for (const d of ["Latte", "Flat White", "Cappucino", "Cortardo", "Mocha", "Espresso", "Espresso – Macchiato", "Long Black", "Bam", "Wam", "Iced Coffee – Iced Latte", "Iced Coffee – Espresso & Tonic", "Dirty Chai", "+1 SHOT"])
+    assert.equal(espressoGrams(d), 19, d);
+  for (const d of ["Filter – Small", "Tea", "Chai Latte", "Iced Coffee – Iced Chai", "Hot Chocolate", "OAT", "Syrup – Caramel", "Babychino", "Kids HC", "Bom Jesus – 250g", "Pastry", "Bamboo cup"])
+    assert.equal(espressoGrams(d), 0, d);
+});
+
+test("sales count at what was charged: the receipt's total shared over its lines, the rest is discount", () => {
+  const dove = { uuid: "dove", displayName: "Dove Street" };
+  const { rows } = aggregateDay([
+    // 10% off the whole receipt: £12.50 of full price, £11.25 charged.
+    { site: dove, amount: 1125, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "1", unitPrice: 900 }, { name: "Flat White", quantity: "1", unitPrice: 350 }] },
+    { site: dove, amount: 350, products: [{ name: "Flat White", quantity: "1", unitPrice: 350 }] },
+    { site: dove, amount: 400, products: [{ name: "Flat White", quantity: "1", unitPrice: 350 }] }, // a tip on top isn't a sale
+    { site: dove, amount: -810, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "-1", unitPrice: 900 }] }, // refund of a discounted bag
+  ]);
+  const get = product => rows.find(r => r.product === product);
+  assert.equal(get("Bom Jesus – 250g"), undefined, "sold at £8.10 after 10% off, then refunded at £8.10: nothing left");
+  assert.deepEqual(get("Flat White"), { site: "dove", product: "Flat White", qty: 3, pence: 315 + 350 + 350, discount: 35 });
+  assert.equal(rows.reduce((t, r) => t + r.pence, 0), 1125 + 350 + 350 - 810);
 });
 

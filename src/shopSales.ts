@@ -9,11 +9,11 @@ import { catalogue } from "./wholesaleCatalogue";
 import { suggestMapping, type Mapping, type SaleLine } from "./insightsMath";
 import { zettleBases, zettleConfigured, zettleToken } from "./zettle";
 import {
-  SHOP_ROLES, SHOP_SALES_FROM, addDays, wholesaleBagPrice, aggregateDay, defaultRole, packOf, productName, ukDayOf, ukMidnight,
+  SHOP_ROLES, SHOP_SALES_FROM, addDays, espressoGrams, wholesaleBagPrice, aggregateDay, defaultRole, packOf, productName, ukDayOf, ukMidnight,
   type ShopRole, type ZettlePurchase,
 } from "./shopSalesMath";
 
-const HOUR = 3600000, LEASE = 4 * 60000, TODAY_EVERY = 15 * 60000;
+const HOUR = 3600000, LEASE = 4 * 60000, TODAY_EVERY = 15 * 60000, REREAD_DAYS = 20;
 
 export async function migrateShopSales(env: Env) {
   const sql = [
@@ -55,6 +55,18 @@ export async function migrateShopToday(env: Env) {
     const again = new Set((await env.DB.prepare("PRAGMA table_info(shop_sales_sync)").all<{ name: string }>()).results.map(c => c.name));
     if (!/duplicate column name/i.test(String(error)) || !again.has("today_at")) throw error;
   }
+}
+
+/** Discounts (the owner's request, 23 Dec 2026): each row keeps what discounts took off, and every day already read
+ *  is read again from the start (`reread_day`, beside the normal reads) so past sales count at what was charged. */
+export async function migrateShopDiscounts(env: Env) {
+  const cols = async (t: string) => new Set((await env.DB.prepare(`PRAGMA table_info(${t})`).all<{ name: string }>()).results.map(c => c.name));
+  for (const [table, column, type] of [["shop_sales_days", "discount", "INTEGER NOT NULL DEFAULT 0"], ["shop_sales_sync", "reread_day", "TEXT"]]) {
+    if ((await cols(table)).has(column)) continue;
+    try { await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`).run(); }
+    catch (error) { if (!/duplicate column name/i.test(String(error)) || !(await cols(table)).has(column)) throw error; }
+  }
+  await env.DB.prepare("UPDATE shop_sales_sync SET reread_day=? WHERE id=1 AND next_day IS NOT NULL").bind(SHOP_SALES_FROM).run();
 }
 
 export const NO_CATEGORY = "No category";
@@ -112,7 +124,7 @@ async function readDay(env: Env, token: string, day: string): Promise<ZettlePurc
 async function saveDay(env: Env, day: string, purchases: ZettlePurchase[], coffees: { id: string; name: string; title: string }[]) {
   const { rows, sites } = aggregateDay(purchases), now = Date.now();
   const stmts = [env.DB.prepare("DELETE FROM shop_sales_days WHERE day=?").bind(day)];
-  for (const r of rows) stmts.push(env.DB.prepare("INSERT INTO shop_sales_days (day, site, product, qty, pence) VALUES (?, ?, ?, ?, ?)").bind(day, r.site, r.product, r.qty, r.pence));
+  for (const r of rows) stmts.push(env.DB.prepare("INSERT INTO shop_sales_days (day, site, product, qty, pence, discount) VALUES (?, ?, ?, ?, ?, ?)").bind(day, r.site, r.product, r.qty, r.pence, r.discount));
   for (const s of sites) stmts.push(env.DB.prepare(`INSERT INTO shop_sales_sites (uuid, name, role) VALUES (?, ?, ?)
     ON CONFLICT(uuid) DO UPDATE SET name=excluded.name WHERE name<>excluded.name`).bind(s.uuid, s.name, defaultRole(s.name)));
   for (const product of new Set(rows.map(r => r.product))) {
@@ -149,6 +161,14 @@ export async function syncShopSales(env: Env, now = Date.now(), { maxDays = 12, 
       await saveDay(env, today, await readDay(env, token, today), coffees); days++;
       await env.DB.prepare("UPDATE shop_sales_sync SET today_at=? WHERE id=1").bind(now).run();
     }
+    // Reading every earlier day again (after discounts were added), alongside the usual reads.
+    const reread = await env.DB.prepare("SELECT reread_day FROM shop_sales_sync WHERE id=1").first<{ reread_day: string | null }>();
+    let again = reread?.reread_day && reread.reread_day < firstDay(env) ? firstDay(env) : reread?.reread_day || null;
+    for (let n = 0; again && again < recent && n < REREAD_DAYS; n++) {
+      await saveDay(env, again, await readDay(env, token, again), coffees); days++;
+      again = addDays(again, 1);
+      await env.DB.prepare("UPDATE shop_sales_sync SET reread_day=? WHERE id=1").bind(again < recent ? again : null).run();
+    }
   } catch (e) {
     error = e instanceof ApiError ? e.message : "Couldn't read sales from Zettle. It will try again.";
     if (!(e instanceof ApiError)) console.warn("Zettle shop sales", e);
@@ -160,6 +180,17 @@ export async function syncShopSales(env: Env, now = Date.now(), { maxDays = 12, 
 
 type ProductRow = { product: string; data: string; reviewed: number };
 const coffeeKey = (m: Mapping) => m.coffee || "other:" + m.title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+/** About how much espresso the shops that count as demand use in drinks a week: the last 28 full days, over 4. */
+export async function shopEspresso(env: Env, today: string) {
+  const rows = await env.DB.prepare(`SELECT s.name, d.product, SUM(d.qty) AS qty FROM shop_sales_days d
+    JOIN shop_sales_sites s ON s.uuid=d.site AND s.role='demand' WHERE d.day>=? AND d.day<? GROUP BY s.name, d.product`)
+    .bind(addDays(today, -28), today).all<{ name: string; product: string; qty: number }>().catch(() => ({ results: [] as never[] }));
+  const shops = new Map<string, number>();
+  for (const r of rows.results) { const g = espressoGrams(r.product) * r.qty; if (g) shops.set(r.name, (shops.get(r.name) || 0) + g); }
+  const grams = [...shops.values()].reduce((t, g) => t + g, 0);
+  return grams > 0 ? { gramsPerWeek: Math.round(grams / 4), shops: [...shops.keys()], gramsPerDrink: 19 } : null;
+}
 
 /** Sales lines for Insights from the shops that count as demand: checked coffee products only, valued at wholesale. */
 export async function shopLines(env: Env): Promise<SaleLine[]> {
@@ -179,24 +210,31 @@ export async function shopLines(env: Env): Promise<SaleLine[]> {
   return lines;
 }
 
-type Totals = { grams: number; pence: number; bags: number };
-const zero = (): Totals => ({ grams: 0, pence: 0, bags: 0 });
+type Totals = { grams: number; pence: number; bags: number; discount: number };
+const zero = (): Totals => ({ grams: 0, pence: 0, bags: 0, discount: 0 });
 
 /** Takings for a period by day, shop and category (every product, drinks and food too), and the checked coffee
  *  products by shop for bags, kg and the coffee tables. `hidden` categories are left out of everything. */
 type Hidden = { has(category: string): boolean };
 async function period(env: Env, from: string, to: string, hidden: Hidden) {
-  const [takings, coffee] = await env.DB.batch([
-    env.DB.prepare(`SELECT d.day, d.site, COALESCE(c.category, '') AS category, SUM(d.pence) AS pence, SUM(d.qty) AS qty FROM shop_sales_days d
+  const [takings, coffee, drinks] = await env.DB.batch([
+    env.DB.prepare(`SELECT d.day, d.site, COALESCE(c.category, '') AS category, SUM(d.pence) AS pence, SUM(d.qty) AS qty, SUM(d.discount) AS discount FROM shop_sales_days d
       LEFT JOIN shop_sales_categories c ON c.product=d.product WHERE d.day>=? AND d.day<=? GROUP BY d.day, d.site, category`).bind(from, to),
     env.DB.prepare(`SELECT d.site, COALESCE(c.category, '') AS category, p.data, SUM(d.qty) AS qty, SUM(d.pence) AS pence FROM shop_sales_days d
       JOIN shop_sales_products p ON p.product=d.product AND p.reviewed=1 AND json_extract(p.data,'$.grams')>0
       LEFT JOIN shop_sales_categories c ON c.product=d.product
       WHERE d.day>=? AND d.day<=? GROUP BY d.site, d.product`).bind(from, to),
+    env.DB.prepare("SELECT site, product, SUM(qty) AS qty FROM shop_sales_days WHERE day>=? AND day<=? GROUP BY site, product").bind(from, to),
   ]);
   const name = (c: string) => c || NO_CATEGORY;
+  const espresso = new Map<string, number>();
+  for (const r of drinks.results as { site: string; product: string; qty: number }[]) {
+    const g = espressoGrams(r.product) * r.qty;
+    if (g) espresso.set(r.site, (espresso.get(r.site) || 0) + g);
+  }
   return {
-    takings: (takings.results as { day: string; site: string; category: string; pence: number; qty: number }[]).map(r => ({ ...r, category: name(r.category) })),
+    espresso,
+    takings: (takings.results as { day: string; site: string; category: string; pence: number; qty: number; discount: number }[]).map(r => ({ ...r, category: name(r.category) })),
     coffee: (coffee.results as { site: string; category: string; data: string; qty: number; pence: number }[]).flatMap(r => {
       if (hidden.has(name(r.category))) return [];
       try { const m: Mapping = JSON.parse(r.data); return [{ ...r, m, grams: Math.round(r.qty * m.grams) }]; } catch { return []; }
@@ -211,7 +249,7 @@ async function period(env: Env, from: string, to: string, hidden: Hidden) {
 async function overview(env: Env, from: string, to: string, cfrom: string | null, cto: string | null, hidden: Hidden, only: string | null = null) {
   const today = ukDayOf(Date.now()), monthsFrom = addDays(today, -365).slice(0, 7) + "-01";
   const [sync, sites, check, monthly] = await env.DB.batch([
-    env.DB.prepare("SELECT next_day, refreshed_at, today_at, last_run, last_error, categories_at, categories_error FROM shop_sales_sync WHERE id=1"),
+    env.DB.prepare("SELECT next_day, refreshed_at, today_at, last_run, last_error, categories_at, categories_error, reread_day FROM shop_sales_sync WHERE id=1"),
     env.DB.prepare("SELECT uuid, name, role FROM shop_sales_sites ORDER BY role='off', name"),
     env.DB.prepare("SELECT COUNT(*) AS n FROM shop_sales_products WHERE reviewed=0 AND json_extract(data,'$.coffee') IS NOT NULL"),
     env.DB.prepare(`SELECT d.site, substr(d.day,1,7) AS month, SUM(d.qty*json_extract(p.data,'$.grams')) AS grams FROM shop_sales_days d
@@ -221,7 +259,7 @@ async function overview(env: Env, from: string, to: string, cfrom: string | null
   const [now, before] = await Promise.all([period(env, from, to, hidden), cfrom && cto ? period(env, cfrom, cto, hidden) : Promise.resolve(null)]);
   const siteRows = sites.results as { uuid: string; name: string; role: ShopRole }[];
   const shown = new Set(siteRows.filter(s => s.role !== "off").map(s => s.uuid));
-  const state = sync.results[0] as { next_day: string | null; refreshed_at: number | null; today_at: number | null; last_run: number | null; last_error: string | null; categories_at: number | null; categories_error: string | null } | undefined;
+  const state = sync.results[0] as { reread_day: string | null; next_day: string | null; refreshed_at: number | null; today_at: number | null; last_run: number | null; last_error: string | null; categories_at: number | null; categories_error: string | null } | undefined;
   type Coffee = { key: string; title: string; grams: number; pence: number; bags: Record<string, number> };
   type Cat = { name: string; pence: number; qty: number };
   const bySite = new Map<string, Map<string, Coffee>>(), siteTotal = new Map<string, Totals>(), siteCompare = new Map<string, Totals>(), siteCats = new Map<string, Map<string, Cat>>();
@@ -231,8 +269,8 @@ async function overview(env: Env, from: string, to: string, cfrom: string | null
     if (shown.has(r.site)) { const c = get(categories, r.category, () => ({ name: r.category, pence: 0, qty: 0 })); c.pence += r.pence; c.qty += r.qty; }
     if (hidden.has(r.category)) continue;
     const sc = get(get(siteCats, r.site, () => new Map<string, Cat>()), r.category, () => ({ name: r.category, pence: 0, qty: 0 })); sc.pence += r.pence; sc.qty += r.qty;
-    get(siteTotal, r.site, zero).pence += r.pence;
-    if (shown.has(r.site)) { total.pence += r.pence; days.set(r.day, (days.get(r.day) || 0) + r.pence); }
+    const st = get(siteTotal, r.site, zero); st.pence += r.pence; st.discount += r.discount || 0;
+    if (shown.has(r.site)) { total.pence += r.pence; total.discount += r.discount || 0; days.set(r.day, (days.get(r.day) || 0) + r.pence); }
   }
   for (const r of now.coffee) {
     const coffees = get(bySite, r.site, () => new Map<string, Coffee>()), key = coffeeKey(r.m);
@@ -243,13 +281,14 @@ async function overview(env: Env, from: string, to: string, cfrom: string | null
   }
   for (const r of before?.takings || []) {
     if (hidden.has(r.category)) continue;
-    get(siteCompare, r.site, zero).pence += r.pence;
-    if (shown.has(r.site)) { compareTotal.pence += r.pence; compareDays.set(r.day, (compareDays.get(r.day) || 0) + r.pence); }
+    const sc = get(siteCompare, r.site, zero); sc.pence += r.pence; sc.discount += r.discount || 0;
+    if (shown.has(r.site)) { compareTotal.pence += r.pence; compareTotal.discount += r.discount || 0; compareDays.set(r.day, (compareDays.get(r.day) || 0) + r.pence); }
   }
   for (const r of before?.coffee || []) {
     const t = get(siteCompare, r.site, zero); t.grams += r.grams; t.bags += r.qty;
     if (shown.has(r.site)) { compareTotal.grams += r.grams; compareTotal.bags += r.qty; }
   }
+  const espressoTotal = (m: Map<string, number> | undefined) => Math.round([...(m || new Map()).entries()].filter(([site]) => shown.has(site)).reduce((t, [, g]) => t + g, 0));
   const series = (a: string, b: string, m: Map<string, number>) => { const out = []; for (let d = a; d <= b; d = addDays(d, 1)) out.push({ day: d, pence: m.get(d) || 0 }); return out; };
   const months = new Map<string, { month: string; grams: number }[]>();
   for (const r of monthly.results as { site: string; month: string; grams: number }[])
@@ -260,6 +299,7 @@ async function overview(env: Env, from: string, to: string, cfrom: string | null
     configured: zettleConfigured(env), from: first, periodFrom: from, periodTo: to, today,
     compare: before ? { from: cfrom, to: cto } : null,
     sync: { through: state?.next_day && state.next_day > first ? addDays(state.next_day, -1) : null, caughtUp: !!state?.next_day && state.next_day >= recent && !!state.refreshed_at,
+      rereadingFrom: state?.reread_day || null,
       refreshedAt: Math.max(state?.refreshed_at || 0, state?.today_at || 0) || null, lastRun: state?.last_run || null, error: state?.last_error || null },
     categoryStatus: { readAt: state?.categories_at || null, error: state?.categories_error || null },
     categories: [...categories.values()].sort(byPence).map(c => ({ ...c, hidden: hidden.has(c.name) })),
@@ -267,9 +307,11 @@ async function overview(env: Env, from: string, to: string, cfrom: string | null
     toCheck: (check.results[0] as { n: number } | undefined)?.n || 0,
     sites: siteRows.map(s => ({
       ...s, total: siteTotal.get(s.uuid) || zero(), compare: before ? siteCompare.get(s.uuid) || zero() : null,
+      espressoGrams: Math.round(now.espresso.get(s.uuid) || 0),
       categories: [...(siteCats.get(s.uuid)?.values() || [])].sort(byPence),
       coffees: [...(bySite.get(s.uuid)?.values() || [])].sort((a, b) => b.grams - a.grams), months: months.get(s.uuid) || [] })),
     total, compareTotal: before ? compareTotal : null,
+    espresso: { grams: espressoTotal(now.espresso), compare: before ? espressoTotal(before.espresso) : null, gramsPerDrink: 19 },
     days: series(from, to, days), compareDays: before ? series(cfrom!, cto!, compareDays) : null,
   };
 }

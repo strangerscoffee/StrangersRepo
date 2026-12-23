@@ -19,7 +19,7 @@ before(async () => {
     rs.setHeader("content-type", "application/json");
     if (rq.url === "/token") return rs.end(JSON.stringify({ access_token: "tok" }));
     if (rq.url.startsWith("/purchases/v2")) return rs.end(JSON.stringify({ purchases: [
-      { site: { uuid: "dove", displayName: "Dove Street" }, products: [{ name: "Bom Jesus", variantName: "500g", quantity: "1", unitPrice: 1600 }, { name: "Flat White", quantity: "2", unitPrice: 350 }] },
+      { site: { uuid: "dove", displayName: "Dove Street" }, amount: 2070, products: [{ name: "Bom Jesus", variantName: "500g", quantity: "1", unitPrice: 1600 }, { name: "Flat White", quantity: "2", unitPrice: 350 }] },
       { site: { uuid: "pot", displayName: "Pottergate" }, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "2", unitPrice: 900 }] },
       { site: { uuid: "jar", displayName: "Jarrolds" }, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "1", unitPrice: 900 }] },
     ] }));
@@ -97,6 +97,8 @@ for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 84
     await p.getByRole("button", { name: "Show", exact: true }).click();
     await p.getByText(/compared with/).waitFor();
     await p.locator(".shop-all").getByRole("heading", { name: "All shops" }).waitFor();
+    await p.locator(".shop-all").getByText(/of espresso in drinks/).waitFor();
+    await p.locator(".shop-all").getByText(/Discounts given £\d+ \(10% off full price\)/).waitFor();
     await noOverflow(p);
     await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"]').click();
     await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"][aria-pressed="true"]').waitFor();
@@ -179,3 +181,21 @@ for (const [name, viewport, scheme] of [["phone, light", { width: 390, height: 8
     await ctx.close();
   });
 }
+
+test("the weekly roast plan has its own line for espresso in the Roastery shop's drinks", async () => {
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, colorScheme: "dark" });
+  const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
+  const p = await ctx.newPage(), errors = []; p.on("pageerror", e => errors.push(String(e)));
+  await p.goto(srv.base + "/admin#wholesale/insights");
+  await p.locator(".ins-workspace").waitFor();
+  await p.locator('[data-act="wh-ins-view"][data-id="roast"]').click();
+  await p.locator("#insRoast").waitFor();
+  await p.getByText(/of espresso for Dove Street drinks/).waitFor();
+  await p.getByText("Weekly forecast and batch calculation", { exact: true }).click();
+  const row = p.locator('[data-roast="shop-espresso"]');
+  await row.waitFor();
+  assert.match(await row.innerText(), /Espresso for Dove Street drinks/);
+  assert.ok(Number(await row.locator("[data-batches]").innerText()) >= 1);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});
