@@ -27,7 +27,8 @@ export function defaultRole(name: string): ShopRole {
 }
 
 export interface ZettleLine { name?: unknown; variantName?: unknown; quantity?: unknown; unitPrice?: unknown }
-export interface ZettlePurchase { site?: { uuid?: unknown; displayName?: unknown } | null; products?: ZettleLine[] | null; amount?: unknown }
+export interface ZettlePayment { uuid?: unknown; amount?: unknown; type?: unknown }
+export interface ZettlePurchase { site?: { uuid?: unknown; displayName?: unknown } | null; products?: ZettleLine[] | null; amount?: unknown; payments?: ZettlePayment[] | null }
 /** `pence`: what was charged, after discounts (the owner's request, 23 Dec 2026); `discount`: what discounts took off. */
 export interface DayRow { site: string; product: string; qty: number; pence: number; discount: number }
 export interface SiteSeen { uuid: string; name: string }
@@ -65,6 +66,54 @@ export function aggregateDay(purchases: ZettlePurchase[]) {
     });
   }
   return { rows: [...rows.values()].filter(r => r.qty !== 0 || r.pence !== 0), sites: [...sites].map(([uuid, name]): SiteSeen => ({ uuid, name })) };
+}
+
+const siteOf = (p: ZettlePurchase) => typeof p.site?.uuid === "string" && /^[\w-]{1,64}$/.test(p.site.uuid) ? p.site.uuid : "none";
+
+/** How a day's receipts were paid, per shop (the owner's request, 23 Dec 2026: what to expect in the bank):
+ *  card and PayPal payments, which Zettle pays into the bank, cash, and anything else (gift cards, invoices…).
+ *  Amounts include tips. `payments` maps each card payment's id to its shop, to find Zettle's fee for it. */
+export interface PayRow { site: string; card: number; cash: number; other: number; cardCount: number }
+export function paymentsOfDay(purchases: ZettlePurchase[]) {
+  const rows = new Map<string, PayRow>(), payments = new Map<string, string>();
+  for (const p of purchases) {
+    const site = siteOf(p), row = rows.get(site) || { site, card: 0, cash: 0, other: 0, cardCount: 0 };
+    for (const pay of Array.isArray(p.payments) ? p.payments : []) {
+      const amount = Math.round(Number(pay?.amount)), type = typeof pay?.type === "string" ? pay.type.toUpperCase() : "";
+      if (!Number.isFinite(amount)) continue;
+      if (/CASH/.test(type)) row.cash += amount;
+      else if (!/GIFT/.test(type) && /CARD|PAYPAL|QRC|VENMO/.test(type)) {
+        row.card += amount; row.cardCount++;
+        if (typeof pay.uuid === "string" && pay.uuid) payments.set(pay.uuid.toLowerCase(), site);
+      } else row.other += amount;
+    }
+    rows.set(site, row);
+  }
+  return { rows: [...rows.values()].filter(r => r.card || r.cash || r.other), payments };
+}
+
+/** Zettle's fees for one day's card payments, per shop. Zettle lists each fee (negative, positive when a refund
+ *  gives it back) against the payment it was for, in the preliminary account and, once settled, the liquid one;
+ *  the liquid record wins so a fee is never counted twice. Fees for payments on other days are left out. */
+export interface FeeTxn { originatorTransactionUuid?: unknown; originatingTransactionUuid?: unknown; amount?: unknown }
+export function feesOfDay(payments: Map<string, string>, liquid: FeeTxn[], preliminary: FeeTxn[]) {
+  const sum = (list: FeeTxn[]) => {
+    const m = new Map<string, number>();
+    for (const t of list) {
+      const id = String(t.originatorTransactionUuid ?? t.originatingTransactionUuid ?? "").toLowerCase(), amount = Number(t.amount);
+      if (id && Number.isFinite(amount)) m.set(id, (m.get(id) || 0) + amount);
+    }
+    return m;
+  };
+  const settled = sum(liquid), pending = sum(preliminary), out = new Map<string, { fees: number; count: number }>();
+  for (const [id, site] of payments) {
+    const amount = settled.has(id) ? settled.get(id)! : pending.get(id);
+    if (amount === undefined) continue;
+    const r = out.get(site) || { fees: 0, count: 0 };
+    r.fees += -Math.round(amount); r.count++;
+    out.set(site, r);
+  }
+  return out;
 }
 
 export const packOf = (grams: number) => grams === 250 ? "quarter" : grams === 500 ? "half" : grams === 1000 ? "kilo" : "other";

@@ -12,13 +12,15 @@ const library = [
   { name: "Flat White", category: { name: "Coffee drinks" }, variants: [] },
 ];
 const reads = [];
+let financeRefused = false;
 const ukDay = ms => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
 const today = ukDay(Date.now());
 const back = n => ukDay(Date.parse(today + "T12:00:00Z") - n * 86400000);
 const dove = { uuid: "site-dove", displayName: "Dove Street" }, pot = { uuid: "site-pot", displayName: "Pottergate" }, ber = { uuid: "site-ber", displayName: "Ber Street" };
 const dayOfSales = () => [
-  { site: dove, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "2", unitPrice: 900 }, { name: "Flat White", quantity: "1", unitPrice: 350 }] },
-  { site: dove, products: [{ name: "Bom Jesus 500g", quantity: "1", unitPrice: 1600 }] },
+  { site: dove, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "2", unitPrice: 900 }, { name: "Flat White", quantity: "1", unitPrice: 350 }],
+    payments: [{ uuid: "PAY-CARD-1", type: "IZETTLE_CARD", amount: 2150 }] },
+  { site: dove, products: [{ name: "Bom Jesus 500g", quantity: "1", unitPrice: 1600 }], payments: [{ uuid: "pay-cash-1", type: "IZETTLE_CASH", amount: 1600 }] },
   { site: dove, amount: 0, products: [{ name: "Staff coffee", quantity: "1", unitPrice: 300 }] }, // given away: all discount
   { site: pot, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "3", unitPrice: 900 }] },
   { site: ber, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "5", unitPrice: 900 }] },
@@ -39,6 +41,11 @@ before(async () => {
       const q = new URL(rq.url, "http://x").searchParams, start = Date.parse(q.get("startDate") + "Z");
       reads.push(ukDay(start + 2 * 3600000));
       return rs.end(JSON.stringify({ purchases: dayOfSales() }));
+    }
+    if (rq.url.startsWith("/v2/accounts/")) {
+      if (financeRefused) { rs.statusCode = 403; return rs.end("{}"); }
+      // The same fee in both accounts (pending, then settled) and one for a payment on another day: counted once, and not at all.
+      return rs.end(JSON.stringify([{ originatorTransactionUuid: "pay-card-1", amount: -37, originatorTransactionType: "PAYMENT_FEE" }, { originatorTransactionUuid: "someone-else", amount: -99 }]));
     }
     if (rq.url.startsWith("/organizations/self/products/v2")) { if (productsRefused) { rs.statusCode = 403; return rs.end("{}"); } return rs.end(JSON.stringify(library)); }
     rs.statusCode = 404; rs.end("{}");
@@ -166,3 +173,19 @@ test("about how much espresso went into drinks: on each shop and in the roast pl
   assert.deepEqual(insights.roast.espresso, { gramsPerWeek: Math.round(6 * 19 / 4), shops: ["Dove Street"], gramsPerDrink: 19 }, "the last 28 full days, over 4");
 });
 
+
+test("card payments, cash and Zettle's fees per shop: what's paid into the bank", async () => {
+  await ok("POST", "/api/admin/wholesale/insights/shops/sync", {});
+  const d = await ok("GET", `/api/admin/wholesale/insights/shops?from=${today}&to=${today}`);
+  const m = site(d, "site-dove").money;
+  assert.deepEqual({ card: m.card, cash: m.cash, fees: m.fees, bank: m.bank, feesRead: m.feesRead }, { card: 2150, cash: 1600, fees: 37, bank: 2113, feesRead: true }, "one fee, counted once, against its own payment");
+  assert.equal(d.money.card, 2150, "All shops: shops left out aren't counted");
+  assert.equal(d.feeStatus.error, null);
+  financeRefused = true;
+  await ok("POST", "/api/admin/wholesale/insights/shops/sync", {});
+  const refused = await ok("GET", `/api/admin/wholesale/insights/shops?from=${today}&to=${today}`);
+  assert.equal(site(refused, "site-dove").money.feesRead, false, "fees not read: no bank figure");
+  assert.match(refused.feeStatus.error, /Finance \(read\)/);
+  assert.equal(site(refused, "site-dove").total.pence > 0, true, "sales are still read");
+  financeRefused = false;
+});

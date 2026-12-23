@@ -19,10 +19,11 @@ before(async () => {
     rs.setHeader("content-type", "application/json");
     if (rq.url === "/token") return rs.end(JSON.stringify({ access_token: "tok" }));
     if (rq.url.startsWith("/purchases/v2")) return rs.end(JSON.stringify({ purchases: [
-      { site: { uuid: "dove", displayName: "Dove Street" }, amount: 2070, products: [{ name: "Bom Jesus", variantName: "500g", quantity: "1", unitPrice: 1600 }, { name: "Flat White", quantity: "2", unitPrice: 350 }] },
+      { site: { uuid: "dove", displayName: "Dove Street" }, amount: 2070, products: [{ name: "Bom Jesus", variantName: "500g", quantity: "1", unitPrice: 1600 }, { name: "Flat White", quantity: "2", unitPrice: 350 }], payments: [{ uuid: "pay-1", type: "IZETTLE_CARD", amount: 2070 }] },
       { site: { uuid: "pot", displayName: "Pottergate" }, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "2", unitPrice: 900 }] },
       { site: { uuid: "jar", displayName: "Jarrolds" }, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "1", unitPrice: 900 }] },
     ] }));
+    if (rq.url.startsWith("/v2/accounts/")) return rs.end(JSON.stringify([{ originatorTransactionUuid: "pay-1", amount: -36 }]));
     if (rq.url.startsWith("/organizations/self/products/v2")) return rs.end(JSON.stringify([
       { name: "Bom Jesus", category: { name: "Retail coffee" }, variants: [{ name: "500g" }, { name: "250g" }] },
       { name: "Flat White", category: { name: "Coffee drinks" }, variants: [] }]));
@@ -99,6 +100,7 @@ for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 84
     await p.locator(".shop-all").getByRole("heading", { name: "All shops" }).waitFor();
     await p.locator(".shop-all").getByText(/of espresso in drinks/).waitFor();
     await p.locator(".shop-all").getByText(/Discounts given £\d+ \(10% off full price\)/).waitFor();
+    await p.locator(".shop-all").getByText(/Zettle fees £[\d.]+ \([\d.]+% of card\) · Paid into the bank £[\d.,]+/).waitFor();
     await noOverflow(p);
     await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"]').click();
     await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"][aria-pressed="true"]').waitFor();
