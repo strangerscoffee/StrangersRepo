@@ -7,11 +7,12 @@ import { ApiError, json, type Env } from "./http";
 
 const OAUTH = "https://oauth.zettle.com";
 const PURCHASES = "https://purchase.izettle.com";
+const PRODUCTS = "https://products.izettle.com";
 const SITE_WORDS = /site|location|store|shop|unit|register|device|terminal|organi[sz]ation|venue|branch/i;
 
 export function zettleBases(env: Env) {
   const test = env.SLACK_TEST_HOOKS === "1" && env.ZETTLE_TEST_URL;
-  return test ? { oauth: env.ZETTLE_TEST_URL!, purchases: env.ZETTLE_TEST_URL! } : { oauth: OAUTH, purchases: PURCHASES };
+  return test ? { oauth: env.ZETTLE_TEST_URL!, purchases: env.ZETTLE_TEST_URL!, products: env.ZETTLE_TEST_URL! } : { oauth: OAUTH, purchases: PURCHASES, products: PRODUCTS };
 }
 
 export function zettleConfigured(env: Env) {
