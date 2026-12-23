@@ -268,15 +268,16 @@ export function buildCustomerSummaries({ today, lines, open }: { today: string; 
   return customers.summaries(titles);
 }
 
+export const DAILY_MONTHS = 25;
 export function buildInsights(input: { today: string; lines: SaleLine[]; open: OpenLine[]; settings: InsightSettings; ahead?: number; customers?: ReturnType<typeof buildCustomerSummaries> }) {
   const { today, lines, open, settings, customers } = input, ahead = input.ahead ?? 8;
   const thisWeek = mondayOf(today), nextWeek = addDays(thisWeek, 7);
   const titles = new Map<string, string>();
   const coffeeStarts = new Map<string, string>();
   const weeks = new Map<string, WeekRow & { orderSet: Set<string> }>();
-  // Day by day from the 1st of the month before last (the owner's request, 17 Dec 2026), for Month to date and Last
-  // month and the same spans before them. `week` holds the day so the page sums these rows like weeks.
-  const daysFrom = addMonths(today.slice(0, 7) + "-01", -2);
+  // Day by day for the last 25 months (the owner's requests, 17 and 23 Dec 2026), for Month to date, Last month and
+  // custom dates, and the same spans before them or a year before. `week` holds the day so the page sums these rows like weeks.
+  const daysFrom = addMonths(today.slice(0, 7) + "-01", -DAILY_MONTHS);
   const dayRows = new Map<string, WeekRow & { orderSet: Set<string> }>();
   const customerTotals = customerAccumulator(today);
   let first: string | null = null, firstSale: string | null = null;
