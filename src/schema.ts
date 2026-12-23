@@ -1208,6 +1208,10 @@ const MIGRATIONS: Migration[] = [
     const { migrateShopSales } = await import("./shopSales");
     await migrateShopSales(env);
   } },
+  { id: 129, name: "Shop sales categories", run: async env => {
+    const { migrateShopCategories } = await import("./shopSales");
+    await migrateShopCategories(env);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

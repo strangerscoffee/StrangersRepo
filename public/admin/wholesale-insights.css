@@ -450,3 +450,6 @@ html[data-hide-figures] .ins-sales-detail :is(.ins-section[aria-labelledby=insFc
 .shop-sales .shop-axis { display: flex; justify-content: space-between; }
 .shop-sales .shop-settings { margin-top: 12px; }
 
+.shop-sales .shop-cats { flex-wrap: wrap; margin-top: 8px; }
+.shop-sales .shop-cats .btn[aria-pressed="false"] { opacity: .75; text-decoration: line-through; }
+.shop-sales .shop-sub { margin: 12px 0 4px; font-size: 15px; }

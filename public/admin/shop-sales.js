@@ -15,8 +15,9 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
   const COMPARES = [["year", "Last year"], ["previous", "Previous period"], ["none", "No comparison"]];
   const COMPARE_WORDS = { year: "last year", previous: "the previous period" };
   const KEY = "sc.admin.shopSales";
-  let pick = { period: "month", compare: "year", from: "", to: "" }, syncing = false, settingsOpen = false;
+  let pick = { period: "month", compare: "year", from: "", to: "", hidden: [] }, syncing = false, settingsOpen = false;
   try { pick = { ...pick, ...JSON.parse(localStorage.getItem(KEY) || "{}") }; } catch { /* private browsing */ }
+  if (!Array.isArray(pick.hidden)) pick.hidden = [];
   const remember = () => { try { localStorage.setItem(KEY, JSON.stringify(pick)); } catch { /* private browsing */ } };
   const today = () => window.SC?.londonToday?.() || new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date());
   const shift = (iso, days) => new Date(Date.parse(iso + "T12:00:00Z") + days * 864e5).toISOString().slice(0, 10);
@@ -64,10 +65,10 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
   }
 
   function coffeeTable(site) {
-    if (!site.coffees.length) return html`<p class="hint">No checked coffee sold in this period.</p>`;
+    if (!site.coffees.length) return "";
     const sizes = [...new Set(site.coffees.flatMap(c => Object.keys(c.bags)))].sort((a, b) => Number(a) - Number(b));
     const total = site.coffees.reduce((t, c) => t + c.grams, 0);
-    return html`<div class="ins-table-wrap" tabindex="0" role="region" aria-label="${site.name}: coffee sold"><table class="ins-table">
+    return html`<h5 class="shop-sub">Coffee bags</h5><div class="ins-table-wrap" tabindex="0" role="region" aria-label="${site.name}: coffee sold"><table class="ins-table">
       <thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Weight</th>${sizes.map(s => html`<th scope="col" class="num">${size(s)} bags</th>`)}<th scope="col" class="num">Till sales</th></tr></thead>
       <tbody>${site.coffees.map(c => html`<tr><th scope="row">${c.title}</th><td class="num">${kg(c.grams)}</td>${sizes.map(s => html`<td class="num">${c.bags[s] ? n(c.bags[s]) : "–"}</td>`)}<td class="num">${money(c.pence)}</td></tr>`)}</tbody>
       <tfoot><tr><th scope="row">Total</th><td class="num">${kg(total)}</td>${sizes.map(() => html`<td></td>`)}<td class="num">${money(site.coffees.reduce((t, c) => t + c.pence, 0))}</td></tr></tfoot></table></div>`;
@@ -82,7 +83,7 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
 
   function roleButtons(site) {
     return html`<div class="w-queue-controls" role="group" aria-label="How ${site.name} counts">${ROLES.map(([role, label]) =>
-      html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-role" data-id="${site.uuid}:${role}" aria-pressed="${site.role === role}">${label}</button>`)}</div>`;
+      html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-role" data-id="${site.uuid}:${role}" aria-pressed="${String(site.role === role)}">${label}</button>`)}</div>`;
   }
 
   // Change against the comparison period: arrow and words, never colour alone.
@@ -95,7 +96,23 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
     if (!pct) return html`<p class="shop-change">Same as ${against} (${money(then.pence)})</p>`;
     return html`<p class="shop-change ${pct > 0 ? "up" : "down"}">${pct > 0 ? "▲" : "▼"} ${Math.abs(pct)}% ${pct > 0 ? "up" : "down"} on ${against} (${money(then.pence)})</p>`;
   }
-  const figures = (t, then) => html`<p class="shop-money">${pounds(t.pence)}</p><p class="hint">${n(t.bags)} ${t.bags === 1 ? "bag" : "bags"} · ${kg(t.grams)}</p>${change(t, then)}`;
+  const figures = (t, then) => html`<p class="shop-money">${pounds(t.pence)}</p><p class="hint">${t.bags ? `${n(t.bags)} ${t.bags === 1 ? "bag" : "bags"} of coffee · ${kg(t.grams)}` : "No coffee bags"}</p>${change(t, then)}`;
+
+  // Category switches (Zettle's own categories): every category on unless switched off, so a new one shows.
+  function categorySwitches(d) {
+    const note = d.categoryStatus.error ? html`<p class="ins-note" role="status">${d.categoryStatus.error}</p>`
+      : !d.categoryStatus.readAt ? html`<p class="hint">Categories are read from Zettle with the next sales update.</p>` : "";
+    if (!d.categories.length) return note;
+    return html`${note}<div class="w-queue-controls shop-cats" role="group" aria-label="Categories">
+      <button class="btn sm soft" type="button" data-act="wh-ins-shop-cats-all" aria-pressed="${String(!pick.hidden.length)}">All categories</button>
+      ${d.categories.map(c => html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-cat" data-id="${c.name}" aria-pressed="${String(!c.hidden)}">${c.name}</button>`)}</div>`;
+  }
+  function categoryTable(site) {
+    if (!site.categories.length) return html`<p class="hint">No sales in this period.</p>`;
+    return html`<div class="ins-table-wrap" tabindex="0" role="region" aria-label="${site.name}: takings by category"><table class="ins-table">
+      <thead><tr><th scope="col">Category</th><th scope="col" class="num">Items</th><th scope="col" class="num">Takings</th></tr></thead>
+      <tbody>${site.categories.map(c => html`<tr><th scope="row">${c.name}</th><td class="num">${n(c.qty)}</td><td class="num">${money(c.pence)}</td></tr>`)}</tbody></table></div>`;
+  }
 
   // Till sales by day (by week past two months, by month past a year), the comparison as a line behind.
   function chart(d) {
@@ -110,7 +127,7 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
     const y = v => (40 - v / max * 38).toFixed(2);
     const line = d.compareDays ? buckets.map((b, i) => `${(i * w + w / 2).toFixed(2)},${y(b.then)}`).join(" ") : "";
     const unit = size === 1 ? "day" : size === 7 ? "week" : "month";
-    return html`<figure class="shop-chart"><figcaption class="hint">Till sales of bagged coffee by ${unit}, all shops${d.compareDays ? html`. <span class="shop-key">Line: ${COMPARE_WORDS[pick.compare]}</span>` : ""}</figcaption>
+    return html`<figure class="shop-chart"><figcaption class="hint">Takings by ${unit}, all shops${d.compareDays ? html`. <span class="shop-key">Line: ${COMPARE_WORDS[pick.compare]}</span>` : ""}</figcaption>
       <svg viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Till sales by ${unit}, highest ${money(Math.max(...buckets.map(b => b.pence)))}">
         ${buckets.map((b, i) => html`<rect x="${(i * w + w * 0.12).toFixed(2)}" y="${y(b.pence)}" width="${(w * 0.76).toFixed(2)}" height="${(40 - y(b.pence)).toFixed(2)}" rx="0.6"><title>${b.label}: ${money(b.pence)}${b.then != null ? `, ${COMPARE_WORDS[pick.compare]} ${money(b.then)}` : ""}</title></rect>`)}
         ${line ? html`<polyline points="${line}" fill="none" vector-effect="non-scaling-stroke"/>` : ""}</svg>
@@ -128,7 +145,7 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
   async function view() {
     const r = range();
     let d;
-    try { d = await api("GET", `${root}?from=${r.from}&to=${r.to}${r.compare ? `&cfrom=${r.compare[0]}&cto=${r.compare[1]}` : ""}`); }
+    try { d = await api("GET", `${root}?from=${r.from}&to=${r.to}${r.compare ? `&cfrom=${r.compare[0]}&cto=${r.compare[1]}` : ""}${pick.hidden.length ? `&hide=${encodeURIComponent(JSON.stringify(pick.hidden))}` : ""}`); }
     catch (error) { return html`<p class="err" role="alert">${error.message}</p>`; }
     const shown = d.sites.filter(s => s.role !== "off"), off = d.sites.filter(s => s.role === "off");
     return html`<section class="ins-section glass shop-sales" aria-labelledby="shopSalesTitle">
@@ -139,14 +156,15 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
       ${settingsOpen ? settings(d) : ""}
       <div class="shop-filters">
         <div class="w-queue-controls" role="group" aria-label="Period">${PERIODS.map(([id, label]) =>
-          html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-period" data-id="${id}" aria-pressed="${pick.period === id}">${label}</button>`)}</div>
+          html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-period" data-id="${id}" aria-pressed="${String(pick.period === id)}">${label}</button>`)}</div>
         ${pick.period === "custom" ? html`<div class="shop-custom" role="group" aria-label="Custom dates"><label>From <input type="date" id="shopFrom" min="${d.from}" max="${d.today}" value="${r.from}" required></label>
           <label>To <input type="date" id="shopTo" min="${d.from}" max="${d.today}" value="${r.to}" required></label><button class="btn sm" type="button" data-act="wh-ins-shop-custom">Show</button></div>` : ""}
         <div class="w-queue-controls" role="group" aria-label="Compare with">${COMPARES.map(([id, label]) =>
-          html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-compare" data-id="${id}" aria-pressed="${pick.compare === id}">${label}</button>`)}</div>
+          html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-compare" data-id="${id}" aria-pressed="${String(pick.compare === id)}">${label}</button>`)}</div>
       </div>
-      <p class="hint shop-period">Bagged coffee, ${spanText(r.from, r.to)}${r.compare ? `, compared with ${spanText(...r.compare)}` : ""}. Drinks and anything set to Not coffee are left out.${r.compare && r.compare[0] < d.from ? ` Sales before ${day(d.from)} aren't loaded, so the comparison may be incomplete.` : ""}</p>
-      ${shown.length ? html`<div class="shop-cards">${shown.map(site => html`<details class="shop-card"><summary><h4>${site.name}</h4>${figures(site.total, site.compare)}<span class="hint shop-more">Coffees</span></summary>${coffeeTable(site)}</details>`)}</div>
+      ${categorySwitches(d)}
+      <p class="hint shop-period">Takings at the tills including VAT, ${spanText(r.from, r.to)}${r.compare ? `, compared with ${spanText(...r.compare)}` : ""}${pick.hidden.length ? `. Not counted: ${pick.hidden.join(", ")}` : ""}.${r.compare && r.compare[0] < d.from ? ` Sales before ${day(d.from)} aren't loaded, so the comparison may be incomplete.` : ""}</p>
+      ${shown.length ? html`<div class="shop-cards">${shown.map(site => html`<details class="shop-card"><summary><h4>${site.name}</h4>${figures(site.total, site.compare)}<span class="hint shop-more">Details</span></summary>${categoryTable(site)}${coffeeTable(site)}</details>`)}</div>
         <div class="shop-card shop-all"><h4>All shops</h4>${figures(d.total, d.compareTotal)}</div>
         ${chart(d)}`
         : html`<p class="hint">No shops yet. They appear once the first sales are read.</p>`}
@@ -214,6 +232,8 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
       if (!from || !to || from > to) { toast("Choose a start date before the end date."); return; }
       pick = { ...pick, period: "custom", from, to }; remember(); await rerender();
     }
+    if (name === "wh-ins-shop-cats-all") { pick.hidden = []; remember(); await rerender(); }
+    if (name === "wh-ins-shop-cat" && id) { pick.hidden = pick.hidden.includes(id) ? pick.hidden.filter(x => x !== id) : [...pick.hidden, id]; remember(); await rerender(); }
     if (name === "wh-ins-shop-settings") { settingsOpen = !settingsOpen; await rerender(); }
     if (name === "wh-ins-shop-products") await openProducts();
     if (name === "wh-ins-shop-role") {
