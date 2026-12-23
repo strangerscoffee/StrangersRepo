@@ -22,10 +22,15 @@ export function zettleConfigured(env: Env) {
 export async function zettleToken(env: Env): Promise<string> {
   const body = new URLSearchParams({
     grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-    client_id: env.ZETTLE_CLIENT_ID!, assertion: env.ZETTLE_API_KEY!,
+    // Pasted secrets can pick up spaces or a new line at either end.
+    client_id: env.ZETTLE_CLIENT_ID!.trim(), assertion: env.ZETTLE_API_KEY!.replace(/\s+/g, ""),
   });
   const res = await fetch(zettleBases(env).oauth + "/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body });
-  if (!res.ok) throw new ApiError(502, "zettle_refused", `Zettle refused the API key (${res.status}). Check the client ID and API key in Cloudflare.`);
+  if (!res.ok) {
+    // Zettle's own reason code (such as invalid_grant or invalid_client), letters and underscores only: never the key.
+    const reason = String((await res.json<{ error?: unknown }>().catch(() => ({} as { error?: unknown }))).error || "").replace(/[^a-z_]/gi, "").slice(0, 40);
+    throw new ApiError(502, "zettle_refused", `Zettle refused the API key (${res.status}${reason ? `, ${reason}` : ""}). Check the client ID and API key in Cloudflare: they must come from the same key.`);
+  }
   const data = await res.json<{ access_token?: string }>().catch(() => ({} as { access_token?: string }));
   if (!data.access_token) throw new ApiError(502, "zettle_refused", "Zettle gave no access token.");
   return data.access_token;
