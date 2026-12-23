@@ -33,11 +33,17 @@ export async function migrateShopSales(env: Env) {
 /** Each Zettle product's category (the owner's request, 23 Dec 2026), read from the Zettle product library, which
  *  needs the key to also have READ:PRODUCT. Keyed by the same product names the sales use. */
 export async function migrateShopCategories(env: Env) {
-  await env.DB.batch([
-    env.DB.prepare("CREATE TABLE IF NOT EXISTS shop_sales_categories (product TEXT PRIMARY KEY, category TEXT NOT NULL)"),
-    env.DB.prepare("ALTER TABLE shop_sales_sync ADD COLUMN categories_at INTEGER"),
-    env.DB.prepare("ALTER TABLE shop_sales_sync ADD COLUMN categories_error TEXT"),
-  ]);
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS shop_sales_categories (product TEXT PRIMARY KEY, category TEXT NOT NULL)").run();
+  const columns = async () => new Set((await env.DB.prepare("PRAGMA table_info(shop_sales_sync)").all<{ name: string }>()).results.map(c => c.name));
+  const has = await columns();
+  for (const [column, type] of [["categories_at", "INTEGER"], ["categories_error", "TEXT"]]) {
+    if (has.has(column)) continue;
+    try { await env.DB.prepare(`ALTER TABLE shop_sales_sync ADD COLUMN ${column} ${type}`).run(); }
+    catch (error) {
+      // Another request may have added it since the first look.
+      if (!/duplicate column name/i.test(String(error)) || !(await columns()).has(column)) throw error;
+    }
+  }
 }
 
 export const NO_CATEGORY = "No category";
