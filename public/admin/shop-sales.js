@@ -98,7 +98,8 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
     if (!pct) return html`<p class="shop-change">Same as ${against} (${money(then.pence)})</p>`;
     return html`<p class="shop-change ${pct > 0 ? "up" : "down"}">${pct > 0 ? "▲" : "▼"} ${Math.abs(pct)}% ${pct > 0 ? "up" : "down"} on ${against} (${money(then.pence)})</p>`;
   }
-  const figures = (t, then) => html`<p class="shop-money">${pounds(t.pence)}</p><p class="hint">${t.bags ? `${n(t.bags)} ${t.bags === 1 ? "bag" : "bags"} of coffee · ${kg(t.grams)}` : "No coffee bags"}</p>${change(t, then)}`;
+  // `espresso`: about how much coffee went into the drinks (19 g a drink), whatever categories are shown.
+  const figures = (t, then, espresso) => html`<p class="shop-money">${pounds(t.pence)}</p><p class="hint">${t.bags ? `${n(t.bags)} ${t.bags === 1 ? "bag" : "bags"} of coffee · ${kg(t.grams)}` : "No coffee bags"}</p>${espresso ? html`<p class="hint">About ${kg(espresso)} of espresso in drinks</p>` : ""}${change(t, then)}`;
 
   // Category switches (Zettle's own categories): every category on unless switched off, so a new one shows.
   function categorySwitches(d) {
@@ -166,8 +167,8 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
       </div>
       ${categorySwitches(d)}
       <p class="hint shop-period">Takings at the tills including VAT, ${spanText(r.from, r.to)}${r.compare ? `, compared with ${spanText(...r.compare)}` : ""}${pick.only ? `. ${pick.only} only` : pick.hidden.length ? `. Not counted: ${pick.hidden.join(", ")}` : ""}.${pick.period === "today" ? " Today so far, read every 15 minutes; the comparison is that whole day." : ""}${r.compare && r.compare[0] < d.from ? ` Sales before ${day(d.from)} aren't loaded, so the comparison may be incomplete.` : ""}</p>
-      ${shown.length ? html`<div class="shop-cards">${shown.map(site => html`<details class="shop-card"><summary><h4>${site.name}</h4>${figures(site.total, site.compare)}<span class="hint shop-more">Details</span></summary>${categoryTable(site)}${coffeeTable(site)}</details>`)}</div>
-        <div class="shop-card shop-all"><h4>All shops</h4>${figures(d.total, d.compareTotal)}</div>
+      ${shown.length ? html`<div class="shop-cards">${shown.map(site => html`<details class="shop-card"><summary><h4>${site.name}</h4>${figures(site.total, site.compare, site.espressoGrams)}<span class="hint shop-more">Details</span></summary>${categoryTable(site)}${coffeeTable(site)}</details>`)}</div>
+        <div class="shop-card shop-all"><h4>All shops</h4>${figures(d.total, d.compareTotal, d.espresso?.grams)}</div>
         ${chart(d)}`
         : html`<p class="hint">No shops yet. They appear once the first sales are read.</p>`}
       ${off.length && !settingsOpen ? html`<p class="hint">Left out: ${off.map(s => s.name).join(", ")}. Change this in Settings.</p>` : ""}

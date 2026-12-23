@@ -77,3 +77,16 @@ export function wholesaleBagPrice(coffees: { id: string; prices?: { quarter?: nu
     return perKg * grams / 1000;
   };
 }
+
+/** Grams of espresso a drink uses (the owner's figures, 23 Dec 2026): 19 g for each espresso drink, iced ones and
+ *  an extra shot included, Bam and Wam too; filter, tea, chai (unless dirty), hot chocolate and the like use none.
+ *  A rough estimate for the roast plan, not tied to any one coffee; decaf isn't told apart. */
+export const ESPRESSO_GRAMS = 19;
+export function espressoGrams(product: string) {
+  const p = product.toLowerCase();
+  if (/\+\s*1\s*shot|extra shot/.test(p)) return ESPRESSO_GRAMS;
+  if (/filter|batch brew|babychino|babyccino|hot choc|\bkids\b|matcha|\btea\b|syrup|\boat\b|\bmilk\b|juice|water/.test(p)) return 0;
+  if (/chai/.test(p) && !/dirty/.test(p)) return 0;
+  return /latte|flat white|cappuc|capuc|cortado|cortardo|mocha|espresso|macchiato|long black|americano|piccolo|affogato|dirty chai|\bbam\b|\bwam\b|iced coffee/.test(p) ? ESPRESSO_GRAMS : 0;
+}
+

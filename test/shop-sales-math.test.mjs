@@ -1,7 +1,7 @@
 // Shop sales from Zettle: the pure sums (src/shopSalesMath.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { aggregateDay, defaultRole, productName, ukMidnight, addDays, packOf, wholesaleBagPrice } from "../src/shopSalesMath.ts";
+import { aggregateDay, defaultRole, productName, ukMidnight, addDays, packOf, wholesaleBagPrice, espressoGrams } from "../src/shopSalesMath.ts";
 
 test("UK midnight is 00:00 GMT in winter and 23:00 UTC the day before in summer", () => {
   assert.equal(new Date(ukMidnight("2025-01-15")).toISOString(), "2025-01-15T00:00:00.000Z");
@@ -50,5 +50,12 @@ test("wholesale bag prices: the coffee's own price, 500 g pro rata, past coffees
   assert.equal(price("a", 500), 1000);
   assert.equal(price(null, 1000), 2200, "average 1 kg price, white labels left out");
   assert.equal(price("gone", 250), (600 * 4 + 700 * 4) / 2 / 4, "average 250 g price per kg, back to a bag");
+});
+
+test("espresso in drinks: 19 g each espresso drink, nothing for filter, tea, plain chai or extras", () => {
+  for (const d of ["Latte", "Flat White", "Cappucino", "Cortardo", "Mocha", "Espresso", "Espresso – Macchiato", "Long Black", "Bam", "Wam", "Iced Coffee – Iced Latte", "Iced Coffee – Espresso & Tonic", "Dirty Chai", "+1 SHOT"])
+    assert.equal(espressoGrams(d), 19, d);
+  for (const d of ["Filter – Small", "Tea", "Chai Latte", "Iced Coffee – Iced Chai", "Hot Chocolate", "OAT", "Syrup – Caramel", "Babychino", "Kids HC", "Bom Jesus – 250g", "Pastry", "Bamboo cup"])
+    assert.equal(espressoGrams(d), 0, d);
 });
 

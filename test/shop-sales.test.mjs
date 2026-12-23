@@ -156,3 +156,12 @@ test("categories come from the Zettle product library and can be switched off", 
   productsRefused = false;
 });
 
+test("about how much espresso went into drinks: on each shop and in the roast plan", async () => {
+  await ok("PUT", "/api/admin/wholesale/insights/shops/sites/site-dove", { role: "demand" });
+  const d = await ok("GET", `/api/admin/wholesale/insights/shops?from=${back(2)}&to=${back(1)}&cfrom=${back(5)}&cto=${back(3)}&only=${encodeURIComponent("Retail coffee")}`);
+  assert.equal(site(d, "site-dove").espressoGrams, 2 * 19, "one flat white a day, whatever category is shown");
+  assert.deepEqual(d.espresso, { grams: 2 * 19, compare: 3 * 19, gramsPerDrink: 19 });
+  const insights = await ok("GET", "/api/admin/wholesale/insights");
+  assert.deepEqual(insights.roast.espresso, { gramsPerWeek: Math.round(6 * 19 / 4), shops: ["Dove Street"], gramsPerDrink: 19 }, "the last 28 full days, over 4");
+});
+
