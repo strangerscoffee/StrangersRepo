@@ -97,6 +97,7 @@ for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 84
     await p.getByRole("button", { name: "Show", exact: true }).click();
     await p.getByText(/compared with/).waitFor();
     await p.locator(".shop-all").getByRole("heading", { name: "All shops" }).waitFor();
+    await p.locator(".shop-all").getByText(/of espresso in drinks/).waitFor();
     await noOverflow(p);
     await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"]').click();
     await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"][aria-pressed="true"]').waitFor();
@@ -175,3 +176,21 @@ for (const [name, viewport, scheme] of [["phone, light", { width: 390, height: 8
     await ctx.close();
   });
 }
+
+test("the weekly roast plan has its own line for espresso in the Roastery shop's drinks", async () => {
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, colorScheme: "dark" });
+  const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
+  const p = await ctx.newPage(), errors = []; p.on("pageerror", e => errors.push(String(e)));
+  await p.goto(srv.base + "/admin#wholesale/insights");
+  await p.locator(".ins-workspace").waitFor();
+  await p.locator('[data-act="wh-ins-view"][data-id="roast"]').click();
+  await p.locator("#insRoast").waitFor();
+  await p.getByText(/of espresso for Dove Street drinks/).waitFor();
+  await p.getByText("Weekly forecast and batch calculation", { exact: true }).click();
+  const row = p.locator('[data-roast="shop-espresso"]');
+  await row.waitFor();
+  assert.match(await row.innerText(), /Espresso for Dove Street drinks/);
+  assert.ok(Number(await row.locator("[data-batches]").innerText()) >= 1);
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});

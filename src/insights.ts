@@ -136,7 +136,8 @@ async function calculateInsights(env: Env, today: string, only: string | null) {
   const until = s.historyUntil && site.first && s.historyUntil > site.first ? site.first : s.historyUntil || site.first;
   const { lines: history, span, unreviewed } = await historyLines(env, until);
   // Shops whose Zettle sales count as demand (the Roastery shop by default), like a customer.
-  const shop = await (await import("./shopSales")).shopLines(env);
+  const shopSales = await import("./shopSales");
+  const [shop, espresso] = await Promise.all([shopSales.shopLines(env), only ? Promise.resolve(null) : shopSales.shopEspresso(env, today)]);
   const all = [...history, ...site.lines, ...shop];
   // One customer: their own sales, forecast and share of the roast plan; the customer list stays whole for choosing.
   const customers = only ? buildCustomerSummaries({ today, lines: all, open: site.open }) : undefined;
@@ -154,6 +155,7 @@ async function calculateInsights(env: Env, today: string, only: string | null) {
   const proposal = forecastProposal(dispatch);
   const fingerprint = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(proposal)));
   const dispatchForecastKey = Array.from(new Uint8Array(fingerprint), byte => byte.toString(16).padStart(2, "0")).join("");
+  if (result.roast) (result.roast as any).espresso = espresso;
   return { ...result, dispatch, dispatchForecastKey, customer, palette, settings: s, sources: { siteOrders: site.count, firstSiteOrder: site.first, historyRows: span?.n || 0, historyFirst: span?.first || null, historyLast: span?.last || null, historyUntil: until, historyUsed: history.length, shopLines: shop.length, unreviewedProducts: unreviewed } };
 }
 

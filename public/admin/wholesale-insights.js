@@ -295,6 +295,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       <header class="ins-head"><div><h3 id="insRoast">Dispatch roast plan</h3><p class="hint">${longDay(input.start)} to ${longDay(input.end)} · UK dates</p></div>
         <div class="row"><button class="btn sm soft" type="button" data-act="wh-ins-batch">${svg("pen")}${data.roast.batchKg} kg green → ${data.roast.yieldKg} kg roasted</button></div></header>
       ${privateReportNote()}
+      ${espressoRow() ? html`<p class="hint">Not in this plan: about ${kg(espressoRow().neededGrams)} a week of espresso for ${data.roast.espresso.shops.join(" and ")} drinks. It's a line of its own in the weekly roast plan.</p>` : ""}
       <div class="ins-private-value ins-dispatch-content">
       ${dispatchFailure ? html`<p class="ins-note" role="alert">${dispatchFailure}</p>` : ""}
       <div class="ins-dispatch-days" role="group" aria-label="Dispatch day">${result.days.map(value => html`<button type="button" class="ins-day-button" data-act="wh-ins-dispatch-day" data-id="${value.day}" aria-pressed="${value.day === chosen.day}">
@@ -419,13 +420,21 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const batches = Math.ceil(need / y - 1e-9);
     return { ...r, have, need, batches, green: batches * data.roast.batchKg, roasted: batches * data.roast.yieldKg };
   }
+  // Espresso used in the demand shops' drinks (19 g a drink, last 4 weeks' average; src/shopSales.ts shopEspresso):
+  // one line of its own, not any one coffee, because the espresso coffee changes so often (the owner's choice).
+  function espressoRow() {
+    const e = !data.customer && data.roast.espresso;
+    if (!e?.gramsPerWeek) return null;
+    return { key: "shop-espresso", espresso: true, title: `Espresso for ${e.shops.join(" and ")} drinks (about)`, openGrams: 0, forecastGrams: e.gramsPerWeek, additionalForecastGrams: e.gramsPerWeek, neededGrams: e.gramsPerWeek };
+  }
+  const roastRows = () => [...data.roast.rows, espressoRow()].filter(Boolean).map(roastRow);
   function roast() {
-    const rows = data.roast.rows.map(roastRow), totalBatches = rows.reduce((t, r) => t + r.batches, 0), green = rows.reduce((t, r) => t + r.green, 0);
+    const rows = roastRows(), totalBatches = rows.reduce((t, r) => t + r.batches, 0), green = rows.reduce((t, r) => t + r.green, 0);
     return html`<section class="ins-section glass ins-roast" aria-labelledby="insRoastWeekly"><header class="ins-head"><h3 id="insRoastWeekly">${data.customer ? `${data.customer.name}'s share of the roast` : "Roast plan"} · week of ${longDay(data.roast.week)}</h3>
       <div class="row"><button class="btn sm soft" type="button" data-act="wh-ins-batch">${svg("pen")}${data.roast.batchKg} kg batches → ${data.roast.yieldKg} kg</button><button class="btn sm soft" type="button" data-act="wh-ins-print-week" ${rows.length ? "" : raw("disabled")}>${svg("doc")}Print</button></div></header>
       <p class="hint">Unpacked orders due by next week, including backlog, plus forecast demand not already booked for next week. Later scheduled deliveries are excluded. Add roasted coffee already in stock to take it off.</p>
       ${rows.length ? html`<div class="ins-table-wrap"><table class="ins-table" id="insRoastTable"><thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Ordered, not packed</th><th scope="col" class="num">Additional expected</th><th scope="col" class="num">Total demand</th><th scope="col" class="num">In stock (kg)</th><th scope="col" class="num">Batches</th><th scope="col" class="num">Green coffee</th></tr></thead>
-        <tbody>${rows.map((r) => html`<tr data-roast="${r.key}" class="${roastExpanded.has(r.key) ? "ins-roast-expanded" : ""}"><th scope="row">${swatch(r.key, r.title)}${r.title}<button class="link ins-roast-toggle" type="button" data-act="wh-ins-roast-details" data-id="${r.key}" aria-label="Calculation for ${r.title}" aria-expanded="${roastExpanded.has(r.key)}">Calculation ${svg("chev")}</button></th><td class="num" data-label="Ordered, not packed">${kg(r.openGrams)}</td><td class="num" data-label="Additional expected">${kg(r.additionalForecastGrams ?? r.forecastGrams)}</td>
+        <tbody>${rows.map((r) => html`<tr data-roast="${r.key}" class="${roastExpanded.has(r.key) ? "ins-roast-expanded" : ""}"><th scope="row">${r.espresso ? "" : swatch(r.key, r.title)}${r.title}${r.espresso ? html`<small class="hint">${data.roast.espresso.gramsPerDrink} g a drink, the last 4 weeks' average from the tills. Roast it as whichever coffee is on espresso.</small>` : html`<button class="link ins-roast-toggle" type="button" data-act="wh-ins-roast-details" data-id="${r.key}" aria-label="Calculation for ${r.title}" aria-expanded="${roastExpanded.has(r.key)}">Calculation ${svg("chev")}</button>`}</th><td class="num" data-label="Ordered, not packed">${kg(r.openGrams)}</td><td class="num" data-label="Additional expected">${kg(r.additionalForecastGrams ?? r.forecastGrams)}</td>
           <td class="num" data-label="Total demand">${kg(r.neededGrams)}</td><td class="num" data-label="Roasted stock"><input class="ins-stock" type="number" inputmode="decimal" min="0" step="0.5" value="${stock[r.key] || ""}" placeholder="0" data-ins-stock="${r.key}" aria-label="Roasted ${r.title} in stock, kg"></td>
           <td class="num" data-label="Batches"><b data-batches>${r.batches}</b></td><td class="num" data-label="Green coffee" data-green>${r.green} kg</td></tr>`)}</tbody>
         <tfoot><tr><th scope="row">Total</th><td class="num">${kg(rows.reduce((t, r) => t + r.openGrams, 0))}</td><td class="num">${kg(rows.reduce((t, r) => t + (r.additionalForecastGrams ?? r.forecastGrams), 0))}</td><td class="num">${kg(rows.reduce((t, r) => t + r.neededGrams, 0))}</td><td></td><td class="num"><b id="insBatches">${totalBatches}</b></td><td class="num" id="insGreen">${green} kg</td></tr></tfoot></table></div>`
@@ -433,7 +442,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
   function updateRoast(key, value) {
     stock[key] = value;
-    const rows = data.roast.rows.map(roastRow), r = rows.find((x) => x.key === key), tr = document.querySelector(`[data-roast="${CSS.escape(key)}"]`);
+    const rows = roastRows(), r = rows.find((x) => x.key === key), tr = document.querySelector(`[data-roast="${CSS.escape(key)}"]`);
     if (tr && r) { tr.querySelector("[data-batches]").textContent = String(r.batches); tr.querySelector("[data-green]").textContent = `${r.green} kg`; }
     const b = $("#insBatches"), g = $("#insGreen");
     if (b) b.textContent = String(rows.reduce((t, x) => t + x.batches, 0));
@@ -442,7 +451,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   document.addEventListener("input", (e) => { const t = e.target; if (t?.dataset?.insStock !== undefined && data) updateRoast(t.dataset.insStock, t.value); });
   function printRoast() {
     if (figureHidden()) return;
-    const { el } = SC, rows = data.roast.rows.map(roastRow);
+    const { el } = SC, rows = roastRows();
     const page = el("article", { class: "wp-page" },
       el("header", { class: "wp-head" }, el("div", {}, el("p", { class: "wp-kicker" }, "Strangers Coffee · Roast plan"), el("h2", {}, `Week of ${longDay(data.roast.week)}`), el("p", { class: "wp-id" }, `${data.roast.batchKg} kg batches, about ${data.roast.yieldKg} kg roasted each`)),
         el("div", { class: "wp-when" }, el("span", {}, "Printed"), el("b", {}, new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" }).format(new Date())))),
