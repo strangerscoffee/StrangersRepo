@@ -10,10 +10,41 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
     view: "Shown here only: this shop's coffee already counts through its trade orders.",
     off: "Not shown or counted.",
   };
-  let weeks = 13, syncing = false;
+  // Periods and comparisons (the owner's request, 23 Dec 2026), remembered on this device.
+  const PERIODS = [["yesterday", "Yesterday"], ["week", "This week"], ["month", "Month to date"], ["lastmonth", "Last month"], ["custom", "Custom"]];
+  const COMPARES = [["year", "Last year"], ["previous", "Previous period"], ["none", "No comparison"]];
+  const COMPARE_WORDS = { year: "last year", previous: "the previous period" };
+  const KEY = "sc.admin.shopSales";
+  let pick = { period: "month", compare: "year", from: "", to: "" }, syncing = false, settingsOpen = false;
+  try { pick = { ...pick, ...JSON.parse(localStorage.getItem(KEY) || "{}") }; } catch { /* private browsing */ }
+  const remember = () => { try { localStorage.setItem(KEY, JSON.stringify(pick)); } catch { /* private browsing */ } };
+  const today = () => window.SC?.londonToday?.() || new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date());
+  const shift = (iso, days) => new Date(Date.parse(iso + "T12:00:00Z") + days * 864e5).toISOString().slice(0, 10);
+  const span = (a, b) => Math.round((Date.parse(b + "T12:00:00Z") - Date.parse(a + "T12:00:00Z")) / 864e5) + 1;
+  const lastOf = ym => { const [y, m] = ym.split("-").map(Number); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
+  // The same date in another month or year, kept within that month (31 Mar → 28/29 Feb, 29 Feb → 28 Feb).
+  const moved = (iso, months) => { const [y, m, d] = iso.split("-").map(Number), t = new Date(Date.UTC(y, m - 1 + months, 1)), ym = t.toISOString().slice(0, 7); return `${ym}-${String(Math.min(d, lastOf(ym))).padStart(2, "0")}`; };
+  function range() {
+    const t = today(), dow = (new Date(t + "T12:00:00Z").getUTCDay() + 6) % 7;
+    const r = pick.period === "yesterday" ? [shift(t, -1), shift(t, -1)]
+      : pick.period === "week" ? [shift(t, -dow), t]
+      : pick.period === "lastmonth" ? [moved(t.slice(0, 8) + "01", -1), shift(t.slice(0, 8) + "01", -1)]
+      : pick.period === "custom" && pick.from && pick.to && pick.from <= pick.to ? [pick.from, pick.to]
+      : pick.period === "custom" ? [moved(t, -1), t] : [t.slice(0, 8) + "01", t];
+    let c = null;
+    if (pick.compare === "year") c = [moved(r[0], -12), moved(r[1], -12)];
+    else if (pick.compare === "previous")
+      c = pick.period === "week" ? [shift(r[0], -7), shift(r[1], -7)]
+        : pick.period === "month" || pick.period === "lastmonth" ? [moved(r[0], -1), pick.period === "lastmonth" ? shift(r[0], -1) : moved(r[1], -1)]
+        : [shift(r[0], -span(...r)), shift(r[0], -1)];
+    return { from: r[0], to: r[1], compare: c };
+  }
   const n = v => new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 }).format(v);
   const kg = g => `${n(g / 1000)} kg`;
   const money = p => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP", maximumFractionDigits: 0 }).format(p / 100);
+  const pounds = p => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(p / 100);
+  const short = iso => new Date(iso + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+  const spanText = (a, b) => a === b ? day(a) : `${short(a)} to ${day(b)}`;
   const day = iso => iso ? new Date(iso + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "";
   const month = ym => new Date(ym + "-15T12:00:00Z").toLocaleDateString("en-GB", { month: "short", year: "2-digit", timeZone: "UTC" });
   const time = ms => new Date(ms).toLocaleString("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -54,22 +85,72 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
       html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-role" data-id="${site.uuid}:${role}" aria-pressed="${site.role === role}">${label}</button>`)}</div>`;
   }
 
+  // Change against the comparison period: arrow and words, never colour alone.
+  function change(now, then) {
+    if (!pick.compare || pick.compare === "none" || !then) return "";
+    const against = COMPARE_WORDS[pick.compare];
+    const during = pick.compare === "year" ? "last year" : "in the previous period";
+    if (!then.pence) return html`<p class="shop-change">${now.pence ? `No sales ${during}` : `None ${during} either`}</p>`;
+    const pct = Math.round((now.pence - then.pence) / then.pence * 100);
+    if (!pct) return html`<p class="shop-change">Same as ${against} (${money(then.pence)})</p>`;
+    return html`<p class="shop-change ${pct > 0 ? "up" : "down"}">${pct > 0 ? "▲" : "▼"} ${Math.abs(pct)}% ${pct > 0 ? "up" : "down"} on ${against} (${money(then.pence)})</p>`;
+  }
+  const figures = (t, then) => html`<p class="shop-money">${pounds(t.pence)}</p><p class="hint">${n(t.bags)} ${t.bags === 1 ? "bag" : "bags"} · ${kg(t.grams)}</p>${change(t, then)}`;
+
+  // Till sales by day (by week past two months, by month past a year), the comparison as a line behind.
+  function chart(d) {
+    const len = d.days.length, size = len > 370 ? 30 : len > 62 ? 7 : 1, buckets = [];
+    for (let i = 0; i < len; i += size) {
+      const part = d.days.slice(i, i + size), then = d.compareDays?.slice(i, i + size) || [];
+      buckets.push({ label: size === 1 ? short(part[0].day) : `${short(part[0].day)}–${short(part[part.length - 1].day)}`,
+        pence: part.reduce((t, x) => t + x.pence, 0), then: d.compareDays ? then.reduce((t, x) => t + x.pence, 0) : null });
+    }
+    if (buckets.length < 2) return "";
+    const max = Math.max(1, ...buckets.map(b => Math.max(b.pence, b.then || 0))), w = 100 / buckets.length;
+    const y = v => (40 - v / max * 38).toFixed(2);
+    const line = d.compareDays ? buckets.map((b, i) => `${(i * w + w / 2).toFixed(2)},${y(b.then)}`).join(" ") : "";
+    const unit = size === 1 ? "day" : size === 7 ? "week" : "month";
+    return html`<figure class="shop-chart"><figcaption class="hint">Till sales of bagged coffee by ${unit}, all shops${d.compareDays ? html`. <span class="shop-key">Line: ${COMPARE_WORDS[pick.compare]}</span>` : ""}</figcaption>
+      <svg viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Till sales by ${unit}, highest ${money(Math.max(...buckets.map(b => b.pence)))}">
+        ${buckets.map((b, i) => html`<rect x="${(i * w + w * 0.12).toFixed(2)}" y="${y(b.pence)}" width="${(w * 0.76).toFixed(2)}" height="${(40 - y(b.pence)).toFixed(2)}" rx="0.6"><title>${b.label}: ${money(b.pence)}${b.then != null ? `, ${COMPARE_WORDS[pick.compare]} ${money(b.then)}` : ""}</title></rect>`)}
+        ${line ? html`<polyline points="${line}" fill="none" vector-effect="non-scaling-stroke"/>` : ""}</svg>
+      <div class="shop-axis hint"><span>${buckets[0].label}</span><span>${buckets[buckets.length - 1].label}</span></div></figure>`;
+  }
+
+  function settings(d) {
+    const shown = d.sites.filter(s => s.role !== "off"), off = d.sites.filter(s => s.role === "off");
+    return html`<div class="shop-settings" id="shopSettings">
+      <div class="row"><button class="btn soft" type="button" data-act="wh-ins-shop-products">Zettle products</button>${d.configured ? html`<button class="btn soft" type="button" data-act="wh-ins-shop-sync" ${syncing ? raw("disabled") : ""}>${svg("refresh")}${syncing ? "Reading…" : "Read from Zettle now"}</button>` : ""}</div>
+      ${[...shown, ...off].map(site => html`<article class="shop-site"><h4>${site.name}</h4>${roleButtons(site)}<p class="hint">${ROLE_TEXT[site.role]}</p>${site.role !== "off" ? months(site) : ""}</article>`)}
+    </div>`;
+  }
+
   async function view() {
+    const r = range();
     let d;
-    try { d = await api("GET", `${root}?weeks=${weeks}`); }
+    try { d = await api("GET", `${root}?from=${r.from}&to=${r.to}${r.compare ? `&cfrom=${r.compare[0]}&cto=${r.compare[1]}` : ""}`); }
     catch (error) { return html`<p class="err" role="alert">${error.message}</p>`; }
     const shown = d.sites.filter(s => s.role !== "off"), off = d.sites.filter(s => s.role === "off");
     return html`<section class="ins-section glass shop-sales" aria-labelledby="shopSalesTitle">
       <header class="ins-head"><h3 id="shopSalesTitle">Shop sales from Zettle</h3>
-        <div class="w-queue-controls" role="group" aria-label="Period">${[[4, "4 weeks"], [13, "13 weeks"], [52, "52 weeks"]].map(([w, label]) =>
-          html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-weeks" data-id="${w}" aria-pressed="${weeks === w}">${label}</button>`)}</div></header>
+        <button class="btn sm soft" type="button" data-act="wh-ins-shop-settings" aria-expanded="${settingsOpen}" aria-controls="shopSettings">${svg("tune")}Settings</button></header>
       ${status(d)}
       ${d.toCheck ? html`<div class="ins-note group"><p><b>${d.toCheck === 1 ? "1 product needs" : `${d.toCheck} products need`} checking.</b> Only checked coffee products count.</p><button class="btn sm soft" type="button" data-act="wh-ins-shop-products">Check products</button></div>` : ""}
-      <div class="row"><button class="btn soft" type="button" data-act="wh-ins-shop-products">Zettle products</button>${d.configured ? html`<button class="btn soft" type="button" data-act="wh-ins-shop-sync" ${syncing ? raw("disabled") : ""}>${svg("refresh")}${syncing ? "Reading…" : "Read from Zettle now"}</button>` : ""}</div>
-      <p class="hint">Bagged coffee from ${day(d.periodFrom)} to ${day(d.today)}. Drinks and anything set to Not coffee are left out.</p>
-      ${shown.length ? shown.map(site => html`<article class="shop-site"><h4>${site.name}</h4>${roleButtons(site)}<p class="hint">${ROLE_TEXT[site.role]}</p>${coffeeTable(site)}${months(site)}</article>`)
+      ${settingsOpen ? settings(d) : ""}
+      <div class="shop-filters">
+        <div class="w-queue-controls" role="group" aria-label="Period">${PERIODS.map(([id, label]) =>
+          html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-period" data-id="${id}" aria-pressed="${pick.period === id}">${label}</button>`)}</div>
+        ${pick.period === "custom" ? html`<div class="shop-custom" role="group" aria-label="Custom dates"><label>From <input type="date" id="shopFrom" min="${d.from}" max="${d.today}" value="${r.from}" required></label>
+          <label>To <input type="date" id="shopTo" min="${d.from}" max="${d.today}" value="${r.to}" required></label><button class="btn sm" type="button" data-act="wh-ins-shop-custom">Show</button></div>` : ""}
+        <div class="w-queue-controls" role="group" aria-label="Compare with">${COMPARES.map(([id, label]) =>
+          html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-compare" data-id="${id}" aria-pressed="${pick.compare === id}">${label}</button>`)}</div>
+      </div>
+      <p class="hint shop-period">Bagged coffee, ${spanText(r.from, r.to)}${r.compare ? `, compared with ${spanText(...r.compare)}` : ""}. Drinks and anything set to Not coffee are left out.${r.compare && r.compare[0] < d.from ? ` Sales before ${day(d.from)} aren't loaded, so the comparison may be incomplete.` : ""}</p>
+      ${shown.length ? html`<div class="shop-cards">${shown.map(site => html`<details class="shop-card"><summary><h4>${site.name}</h4>${figures(site.total, site.compare)}<span class="hint shop-more">Coffees</span></summary>${coffeeTable(site)}</details>`)}</div>
+        <div class="shop-card shop-all"><h4>All shops</h4>${figures(d.total, d.compareTotal)}</div>
+        ${chart(d)}`
         : html`<p class="hint">No shops yet. They appear once the first sales are read.</p>`}
-      ${off.length ? html`<details class="shop-off"><summary>Left out (${off.length})</summary>${off.map(site => html`<article class="shop-site"><h4>${site.name}</h4>${roleButtons(site)}</article>`)}</details>` : ""}
+      ${off.length && !settingsOpen ? html`<p class="hint">Left out: ${off.map(s => s.name).join(", ")}. Change this in Settings.</p>` : ""}
     </section>`;
   }
 
@@ -126,7 +207,14 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
   }
 
   async function act(name, id) {
-    if (name === "wh-ins-shop-weeks" && ["4", "13", "52"].includes(String(id))) { weeks = Number(id); await rerender(); }
+    if (name === "wh-ins-shop-period" && PERIODS.some(([p]) => p === id)) { pick.period = id; remember(); await rerender(); }
+    if (name === "wh-ins-shop-compare" && COMPARES.some(([c]) => c === id)) { pick.compare = id; remember(); await rerender(); }
+    if (name === "wh-ins-shop-custom") {
+      const from = document.getElementById("shopFrom")?.value, to = document.getElementById("shopTo")?.value;
+      if (!from || !to || from > to) { toast("Choose a start date before the end date."); return; }
+      pick = { ...pick, period: "custom", from, to }; remember(); await rerender();
+    }
+    if (name === "wh-ins-shop-settings") { settingsOpen = !settingsOpen; await rerender(); }
     if (name === "wh-ins-shop-products") await openProducts();
     if (name === "wh-ins-shop-role") {
       const [uuid, role] = String(id).split(":");

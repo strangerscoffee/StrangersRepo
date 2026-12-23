@@ -115,42 +115,70 @@ export async function shopLines(env: Env): Promise<SaleLine[]> {
   return lines;
 }
 
-async function overview(env: Env, weeks: number) {
-  const today = ukDayOf(Date.now()), from = addDays(today, -7 * weeks + 1), monthsFrom = addDays(today, -365).slice(0, 7) + "-01";
-  const [sync, sites, check, sold, monthly] = await env.DB.batch([
+type Totals = { grams: number; pence: number; bags: number };
+/** Bagged coffee per shop and per day for a period (`retail` rows by shop and coffee). */
+async function period(env: Env, from: string, to: string) {
+  const rows = await env.DB.prepare(`SELECT d.day, d.site, p.data, SUM(d.qty) AS qty, SUM(d.pence) AS pence FROM shop_sales_days d
+      JOIN shop_sales_products p ON p.product=d.product AND p.reviewed=1 AND json_extract(p.data,'$.grams')>0
+      WHERE d.day>=? AND d.day<=? GROUP BY d.day, d.site, d.product`).bind(from, to).all<{ day: string; site: string; data: string; qty: number; pence: number }>();
+  return rows.results.flatMap(r => { try { const m: Mapping = JSON.parse(r.data); return [{ ...r, m, grams: Math.round(r.qty * m.grams) }]; } catch { return []; } });
+}
+const zero = (): Totals => ({ grams: 0, pence: 0, bags: 0 });
+const add = (t: Totals, r: { grams: number; pence: number; qty: number }) => { t.grams += r.grams; t.pence += r.pence; t.bags += r.qty; };
+
+/** The Shop sales page (the owner's requests, 22–23 Dec 2026): bagged coffee per shop for any period (`from`–`to`),
+ *  optionally beside a comparison period (`cfrom`–`cto`, worked out by the page: previous period or a year before),
+ *  each shop's coffees and totals, all shown shops together, and day-by-day totals for the chart. */
+async function overview(env: Env, from: string, to: string, cfrom: string | null, cto: string | null) {
+  const today = ukDayOf(Date.now()), monthsFrom = addDays(today, -365).slice(0, 7) + "-01";
+  const [sync, sites, check, monthly] = await env.DB.batch([
     env.DB.prepare("SELECT next_day, refreshed_at, last_run, last_error FROM shop_sales_sync WHERE id=1"),
     env.DB.prepare("SELECT uuid, name, role FROM shop_sales_sites ORDER BY role='off', name"),
     env.DB.prepare("SELECT COUNT(*) AS n FROM shop_sales_products WHERE reviewed=0 AND json_extract(data,'$.coffee') IS NOT NULL"),
-    env.DB.prepare(`SELECT d.site, p.data, SUM(d.qty) AS qty, SUM(d.pence) AS pence FROM shop_sales_days d
-      JOIN shop_sales_products p ON p.product=d.product AND p.reviewed=1 AND json_extract(p.data,'$.grams')>0
-      WHERE d.day>=? GROUP BY d.site, d.product`).bind(from),
     env.DB.prepare(`SELECT d.site, substr(d.day,1,7) AS month, SUM(d.qty*json_extract(p.data,'$.grams')) AS grams FROM shop_sales_days d
       JOIN shop_sales_products p ON p.product=d.product AND p.reviewed=1 AND json_extract(p.data,'$.grams')>0
       WHERE d.day>=? GROUP BY d.site, month ORDER BY month`).bind(monthsFrom),
   ]);
+  const [now, before] = await Promise.all([period(env, from, to), cfrom && cto ? period(env, cfrom, cto) : Promise.resolve(null)]);
+  const siteRows = sites.results as { uuid: string; name: string; role: ShopRole }[];
+  const shown = new Set(siteRows.filter(s => s.role !== "off").map(s => s.uuid));
   const state = sync.results[0] as { next_day: string | null; refreshed_at: number | null; last_run: number | null; last_error: string | null } | undefined;
   type Coffee = { key: string; title: string; grams: number; pence: number; bags: Record<string, number> };
-  const bySite = new Map<string, Map<string, Coffee>>();
-  for (const r of sold.results as { site: string; data: string; qty: number; pence: number }[]) {
-    let m: Mapping; try { m = JSON.parse(r.data); } catch { continue; }
-    const coffees = bySite.get(r.site) || new Map<string, Coffee>(), key = coffeeKey(m);
-    const c = coffees.get(key) || { key, title: m.title, grams: 0, pence: 0, bags: {} };
-    c.grams += Math.round(r.qty * m.grams); c.pence += r.pence; c.bags[String(m.grams)] = (c.bags[String(m.grams)] || 0) + r.qty;
+  const bySite = new Map<string, Map<string, Coffee>>(), siteTotal = new Map<string, Totals>(), siteCompare = new Map<string, Totals>();
+  const total = zero(), compareTotal = zero(), days = new Map<string, Totals>(), compareDays = new Map<string, Totals>();
+  for (const r of now) {
+    const coffees = bySite.get(r.site) || new Map<string, Coffee>(), key = coffeeKey(r.m);
+    const c = coffees.get(key) || { key, title: r.m.title, grams: 0, pence: 0, bags: {} };
+    c.grams += r.grams; c.pence += r.pence; c.bags[String(r.m.grams)] = (c.bags[String(r.m.grams)] || 0) + r.qty;
     coffees.set(key, c); bySite.set(r.site, coffees);
+    const t = siteTotal.get(r.site) || zero(); add(t, r); siteTotal.set(r.site, t);
+    if (shown.has(r.site)) { add(total, r); const d = days.get(r.day) || zero(); add(d, r); days.set(r.day, d); }
   }
+  for (const r of before || []) {
+    const t = siteCompare.get(r.site) || zero(); add(t, r); siteCompare.set(r.site, t);
+    if (shown.has(r.site)) { add(compareTotal, r); const d = compareDays.get(r.day) || zero(); add(d, r); compareDays.set(r.day, d); }
+  }
+  const series = (a: string, b: string, m: Map<string, Totals>) => { const out = []; for (let d = a; d <= b; d = addDays(d, 1)) out.push({ day: d, ...(m.get(d) || zero()) }); return out; };
   const months = new Map<string, { month: string; grams: number }[]>();
   for (const r of monthly.results as { site: string; month: string; grams: number }[])
     months.set(r.site, [...(months.get(r.site) || []), { month: r.month, grams: Math.round(r.grams) }]);
   const recent = addDays(today, -3), first = firstDay(env);
   return {
-    configured: zettleConfigured(env), from: first, weeks, periodFrom: from, today,
+    configured: zettleConfigured(env), from: first, periodFrom: from, periodTo: to, today,
+    compare: before ? { from: cfrom, to: cto } : null,
     sync: { through: state?.next_day && state.next_day > first ? addDays(state.next_day, -1) : null, caughtUp: !!state?.next_day && state.next_day >= recent && !!state.refreshed_at,
       refreshedAt: state?.refreshed_at || null, lastRun: state?.last_run || null, error: state?.last_error || null },
     toCheck: (check.results[0] as { n: number } | undefined)?.n || 0,
-    sites: (sites.results as { uuid: string; name: string; role: ShopRole }[]).map(s => ({
-      ...s, coffees: [...(bySite.get(s.uuid)?.values() || [])].sort((a, b) => b.grams - a.grams), months: months.get(s.uuid) || [] })),
+    sites: siteRows.map(s => ({
+      ...s, total: siteTotal.get(s.uuid) || zero(), compare: before ? siteCompare.get(s.uuid) || zero() : null,
+      coffees: [...(bySite.get(s.uuid)?.values() || [])].sort((a, b) => b.grams - a.grams), months: months.get(s.uuid) || [] })),
+    total, compareTotal: before ? compareTotal : null,
+    days: series(from, to, days), compareDays: before ? series(cfrom!, cto!, compareDays) : null,
   };
 }
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const spanDays = (a: string, b: string) => Math.round((Date.parse(b + "T12:00:00Z") - Date.parse(a + "T12:00:00Z")) / 86400000) + 1;
 
 /** Retail figures for a period (the owner's request, 22 Dec 2026): bagged coffee sold over the till in every shop
  *  that isn't left out, at till prices, by shop and coffee. Kept apart from the wholesale figures, never added in. */
@@ -177,9 +205,14 @@ async function retail(env: Env, from: string, to: string) {
 
 export async function handleShopSales(req: Request, env: Env, route: string, actor: string): Promise<Response | null> {
   if (route === "insights/shops" && req.method === "GET") {
-    const weeks = Number(new URL(req.url).searchParams.get("weeks")) || 13;
-    if (![4, 13, 52].includes(weeks)) throw invalid("Choose 4, 13 or 52 weeks.");
-    return json(await overview(env, weeks));
+    const q = new URL(req.url).searchParams, today = ukDayOf(Date.now());
+    const weeks = Number(q.get("weeks")) || 13;
+    if (!q.get("from") && ![4, 13, 52].includes(weeks)) throw invalid("Choose 4, 13 or 52 weeks.");
+    const from = q.get("from") || addDays(today, -7 * weeks + 1), to = q.get("to") || today;
+    const cfrom = q.get("cfrom"), cto = q.get("cto");
+    if (!DAY.test(from) || !DAY.test(to) || from > to || spanDays(from, to) > 800) throw invalid("Choose a period of up to two years, with the start before the end.");
+    if ((cfrom || cto) && (!DAY.test(cfrom || "") || !DAY.test(cto || "") || cfrom! > cto! || spanDays(cfrom!, cto!) > 800)) throw invalid("Choose a comparison period of up to two years.");
+    return json(await overview(env, from, to, cfrom, cto));
   }
   if (route === "insights/shops/retail" && req.method === "GET") {
     const q = new URL(req.url).searchParams, from = q.get("from") || "", to = q.get("to") || "";
