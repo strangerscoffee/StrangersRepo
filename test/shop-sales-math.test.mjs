@@ -1,7 +1,7 @@
 // Shop sales from Zettle: the pure sums (src/shopSalesMath.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { aggregateDay, defaultRole, productName, ukMidnight, addDays, packOf, wholesaleBagPrice, espressoGrams } from "../src/shopSalesMath.ts";
+import { aggregateDay, defaultRole, productName, ukMidnight, addDays, packOf, wholesaleBagPrice, espressoGrams, paymentsOfDay, feesOfDay } from "../src/shopSalesMath.ts";
 
 test("UK midnight is 00:00 GMT in winter and 23:00 UTC the day before in summer", () => {
   assert.equal(new Date(ukMidnight("2025-01-15")).toISOString(), "2025-01-15T00:00:00.000Z");
@@ -74,3 +74,16 @@ test("sales count at what was charged: the receipt's total shared over its lines
   assert.equal(rows.reduce((t, r) => t + r.pence, 0), 1125 + 350 + 350 - 810);
 });
 
+
+test("payments by shop and Zettle's fees, settled record first, each fee once", () => {
+  const { rows, payments } = paymentsOfDay([
+    { site: { uuid: "a" }, payments: [{ uuid: "P1", type: "IZETTLE_CARD", amount: 1000 }, { uuid: "p2", type: "IZETTLE_CASH", amount: 500 }] },
+    { site: { uuid: "a" }, payments: [{ uuid: "p3", type: "PAYPAL_QRC", amount: 300 }, { uuid: "p4", type: "GIFTCARD", amount: 200 }] },
+    { site: { uuid: "b" }, payments: [{ uuid: "p5", type: "IZETTLE_CARD", amount: -400 }] }, // a refund
+  ]);
+  assert.deepEqual(rows, [{ site: "a", card: 1300, cash: 500, other: 200, cardCount: 2 }, { site: "b", card: -400, cash: 0, other: 0, cardCount: 1 }]);
+  const fees = feesOfDay(payments,
+    [{ originatorTransactionUuid: "p1", amount: -17 }],
+    [{ originatorTransactionUuid: "p1", amount: -17 }, { originatingTransactionUuid: "p3", amount: "-5" }, { originatorTransactionUuid: "p5", amount: 7 }, { originatorTransactionUuid: "other", amount: -50 }]);
+  assert.deepEqual(Object.fromEntries(fees), { a: { fees: 22, count: 2 }, b: { fees: -7, count: 1 } }, "refunded fee comes back; another day's fee left out");
+});
