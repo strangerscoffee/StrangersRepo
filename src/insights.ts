@@ -178,9 +178,9 @@ function forecastProposal(dispatch: ReturnType<typeof dispatchEvidence>) {
 
 export function refreshInsights(env: Env, only: string | null = null, billed = false) {
   const today = ukDay(Date.now());
-  if (billed) return reportSnapshot(env, "insights-v5:billed:" + (only === null ? "all" : "customer:" + only), today, () => calculateInsights(env, today, only, true));
+  if (billed) return reportSnapshot(env, "insights-v6:billed:" + (only === null ? "all" : "customer:" + only), today, () => calculateInsights(env, today, only, true));
   // Advance the cache namespace when changing the forecast model or response shape (v5: daily rows for Month to date / Last month).
-  return reportSnapshot(env, "insights-v5:" + (only === null ? "all" : "customer:" + only), today, () => calculateInsights(env, today, only));
+  return reportSnapshot(env, "insights-v6:" + (only === null ? "all" : "customer:" + only), today, () => calculateInsights(env, today, only));
 }
 
 function cleanRow(value: any) {
