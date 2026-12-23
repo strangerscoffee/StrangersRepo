@@ -1212,6 +1212,10 @@ const MIGRATIONS: Migration[] = [
     const { migrateShopCategories } = await import("./shopSales");
     await migrateShopCategories(env);
   } },
+  { id: 130, name: "Shop sales today", run: async env => {
+    const { migrateShopToday } = await import("./shopSales");
+    await migrateShopToday(env);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

@@ -11,7 +11,7 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
     off: "Not shown or counted.",
   };
   // Periods and comparisons (the owner's request, 23 Dec 2026), remembered on this device.
-  const PERIODS = [["yesterday", "Yesterday"], ["week", "This week"], ["month", "Month to date"], ["lastmonth", "Last month"], ["custom", "Custom"]];
+  const PERIODS = [["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["month", "Month to date"], ["lastmonth", "Last month"], ["custom", "Custom"]];
   const COMPARES = [["year", "Last year"], ["previous", "Previous period"], ["none", "No comparison"]];
   const COMPARE_WORDS = { year: "last year", previous: "the previous period" };
   const KEY = "sc.admin.shopSales";
@@ -27,13 +27,15 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
   const moved = (iso, months) => { const [y, m, d] = iso.split("-").map(Number), t = new Date(Date.UTC(y, m - 1 + months, 1)), ym = t.toISOString().slice(0, 7); return `${ym}-${String(Math.min(d, lastOf(ym))).padStart(2, "0")}`; };
   function range() {
     const t = today(), dow = (new Date(t + "T12:00:00Z").getUTCDay() + 6) % 7;
-    const r = pick.period === "yesterday" ? [shift(t, -1), shift(t, -1)]
+    const r = pick.period === "today" ? [t, t]
+      : pick.period === "yesterday" ? [shift(t, -1), shift(t, -1)]
       : pick.period === "week" ? [shift(t, -dow), t]
       : pick.period === "lastmonth" ? [moved(t.slice(0, 8) + "01", -1), shift(t.slice(0, 8) + "01", -1)]
       : pick.period === "custom" && pick.from && pick.to && pick.from <= pick.to ? [pick.from, pick.to]
       : pick.period === "custom" ? [moved(t, -1), t] : [t.slice(0, 8) + "01", t];
     let c = null;
-    if (pick.compare === "year") c = [moved(r[0], -12), moved(r[1], -12)];
+    // A single day is compared with the same weekday 52 weeks before, as shops sell by the day of the week.
+    if (pick.compare === "year") c = r[0] === r[1] ? [shift(r[0], -364), shift(r[1], -364)] : [moved(r[0], -12), moved(r[1], -12)];
     else if (pick.compare === "previous")
       c = pick.period === "week" ? [shift(r[0], -7), shift(r[1], -7)]
         : pick.period === "month" || pick.period === "lastmonth" ? [moved(r[0], -1), pick.period === "lastmonth" ? shift(r[0], -1) : moved(r[1], -1)]
@@ -163,7 +165,7 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
           html`<button class="btn sm soft" type="button" data-act="wh-ins-shop-compare" data-id="${id}" aria-pressed="${String(pick.compare === id)}">${label}</button>`)}</div>
       </div>
       ${categorySwitches(d)}
-      <p class="hint shop-period">Takings at the tills including VAT, ${spanText(r.from, r.to)}${r.compare ? `, compared with ${spanText(...r.compare)}` : ""}${pick.hidden.length ? `. Not counted: ${pick.hidden.join(", ")}` : ""}.${r.compare && r.compare[0] < d.from ? ` Sales before ${day(d.from)} aren't loaded, so the comparison may be incomplete.` : ""}</p>
+      <p class="hint shop-period">Takings at the tills including VAT, ${spanText(r.from, r.to)}${r.compare ? `, compared with ${spanText(...r.compare)}` : ""}${pick.hidden.length ? `. Not counted: ${pick.hidden.join(", ")}` : ""}.${pick.period === "today" ? " Today so far, read every 15 minutes; the comparison is that whole day." : ""}${r.compare && r.compare[0] < d.from ? ` Sales before ${day(d.from)} aren't loaded, so the comparison may be incomplete.` : ""}</p>
       ${shown.length ? html`<div class="shop-cards">${shown.map(site => html`<details class="shop-card"><summary><h4>${site.name}</h4>${figures(site.total, site.compare)}<span class="hint shop-more">Details</span></summary>${categoryTable(site)}${coffeeTable(site)}</details>`)}</div>
         <div class="shop-card shop-all"><h4>All shops</h4>${figures(d.total, d.compareTotal)}</div>
         ${chart(d)}`

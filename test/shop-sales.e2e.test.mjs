@@ -104,6 +104,9 @@ for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 84
     await noOverflow(p);
     await p.locator('[data-act="wh-ins-shop-cats-all"]').click();
     await p.locator('[data-act="wh-ins-shop-cats-all"][aria-pressed="true"]').waitFor();
+    await p.locator('[data-act="wh-ins-shop-period"][data-id="today"]').click();
+    await p.getByText(/Today so far, read every 15 minutes/).waitFor();
+    await noOverflow(p);
     await p.locator('[data-act="wh-ins-shop-period"][data-id="yesterday"]').click();
     await p.locator('[data-act="wh-ins-shop-period"][data-id="yesterday"][aria-pressed="true"]').waitFor();
     await noOverflow(p);
