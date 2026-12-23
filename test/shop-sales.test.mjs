@@ -144,6 +144,9 @@ test("categories come from the Zettle product library and can be switched off", 
   assert.equal(drinks.compareTotal.pence, 3 * 350);
   assert.equal(drinks.categories.find(c => c.name === "Retail coffee").hidden, true, "a hidden category is still listed to switch back on");
   assert.equal((await call("GET", `/api/admin/wholesale/insights/shops?${q}&hide=nope`)).status, 400);
+  const only = await ok("GET", `/api/admin/wholesale/insights/shops?${q}&only=${encodeURIComponent("Coffee drinks")}`);
+  assert.deepEqual(site(only, "site-dove").total, { grams: 0, pence: 2 * 350, bags: 0 }, "one category on its own");
+  assert.equal(only.only, "Coffee drinks"); assert.deepEqual(only.hidden, ["Retail coffee"]);
   productsRefused = true;
   await ok("POST", "/api/admin/wholesale/insights/shops/sync", {});
   const refused = await ok("GET", `/api/admin/wholesale/insights/shops?${q}`);
