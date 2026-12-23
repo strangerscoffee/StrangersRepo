@@ -184,7 +184,8 @@ const zero = (): Totals => ({ grams: 0, pence: 0, bags: 0 });
 
 /** Takings for a period by day, shop and category (every product, drinks and food too), and the checked coffee
  *  products by shop for bags, kg and the coffee tables. `hidden` categories are left out of everything. */
-async function period(env: Env, from: string, to: string, hidden: Set<string>) {
+type Hidden = { has(category: string): boolean };
+async function period(env: Env, from: string, to: string, hidden: Hidden) {
   const [takings, coffee] = await env.DB.batch([
     env.DB.prepare(`SELECT d.day, d.site, COALESCE(c.category, '') AS category, SUM(d.pence) AS pence, SUM(d.qty) AS qty FROM shop_sales_days d
       LEFT JOIN shop_sales_categories c ON c.product=d.product WHERE d.day>=? AND d.day<=? GROUP BY d.day, d.site, category`).bind(from, to),
@@ -207,7 +208,7 @@ async function period(env: Env, from: string, to: string, hidden: Set<string>) {
  *  optionally beside a comparison period (`cfrom`–`cto`, worked out by the page: previous period or a year before),
  *  by Zettle category with any switched off (`hidden`), each shop's coffees, bags and kg, all shown shops together,
  *  and day-by-day takings for the chart. */
-async function overview(env: Env, from: string, to: string, cfrom: string | null, cto: string | null, hidden: Set<string>) {
+async function overview(env: Env, from: string, to: string, cfrom: string | null, cto: string | null, hidden: Hidden, only: string | null = null) {
   const today = ukDayOf(Date.now()), monthsFrom = addDays(today, -365).slice(0, 7) + "-01";
   const [sync, sites, check, monthly] = await env.DB.batch([
     env.DB.prepare("SELECT next_day, refreshed_at, today_at, last_run, last_error, categories_at, categories_error FROM shop_sales_sync WHERE id=1"),
@@ -262,7 +263,7 @@ async function overview(env: Env, from: string, to: string, cfrom: string | null
       refreshedAt: Math.max(state?.refreshed_at || 0, state?.today_at || 0) || null, lastRun: state?.last_run || null, error: state?.last_error || null },
     categoryStatus: { readAt: state?.categories_at || null, error: state?.categories_error || null },
     categories: [...categories.values()].sort(byPence).map(c => ({ ...c, hidden: hidden.has(c.name) })),
-    hidden: [...hidden],
+    hidden: [...categories.keys()].filter(c => hidden.has(c)), only,
     toCheck: (check.results[0] as { n: number } | undefined)?.n || 0,
     sites: siteRows.map(s => ({
       ...s, total: siteTotal.get(s.uuid) || zero(), compare: before ? siteCompare.get(s.uuid) || zero() : null,
@@ -310,7 +311,9 @@ export async function handleShopSales(req: Request, env: Env, route: string, act
     if ((cfrom || cto) && (!DAY.test(cfrom || "") || !DAY.test(cto || "") || cfrom! > cto! || spanDays(cfrom!, cto!) > 800)) throw invalid("Choose a comparison period of up to two years.");
     let hidden: string[] = [];
     try { const h = JSON.parse(q.get("hide") || "[]"); hidden = Array.isArray(h) ? h.filter((x): x is string => typeof x === "string").slice(0, 100) : []; } catch { throw invalid("Choose which categories to show."); }
-    return json(await overview(env, from, to, cfrom, cto, new Set(hidden)));
+    // `only`: one category on its own (the owner's choice, 23 Dec 2026: tap a category to see just it).
+    const only = (q.get("only") || "").slice(0, 80) || null;
+    return json(await overview(env, from, to, cfrom, cto, only ? { has: c => c !== only } : new Set(hidden), only));
   }
   if (route === "insights/shops/retail" && req.method === "GET") {
     const q = new URL(req.url).searchParams, from = q.get("from") || "", to = q.get("to") || "";

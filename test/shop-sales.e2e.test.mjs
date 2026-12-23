@@ -98,9 +98,10 @@ for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 84
     await p.getByText(/compared with/).waitFor();
     await p.locator(".shop-all").getByRole("heading", { name: "All shops" }).waitFor();
     await noOverflow(p);
-    await p.locator('[data-act="wh-ins-shop-cat"][data-id="Retail coffee"]').click();
-    await p.locator('[data-act="wh-ins-shop-cat"][data-id="Retail coffee"][aria-pressed="false"]').waitFor();
-    await p.getByText(/Not counted: Retail coffee/).waitFor();
+    await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"]').click();
+    await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"][aria-pressed="true"]').waitFor();
+    await p.getByText(/Coffee drinks only/).waitFor();
+    assert.equal(await p.locator('[data-act="wh-ins-shop-cats-all"]').getAttribute("aria-pressed"), "false");
     await noOverflow(p);
     await p.locator('[data-act="wh-ins-shop-cats-all"]').click();
     await p.locator('[data-act="wh-ins-shop-cats-all"][aria-pressed="true"]').waitFor();
