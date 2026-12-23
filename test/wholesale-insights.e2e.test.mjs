@@ -182,9 +182,8 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   await customForm.locator('input[name="from"]').fill(yesterday);
   await customForm.locator('input[name="to"]').fill(ukToday);
   await p.locator('[data-act="wh-ins-custom"]').click();
-  await p.locator('section[aria-labelledby="insTime"] .ins-col, section[aria-labelledby="insTime"] .hint').first().waitFor();
-  const cols = await p.locator('section[aria-labelledby="insTime"] .ins-col').count();
-  assert.ok(cols === 2 || cols === 0, "a bar for each of the two days");
+  // Wait for the redraw: a bar for each of the two days (or no sales).
+  await p.waitForFunction(() => { const n = document.querySelectorAll('section[aria-labelledby="insTime"] .ins-col').length; return n === 2 || (n === 0 && document.querySelector('section[aria-labelledby="insTime"] .hint')); });
   assert.match(await p.locator(".ins-tiles").innerText(), /same dates last year/);
   await p.locator('[data-act="wh-ins-period"][data-id="lastmonth"]').click();
   await p.locator('[data-act="wh-ins-period"][data-id="lastmonth"][aria-pressed="true"]').waitFor();
