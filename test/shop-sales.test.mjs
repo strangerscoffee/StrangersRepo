@@ -5,7 +5,12 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { startServer, SETUP_CODE } from "./harness.mjs";
 
-let srv, mock, ADMIN;
+let srv, mock, ADMIN, productsRefused = false;
+const library = [
+  { name: "Bom Jesus", category: { name: "Retail coffee" }, variants: [{ name: "250g" }] },
+  { name: "Bom Jesus 500g", category: { name: "Retail coffee" }, variants: [{ name: "" }] },
+  { name: "Flat White", category: { name: "Coffee drinks" }, variants: [] },
+];
 const reads = [];
 const ukDay = ms => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
 const today = ukDay(Date.now());
@@ -34,6 +39,7 @@ before(async () => {
       reads.push(ukDay(start + 2 * 3600000));
       return rs.end(JSON.stringify({ purchases: dayOfSales() }));
     }
+    if (rq.url.startsWith("/organizations/self/products/v2")) { if (productsRefused) { rs.statusCode = 403; return rs.end("{}"); } return rs.end(JSON.stringify(library)); }
     rs.statusCode = 404; rs.end("{}");
   }); });
   await new Promise(r => mock.listen(0, "127.0.0.1", r));
@@ -113,9 +119,9 @@ test("the Roastery shop counts at wholesale prices; till sales stay apart in the
 
 test("any period with a comparison: each shop's totals, all shops together and day by day", async () => {
   const d = await ok("GET", `/api/admin/wholesale/insights/shops?from=${back(2)}&to=${back(1)}&cfrom=${back(5)}&cto=${back(3)}`);
-  const perDay = { grams: 2 * 250 + 500 + 3 * 250, pence: 1800 + 1600 + 3 * 900, bags: 2 + 1 + 3 };
-  assert.deepEqual(site(d, "site-dove").total, { grams: 2 * 1000, pence: 2 * 3400, bags: 6 });
-  assert.deepEqual(site(d, "site-dove").compare, { grams: 3 * 1000, pence: 3 * 3400, bags: 9 });
+  const perDay = { grams: 2 * 250 + 500 + 3 * 250, pence: 1800 + 350 + 1600 + 3 * 900, bags: 2 + 1 + 3 };
+  assert.deepEqual(site(d, "site-dove").total, { grams: 2 * 1000, pence: 2 * 3750, bags: 6 }, "every product's takings; bags and kg from coffee");
+  assert.deepEqual(site(d, "site-dove").compare, { grams: 3 * 1000, pence: 3 * 3750, bags: 9 });
   assert.deepEqual(d.total, { grams: 2 * perDay.grams, pence: 2 * perDay.pence, bags: 2 * perDay.bags }, "left-out shops aren't in All shops");
   assert.deepEqual(d.compareTotal, { grams: 3 * perDay.grams, pence: 3 * perDay.pence, bags: 3 * perDay.bags });
   assert.deepEqual(d.days.map(x => x.day), [back(2), back(1)]);
@@ -126,3 +132,24 @@ test("any period with a comparison: each shop's totals, all shops together and d
   for (const q of [`from=${back(1)}&to=${back(2)}`, "from=2020-01-01&to=2026-12-01", `from=${back(1)}&to=${back(1)}&cfrom=x&cto=y`])
     assert.equal((await call("GET", `/api/admin/wholesale/insights/shops?${q}`)).status, 400, q);
 });
+
+test("categories come from the Zettle product library and can be switched off", async () => {
+  const q = `from=${back(2)}&to=${back(1)}&cfrom=${back(5)}&cto=${back(3)}`;
+  const all = await ok("GET", `/api/admin/wholesale/insights/shops?${q}`);
+  assert.ok(all.categoryStatus.readAt); assert.equal(all.categoryStatus.error, null);
+  assert.deepEqual(all.categories.map(c => [c.name, c.pence, c.hidden]), [["Retail coffee", 2 * (1800 + 1600 + 2700), false], ["Coffee drinks", 2 * 350, false]]);
+  assert.deepEqual(site(all, "site-dove").categories.map(c => c.name), ["Retail coffee", "Coffee drinks"]);
+  const drinks = await ok("GET", `/api/admin/wholesale/insights/shops?${q}&hide=${encodeURIComponent(JSON.stringify(["Retail coffee"]))}`);
+  assert.deepEqual(site(drinks, "site-dove").total, { grams: 0, pence: 2 * 350, bags: 0 }, "hiding the coffee category hides its bags too");
+  assert.equal(drinks.compareTotal.pence, 3 * 350);
+  assert.equal(drinks.categories.find(c => c.name === "Retail coffee").hidden, true, "a hidden category is still listed to switch back on");
+  assert.equal((await call("GET", `/api/admin/wholesale/insights/shops?${q}&hide=nope`)).status, 400);
+  productsRefused = true;
+  await ok("POST", "/api/admin/wholesale/insights/shops/sync", {});
+  const refused = await ok("GET", `/api/admin/wholesale/insights/shops?${q}`);
+  assert.match(refused.categoryStatus.error, /can't read products/);
+  assert.equal(refused.categories.length, 2, "the last categories read are kept");
+  assert.equal(refused.sync.error, null, "sales still read");
+  productsRefused = false;
+});
+

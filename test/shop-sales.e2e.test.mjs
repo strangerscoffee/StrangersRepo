@@ -23,6 +23,9 @@ before(async () => {
       { site: { uuid: "pot", displayName: "Pottergate" }, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "2", unitPrice: 900 }] },
       { site: { uuid: "jar", displayName: "Jarrolds" }, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "1", unitPrice: 900 }] },
     ] }));
+    if (rq.url.startsWith("/organizations/self/products/v2")) return rs.end(JSON.stringify([
+      { name: "Bom Jesus", category: { name: "Retail coffee" }, variants: [{ name: "500g" }, { name: "250g" }] },
+      { name: "Flat White", category: { name: "Coffee drinks" }, variants: [] }]));
     rs.statusCode = 404; rs.end("{}");
   });
   await new Promise(r => mock.listen(0, "127.0.0.1", r));
@@ -71,7 +74,8 @@ test("check products, see the Roastery shop's 500 g bags and move a shop, on a p
   await p.getByText("Products saved").waitFor();
   const card = p.locator(".shop-card", { has: p.getByRole("heading", { name: "Dove Street" }) });
   await openCard(card, card.getByRole("columnheader", { name: "500 g bags" }));
-  assert.match(await card.locator("tbody tr").first().innerText(), /Brazil Fazenda Bom Jesus Natural/);
+  assert.match(await card.locator('[aria-label="Dove Street: coffee sold"] tbody tr').first().innerText(), /Brazil Fazenda Bom Jesus Natural/);
+  await card.getByRole("rowheader", { name: "Coffee drinks" }).waitFor();
   assert.match(await p.locator(".shop-all").innerText(), /All shops/);
   await p.locator('[data-act="wh-ins-shop-settings"]').click();
   const dove = p.locator(".shop-site", { has: p.getByRole("heading", { name: "Dove Street" }) });
@@ -94,6 +98,12 @@ for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 84
     await p.getByText(/compared with/).waitFor();
     await p.locator(".shop-all").getByRole("heading", { name: "All shops" }).waitFor();
     await noOverflow(p);
+    await p.locator('[data-act="wh-ins-shop-cat"][data-id="Retail coffee"]').click();
+    await p.locator('[data-act="wh-ins-shop-cat"][data-id="Retail coffee"][aria-pressed="false"]').waitFor();
+    await p.getByText(/Not counted: Retail coffee/).waitFor();
+    await noOverflow(p);
+    await p.locator('[data-act="wh-ins-shop-cats-all"]').click();
+    await p.locator('[data-act="wh-ins-shop-cats-all"][aria-pressed="true"]').waitFor();
     await p.locator('[data-act="wh-ins-shop-period"][data-id="yesterday"]').click();
     await p.locator('[data-act="wh-ins-shop-period"][data-id="yesterday"][aria-pressed="true"]').waitFor();
     await noOverflow(p);
