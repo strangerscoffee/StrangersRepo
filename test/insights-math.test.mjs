@@ -157,7 +157,11 @@ test("chooser summaries keep sales history, tie order and titles from open order
   const customers = buildCustomerSummaries(input);
   assert.deepEqual(customers, buildInsights(input).customers);
   assert.deepEqual(customers.map((c) => c.key), ["cafe lune", "second", "first alphabetically", "unknown"]);
-  assert.deepEqual(customers[0], {
+  // Day by day too (credits counted in the money and weight, not as orders), adding up to the customer's totals.
+  const { days, ...summary } = customers[0];
+  assert.equal(days.reduce((t, d) => t + d[1], 0), 22000); assert.equal(days.reduce((t, d) => t + d[2], 0), 11000); assert.equal(days.reduce((t, d) => t + d[3], 0), 4);
+  assert.deepEqual(days.at(-1).slice(0, 1), [today]);
+  assert.deepEqual(summary, {
     key: "cafe lune", name: "Café Lune", orders: 4, pence: 22000, grams: 11000,
     recentPence: 10000, recentGrams: 5000, first: addDays(today, -91), last: today,
     usualDays: 14, nextDue: addDays(today, 14), status: "ok", top: ["Live Brazil"],

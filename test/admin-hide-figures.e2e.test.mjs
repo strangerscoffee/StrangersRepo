@@ -61,7 +61,8 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     await toggle.waitFor();
     await p.getByRole("link", { name: "Sales reports", exact: true }).click();
     await p.waitForURL(url => url.hash === "#payment-hub/reconciliation?tool=sales");
-    await p.getByRole("button", { name:"By customer", exact:true }).click();
+    await p.locator(".ins-viewbar").waitFor();
+    if (await p.locator("#insView").isVisible()) await p.locator("#insView").selectOption("customer"); else await p.getByRole("button", { name:"By customer", exact:true }).click();
     await p.locator(".w-content #insCust").waitFor();
     assert.equal(await toggle.getAttribute("aria-pressed"), "false");
     assert.ok((await readable(p, "Secret Sales Café")).some(Boolean), "names readable before");
@@ -77,9 +78,9 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     assert.doesNotMatch(await report.ariaSnapshot(), /Secret Sales Café|£\d/);
     assert.deepEqual(await readable(p, "Secret Sales Café"), []);
     assert.deepEqual(await readable(p, "£\\d"), []);
-    await p.getByRole("heading", {name:"Customers", exact:true}).waitFor();
+    await p.getByRole("heading", {name:"Sales by customer", exact:true}).waitFor();
     if (screen === "phone" && scheme === "light") {
-      await p.getByRole("button", {name:"Choose customer", exact:true}).click();
+      await p.getByRole("button", {name:"All customers", exact:true}).click();
       const picker = p.locator("#sheet");
       await picker.getByRole("button", {name:/Hidden account/}).first().waitFor();
       assert.doesNotMatch(await picker.ariaSnapshot(), /Secret Sales Café|13 kg/);
@@ -98,8 +99,6 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
       await p.getByText("Report figures and account names are hidden on this screen.").waitFor();
       assert.doesNotMatch(await report.ariaSnapshot(), /Secret Sales Café|£\d/);
       await toggle.click();
-      const customers = p.getByRole("button", { name:"By customer", exact:true });
-      if (await customers.getAttribute("aria-pressed") !== "true") await customers.click();
       await p.locator("#insCust").waitFor();
       assert.match(await report.ariaSnapshot(), /Secret Sales Café/);
       await toggle.click();
