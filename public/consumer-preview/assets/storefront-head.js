@@ -328,7 +328,11 @@
   // rejects the native ready promise. The page still shows as usual, so neither is an error.
   function expectEarlyEnd(transition) {
     transition.ready.catch(error => {
-      if (!(error instanceof DOMException) || !['AbortError', 'TimeoutError'].includes(error.name)) throw error;
+      // Following another link before the new page is shown also ends it ("Page already revealed"). Any other invalid
+      // state, such as two parts of a page sharing a transition name, is still a fault worth reporting.
+      if (error instanceof DOMException && (['AbortError', 'TimeoutError'].includes(error.name) ||
+          (error.name === 'InvalidStateError' && /already revealed/i.test(error.message)))) return;
+      throw error;
     });
   }
 

@@ -41,6 +41,8 @@ export async function openPaymentHub(page) {
     await page.waitForURL(url => url.hash === "#payment-hub");
     return;
   }
+  // A page still drawing would replace the More menu just opened on a phone.
+  await page.locator('#main[aria-busy="false"]').waitFor();
   const desktop = page.locator('#sideNav [data-go="payment-hub"]');
   const more = page.locator('#adminMenu[data-go="more"]');
   await page.locator('#sideNav [data-go="payment-hub"]:visible, #adminMenu[data-go="more"]:visible').first().waitFor();
