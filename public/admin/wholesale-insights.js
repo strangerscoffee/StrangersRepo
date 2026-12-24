@@ -171,7 +171,25 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const p = Math.round(((now - before) / before) * 100);
     return html`<span class="s ins-change ${p > 0 ? "up" : p < 0 ? "down" : ""}">${p > 0 ? "▲ " : p < 0 ? "▼ " : ""}${Math.abs(p)}% on ${words().cmp}</span>`;
   }
-  function tiles({ now, before, comparable, daily }) {
+  // About how much coffee went into our shop's drinks in these dates (19 g a drink), when our shops are included. Its own
+  // line beside the sales, never part of them, the forecast or the money.
+  const aboutKg = (g) => g < 10000 ? kg(g) : kg(g, 0);
+  function drinksIn(cut) {
+    if (workspace !== "sales" || !includeShops || data.customer || salesCoffee || !data.drinks) return null;
+    const { from, to } = spans(cut), grams = data.drinks.days.reduce((t, [d, g]) => d >= from && d <= to ? t + g : t, 0);
+    return grams > 0 ? { grams, name: `${data.drinks.shops.join(" and ")} drinks` } : null;
+  }
+  // Our own shops' trade orders start when the trade site opened, so earlier dates have less in them than was really sold.
+  function ownShopsNote(cut) {
+    const own = data.ownFrom;
+    if (!own || !includeShops || data.customer || !["overview", "coffee", "customer"].includes(salesSelection)) return "";
+    const { from, bFrom } = spans(cut), one = own.names.length === 1, start = longDay(own.from);
+    const lead = html`<b>${own.names.join(" and ")} ${one ? "isn't" : "aren't"} in the figures before ${start}</b>, when ${one ? "it" : "they"} started ordering on the trade site`;
+    if (cut.comparable && bFrom < own.from) return html`<div class="ins-note" role="note"><p>${lead}, so growth looks bigger than it really was. Billed only is a fairer comparison.</p></div>`;
+    return from < own.from ? html`<div class="ins-note" role="note"><p>${lead}, so more coffee was sold before then than shows here.</p></div>` : "";
+  }
+  function tiles(cut) {
+    const { now, before, comparable, daily } = cut, drinks = drinksIn(cut);
     const customers = new Set(); // customers ordering in the period
     if (now.length) {
       const from = now[0].week, to = daily ? now[now.length - 1].week : data.today;
@@ -180,7 +198,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const t = (label, value, sub) => html`<div class="stat glass"><span class="k">${label}</span><span class="v">${value}</span>${sub}</div>`;
     return html`<div class="stats ins-tiles" role="group" aria-label="This period at a glance">
       ${t("Sales", money(sum(now, "pence")), change(sum(now, "pence"), sum(before, "pence"), comparable))}
-      ${t("Coffee", kg(sum(now, "grams"), 0), change(sum(now, "grams"), sum(before, "grams"), comparable))}
+      ${t("Coffee", kg(sum(now, "grams"), 0), html`${change(sum(now, "grams"), sum(before, "grams"), comparable)}${drinks ? html`<span class="s ins-drinks">+ about ${aboutKg(drinks.grams)} in ${drinks.name}<br>= about ${aboutKg(sum(now, "grams") + drinks.grams)} in all</span>` : ""}`)}
       ${t("Bags", n(sum(now, "bags")), html`<span class="s">${n(sum(now, "quarter"))} × 250 g · ${n(sum(now, "half"))} × 500 g · ${n(sum(now, "kilo"))} × 1 kg${sum(now, "other") ? ` · ${n(sum(now, "other"))} other` : ""}</span>`)}
       ${t("Orders", n(sum(now, "orders")), html`<span class="s">${data.customer || salesCoffee ? "in the period" : `${customers.size} ${customers.size === 1 ? "customer" : "customers"} ordered`}</span>`)}</div>`;
   }
@@ -562,7 +580,9 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
   const noMatch = html`<p class="hint" id="insNoMatch" role="status" hidden>Nothing matches that search. Clear it to see everything.</p>`;
   function byCoffee(report) {
-    const { now, before, comparable } = report;
+    const { now, before, comparable } = report, drinks = drinksIn(report);
+    // The drinks coffee under the total: a weight only, as it has no wholesale price or bags.
+    const about = (name, grams) => html`<tr class="ins-about"><th scope="row">${name} (about)</th><td class="num ins-wide"></td><td class="num" data-label="Weight">${aboutKg(grams)}</td><td class="ins-wide"></td><td class="ins-wide"></td><td class="ins-wide"></td>${showShare ? html`<td class="ins-wide"></td>` : ""}<td class="ins-wide"></td>${comparable ? html`<td class="ins-wide"></td>` : ""}</tr>`;
     const cur = coffeeTotals(now), prev = coffeeTotals(before), total = sum(now, "grams");
     const showShare = total > 0 && [...cur.values()].every(([grams]) => grams >= 0);
     const rows = sorted([...cur.entries()].map(([k, v]) => ({ k, v, name: titleOf(k), pence: v[1], grams: v[0], before: prev.get(k)?.[1] || 0 })), "coffee");
@@ -570,7 +590,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       ${rows.length ? html`${listTools("coffee", rows.length, "coffees")}<div class="ins-table-wrap" tabindex="0" role="region" aria-label="Sales by coffee"><table class="ins-table ins-cards"><thead><tr>${sortHead("name", "Coffee", "coffee", false)}${sortHead("pence", "Sales", "coffee")}${sortHead("grams", "Weight", "coffee")}<th scope="col" class="num">250 g bags</th><th scope="col" class="num">500 g bags</th><th scope="col" class="num">1 kg bags</th>${showShare ? html`<th scope="col" class="num">Share of kg</th>` : ""}<th scope="col" class="ins-trend-h">Last 12 weeks</th>${comparable ? sortHead("change", "Change", "coffee") : ""}</tr></thead>
         <tbody>${rows.map(({ k, v, name, pence, before }) => html`<tr data-find="${plain(name)}"><th scope="row"><button class="link ins-cust-link" type="button" data-act="wh-ins-sales-coffee" data-id="${k}">${swatch(k, name)}<span>${name}</span></button></th><td class="num" data-label="Sales">${money(pence)}</td><td class="num" data-label="Weight">${kg(v[0])}</td><td class="num ins-wide" data-label="250 g bags">${n(v[2])}</td><td class="num ins-wide" data-label="500 g bags">${n(v[4])}</td><td class="num ins-wide" data-label="1 kg bags">${n(v[3])}</td>
             ${showShare ? html`<td class="num ins-wide" data-label="Share of kg"><span class="ins-share"><span style="width:${(v[0] / total) * 100}%;--w-coffee:${fillOf(k, name)}"></span></span>${Math.round((v[0] / total) * 100)}%</td>` : ""}<td class="ins-trend ins-wide">${spark(k, 12)}</td>${comparable ? changeCell(pence, before) : ""}</tr>`)}</tbody>
-        <tfoot><tr><th scope="row">All coffee</th><td class="num" data-label="Sales">${money(sum(now, "pence"))}</td><td class="num" data-label="Weight">${kg(total)}</td><td class="num ins-wide">${n(sum(now, "quarter"))}</td><td class="num ins-wide">${n(sum(now, "half"))}</td><td class="num ins-wide">${n(sum(now, "kilo"))}</td>${showShare ? html`<td class="ins-wide"></td>` : ""}<td class="ins-wide"></td>${comparable ? changeCell(sum(now, "pence"), sum(before, "pence")) : ""}</tr></tfoot></table></div>${noMatch}`
+        <tfoot><tr><th scope="row">All coffee</th><td class="num" data-label="Sales">${money(sum(now, "pence"))}</td><td class="num" data-label="Weight">${kg(total)}</td><td class="num ins-wide">${n(sum(now, "quarter"))}</td><td class="num ins-wide">${n(sum(now, "half"))}</td><td class="num ins-wide">${n(sum(now, "kilo"))}</td>${showShare ? html`<td class="ins-wide"></td>` : ""}<td class="ins-wide"></td>${comparable ? changeCell(sum(now, "pence"), sum(before, "pence")) : ""}</tr>${drinks ? html`${about(drinks.name, drinks.grams)}${about("All coffee and drinks", total + drinks.grams)}` : ""}</tfoot></table></div>${noMatch}`
         : html`<p class="hint">No coffee sold in these dates. Choose other dates above${data.customer ? ", or show all customers" : ""}.</p>`}</section>`;
   }
   // One coffee on its own: the same report with only that coffee's bags.
@@ -867,6 +887,9 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     if (salesSelection === "retail") return retailView(extras);
     if (salesSelection === "drivers") return salesDriversView();
     if (empty) return html`<section class="ins-section glass"><h3>No sales to show yet</h3><p class="hint">Sales appear here from the first trade order. To see earlier sales, import your QuickBooks history below.</p></section>`;
+    return html`${ownShopsNote(cut)}${salesBody(cut)}`;
+  }
+  function salesBody(cut) {
     if (salesSelection === "coffee") return salesCoffee ? oneCoffee(cut) : byCoffee(cut);
     if (salesSelection === "customer") return data.customer ? html`${customerCard(data.customer)}${tiles(cut)}${overTime(cut)}${byCoffee(cut)}` : customers(cut);
     return html`${tiles(cut)}${overTime(cut)}${movers(cut)}`;

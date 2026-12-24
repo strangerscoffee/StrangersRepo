@@ -519,6 +519,8 @@ html[data-hide-figures] .w-sensitive .shop-sales .shop-card :is(.shop-money, .sh
 .ins-list-tools .search{flex:1 1 220px;margin:0}
 .ins-cards .ins-cust-link{display:inline-flex;align-items:center;min-height:32px}
 .ins-cards tfoot :is(th,td){font-weight:700}
+.ins-cards tfoot .ins-about :is(th,td){font-weight:500;color:var(--muted)}
+.ins-tiles .ins-drinks{display:block;margin-top:4px}
 .ins-cards tr[hidden]{display:none!important}
 .ins-one{display:grid;gap:8px;justify-items:start}
 .ins-one h3{margin:0;font-size:22px;overflow-wrap:anywhere}

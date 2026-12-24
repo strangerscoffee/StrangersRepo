@@ -239,6 +239,16 @@ export async function shopEspresso(env: Env, today: string) {
   return grams > 0 ? { gramsPerWeek: Math.round(grams / 4), shops: [...shops.keys()].map(shopName), gramsPerDrink: 19 } : null;
 }
 
+/** The same drinks coffee day by day, for Sales reports' "With our shops": its own "about" line, never part of sales. */
+export async function shopDrinks(env: Env, from: string) {
+  const rows = await env.DB.prepare(`SELECT s.name, d.day, d.product, SUM(d.qty) AS qty FROM shop_sales_days d
+    JOIN shop_sales_sites s ON s.uuid=d.site AND s.role='demand' WHERE d.day>=? GROUP BY s.name, d.day, d.product ORDER BY d.day`)
+    .bind(from).all<{ name: string; day: string; product: string; qty: number }>().catch(() => ({ results: [] as never[] }));
+  const days = new Map<string, number>(), shops = new Set<string>();
+  for (const r of rows.results) { const g = espressoGrams(r.product) * r.qty; if (g) { days.set(r.day, (days.get(r.day) || 0) + g); shops.add(shopName(r.name)); } }
+  return days.size ? { shops: [...shops], days: [...days] } : null;
+}
+
 /** Sales lines for Insights from the shops that count as demand: checked coffee products only, valued at wholesale. */
 export async function shopLines(env: Env): Promise<SaleLine[]> {
   const rows = await env.DB.prepare(`SELECT d.day, d.site, s.name, d.product, d.qty, d.pence, p.data
