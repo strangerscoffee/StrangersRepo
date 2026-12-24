@@ -256,6 +256,26 @@ test("a push to staging's branch deploys strangers-staging and nothing else, how
   assert.equal(checked.status, 0, checked.stderr); assert.match(checked.stdout, /Nothing was deployed/); assert.deepEqual(await seen(app), []);
 });
 
+test("Cloudflare's usual branch command deploys staging too, and always stops before the live Worker", async (t) => {
+  assert.equal(production.build.command, "node scripts/build-assets.mjs --workers-ci", "what Wrangler runs first");
+  const { app, sha } = await checkout(t);
+  await cp(join(ROOT, "scripts/build-assets.mjs"), join(app, "scripts/wrangler-build.mjs"));
+  const wranglerBuild = (answers, env = {}) => run(app, "wrangler-build.mjs", ["--workers-ci"], { ...hostile, NODE_OPTIONS: "--import=" + standIn({ api: answers, sha }), WORKERS_CI_COMMIT_SHA: sha, ...env });
+  const done = wranglerBuild(empty);
+  assert.equal(done.status, 1, "a pass would let Wrangler upload the branch to the live Worker");
+  assert.match(done.stdout, /STAGING IS READY/); assert.match(done.stderr, /Staging is done\. Cloudflare marks this build as failed only because nothing was sent to the live site\.\n$/);
+  const given = await seen(app);
+  assert.deepEqual(given.map((one) => one.script), ["build-assets.mjs", "wrangler.js"]);
+  assert.equal(given[1].config.name, "strangers-staging"); assert.equal("WRANGLER_CI_OVERRIDE_NAME" in given[1].env, false);
+
+  await rm(join(app, "seen.jsonl"));
+  const taken = wranglerBuild({ ...there, ["workers/domains?hostname=" + HOST]: [{ hostname: HOST, service: "strangersrepo" }] });
+  assert.equal(taken.status, 1); assert.match(taken.stderr, /STAGING NEEDS ATTENTION/); assert.doesNotMatch(taken.stderr, /Staging is done/);
+  const other = wranglerBuild(there, { WORKERS_CI_BRANCH: "review/example" });
+  assert.equal(other.status, 1); assert.match(other.stderr, /Set the Workers Builds Preview command/);
+  assert.deepEqual(await seen(app), []);
+});
+
 test("a file store left by a first run that didn't finish is used, not made again", async (t) => {
   const { app, build } = await checkout(t);
   const { status, stderr } = build({ ...empty, "storage/kv/namespaces?per_page=100": [{ id: "left-behind", title: "strangers-staging-files" }] });

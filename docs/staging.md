@@ -22,9 +22,10 @@ Staging is a second, private copy of the whole site. Changes go there first, so 
 
 **Nothing to do.** No second project, no secrets and no settings. When Claude pushes a change to staging's branch, the live project in Cloudflare (**strangersrepo**) builds it and puts it on staging. The first time takes longer, because it makes staging's own database, file store and web address. A new address can take up to 15 minutes to answer.
 
-**If it fails**, send Claude a screenshot of the last lines. They say what went wrong. The live site isn't touched. Two things may need you, once ("(check)" marks wording nobody has seen on Cloudflare's screen yet):
+**A red cross on the build is normal.** Cloudflare's usual build for a branch would go on to send it to the live site's project. Staging's build stops before that, and Cloudflare counts stopping as a failure. The build's last lines say **STAGING IS READY** when it worked. To get a green tick instead, open **strangersrepo → Settings → Build** in Cloudflare and set the **Preview command** box to `npm run preview:worker`. You don't have to.
 
-- **It says to set the Preview command.** In Cloudflare, open **strangersrepo → Settings → Build**, set the **Preview command** box to `npm run preview:worker` and save.
+**If it says STAGING NEEDS ATTENTION**, send Claude a screenshot of the last lines. They say what went wrong. The live site isn't touched. One thing may need you, once ("(check)" marks wording nobody has seen on Cloudflare's screen yet):
+
 - **It says to add "Account, D1, Edit".** The key Cloudflare builds with can't make databases yet. Open **My Profile → API Tokens** (check), edit the one **strangersrepo** already uses, add **Account**, **D1**, **Edit**, and save. Don't make a new key.
 
 Then ask Claude to update staging again.

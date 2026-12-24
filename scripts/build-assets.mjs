@@ -11,6 +11,14 @@ if (workersBuild && process.env.WORKERS_CI) {
   const branch = process.env.WORKERS_CI_BRANCH;
   if (!branch) throw new Error('Workers Builds did not provide WORKERS_CI_BRANCH. Check the connected Git repository and its branch settings before deploying.');
   if (branch !== 'main') {
+    const { STAGING_BRANCH } = await import('./deploy-staging.mjs');
+    if (branch === STAGING_BRANCH) {
+      // Cloudflare's usual branch command (wrangler versions upload) runs this file first. Staging is deployed from here,
+      // with all its own checks, and that command is then stopped: it would upload this branch to the live Worker.
+      const staging = spawnSync(process.execPath, [fileURLToPath(new URL('worker-branch-preview.mjs', import.meta.url))], { stdio: 'inherit' });
+      if (staging.status === 0) console.error('\nStaging is done. Cloudflare marks this build as failed only because nothing was sent to the live site.');
+      process.exit(1);
+    }
     // The native preview command compiles these assets before invoking Wrangler with verified review bindings.
     throw new Error('Set the Workers Builds Preview command to npm run preview:worker. This branch build has not verified its storage or review URL.\n' +
       'In Cloudflare, open strangersrepo, Settings, Build, and set the Preview command to npm run preview:worker.');
