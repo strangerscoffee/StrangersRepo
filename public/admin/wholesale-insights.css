@@ -393,43 +393,80 @@ html[data-hide-figures] .ins-sales :is(.ins-section[aria-labelledby=insFc],.ins-
   .ins-followup-summary>div{padding:8px}
 }
 
-/* Shop sales from Zettle (public/admin/shop-sales.js) */
-.shop-sales .shop-site { display: grid; gap: 8px; padding-top: 16px; margin-top: 16px; border-top: 1px solid var(--sep, rgba(127,127,127,.25)); }
-.shop-sales .shop-site h4 { margin: 0; font-size: 17px; }
-.shop-sales .shop-site .w-queue-controls { flex-wrap: wrap; }
-.shop-sales details > summary { cursor: pointer; padding: 6px 0; font-weight: 600; }
-.shop-sales .shop-off { margin-top: 16px; }
-.shop-sales .shop-filters { display: grid; gap: 8px; margin-top: 12px; }
-.shop-sales .shop-filters .w-queue-controls { flex-wrap: wrap; }
-.shop-sales .shop-custom { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
-.shop-sales .shop-custom label { display: grid; gap: 2px; font-size: 13px; }
-.shop-sales .shop-cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-top: 12px; }
-.shop-sales .shop-card { border: 1px solid var(--sep, rgba(127,127,127,.25)); border-radius: 14px; padding: 12px 16px; min-width: 0; }
-.shop-sales .shop-card > summary { list-style: none; display: grid; gap: 2px; padding: 0; }
-.shop-sales .shop-card > summary::-webkit-details-marker { display: none; }
-.shop-sales .shop-card h4 { margin: 0; font-size: 15px; }
-.shop-sales .shop-card p { margin: 0; }
-.shop-sales .shop-card[open] { grid-column: 1 / -1; }
-.shop-sales .shop-card[open] .shop-more { display: none; }
-.shop-sales .shop-more { text-decoration: underline; }
-.shop-sales .shop-money { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.shop-sales .shop-change { font-size: 13px; font-weight: 600; }
-.shop-sales .shop-change.up { color: var(--ok, #1e7b34); }
-.shop-sales .shop-change.down { color: var(--bad, #b3261e); }
-.shop-sales .shop-all { margin-top: 12px; border-width: 2px; }
-.shop-sales .shop-all .shop-money { font-size: 34px; }
-.shop-sales .shop-chart { margin: 16px 0 0; }
-.shop-sales .shop-chart svg { width: 100%; height: 140px; display: block; }
-.shop-sales .shop-chart rect { fill: var(--accent, #2f6fde); }
-.shop-sales .shop-chart polyline { stroke: currentColor; stroke-width: 2; stroke-dasharray: 4 3; opacity: .7; }
-.shop-sales .shop-axis { display: flex; justify-content: space-between; }
-.shop-sales .shop-settings { margin-top: 12px; }
-
-.shop-sales .shop-cats { flex-wrap: wrap; margin-top: 8px; }
-.shop-sales .shop-sub { margin: 12px 0 4px; font-size: 15px; }
+/* Shop sales from Zettle (public/admin/shop-sales.js): whether it's working, then the dates (the same bar as Sales
+   reports), then each shop with the same lines in the same order. */
+.shop-sales{display:grid;gap:14px;min-width:0;--ins-top:calc(57px + env(safe-area-inset-top,0px))}
+.shop-sales p{margin:0}
+.shop-sales .hint{padding:0}
+.shop-status{display:grid;gap:4px}
+.shop-status .pill,.shop-period .pill{white-space:nowrap}
+.pill.warn+b,.pill.ok+b,.pill.bad+b{margin-inline-start:4px}
+.shop-last{white-space:nowrap}
+.shop-jobs{display:grid;gap:8px;margin:0;padding:0;list-style:none}
+.shop-jobs .ins-note.bad{background:var(--bad-bg,var(--warn-bg))}
+.shop-jobs .btn{min-height:44px}
+.ins-viewbar.shop-bar{justify-content:flex-start;gap:10px 24px}
+.shop-bar .ins-pickone select{min-width:170px}
+.shop-figures{display:grid;gap:12px}
+.shop-figures .w-queue-controls{display:flex;flex-wrap:wrap;gap:8px}
+.shop-custom{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end}
+.shop-custom label{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+.shop-custom input{min-height:44px;max-width:100%}
+.shop-cards{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));align-items:start}
+.shop-card{border:1px solid var(--line);border-radius:14px;padding:14px 16px;min-width:0;background:var(--surface)}
+.shop-card>summary{list-style:none;display:grid;gap:4px;cursor:pointer}
+.shop-card>summary::-webkit-details-marker{display:none}
+.shop-card h4{margin:0;font-size:17px}
+.shop-card[open]{grid-column:1/-1}
+.shop-card[open] .shop-more{display:none}
+.shop-more{padding-top:6px!important;text-decoration:underline}
+.shop-money{font-size:28px;font-weight:700;line-height:1.2;font-variant-numeric:tabular-nums}
+.shop-change{font-size:14px;font-weight:600}
+.shop-change.up{color:var(--ok)}
+.shop-change.down{color:var(--bad)}
+.shop-share{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+.shop-share-bar{flex:1;height:6px;border-radius:99px;background:var(--sunk);overflow:hidden}
+.shop-share-bar span{display:block;height:100%;border-radius:99px;background:var(--accent)}
+.shop-facts{display:grid;margin:6px 0 0}
+.shop-facts>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 10px;padding:6px 0;border-top:1px solid var(--line);font-size:14.5px}
+.shop-facts dt{color:var(--muted)}
+.shop-facts dd{margin:0 0 0 auto;font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
+.shop-facts small{display:block;font-size:12.5px;font-weight:400;color:var(--muted)}
+.shop-all{border-width:2px}
+.shop-all .shop-money{font-size:34px}
+.shop-chart{margin:4px 0 0}
+.shop-plot{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;margin-top:8px}
+.shop-scale{display:flex;flex-direction:column;justify-content:space-between;text-align:right;line-height:1}
+.shop-chart svg{width:100%;height:160px;display:block;border-bottom:1px solid var(--line)}
+.shop-chart rect{fill:var(--accent)}
+.shop-chart polyline{stroke:currentColor;stroke-width:2;stroke-dasharray:4 3;opacity:.7}
+.shop-axis{display:flex;justify-content:space-between;margin-top:4px}
+.shop-settings{display:grid;gap:18px;padding-top:14px;border-top:1px solid var(--line)}
+.shop-set{display:grid;gap:8px}
+.shop-set>h4{margin:0;font-size:17px}
+.shop-set .btn{min-height:44px}
+.shop-site{display:grid;gap:8px;padding-top:12px;border-top:1px solid var(--line)}
+.shop-site h4{margin:0;font-size:16px}
+.shop-site .w-queue-controls{display:flex;flex-wrap:wrap;gap:8px}
+.shop-sales details:not(.shop-card)>summary{cursor:pointer;padding:10px 0;font-weight:600}
+.shop-key-text dl{display:grid;gap:10px;margin:0}
+.shop-key-text dt{font-weight:600}
+.shop-key-text dd{margin:2px 0 0;color:var(--muted)}
+.shop-sub{margin:12px 0 4px;font-size:15px}
+.shop-tools{display:grid;gap:10px}
+.shop-tools .w-queue-controls{display:flex;flex-wrap:wrap;gap:8px}
+.shop-tools .btn,.shop-several .btn{min-height:44px}
+.shop-several{margin-block:4px}
+.shop-tick{display:flex;gap:10px;align-items:flex-start;min-height:44px;cursor:pointer}
+.ins-map .shop-tick input{flex:0 0 22px;width:22px;min-width:22px;height:22px;min-height:0;margin:1px 0 0;padding:0}
+.shop-tick>span{min-width:0;overflow-wrap:break-word}
+@media (min-width:601px){.shop-products .ins-map th:first-child{width:42%}}
+.shop-products .w-actions{position:sticky;bottom:0;padding-block:10px;background:var(--surface);box-shadow:0 60px 0 var(--surface);z-index:2}
+@media (max-width:760px){.shop-bar .ins-pickone select{min-width:0}}
+@media (min-width:900px){.shop-all .shop-facts{grid-template-columns:repeat(4,minmax(0,1fr));gap:0 24px}}
 /* Hide figures on Shop sales (the owner's request, 23 Dec 2026): every shop card's takings, bags, discounts, card,
    cash, fees and change, inside the tap-to-open summary too, not only All shops. Shop names stay readable. */
-html[data-hide-figures] .w-sensitive .shop-sales .shop-card :is(.shop-money, .shop-change, .hint:not(.shop-more)){filter:blur(7px);user-select:none;-webkit-user-select:none}
+html[data-hide-figures] .w-sensitive .shop-sales .shop-card :is(.shop-money, .shop-change, .shop-pct, .shop-share-bar, .shop-facts dd){filter:blur(7px);user-select:none;-webkit-user-select:none}
 
 /* Sales reports comparisons (the owner's request, 23 Dec 2026): Compare with, custom dates and the dashed line. */
 .ins-custom{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 12px;flex:1 1 100%}
@@ -465,8 +502,8 @@ html[data-hide-figures] .w-sensitive .shop-sales .shop-card :is(.shop-money, .sh
 .ins-scope-text{flex:1 1 280px;min-width:0}
 .ins-scope p{margin:0;line-height:1.45}
 .ins-scope .hint{padding:0;margin-top:2px}
-.ins-sales .ins-results{transition:opacity .12s}
-.ins-sales .ins-results[aria-busy=true]{opacity:.55}
+.ins-results{transition:opacity .12s}
+.ins-results[aria-busy=true]{opacity:.55}
 .ins-tiles-3{grid-template-columns:repeat(3,minmax(0,1fr))}
 .ins-sort{padding:8px 0;border:0;background:none;color:inherit;font:inherit;cursor:pointer;white-space:nowrap}
 .ins-sort:hover{text-decoration:underline}

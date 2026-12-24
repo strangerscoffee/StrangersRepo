@@ -3023,6 +3023,7 @@ window.WholesaleAdmin = function ({ install, isActive, getAccount, getSheetVersi
     workspaceState, restoreWorkspace,
     openRoastPlan: () => { pendingRoastPlan = true; },
     openInsightsView: id => { pendingInsightsView = id; },
+    insightsView: () => pendingInsightsView || trade.insights?.currentView?.(),
     openCustomerTool,
     openNewCustomer: () => { pendingNewCustomer = true; },
     pendingAccounts(count) {

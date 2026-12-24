@@ -26,6 +26,22 @@ export function defaultRole(name: string): ShopRole {
   return "view";
 }
 
+/** A shop's name as the rest of the site calls it (Zettle names them by street), wherever its sales are shown. */
+export function shopName(name: string) {
+  const n = name.toLowerCase();
+  if (/dove street/.test(n)) return "Roastery";
+  if (/pottergate/.test(n)) return "Cafe";
+  if (/all saints/.test(n)) return "ASG";
+  if (/ber street/.test(n)) return "Factory";
+  return name;
+}
+
+/** Whether an unchecked product is probably a bag of coffee: guessed as one of ours, in Zettle's roasted coffee
+ *  category, or with a bag weight in its name. A coffee the guess doesn't know (new or past) must still be asked about. */
+export function looksLikeCoffee(product: string, category: string | null, mapping: { coffee?: string | null }) {
+  return !!mapping.coffee || /roasted|beans|retail coffee/i.test(category || "") || /\b\d+(?:\.\d+)?\s?k?g\b/i.test(product);
+}
+
 export interface ZettleLine { name?: unknown; variantName?: unknown; quantity?: unknown; unitPrice?: unknown }
 export interface ZettlePayment { uuid?: unknown; amount?: unknown; type?: unknown }
 export interface ZettlePurchase { site?: { uuid?: unknown; displayName?: unknown } | null; products?: ZettleLine[] | null; amount?: unknown; payments?: ZettlePayment[] | null }

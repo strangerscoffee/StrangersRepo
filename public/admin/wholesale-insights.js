@@ -1182,9 +1182,25 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   let shopSales;
   async function shopView() {
     try {
-      shopSales ??= (await import("/admin/shop-sales.js")).createShopSales({ api, html, raw, svg, put, openSheet, closeSheet, toast, rerender: () => showSelection() });
+      shopSales ??= (await import("/admin/shop-sales.js")).createShopSales({ api, html, raw, svg, put, openSheet, closeSheet, toast, confirmAction, rerender: updateShops });
     } catch { return html`<p class="err" role="alert">Shop sales couldn't load. Reload Admin and try again.</p>`; }
     return shopSales.view();
+  }
+
+  // Shop sales redraws in place too: open shops, focus and the page's place stay.
+  async function updateShops() {
+    const current = ++selection, results = $(".ins-results");
+    if (!results || workspace !== "shops") return;
+    const focused = document.activeElement, back = focused?.id ? "#" + CSS.escape(focused.id) : focused?.dataset?.act ? `[data-act="${CSS.escape(focused.dataset.act)}"]${focused.dataset.id ? `[data-id="${CSS.escape(focused.dataset.id)}"]` : ""}` : "";
+    results.setAttribute("aria-busy", "true");
+    const page = await shopView();
+    if (current !== selection || !results.isConnected) return;
+    const open = [...results.querySelectorAll("details.shop-card[open]")].map(d => d.dataset.shop);
+    results.style.minHeight = results.offsetHeight + "px";
+    put(results, page);
+    for (const id of open) { const card = results.querySelector(`details.shop-card[data-shop="${CSS.escape(id)}"]`); if (card) card.open = true; }
+    results.style.minHeight = ""; results.removeAttribute("aria-busy");
+    if (back && document.activeElement === document.body) results.querySelector(back)?.focus({ preventScroll: true });
   }
 
   /* ---------- the page ---------- */
@@ -1439,6 +1455,8 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   document.addEventListener("change", event => {
     const control = event.target;
     const sales = { insView: "wh-ins-sales-view", insPeriod: "wh-ins-period", insCompare: "wh-ins-compare", insWhose: "wh-ins-sales-shops", insSort: "wh-ins-sort" }[control.id];
+    const shops = { shopDates: "wh-ins-shop-period", shopCompare: "wh-ins-shop-compare" }[control.id];
+    if (shops) { void shopSales?.act(shops, control.value); return; }
     if (sales) { void salesAct(sales, control.value).catch(error => toast(error.message || "Couldn't update the report.")); return; }
     if (control.id === "insScenario") scenario = { kind: control.value };
     else if (control.id === "insMoveOrder") scenario = { ...scenario, order: control.value };
@@ -1475,12 +1493,16 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     restore(saved) { if (saved) ({ operationsView = "roast", followupFilter = "all", period, custom = null, measure, customer, accountingYear = "", accountingAccount = "", accountingMonth = "",
       salesSelection = "overview", salesCoffee = "", salesSort = "pence", salesSearch = "" } = saved); },
     openRoastPlan() { operationsView = "roast"; customer = null; dispatchDay = ""; },
+    currentView: () => operationsView,
     openView(id) { if (["roast", "forecast", "followups", "drivers", "shops"].includes(id)) { operationsView = id; customer = null; } },
     clear() { shopSales = undefined; generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = operationsView = "roast"; followupFilter = "all"; period = "13"; measure = "pence"; accountingYear = accountingAccount = accountingMonth = salesCoffee = ""; salesSelection = "overview"; salesSort = "pence"; salesSearch = ""; custom = null; kept = ""; retailCache.clear(); try { sessionStorage.removeItem(KEEP); } catch { /* private browsing */ } roastExpanded.clear(); counts = []; stockVersions = new Map(); dispatchDay = ""; scenario = { kind: "expected" }; evidence = followups = salesDrivers = null; salesFilters = { channel: "external", coffee: "", branch: "" }; },
     async act(name, id) {
       if (name.startsWith("wh-ins-shop-")) { await shopSales?.act(name, id); return; }
       if (name === "wh-ins-view" && ["roast","forecast","followups","drivers","shops"].includes(id) && operationsView !== id) {
         operationsView = id;
+        // The view is in the address, so a refresh or a shared link opens the same one.
+        const hash = "#wholesale/insights" + (id === "roast" ? "" : "/" + id);
+        if (location.hash.startsWith("#wholesale/insights")) history.replaceState({ ...history.state, adminRoute: hash }, "", hash);
         await showSelection({ focus: `[data-act="wh-ins-view"][data-id="${id}"]` });
       }
       if (name === "wh-ins-accounting-year" && /^\d{4}$/.test(id)) { accountingYear = id; accountingMonth = ""; await showSelection(); }
