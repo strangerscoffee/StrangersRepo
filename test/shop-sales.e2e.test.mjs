@@ -205,11 +205,24 @@ for (const [name, viewport, scheme] of [["phone, light", { width: 390, height: 8
     const ctx = await b.newContext({ viewport, colorScheme: scheme });
     const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
     const p = await ctx.newPage(), errors = []; p.on("pageerror", e => errors.push(String(e)));
+    // Our own shops that started ordering on the trade site today (made up here; the server's own test is in insights-planning).
+    await p.route(/\/wholesale\/insights$/, async route => { const r = await route.fetch(); await route.fulfill({ response: r, json: { ...await r.json(), ownFrom: { names: ["Strangers ASG", "Strangers Cafe"], from: today } } }); });
     await p.goto(srv.base + "/admin#payment-hub/reconciliation?tool=sales");
     await p.locator(".ins-viewbar").waitFor();
     await p.getByText(/Billed customers only\. Left out:.*the Roastery shop/).waitFor();
     await p.locator("#insWhose").selectOption("all");
     await p.getByText(/our own shops at wholesale prices as if billed/).waitFor();
+    // The drinks coffee is its own "about" line beside the sales, and under the total by coffee.
+    await p.locator(".ins-drinks").getByText(/\+ about 0\.2 kg in Roastery drinks/).waitFor();
+    if (await p.locator("#insView").isVisible()) await p.locator("#insView").selectOption("coffee");
+    else await p.locator('[data-act="wh-ins-sales-view"][data-id="coffee"]').click();
+    assert.match(await p.locator(".ins-about").first().innerText(), /Roastery drinks \(about\)[\s\S]*0\.2 kg/);
+    assert.match(await p.locator(".ins-about").nth(1).innerText(), /All coffee and drinks \(about\)/);
+    if (process.env.SHOP_SHOTS) { await p.screenshot({ path: `${process.env.SHOP_SHOTS}/coffee-${name.replace(/\W+/g, "-")}.png`, fullPage: true }); }
+    await p.getByText(/Strangers ASG and Strangers Cafe aren't in the figures before/).waitFor();
+    await p.locator("#insWhose").selectOption("billed"); await p.locator(".ins-about").first().waitFor({ state: "detached" });
+    assert.equal(await p.getByText(/aren't in the figures before/).count(), 0, "billed customers don't need the note");
+    await p.locator("#insWhose").selectOption("all"); await p.locator(".ins-about").first().waitFor();
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "the switch fits");
     if (await p.locator("#insView").isVisible()) await p.locator("#insView").selectOption("retail");
     else await p.locator('[data-act="wh-ins-sales-view"][data-id="retail"]').click();

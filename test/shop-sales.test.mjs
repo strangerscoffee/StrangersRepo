@@ -173,6 +173,10 @@ test("about how much espresso went into drinks: on each shop and in the roast pl
   assert.deepEqual(d.espresso, { grams: 2 * 19, compare: 3 * 19, gramsPerDrink: 19 });
   const insights = await ok("GET", "/api/admin/wholesale/insights");
   assert.deepEqual(insights.roast.espresso, { gramsPerWeek: Math.round(6 * 19 / 4), shops: ["Roastery"], gramsPerDrink: 19 }, "the last 28 full days, over 4");
+  // Sales reports with our shops: the same coffee day by day, apart from the sales; never when only billed customers count.
+  assert.deepEqual(insights.drinks.shops, ["Roastery"]);
+  assert.ok(insights.drinks.days.length >= 6 && insights.drinks.days.every(([day, grams]) => /^\d{4}-\d\d-\d\d$/.test(day) && grams === 19), JSON.stringify(insights.drinks.days));
+  assert.equal((await ok("GET", "/api/admin/wholesale/insights?billed=1")).drinks, null);
 });
 
 

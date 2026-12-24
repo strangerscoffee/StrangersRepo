@@ -119,6 +119,7 @@ test("dispatch, saved forecasts, account identity and revenue drivers work from 
   const start = (await request("GET")).data;
   assert.equal(start.dispatch.orders.find(row => row.id === orderId(333)).lines[0].packed, true);
   assert.equal(start.customers.filter(row => row.name === "Twin Café").length, 2);
+  assert.deepEqual(start.ownFrom, { names: ["Roastery Shop"], from: addDays(week, -9 * 7 + 1) }, "our own shop, counted since the trade site opened");
   assert.equal(start.customers.find(row => row.key === "account:" + buyerA).orders, 11, "trading names are grouped by account");
   const follows = (await request("GET", "/followups")).data;
   assert.equal(follows.rows[0].id, buyerA);
