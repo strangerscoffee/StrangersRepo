@@ -5,7 +5,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { startServer, SETUP_CODE } from "./harness.mjs";
-import { slackPostTime, buildSlackOrder } from "../src/slackOrderText.ts";
+import { slackPostTime, slackPostTimeOpen, buildSlackOrder } from "../src/slackOrderText.ts";
 import { ukDay } from "../src/insightsMath.ts";
 
 const at = (iso) => Date.parse(iso);
@@ -29,6 +29,14 @@ test("orders post at once 07:45–16:45 UK time (Sunday 10:00–15:30); the rest
     ["2026-03-28T20:00:00Z", "2026-03-29T09:00:00Z"], ["2026-10-24T20:00:00Z", "2026-10-25T10:00:00Z"],
   ];
   for (const [placed, expected] of cases) assert.equal(slackPostTime(at(placed)), expected === "now" ? at(placed) : at(expected), placed);
+});
+
+test("while the Roastery is closed (Christmas), posts wait for the day it reopens", () => {
+  const closed = new Set(["2026-12-25", "2026-12-26", "2026-12-27", "2027-01-01"]);
+  assert.equal(slackPostTimeOpen(at("2026-12-24T18:00:00Z"), closed), at("2026-12-28T07:50:00Z"), "Christmas Eve evening waits until Monday");
+  assert.equal(slackPostTimeOpen(at("2026-12-26T11:00:00Z"), closed), at("2026-12-28T07:50:00Z"), "Boxing Day in hours still waits");
+  assert.equal(slackPostTimeOpen(at("2027-01-01T09:00:00Z"), closed), at("2027-01-02T07:50:00Z"), "New Year's Day waits for Saturday");
+  assert.equal(slackPostTimeOpen(at("2026-12-24T12:00:00Z"), closed), at("2026-12-24T12:00:00Z"), "an open day is unchanged");
 });
 
 test("the post: business name, bags and sizes, each line, collection or delivery place, comments, link; Slack-escaped; no prices", () => {
@@ -215,4 +223,19 @@ test("standing-order recovery rolls back a successor if its Slack intent cannot 
   await cron();
   assert.equal(posts.filter(post => post.text.includes(id)).length, 1);
   posts.splice(0);
+});
+
+test("a closed Roastery day holds queued order posts until it reopens", async () => {
+  const today = ukDay(Date.now());
+  const closed = await call("POST", "/api/db/set", { path: `days/${today}`, data: { date: today, closed: { reason: "Christmas break", by: "web:Admin", at: Date.now() } } });
+  assert.equal(closed.status, 200, closed.text);
+  const { order } = await place();
+  srv.sql(`UPDATE slack_order_posts SET send_after = 0 WHERE order_id = '${order.id}'`);
+  await cron();
+  assert.equal(await settle(1, 1500), 0, "nothing posted while closed");
+  const held = row(order.id);
+  assert.equal(held.sent_at, null);
+  assert.ok(held.send_after > Date.now(), "moved to when it reopens");
+  srv.sql(`UPDATE slack_order_posts SET sent_at = 1 WHERE order_id = '${order.id}'`);
+  srv.sql(`DELETE FROM docs WHERE path = 'days/${today}'`);
 });

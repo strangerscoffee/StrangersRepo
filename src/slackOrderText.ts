@@ -24,6 +24,18 @@ const nextDay = (date: string) => new Date(Date.parse(`${date}T12:00:00Z`) + 864
 
 /** When an order placed at `at` should reach Slack: now within that day's hours (UK time), otherwise when they
  *  next start: 07:50 Monday to Saturday, 10:00 on Sunday. */
+/** UK date of a moment. */
+export const ukDateOf = (at: number) => london(at).date;
+/** Like slackPostTime, but days the Roastery is marked closed in the diary (`closed`: UK dates) are skipped: posts
+ *  wait for the first open day's start (the owner's request, 24 Dec 2026: no order posts over Christmas). */
+export function slackPostTimeOpen(at: number, closed: Set<string>): number {
+  let when = slackPostTime(at);
+  for (let i = 0; i < 31 && closed.has(london(when).date); i++) {
+    const next = nextDay(london(when).date);
+    when = londonMoment(next, hoursOn(next).postAt);
+  }
+  return when;
+}
 export function slackPostTime(at: number): number {
   const { date, minutes } = london(at), today = hoursOn(date);
   if (minutes >= today.open && minutes <= today.close) return at;
