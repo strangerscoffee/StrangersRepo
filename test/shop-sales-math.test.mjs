@@ -1,7 +1,7 @@
 // Shop sales from Zettle: the pure sums (src/shopSalesMath.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { aggregateDay, defaultRole, productName, ukMidnight, addDays, packOf, wholesaleBagPrice, espressoGrams, paymentsOfDay, feesOfDay } from "../src/shopSalesMath.ts";
+import { aggregateDay, defaultRole, productName, ukMidnight, addDays, packOf, wholesaleBagPrice, espressoGrams, paymentsOfDay, feesOfDay, looksLikeCoffee, shopName } from "../src/shopSalesMath.ts";
 
 test("UK midnight is 00:00 GMT in winter and 23:00 UTC the day before in summer", () => {
   assert.equal(new Date(ukMidnight("2025-01-15")).toISOString(), "2025-01-15T00:00:00.000Z");
@@ -86,4 +86,13 @@ test("payments by shop and Zettle's fees, settled record first, each fee once", 
     [{ originatorTransactionUuid: "p1", amount: -17 }],
     [{ originatorTransactionUuid: "p1", amount: -17 }, { originatingTransactionUuid: "p3", amount: "-5" }, { originatorTransactionUuid: "p5", amount: 7 }, { originatorTransactionUuid: "other", amount: -50 }]);
   assert.deepEqual(Object.fromEntries(fees), { a: { fees: 22, count: 2 }, b: { fees: -7, count: 1 } }, "refunded fee comes back; another day's fee left out");
+});
+
+test("a coffee nobody has matched is asked about, even when the website doesn't know it; shops use the site's names", () => {
+  assert.equal(looksLikeCoffee("Buture – 250g", "Roasted Coffee", { coffee: null }), true);
+  assert.equal(looksLikeCoffee("Tatama Mountains – 1kg", null, { coffee: null }), true, "a past coffee no longer in the Zettle library");
+  assert.equal(looksLikeCoffee("Campo Santo", null, { coffee: "campo" }), true);
+  assert.equal(looksLikeCoffee("Flat White", "Hot and Iced Drinks", { coffee: null }), false);
+  assert.equal(looksLikeCoffee("Reusable Cup 12oz", "Equipment", { coffee: null }), false);
+  assert.deepEqual(["Dove Street", "Pottergate", "All Saints Green", "Ber Street", "Jarrolds"].map(shopName), ["Roastery", "Cafe", "ASG", "Factory", "Jarrolds"]);
 });

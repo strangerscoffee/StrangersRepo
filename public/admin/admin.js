@@ -2006,7 +2006,7 @@
     const section = wholesaleRoute?.section || wholesale?.currentSection() || "orders";
     if (section === "customers" && wholesaleRoute?.view === "new") return "#wholesale/customers/new";
     if (section === "customers" && (wholesaleRoute?.view === "tools" || !wholesaleRoute && wholesale?.customerToolsActive?.())) return "#wholesale/customers/tools";
-    const view = section === "royal-mail" && (wholesaleRoute?.view || wholesale?.currentShippingView());
+    let view = section === "royal-mail" && (wholesaleRoute?.view || wholesale?.currentShippingView());
     if (section === "royal-mail" && (!view || view === "queue" || view === "collection")) return "#wholesale/orders/" + (view === "collection" ? "handover" : "postal");
     if (section === "orders") {
       if (wholesaleRoute?.view === "new") return "#wholesale/orders/new";
@@ -2017,6 +2017,7 @@
       const path = location.hash.startsWith(prefix) && location.hash.slice(prefix.length);
       if (!wholesaleRoute && workPaths.has(path) && workPaths.get(path) === wholesale?.currentWorkStage()) return location.hash;
     }
+    if (section === "insights" && (view = wholesale?.insightsView?.()) === "roast") view = "";
     return "#wholesale/" + section + (view && view !== "queue" ? "/" + view : "");
   }
   function updatePeopleRoute(id) {
@@ -2041,8 +2042,7 @@
     });
     if (routeSnapshots.size > 60) routeSnapshots.delete(routeSnapshots.keys().next().value);
   }
-  // Only known People destinations can be opened in the shared planner. Never
-  // pass an arbitrary URL, query string or free text into another document.
+  // Only known People destinations open in the shared planner, never an arbitrary URL, query or text.
   function schedulePath(value) {
     if (!value || value.length > 200) return "";
     if (/^(?:training|requests|hours|swaps|mine|more|profile|(?:sick|avail)(?:\/[\w-]{1,100})?|leave-admin|leave(?:\/request)?|settings(?:\/[\w-]{1,100})?)$/.test(value)) return value;
@@ -2052,7 +2052,7 @@
     if (hours) return date(hours[1]) && new Date(hours[1]).getUTCDay() === 1 ? value : "";
     const week = /^week\/(\d{4}-\d{2}-\d{2})(?:\/(?:publish|add|fortnight|shift\/[\w-]{1,100}))?$/.exec(value);
     if (week) return date(week[1]) ? value : "";
-    // A staffing gap carries its shift times and the fortnight to return to.
+    // A staffing gap carries its shift times and fortnight.
     const day = /^day\/[\w-]{1,100}\/(\d{4}-\d{2}-\d{2})(?:\/(?:[01]\d|2[0-3]):[0-5]\d-(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)\/(\d{4}-\d{2}-\d{2}))?$/.exec(value);
     return day && date(day[1]) && (!day[2] || date(day[2])) ? value : "";
   }
@@ -2156,7 +2156,7 @@
     if (route.order && !route.workspace) wholesale.selectOrder(route.order);
     if (route.section === "royal-mail" && route.view) wholesale.selectShippingView(route.view, { requestedOnly: route.requestedOnly });
     if (route.roastPlan) wholesale.openRoastPlan?.();
-    if (["shops", "roast"].includes(route.view)) wholesale.openInsightsView?.(route.view);
+    if (route.section === "insights" && !route.workspace) wholesale.openInsightsView?.(route.view);
   }
   let retryPage, plannerState;
   async function show(page, options = {}) {

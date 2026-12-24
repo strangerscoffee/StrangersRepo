@@ -9,7 +9,7 @@ import { catalogue } from "./wholesaleCatalogue";
 import { suggestMapping, type Mapping, type SaleLine } from "./insightsMath";
 import { zettleBases, zettleConfigured, zettleToken } from "./zettle";
 import {
-  SHOP_ROLES, SHOP_SALES_FROM, addDays, feesOfDay, paymentsOfDay, espressoGrams, wholesaleBagPrice, aggregateDay, defaultRole, packOf, productName, ukDayOf, ukMidnight,
+  SHOP_ROLES, SHOP_SALES_FROM, addDays, feesOfDay, paymentsOfDay, espressoGrams, wholesaleBagPrice, aggregateDay, defaultRole, packOf, productName, shopName, looksLikeCoffee, ukDayOf, ukMidnight,
   type FeeTxn, type ShopRole, type ZettlePurchase,
 } from "./shopSalesMath";
 
@@ -236,7 +236,7 @@ export async function shopEspresso(env: Env, today: string) {
   const shops = new Map<string, number>();
   for (const r of rows.results) { const g = espressoGrams(r.product) * r.qty; if (g) shops.set(r.name, (shops.get(r.name) || 0) + g); }
   const grams = [...shops.values()].reduce((t, g) => t + g, 0);
-  return grams > 0 ? { gramsPerWeek: Math.round(grams / 4), shops: [...shops.keys()], gramsPerDrink: 19 } : null;
+  return grams > 0 ? { gramsPerWeek: Math.round(grams / 4), shops: [...shops.keys()].map(shopName), gramsPerDrink: 19 } : null;
 }
 
 /** Sales lines for Insights from the shops that count as demand: checked coffee products only, valued at wholesale. */
@@ -251,7 +251,7 @@ export async function shopLines(env: Env): Promise<SaleLine[]> {
   const price = wholesaleBagPrice(await catalogue(env, true) as any);
   for (const r of rows.results) {
     let m: Mapping; try { m = JSON.parse(r.data); } catch { continue; }
-    lines.push({ day: r.day, customer: `${r.name} shop`, coffee: coffeeKey(m), title: m.title, pack: packOf(m.grams) as SaleLine["pack"],
+    lines.push({ day: r.day, customer: `${shopName(r.name)} shop`, coffee: coffeeKey(m), title: m.title, pack: packOf(m.grams) as SaleLine["pack"],
       bags: r.qty, grams: Math.round(r.qty * m.grams), pence: Math.round(r.qty * price(m.coffee, m.grams)), source: "shop", order: `shop:${r.site}:${r.day}`, identity: `shop:${r.site}` });
   }
   return lines;
@@ -296,6 +296,13 @@ async function period(env: Env, from: string, to: string, hidden: Hidden) {
   };
 }
 
+// Shops in the order the rest of the site lists them.
+const SHOP_ORDER = ["Roastery", "Cafe", "ASG", "Factory"];
+const byShop = (a: { name: string; role: ShopRole }, b: { name: string; role: ShopRole }) => {
+  const at = (n: string) => { const i = SHOP_ORDER.indexOf(n); return i < 0 ? SHOP_ORDER.length : i; };
+  return Number(a.role === "off") - Number(b.role === "off") || at(a.name) - at(b.name) || a.name.localeCompare(b.name);
+};
+
 /** The Shop sales page (the owner's requests, 22–23 Dec 2026): takings per shop for any period (`from`–`to`),
  *  optionally beside a comparison period (`cfrom`–`cto`, worked out by the page: previous period or a year before),
  *  by Zettle category with any switched off (`hidden`), each shop's coffees, bags and kg, all shown shops together,
@@ -304,14 +311,17 @@ async function overview(env: Env, from: string, to: string, cfrom: string | null
   const today = ukDayOf(Date.now()), monthsFrom = addDays(today, -365).slice(0, 7) + "-01";
   const [sync, sites, check, monthly] = await env.DB.batch([
     env.DB.prepare("SELECT * FROM shop_sales_sync WHERE id=1"),
-    env.DB.prepare("SELECT uuid, name, role FROM shop_sales_sites ORDER BY role='off', name"),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM shop_sales_products WHERE reviewed=0 AND json_extract(data,'$.coffee') IS NOT NULL"),
+    env.DB.prepare(`SELECT uuid, name, role, (SELECT d.day FROM shop_sales_days d WHERE d.site=uuid AND d.day>=? ORDER BY d.day DESC LIMIT 1) AS lastSale
+      FROM shop_sales_sites ORDER BY role='off', name`).bind(addDays(today, -60)),
+    env.DB.prepare(`SELECT p.product, p.data, c.category, (SELECT SUM(d.qty) FROM shop_sales_days d WHERE d.product=p.product) AS qty FROM shop_sales_products p
+      LEFT JOIN shop_sales_categories c ON c.product=p.product WHERE p.reviewed=0`),
     env.DB.prepare(`SELECT d.site, substr(d.day,1,7) AS month, SUM(d.qty*json_extract(p.data,'$.grams')) AS grams FROM shop_sales_days d
       JOIN shop_sales_products p ON p.product=d.product AND p.reviewed=1 AND json_extract(p.data,'$.grams')>0
       WHERE d.day>=? GROUP BY d.site, month ORDER BY month`).bind(monthsFrom),
   ]);
   const [now, before] = await Promise.all([period(env, from, to, hidden), cfrom && cto ? period(env, cfrom, cto, hidden) : Promise.resolve(null)]);
-  const siteRows = sites.results as { uuid: string; name: string; role: ShopRole }[];
+  const siteRows = (sites.results as { uuid: string; name: string; role: ShopRole; lastSale: string | null }[]).map(s => ({ ...s, name: shopName(s.name), zettleName: s.name })).sort(byShop);
+  const unmatched = (check.results as { product: string; data: string; category: string | null; qty: number | null }[]).filter(p => looksLikeCoffee(p.product, p.category, JSON.parse(p.data)));
   const shown = new Set(siteRows.filter(s => s.role !== "off").map(s => s.uuid));
   const state = sync.results[0] as { reread_day: string | null; next_day: string | null; refreshed_at: number | null; today_at: number | null; last_run: number | null; last_error: string | null; categories_at: number | null; categories_error: string | null; fees_error?: string | null } | undefined;
   type Coffee = { key: string; title: string; grams: number; pence: number; bags: Record<string, number> };
@@ -361,7 +371,7 @@ async function overview(env: Env, from: string, to: string, cfrom: string | null
     feeStatus: { error: state?.fees_error || null },
     categories: [...categories.values()].sort(byPence).map(c => ({ ...c, hidden: hidden.has(c.name) })),
     hidden: [...categories.keys()].filter(c => hidden.has(c)), only,
-    toCheck: (check.results[0] as { n: number } | undefined)?.n || 0,
+    toCheck: unmatched.length, toCheckBags: Math.round(unmatched.reduce((t, p) => t + (p.qty || 0), 0)),
     sites: siteRows.map(s => ({
       ...s, total: siteTotal.get(s.uuid) || zero(), compare: before ? siteCompare.get(s.uuid) || zero() : null,
       espressoGrams: Math.round(now.espresso.get(s.uuid) || 0), money: moneyOut(siteMoney.get(s.uuid) || noMoney()),
@@ -386,7 +396,7 @@ async function retail(env: Env, from: string, to: string) {
       WHERE d.day>=? AND d.day<=? GROUP BY d.site, d.product`).bind(from, to),
   ]);
   type Coffee = { key: string; title: string; grams: number; pence: number; bags: number };
-  const shops = (sites.results as { uuid: string; name: string; role: ShopRole }[]).map(s => ({ ...s, grams: 0, pence: 0, bags: 0, coffees: new Map<string, Coffee>() }));
+  const shops = (sites.results as { uuid: string; name: string; role: ShopRole }[]).map(s => ({ ...s, name: shopName(s.name) })).sort(byShop).map(s => ({ ...s, grams: 0, pence: 0, bags: 0, coffees: new Map<string, Coffee>() }));
   const byUuid = new Map(shops.map(s => [s.uuid, s]));
   for (const r of sold.results as { site: string; data: string; qty: number; pence: number }[]) {
     const shop = byUuid.get(r.site); if (!shop) continue;
@@ -435,14 +445,15 @@ export async function handleShopSales(req: Request, env: Env, route: string, act
   }
   if (route === "insights/shops/products" && req.method === "GET") {
     const [products, coffees] = await Promise.all([
-      env.DB.prepare(`SELECT p.product, p.data, p.reviewed, COALESCE(SUM(d.qty),0) AS qty, MIN(d.day) AS first, MAX(d.day) AS last
-        FROM shop_sales_products p LEFT JOIN shop_sales_days d ON d.product=p.product GROUP BY p.product ORDER BY p.product`)
-        .all<ProductRow & { qty: number; first: string | null; last: string | null }>(),
+      env.DB.prepare(`SELECT p.product, p.data, p.reviewed, c.category, COALESCE(SUM(d.qty),0) AS qty, MIN(d.day) AS first, MAX(d.day) AS last
+        FROM shop_sales_products p LEFT JOIN shop_sales_days d ON d.product=p.product LEFT JOIN shop_sales_categories c ON c.product=p.product GROUP BY p.product ORDER BY p.product`)
+        .all<ProductRow & { category: string | null; qty: number; first: string | null; last: string | null }>(),
       catalogue(env, true),
     ]);
     return json({
       coffees: coffees.map((c: any) => ({ id: c.id, title: c.title })),
-      products: products.results.map(p => ({ product: p.product, qty: p.qty, first: p.first, last: p.last, reviewed: !!p.reviewed, mapping: JSON.parse(p.data) })),
+      products: products.results.map(p => { const mapping: Mapping = JSON.parse(p.data);
+        return { product: p.product, category: p.category, qty: p.qty, first: p.first, last: p.last, reviewed: !!p.reviewed, toMatch: !p.reviewed && looksLikeCoffee(p.product, p.category, mapping), mapping }; }),
     });
   }
   if (route === "insights/shops/products" && req.method === "PUT") {

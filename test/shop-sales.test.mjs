@@ -69,6 +69,8 @@ test("reads every day once, sets each shop's default and asks for coffee product
   assert.equal(site(d, "site-pot").role, "view");
   assert.equal(site(d, "site-ber").role, "off");
   assert.equal(d.toCheck, 2, "the two bean products are guessed as coffee and wait to be checked");
+  assert.equal(d.toCheckBags, 7 * (2 + 1 + 3 + 5), "and how many bags aren't counted until then");
+  assert.deepEqual(d.sites.map(s => [s.name, s.zettleName, s.lastSale]), [["Roastery", "Dove Street", today], ["Cafe", "Pottergate", today], ["Factory", "Ber Street", today]], "the site's own shop names, in its order, with each one's latest sale");
   assert.deepEqual(site(d, "site-dove").coffees, [], "nothing counts until checked");
   assert.equal((await ok("GET", "/api/admin/wholesale/insights")).sources.shopLines, 0);
 });
@@ -113,11 +115,11 @@ test("the Roastery shop counts at wholesale prices; till sales stay apart in the
   await ok("PUT", "/api/admin/wholesale/insights/shops/sites/site-ber", { role: "off" });
   const brazil = (await ok("GET", "/api/wholesale/catalogue")).products.find(p => p.id === "brazil");
   const insights = await ok("GET", "/api/admin/wholesale/insights");
-  const dove = insights.customers.find(c => c.name === "Dove Street shop");
+  const dove = insights.customers.find(c => c.name === "Roastery shop");
   assert.equal(dove.pence, 7 * (2 * brazil.prices.quarter + Math.round(brazil.prices.kilo / 2)), "250 g at the 250 g price, 500 g at half the 1 kg price");
-  assert.ok(!insights.customers.some(c => /Pottergate/.test(c.name)), "view-only shops stay out of wholesale");
+  assert.ok(!insights.customers.some(c => /Pottergate|Cafe shop/.test(c.name)), "view-only shops stay out of wholesale");
   const r = await ok("GET", `/api/admin/wholesale/insights/shops/retail?from=${back(6)}&to=${today}`);
-  assert.deepEqual(r.shops.map(s => s.name), ["Dove Street", "Pottergate"], "every shop that isn't left out");
+  assert.deepEqual(r.shops.map(s => s.name), ["Roastery", "Cafe"], "every shop that isn't left out");
   assert.equal(r.shops[0].pence, 7 * (1800 + 1600), "till prices");
   assert.equal(r.shops[1].grams, 7 * 3 * 250);
   assert.equal(r.total.pence, 7 * (1800 + 1600) + 7 * 3 * 900);
@@ -170,7 +172,7 @@ test("about how much espresso went into drinks: on each shop and in the roast pl
   assert.equal(site(d, "site-dove").espressoGrams, 2 * 19, "one flat white a day, whatever category is shown");
   assert.deepEqual(d.espresso, { grams: 2 * 19, compare: 3 * 19, gramsPerDrink: 19 });
   const insights = await ok("GET", "/api/admin/wholesale/insights");
-  assert.deepEqual(insights.roast.espresso, { gramsPerWeek: Math.round(6 * 19 / 4), shops: ["Dove Street"], gramsPerDrink: 19 }, "the last 28 full days, over 4");
+  assert.deepEqual(insights.roast.espresso, { gramsPerWeek: Math.round(6 * 19 / 4), shops: ["Roastery"], gramsPerDrink: 19 }, "the last 28 full days, over 4");
 });
 
 

@@ -63,27 +63,40 @@ const noOverflow = async p => assert.ok(await p.evaluate(() => document.document
 
 test("check products, see the Roastery shop's 500 g bags and move a shop, on a phone in light", async () => {
   const { ctx, p, errors } = await openShops({ width: 390, height: 844 }, "light");
-  await p.getByText("2 products need checking.").waitFor();
+  await p.getByText("2 coffee products aren't matched.").waitFor();
+  await p.locator(".shop-status").getByText("Connected", { exact: true }).waitFor();
+  assert.match(await p.locator(".shop-status").innerText(), /Last read[\s\S]*Roastery today · Cafe today/);
   await p.getByText("Left out: Jarrolds. Change this in Settings.").waitFor();
-  await p.getByRole("button", { name: "Check products" }).click();
+  await p.getByRole("button", { name: "Match products" }).click();
   await p.getByRole("heading", { name: "Zettle products" }).waitFor();
-  assert.equal(await p.locator("[data-shop-row]").count(), 2, "only the coffee-looking products until Show every product");
-  await p.locator("#shopShowAll").check();
+  assert.equal(await p.locator("[data-shop-row]").count(), 2, "what needs matching comes first");
+  assert.equal(await p.locator('[data-sheet="save"]').isDisabled(), true, "nothing is saved until a product is ticked");
+  await p.locator('#shopTabs [data-id="all"]').click();
   assert.equal(await p.locator("[data-shop-row]").count(), 3);
+  await p.locator("#shopFind").fill("flat");
+  assert.equal(await p.locator("[data-shop-row]").count(), 1, "search");
+  await p.locator("#shopFind").fill("");
   await noOverflow(p);
-  await p.locator('[data-sheet="save"]').click();
-  await p.getByText("Products saved").waitFor();
-  const card = p.locator(".shop-card", { has: p.getByRole("heading", { name: "Dove Street" }) });
-  await openCard(card, card.getByRole("columnheader", { name: "500 g bags" }));
-  assert.match(await card.locator('[aria-label="Dove Street: coffee sold"] tbody tr').first().innerText(), /Brazil Fazenda Bom Jesus Natural/);
+  await p.locator('#shopTabs [data-id="match"]').click();
+  await p.locator('[data-sheet="several"]').click();
+  await p.getByRole("button", { name: "Save 2 products" }).click();
+  await p.getByText("2 products saved").waitFor();
+  const card = p.locator(".shop-card", { has: p.getByRole("heading", { name: "Roastery" }) });
+  await openCard(card, card.locator('td[data-label="500 g bags"]').first());
+  assert.match(await card.locator('[aria-label="Roastery: coffee sold"] tbody tr').first().innerText(), /Brazil Fazenda Bom Jesus Natural/);
   await card.getByRole("rowheader", { name: "Coffee drinks" }).waitFor();
   assert.match(await p.locator(".shop-all").innerText(), /All shops/);
   await p.locator('[data-act="wh-ins-shop-settings"]').click();
-  const dove = p.locator(".shop-site", { has: p.getByRole("heading", { name: "Dove Street" }) });
+  const dove = p.locator(".shop-site", { has: p.getByRole("heading", { name: /^Roastery/ }) });
   assert.equal(await dove.locator('[aria-pressed="true"]').innerText(), "Counts as demand");
-  const pot = p.locator(".shop-site", { has: p.getByRole("heading", { name: "Pottergate" }) });
-  await pot.getByRole("button", { name: "Left out" }).click();
-  await p.locator(".shop-site", { has: p.getByRole("heading", { name: "Pottergate" }) }).locator('[aria-pressed="true"]', { hasText: "Left out" }).waitFor();
+  const cafe = p.locator(".shop-site", { has: p.getByRole("heading", { name: /^Cafe/ }) });
+  // Counting a shop that orders on the trade site as demand would count its coffee twice, so it asks first.
+  await cafe.getByRole("button", { name: "Counts as demand" }).click();
+  await p.getByText(/that coffee is counted twice/).waitFor();
+  await p.getByRole("button", { name: "Cancel" }).last().click();
+  assert.equal(await cafe.locator('[aria-pressed="true"]').innerText(), "View only");
+  await cafe.getByRole("button", { name: "Left out" }).click();
+  await cafe.locator('[aria-pressed="true"]', { hasText: "Left out" }).waitFor();
   await noOverflow(p);
   assert.deepEqual(errors, []);
   await ctx.close();
@@ -92,20 +105,20 @@ test("check products, see the Roastery shop's 500 g bags and move a shop, on a p
 for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 844 }, "dark"], ["iPad, light", { width: 820, height: 1180 }, "light"], ["iPad, dark", { width: 820, height: 1180 }, "dark"]]) {
   test(`the Shop sales view fits on an ${name}`, async () => {
     const { ctx, p, errors } = await openShops(viewport, scheme);
-    await p.locator('[data-act="wh-ins-shop-period"][data-id="custom"]').click();
+    await p.locator("#shopDates").selectOption("custom");
     await p.locator("#shopFrom").fill(from);
     await p.locator("#shopTo").fill(today);
-    await p.getByRole("button", { name: "Show", exact: true }).click();
+    await p.getByRole("button", { name: "Show dates", exact: true }).click();
     await p.getByText(/compared with/).waitFor();
     await p.locator(".shop-all").getByRole("heading", { name: "All shops" }).waitFor();
-    await p.locator(".shop-all").getByText(/of espresso in drinks/).waitFor();
-    await p.locator(".shop-all").getByText(/Discounts given £\d+ \(10% off full price\)/).waitFor();
-    await p.locator(".shop-all").getByText(/Zettle fees £[\d.]+ \([\d.]+% of card\) · Paid into the bank £[\d.,]+/).waitFor();
+    await p.locator(".shop-all").getByText("Espresso in drinks").waitFor();
+    await p.locator(".shop-all").getByText("10% off full price").waitFor();
+    await p.locator(".shop-all").locator("div", { hasText: /^Paid into the bank£[\d.,]+card less fees$/ }).waitFor();
     // Hide figures blurs every shop's figures, not only All shops; shop names stay readable.
     await p.evaluate(() => document.documentElement.setAttribute("data-hide-figures", ""));
     const blur = await p.evaluate(() => [...document.querySelectorAll(".shop-card")].map(card => ({
       name: getComputedStyle(card.querySelector("h4")).filter,
-      figures: [...card.querySelectorAll(".shop-money, .shop-change, .hint:not(.shop-more)")].map(e => getComputedStyle(e).filter) })));
+      figures: [...card.querySelectorAll(".shop-money, .shop-change, .shop-facts dd")].map(e => getComputedStyle(e).filter) })));
     assert.ok(blur.length >= 2, "shop cards and All shops");
     for (const card of blur) { assert.equal(card.name, "none"); assert.ok(card.figures.length && card.figures.every(f => /blur/.test(f)), JSON.stringify(card)); }
     await p.evaluate(() => document.documentElement.removeAttribute("data-hide-figures"));
@@ -117,11 +130,11 @@ for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 84
     await noOverflow(p);
     await p.locator('[data-act="wh-ins-shop-cats-all"]').click();
     await p.locator('[data-act="wh-ins-shop-cats-all"][aria-pressed="true"]').waitFor();
-    await p.locator('[data-act="wh-ins-shop-period"][data-id="today"]').click();
+    await p.locator("#shopDates").selectOption("today");
     await p.getByText(/Today so far, read every 15 minutes/).waitFor();
     await noOverflow(p);
-    await p.locator('[data-act="wh-ins-shop-period"][data-id="yesterday"]').click();
-    await p.locator('[data-act="wh-ins-shop-period"][data-id="yesterday"][aria-pressed="true"]').waitFor();
+    await p.locator("#shopDates").selectOption("yesterday");
+    await p.waitForFunction(() => !document.querySelector(".ins-results").hasAttribute("aria-busy") && !/Today so far/.test(document.body.innerText));
     await noOverflow(p);
     assert.deepEqual(errors, []);
     await ctx.close();
@@ -138,6 +151,9 @@ test("Reports → Shop sales opens straight on the Zettle figures, and the link 
   await p.locator(".admin-reports").getByRole("link", { name: "Shop sales" }).click();
   await p.getByRole("heading", { name: "Shop sales from Zettle" }).waitFor();
   assert.equal(await p.locator('[data-act="wh-ins-view"][data-id="shops"]').getAttribute("aria-pressed"), "true");
+  // A refresh stays on Shop sales.
+  await p.reload(); await p.getByRole("heading", { name: "Shop sales from Zettle" }).waitFor();
+  assert.match(p.url(), /#wholesale\/insights\/shops$/);
   await p.goto(srv.base + "/admin#overview");
   await p.locator('#main[aria-busy="false"]').waitFor();
   await p.goto(srv.base + "/admin#wholesale/insights/shops");
@@ -155,15 +171,16 @@ test("a past coffee takes its name and bag from the Zettle product, with nothing
   await p.locator('[data-act="wh-ins-shop-settings"]').click();
   await p.locator('[data-act="wh-ins-shop-products"]').first().click();
   await p.getByRole("heading", { name: "Zettle products" }).waitFor();
-  await p.locator("#shopShowAll").check();
+  await p.locator('#shopTabs [data-id="all"]').click();
   const row = p.locator("[data-shop-row]", { hasText: "Bom Jesus – 500g" });
   await row.locator("[data-map-coffee]").selectOption({ label: "Past coffee (not on the website)" });
   assert.equal(await row.locator("[data-map-title]").inputValue(), "Bom Jesus");
   assert.equal(await row.locator("[data-map-pack]").inputValue(), "half");
   await row.locator("[data-map-title]").fill("Old Bom Jesus lot");
-  await p.locator('[data-sheet="save"]').click();
-  await p.getByText("Products saved").waitFor();
-  const dove = p.locator(".shop-card", { has: p.getByRole("heading", { name: "Dove Street" }) });
+  assert.equal(await row.locator("[data-map-pick]").isChecked(), true, "a changed product is ticked by itself");
+  await p.getByRole("button", { name: "Save 1 product" }).click();
+  await p.getByText("1 product saved").waitFor();
+  const dove = p.locator(".shop-card", { has: p.getByRole("heading", { name: "Roastery" }) });
   await openCard(dove, dove.getByRole("rowheader", { name: "Old Bom Jesus lot" }));
   const coffees = await (await fetch(srv.base + "/api/admin/wholesale/catalogue", { headers: { cookie: ADMIN } })).text();
   assert.ok(!coffees.includes("Old Bom Jesus lot"), "nothing is added to the catalogue");
@@ -185,8 +202,8 @@ for (const [name, viewport, scheme] of [["phone, light", { width: 390, height: 8
     if (await p.locator("#insView").isVisible()) await p.locator("#insView").selectOption("retail");
     else await p.locator('[data-act="wh-ins-sales-view"][data-id="retail"]').click();
     await p.getByText(/at till prices\. Not included in the wholesale figures/).waitFor();
-    await p.locator(".ins-results").getByRole("heading", { name: /^Dove Street/ }).waitFor();
-    await p.locator(".ins-results").getByRole("rowheader", { name: "Dove Street", exact: true }).waitFor();
+    await p.locator(".ins-results").getByRole("heading", { name: /^Roastery/ }).waitFor();
+    await p.locator(".ins-results").getByRole("rowheader", { name: "Roastery", exact: true }).waitFor();
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "nothing wider than the screen");
     assert.deepEqual(errors, []);
     await ctx.close();
@@ -201,11 +218,11 @@ test("the weekly roast plan has its own line for espresso in the Roastery shop's
   await p.locator(".ins-workspace").waitFor();
   await p.locator('[data-act="wh-ins-view"][data-id="roast"]').click();
   await p.locator("#insRoast").waitFor();
-  await p.getByText(/of espresso for Dove Street drinks/).waitFor();
+  await p.getByText(/of espresso for Roastery drinks/).waitFor();
   await p.getByText("Weekly forecast and batch calculation", { exact: true }).click();
   const row = p.locator('[data-roast="shop-espresso"]');
   await row.waitFor();
-  assert.match(await row.innerText(), /Espresso for Dove Street drinks/);
+  assert.match(await row.innerText(), /Espresso for Roastery drinks/);
   assert.ok(Number(await row.locator("[data-batches]").innerText()) >= 1);
   assert.deepEqual(errors, []);
   await ctx.close();
