@@ -343,8 +343,11 @@ test("Sales reports: views near the top, kept in reach, with the dates and view 
     assert.equal(await p.locator('[data-act="wh-ins-view"][data-id="drivers"]').count(), 0);
     assert.equal(await p.locator("#insForecastWhose").inputValue(), "all");
     await p.locator("#insEvidence").waitFor();
-    const billed = p.waitForRequest(r => r.url().endsWith("/insights?billed=1"));
-    await p.locator("#insForecastWhose").selectOption("billed"); await billed;
+    let release; const held = new Promise(r => { release = r; });
+    await p.route(/\/insights\?billed=1$/, async route => { await held; await route.continue(); });
+    await p.locator("#insForecastWhose").selectOption("billed");
+    await p.locator('.ins-results[aria-busy="true"]').waitFor(); // it shows it's working while the figures load
+    release();
     await p.getByText(/our own shops are left out here/).waitFor();
     assert.equal(await p.locator("#insEvidence").count(), 0, "planning estimates are only saved from the whole forecast");
     assert.equal(await p.evaluate(() => document.activeElement.id), "insForecastWhose");

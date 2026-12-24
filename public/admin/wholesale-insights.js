@@ -107,8 +107,11 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
 
   async function showSelection({ focus, scroll = false } = {}) {
     if (workspace === "sales" && $(".ins-viewbar")) return updateSales({ focus, top: scroll });
-    const current = ++selection;
-    if (!await reload() || current !== selection) return;
+    const current = ++selection, shown = $(".ins-results");
+    // Working the figures out again can take a few seconds, so what's on screen dims until they're in.
+    shown?.setAttribute("aria-busy", "true");
+    try { if (!await reload() || current !== selection) return; }
+    finally { if (current === selection) shown?.removeAttribute("aria-busy"); }
     const results = $(".ins-results");
     if (!results) return;
     if (focus) $(focus)?.focus({ preventScroll: true });
