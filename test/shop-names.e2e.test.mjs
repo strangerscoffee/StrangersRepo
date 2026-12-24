@@ -228,7 +228,8 @@ test("a saved edit with no place can be removed, and unsaved words in the tab st
     assert.equal(await kept.locator("li").count(), 2);
     const remove = kept.getByRole("button", { name: "Remove Home · From an earlier page", exact: true });
     const box = await remove.boundingBox();
-    assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= 390);
+    // Chromium can measure a 44px button as 43.99997 when it sits part way down a pixel.
+    assert.ok(box.height >= 43.99 && box.x >= 0 && box.x + box.width <= 390, JSON.stringify(box));
     await remove.click();
     await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
     assert.equal(await kept.locator("li").count(), 2);
