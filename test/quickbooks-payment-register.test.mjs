@@ -604,6 +604,17 @@ test('daily reconciliation uses saved coverage, verified cash dates and a curren
     INSERT INTO qb_payment_evidence_holds VALUES('production','123','10','23',1,1,${now},'fixture')`);
   const heldHistory = (await read('/receipts/health')).daily;
   assert.deepEqual(heldHistory.due.map(entry => [entry.number,entry.estimatedReceipt]), [['FIX-4',null]]);
+  // A new invoice still waiting for the nightly comparison isn't listed for its first two weeks; an older one is.
+  sqlite.exec(`INSERT INTO qb_history_delta_mirror(realm,generation,entity,remote_id,facts,customer_ref,owner,present,source_at,seen_at,pending)
+    VALUES('123','live','Invoice','204','','','',0,0,0,1)`);
+  const listed = async () => (await read('/receipts/health')).daily.exceptions.some(entry => entry.number==='FIX-4' && entry.issue==='invoice-check');
+  const issuedOn = date => sqlite.exec(`UPDATE wholesale_invoices SET data=json_set(data,'$.invoiceDate','${date}') WHERE seq=4`);
+  issuedOn(new Date(now - 14 * day).toISOString().slice(0,10));
+  assert.equal(await listed(), false);
+  issuedOn(new Date(now - 15 * day).toISOString().slice(0,10));
+  assert.equal(await listed(), true);
+  issuedOn('2026-12-05');
+  sqlite.exec("DELETE FROM qb_history_delta_mirror WHERE remote_id='204'");
   const sandbox = await app.handlePaymentReceiptRoutes(new Request('http://127.0.0.1/receipts/health?environment=sandbox'),{DB},'/receipts/health');
   assert.equal((await sandbox.json()).daily,null);
   sqlite.exec("UPDATE wholesale_preview SET data=json_set(data,'$.customerId','other') WHERE kind='order' AND id='WS-00000000000000000000000000000002'");
