@@ -462,7 +462,15 @@ html[data-hide-figures] .ins-sales :is(.ins-section[aria-labelledby=insFc],.ins-
 .shop-tick>span{min-width:0;overflow-wrap:break-word}
 @media (min-width:601px){.shop-products .ins-map th:first-child{width:42%}}
 .shop-products .w-actions{position:sticky;bottom:0;padding-block:10px;background:var(--surface);box-shadow:0 60px 0 var(--surface);z-index:2}
-@media (max-width:760px){.shop-bar .ins-pickone select{min-width:0}}
+.shop-cat-pick,.shop-compare-phone{display:none!important}
+.shop-sales .shop-what>summary{padding:0;min-height:44px;align-content:center;font-size:14px;color:var(--muted);text-decoration:underline}
+/* A phone: the dates and one Category list stay in reach (instead of a button each), and All shops comes first. */
+@media (max-width:760px){
+  .shop-bar .ins-pickone select{min-width:0}
+  .shop-bar .shop-compare-wide,.shop-figures .shop-cats{display:none!important}
+  .shop-bar .shop-cat-pick,.shop-compare-phone{display:grid!important}
+  .shop-cards,.shop-chart,.shop-chart~.hint{order:1}
+}
 @media (min-width:900px){.shop-all .shop-facts{grid-template-columns:repeat(4,minmax(0,1fr));gap:0 24px}}
 /* Hide figures on Shop sales (the owner's request, 23 Dec 2026): every shop card's takings, bags, discounts, card,
    cash, fees and change, inside the tap-to-open summary too, not only All shops. Shop names stay readable. */
@@ -515,8 +523,6 @@ html[data-hide-figures] .w-sensitive .shop-sales .shop-card :is(.shop-money, .sh
 .ins-one{display:grid;gap:8px;justify-items:start}
 .ins-one h3{margin:0;font-size:22px;overflow-wrap:anywhere}
 .ins-one .btn .i{transform:rotate(180deg)}
-.ins-next{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:12px 16px}
-.ins-next p{margin:0;flex:1 1 240px}
 .ins-data .row{margin-top:4px}
 .ins-choices .ins-csv{min-height:44px;margin-inline-start:auto}
 .ins-legend-item b{white-space:nowrap}

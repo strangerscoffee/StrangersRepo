@@ -427,7 +427,7 @@
   };
   const reports = [
     ["crm/intelligence", "Customer intelligence", "chart", "customer insights"],
-    ["wholesale/insights", "Wholesale insights", "coffee", "dispatch roast plan forecast sales drivers"],
+    ["wholesale/insights", "Wholesale insights", "coffee", "dispatch roast plan forecast"],
     ["wholesale/insights/shops", "Shop sales", "shop", "zettle"],
     ["payment-hub/reconciliation?tool=sales", "Sales reports", "chart"],
     ["payment-hub/reconciliation", "Reconciliation", "wallet", "reconcile"],
@@ -2088,7 +2088,7 @@
         const target = section === "invoices" || section === "invoicing" ? view : section;
         return {page: "payment-hub", paymentHubRoute: hubRoute(target, query, true)};
       }
-      if (section === "insights" && ["accounting", "sales", "data", "export"].includes(view)) {
+      if (section === "insights" && ["accounting", "sales", "drivers", "data", "export"].includes(view)) {
         const params = new URLSearchParams(query);
         params.set("tool", view === "accounting" ? "accounting" : "sales");
         return {page: "payment-hub", paymentHubRoute: hubRoute("reconciliation", params)};

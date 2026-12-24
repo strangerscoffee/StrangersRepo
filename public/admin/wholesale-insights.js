@@ -47,16 +47,19 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
   let period = "13", measure = "pence", data = null, stock = {}, loadedAt = 0, loadedFor = null;
   // Sales reports: billed customers only (the default), or including our own shops as if billed (the owner's request,
-  // 23 Dec 2026). Only Sales reports reads the billed figures; the roast plan and forecast always use everything.
+  // 23 Dec 2026). The forecast in Insights has the same choice, starting with everything (24 Dec 2026). The roast plan
+  // always uses everything.
   let includeShops = false;
   try { includeShops = localStorage.getItem("sc.admin.salesShops") === "all"; } catch { /* private browsing */ }
-  const billedView = () => workspace === "sales" && !includeShops;
+  let forecastShops = true;
+  try { forecastShops = localStorage.getItem("sc.admin.forecastShops") !== "billed"; } catch { /* private browsing */ }
   // One customer at a time (their key from the customer list), or everyone.
   let customer = null, workspace = "roast", operationsView = "roast", generation = 0, selection = 0;
+  const billedView = () => workspace === "sales" ? !includeShops : workspace === "forecast" && !forecastShops && !customer;
   let accountingYear = "", accountingAccount = "", accountingMonth = "", viewRevision = 0, sessionRevision = 0;
   // Sales reports: which view, sorted how. The view, dates and unit are kept on the device and the customer and coffee
   // for this tab, so a refresh or coming back shows the same report (the owner's request, 24 Dec 2026).
-  const VIEWS = [["overview", "Overview"], ["coffee", "By coffee"], ["customer", "By customer"], ["retail", "Retail"], ["forecast", "Forecast"], ["drivers", "Sales drivers"]];
+  const VIEWS = [["overview", "Overview"], ["coffee", "By coffee"], ["customer", "By customer"], ["retail", "Retail"], ["drivers", "Sales drivers"]];
   let salesSelection = "overview", salesCoffee = "", salesSort = "pence", salesSearch = "";
   const KEEP = "sc.admin.salesReport", validDay = v => /^\d{4}-\d{2}-\d{2}$/.test(v || "");
   function remember() {
@@ -298,7 +301,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     return html`<section class="ins-section glass" aria-labelledby="insFc"><header class="ins-head"><h3 id="insFc">Forecast: ${data.customer ? `${data.customer.name}'s coffee` : "coffee"} for the next ${f.total.weeks.length} weeks</h3></header>
       ${data.generatedAt ? html`<p class="hint">Calculated <time datetime="${new Date(data.generatedAt).toISOString()}">${new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" }).format(data.generatedAt)}</time></p>` : ""}
       <div class="ins-week-summary">${head4.map(p => html`<div><b>${day(p.week)}</b><strong>${kg(p.grams)}</strong><span>Likely range ${kgNum(p.low)}–${kg(p.high)}</span></div>`)}</div>
-      ${next ? html`<p class="hint">Week of ${day(next.week)} · ${kg(booked)} booked · ${kg(data.roast.rows.reduce((total, row) => total + (row.additionalForecastGrams || 0), 0))} additional demand in the roast plan.</p>` : ""}
+      ${billedView() ? html`<p class="hint">Billed customers only: our own shops are left out here. The roast plan still includes them.</p>` : next ? html`<p class="hint">Week of ${day(next.week)} · ${kg(booked)} booked · ${kg(data.roast.rows.reduce((total, row) => total + (row.additionalForecastGrams || 0), 0))} additional demand in the roast plan.</p>` : ""}
       <p class="hint">Models are compared against earlier completed weeks when enough history is available.${f.total.basis === "seasonal" ? " Last year's pattern also contributes where history supports it." : ""} This week's unfinished sales are shown separately and excluded from training. Shading shows an estimated range.</p>
       <p class="hint ins-forecast-validation">${f.total.validation?.origins >= 6 ? `Average error in historical checks: ${kg(f.total.validation.maeGrams)} per week.` : "Limited completed history: these are rough planning estimates."}${f.total.rangeBasis === "limited" ? " There is limited evidence for the longer-range estimates." : " Ranges use past prediction errors."}</p>
       ${bars(pts, (g) => kg(g, 0), "Coffee sold in recent weeks and forecast for the coming weeks", fc)}
@@ -841,7 +844,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const what = salesSelection === "retail" ? "Bagged coffee sold in the shops, at till prices."
       : salesSelection === "drivers" ? "Choose whose sales with the filters below."
       : data.customer ? html`${privateName(data.customer.name)} only.` : includeShops ? "Billed customers, plus our own shops at wholesale prices as if billed." : "Billed customers only.";
-    const dates = salesSelection === "forecast" ? "The next 8 weeks. Your dates aren't used here." : salesSelection === "drivers" ? "The last 4 full weeks against the 4 before. Your dates aren't used here."
+    const dates = salesSelection === "drivers" ? "The last 4 full weeks against the 4 before. Your dates aren't used here."
       : `${range(from, to)}${cut.comparable ? `, compared with ${range(bFrom, bTo)}` : ""}`;
     return html`<p><span class="pill ${salesSelection === "retail" ? "warn" : "ok"}">${kind}</span> <b>${dates}</b></p>
       <p class="hint">${what}${kind === "Wholesale" && !data.customer && !includeShops && salesSelection !== "drivers" ? ` Left out: ${own.length ? own.join(", ") + " and " : ""}the Roastery shop.` : ""}${salesSelection === "retail" ? " Not included in the wholesale figures." : ""}</p>`;
@@ -849,10 +852,9 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   function salesFiltersRow() {
     const wholesale = salesSelection !== "retail", first = data.daily?.[0]?.week || data.today, chosen = custom || { from: addDay(data.today, -29), to: data.today };
     if (salesSelection === "drivers") return "";
-    const dated = salesSelection !== "forecast";
-    return html`${dated && period === "custom" ? html`<form class="ins-custom" data-ins-custom><label>From<input type="date" name="from" min="${first}" max="${data.today}" value="${chosen.from}" required></label>
+    return html`${period === "custom" ? html`<form class="ins-custom" data-ins-custom><label>From<input type="date" name="from" min="${first}" max="${data.today}" value="${chosen.from}" required></label>
         <label>To<input type="date" name="to" min="${first}" max="${data.today}" value="${chosen.to}" required></label><button class="btn" type="button" data-act="wh-ins-custom">Show dates</button><p class="hint">Daily sales go back to ${longDay(first)}.</p></form>` : ""}
-      ${dated && period !== "all" ? html`<label class="ins-pickone"><span>Compare with</span><select id="insCompare">${options(COMPARES, compare)}</select></label>` : ""}
+      ${period !== "all" ? html`<label class="ins-pickone"><span>Compare with</span><select id="insCompare">${options(COMPARES, compare)}</select></label>` : ""}
       ${wholesale ? html`<label class="ins-pickone"><span>Whose sales</span><select id="insWhose">${options([["billed", "Billed only"], ["all", "With our shops"]], includeShops ? "all" : "billed")}</select></label>
       <div class="ins-pickone"><span aria-hidden="true">Customer</span><div class="row"><button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${data.customer ? privateName(data.customer.name) : "All customers"}</button>
         ${data.customer ? html`<button class="btn soft" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}</button>` : ""}</div></div>` : ""}
@@ -861,7 +863,6 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   function salesResults(cut, empty, extras) {
     if (salesSelection === "retail") return retailView(extras);
     if (salesSelection === "drivers") return salesDriversView();
-    if (salesSelection === "forecast") return html`<div class="ins-next group"><p>To plan roasting, use the roast plan: it covers all coffee, including our own shops.</p><a class="btn soft" href="#wholesale/insights/roast">Roast plan: print or CSV</a></div>${forecast()}`;
     if (empty) return html`<section class="ins-section glass"><h3>No sales to show yet</h3><p class="hint">Sales appear here from the first trade order. To see earlier sales, import your QuickBooks history below.</p></section>`;
     if (salesSelection === "coffee") return salesCoffee ? oneCoffee(cut) : byCoffee(cut);
     if (salesSelection === "customer") return data.customer ? html`${customerCard(data.customer)}${tiles(cut)}${overTime(cut)}${byCoffee(cut)}` : customers(cut);
@@ -869,7 +870,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
   function salesPage(cut, empty, extras, sourceText, s) {
     remember();
-    const fixed = ["forecast", "drivers"].includes(salesSelection);
+    const fixed = salesSelection === "drivers";
     return html`<div class="ins-workspace ins-finance ins-sales">${privateReportNote()}
       <div class="ins-viewbar" role="group" aria-label="View and dates">
         <div class="ins-views" role="group" aria-label="View">${VIEWS.map(([id, label]) => html`<button type="button" data-act="wh-ins-sales-view" data-id="${id}" aria-pressed="${String(salesSelection === id)}">${label}</button>`)}</div>
@@ -881,7 +882,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       <section class="ins-section glass ins-data" aria-labelledby="insData"><h3 id="insData">Where these figures come from</h3><p class="hint ins-private-value">${sourceText}</p>
         ${s.unreviewedProducts ? html`<div class="ins-note group"><p><b><span class="ins-private-value">${s.unreviewedProducts} QuickBooks ${s.unreviewedProducts === 1 ? "product needs" : "products need"} checking.</span><span class="ins-private-mask">QuickBooks products need checking.</span></b> Check the coffee and bag size mappings for the imported history.</p><button class="btn sm soft" type="button" data-act="wh-ins-products">Check products</button></div>` : ""}
         <div class="row ins-actions"><button class="btn soft" type="button" data-act="wh-ins-import">${svg("plus")}Import QuickBooks history</button>${s.historyRows ? html`<button class="btn soft" type="button" data-act="wh-ins-products">QuickBooks products${s.unreviewedProducts ? html` <span class="badge ins-private-value">${s.unreviewedProducts}</span>` : ""}</button>` : ""}
-          <a class="btn soft" href="#wholesale/insights/roast">Roast plan</a><a class="btn soft" href="#wholesale/insights/shops">Shop sales</a></div></section></div>`;
+          <a class="btn soft" href="#wholesale/insights/forecast">Forecast</a><a class="btn soft" href="#wholesale/insights/roast">Roast plan</a><a class="btn soft" href="#wholesale/insights/shops">Shop sales</a></div></section></div>`;
   }
   // Changing the view, dates or a filter redraws only the report under the bar: the bar, its focus and the page's place
   // stay as they are. A new view read from further down starts at its top, just under the bar.
@@ -889,7 +890,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const current = ++selection, page = $(".ins-sales"), results = page?.querySelector(".ins-results");
     if (!results) return;
     remember();
-    const bar = page.querySelector(".ins-viewbar"), fixed = ["forecast", "drivers"].includes(salesSelection);
+    const bar = page.querySelector(".ins-viewbar"), fixed = salesSelection === "drivers";
     const active = document.activeElement?.id;
     for (const button of bar.querySelectorAll("[data-act=wh-ins-sales-view]")) button.setAttribute("aria-pressed", String(button.dataset.id === salesSelection));
     bar.querySelector("#insView").value = salesSelection;
@@ -1209,12 +1210,12 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     if (workspace === "sales" && kept) { customer = kept; }
     kept = "";
     const reading = ++viewRevision;
-    const [loaded, options] = await Promise.all([
+    const [loaded, status] = await Promise.all([
       load(read),
       finance === "sales" ? null : read(accountingRoot + "/status").catch(() => null),
     ]);
     if (!loaded || reading !== viewRevision) return html``;
-    const accountingAvailable = options?.available === true;
+    const accountingAvailable = status?.available === true;
     if (finance === "accounting" && !accountingAvailable) return unavailableAccounting();
     const s = data.sources, cut = slice();
     const sourceText = [s.siteOrders ? `${n(s.siteOrders)} site ${s.siteOrders === 1 ? "order" : "orders"} since ${longDay(s.firstSiteOrder)}` : "no site orders yet", s.historyRows ? `QuickBooks history ${longDay(s.historyFirst)} to ${longDay(s.historyUntil && s.historyUntil <= s.historyLast ? s.historyUntil : s.historyLast)}` : "no QuickBooks history imported"].join(" · ");
@@ -1231,15 +1232,12 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       if (reading !== viewRevision) return html``;
       return salesPage(cut, empty, extras, sourceText, s);
     }
-    const operationalRead = workspace === "roast" ? "stock" : workspace === "forecast" && !data.customer ? "forecast-evidence" :
-      workspace === "followups" ? "followups" : workspace === "drivers" ? "sales-explained" : "";
+    const operationalRead = workspace === "roast" ? "stock" : workspace === "forecast" && !data.customer && !billedView() ? "forecast-evidence" :
+      workspace === "followups" ? "followups" : "";
     let supplemental, error;
     try {
       if (operationalRead === "stock") {
         const [module, response] = await Promise.all([import("/shared/dispatch-plan.js"), read(root + "/stock").catch(() => null)]);
-        supplemental = { module, response };
-      } else if (operationalRead === "sales-explained") {
-        const [module, response] = await Promise.all([import("/shared/sales-bridge.js"), read(root + "/" + operationalRead)]);
         supplemental = { module, response };
       } else if (operationalRead) supplemental = await read(root + "/" + operationalRead);
     } catch (failure) { error = failure.message; }
@@ -1253,18 +1251,17 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     }
     if (operationalRead === "forecast-evidence") evidence = supplemental;
     if (operationalRead === "followups") followups = supplemental;
-    if (operationalRead === "sales-explained") { salesModule = supplemental?.module; salesDrivers = supplemental?.response; }
-    const views = finance ? [] : [["roast", "Roast plan"], ["forecast", "Forecast"], ["followups", "Customer follow-ups"], ["drivers", "Sales drivers"], ["shops", "Shop sales"]];
+    const views = finance ? [] : [["roast", "Roast plan"], ["forecast", "Forecast"], ["followups", "Customer follow-ups"], ["shops", "Shop sales"]];
     const customerLabel = finance && data.customer ? privateName(data.customer.name) : data.customer?.name || "All customers";
     return html`<div class="ins-workspace${finance ? " ins-finance" : ""}">${finance ? privateReportNote() : ""}${workspace === "accounting" ? "" : html`<div class="toolbar"><p class="hint${finance ? " ins-private-value" : ""}">${sourceText}</p>
       <div class="row"><a class="btn soft" href="#payment-hub/reconciliation?tool=sales">Sales reports</a>${accountingAvailable ? html`<a class="btn soft" href="#payment-hub/reconciliation?tool=accounting">QuickBooks accounting</a>` : ""}</div></div>`}
       ${views.length ? html`<div class="w-queue-controls" role="group" aria-label="Insights views">${views.map(([id,label]) => html`<button class="btn sm soft" type="button" data-act="wh-ins-view" data-id="${id}" aria-pressed="${workspace === id}">${label}</button>`)}</div>` : ""}
       ${workspace === "accounting" ? html`<div class="ins-results">${accountingReport(accounting, issue)}</div>` :
       workspace === "followups" ? html`<div class="ins-results">${followupView()}</div>` :
-      workspace === "drivers" ? html`<div class="ins-results">${salesDriversView()}</div>` :
       workspace === "shops" ? html`<div class="ins-results">${await shopView()}</div>` : html`
-        ${!empty ? html`<div class="ins-filters ins-private-value"><button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${customerLabel}</button>${data.customer ? html`<button class="btn soft sm" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}All customers</button>` : ""}</div>` : ""}
-        <div class="ins-results">${workspace === "forecast" ? html`${forecastEvidenceView()}${forecast()}` : dispatchView()}</div>`}</div>`;
+        ${!empty ? html`<div class="ins-filters ins-private-value"><button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${customerLabel}</button>${data.customer ? html`<button class="btn soft sm" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}All customers</button>` :
+          workspace === "forecast" ? html`<label class="ins-pickone"><span>Whose sales</span><select id="insForecastWhose">${options([["all", "With our shops"], ["billed", "Billed only"]], forecastShops ? "all" : "billed")}</select></label>` : ""}</div>` : ""}
+        <div class="ins-results">${workspace === "forecast" ? html`${billedView() ? "" : forecastEvidenceView()}${forecast()}` : dispatchView()}</div>`}</div>`;
   }
 
   /* ---------- CSV ---------- */
@@ -1455,8 +1452,14 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   document.addEventListener("change", event => {
     const control = event.target;
     const sales = { insView: "wh-ins-sales-view", insPeriod: "wh-ins-period", insCompare: "wh-ins-compare", insWhose: "wh-ins-sales-shops", insSort: "wh-ins-sort" }[control.id];
-    const shops = { shopDates: "wh-ins-shop-period", shopCompare: "wh-ins-shop-compare" }[control.id];
+    const shops = { shopDates: "wh-ins-shop-period", shopCompare: "wh-ins-shop-compare", shopComparePhone: "wh-ins-shop-compare", shopCategory: "wh-ins-shop-cat-pick" }[control.id];
     if (shops) { void shopSales?.act(shops, control.value); return; }
+    if (control.id === "insForecastWhose") {
+      forecastShops = control.value === "all";
+      try { localStorage.setItem("sc.admin.forecastShops", control.value); } catch { /* private browsing */ }
+      void showSelection({ focus: "#insForecastWhose" }).catch(error => toast(error.message || "Couldn't update the forecast."));
+      return;
+    }
     if (sales) { void salesAct(sales, control.value).catch(error => toast(error.message || "Couldn't update the report.")); return; }
     if (control.id === "insScenario") scenario = { kind: control.value };
     else if (control.id === "insMoveOrder") scenario = { ...scenario, order: control.value };
@@ -1494,11 +1497,11 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       salesSelection = "overview", salesCoffee = "", salesSort = "pence", salesSearch = "" } = saved); },
     openRoastPlan() { operationsView = "roast"; customer = null; dispatchDay = ""; },
     currentView: () => operationsView,
-    openView(id) { if (["roast", "forecast", "followups", "drivers", "shops"].includes(id)) { operationsView = id; customer = null; } },
+    openView(id) { if (["roast", "forecast", "followups", "shops"].includes(id)) { operationsView = id; customer = null; } },
     clear() { shopSales = undefined; generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = operationsView = "roast"; followupFilter = "all"; period = "13"; measure = "pence"; accountingYear = accountingAccount = accountingMonth = salesCoffee = ""; salesSelection = "overview"; salesSort = "pence"; salesSearch = ""; custom = null; kept = ""; retailCache.clear(); try { sessionStorage.removeItem(KEEP); } catch { /* private browsing */ } roastExpanded.clear(); counts = []; stockVersions = new Map(); dispatchDay = ""; scenario = { kind: "expected" }; evidence = followups = salesDrivers = null; salesFilters = { channel: "external", coffee: "", branch: "" }; },
     async act(name, id) {
       if (name.startsWith("wh-ins-shop-")) { await shopSales?.act(name, id); return; }
-      if (name === "wh-ins-view" && ["roast","forecast","followups","drivers","shops"].includes(id) && operationsView !== id) {
+      if (name === "wh-ins-view" && ["roast","forecast","followups","shops"].includes(id) && operationsView !== id) {
         operationsView = id;
         // The view is in the address, so a refresh or a shared link opens the same one.
         const hash = "#wholesale/insights" + (id === "roast" ? "" : "/" + id);

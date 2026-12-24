@@ -268,7 +268,10 @@ test("dispatch, saved forecasts, account identity and revenue drivers work from 
       await page.getByRole("button", { name: "Hide figures", exact: true }).click();
       assert.doesNotMatch(await page.locator(".ins-workspace").ariaSnapshot(), /Twin Café|Market Branch|16 kg/);
       await page.getByRole("button", { name: "Figures hidden", exact: true }).click();
-      await page.getByRole("button", { name: "Sales drivers", exact: true }).click();
+      await page.goto(admin + "/#payment-hub/reconciliation?tool=sales");
+      await page.locator(".ins-viewbar").waitFor();
+      if (name === "phone") await page.locator("#insView").selectOption("drivers");
+      else await page.getByRole("button", { name: "Sales drivers", exact: true }).click();
       await page.getByRole("heading", { name: "What changed in coffee sales" }).waitFor();
       await page.getByRole("button", { name: "Download comparison", exact: true }).waitFor();
       await page.getByRole("button", { name: "Hide figures", exact: true }).click();
@@ -285,7 +288,7 @@ test("dispatch, saved forecasts, account identity and revenue drivers work from 
       await page.getByLabel("Total allocated fulfilment (£)").fill("10");
       await page.getByText(/Modelled contribution £/).waitFor();
       if (screenshots) await page.screenshot({ path: screenshots + "/drivers-" + name + ".png", fullPage: true, animations: "disabled" });
-      await page.getByRole("button", { name: "Forecast", exact: true }).click();
+      await page.goto(admin + "/#wholesale/insights/forecast");
       await page.getByRole("heading", { name: "Forecast decisions", exact: true }).waitFor();
       await page.getByText("Within estimated range", { exact: true }).waitFor();
       if (name === "phone") {

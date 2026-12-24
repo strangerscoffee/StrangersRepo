@@ -333,11 +333,28 @@ test("Sales reports: views near the top, kept in reach, with the dates and view 
     await salesView(p, "coffee");
     await p.locator('[data-act="wh-ins-sales-coffee"]').first().click(); await p.locator("#insSalesTitle").waitFor();
     await p.getByRole("button", { name: "All coffees" }).click(); await p.locator("#insCoffee").waitFor();
-    // Forecast says the dates don't apply, and the roast plan (print and CSV) is one tap away.
-    await salesView(p, "forecast");
+    // Sales drivers says the dates don't apply. The forecast lives in Insights, one tap away, with the same choice of
+    // whose sales: everything to start with, and its own saved choice.
+    await salesView(p, "drivers");
     assert.equal(await p.locator("#insPeriod").isDisabled(), true);
-    await p.locator(".ins-next").getByRole("link", { name: /Roast plan/ }).click();
+    assert.equal(await p.locator('[data-act="wh-ins-sales-view"][data-id="forecast"]').count(), 0);
+    await p.locator(".ins-data").getByRole("link", { name: "Forecast", exact: true }).click();
+    await p.locator("#insFc").waitFor();
+    assert.equal(await p.locator('[data-act="wh-ins-view"][data-id="drivers"]').count(), 0);
+    assert.equal(await p.locator("#insForecastWhose").inputValue(), "all");
+    await p.locator("#insEvidence").waitFor();
+    const billed = p.waitForRequest(r => r.url().endsWith("/insights?billed=1"));
+    await p.locator("#insForecastWhose").selectOption("billed"); await billed;
+    await p.getByText(/our own shops are left out here/).waitFor();
+    assert.equal(await p.locator("#insEvidence").count(), 0, "planning estimates are only saved from the whole forecast");
+    assert.equal(await p.evaluate(() => document.activeElement.id), "insForecastWhose");
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await p.reload(); await p.getByText(/our own shops are left out here/).waitFor();
+    const whole = p.waitForRequest(r => r.url().endsWith("/admin/wholesale/insights"));
+    await p.locator('[data-act="wh-ins-view"][data-id="roast"]').click(); await whole; // the roast plan is always everything
     await p.locator("#insRoast").waitFor();
+    // An old address for Sales drivers in Insights opens Sales reports.
+    await p.evaluate(() => { location.hash = "#wholesale/insights/drivers"; }); await p.locator(".ins-viewbar").waitFor();
     assert.deepEqual(errors, []);
     await ctx.close();
   }
