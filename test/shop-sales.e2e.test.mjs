@@ -123,13 +123,25 @@ for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 84
     for (const card of blur) { assert.equal(card.name, "none"); assert.ok(card.figures.length && card.figures.every(f => /blur/.test(f)), JSON.stringify(card)); }
     await p.evaluate(() => document.documentElement.removeAttribute("data-hide-figures"));
     await noOverflow(p);
-    await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"]').click();
-    await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"][aria-pressed="true"]').waitFor();
+    // A phone has one Category list beside the dates and All shops first; bigger screens have the buttons.
+    const phone = viewport.width < 760, first = async sel => (await p.locator(sel).first().boundingBox()).y;
+    assert.equal(await p.locator("#shopCategory").isVisible(), phone);
+    assert.equal(await p.locator(".shop-cats").isVisible(), !phone);
+    assert.equal(await p.locator("#shopCompare").isVisible(), !phone);
+    assert.equal(await first(".shop-all") < await first(".shop-cards"), phone);
+    if (phone) await p.locator("#shopCategory").selectOption("Coffee drinks");
+    else await p.locator('[data-act="wh-ins-shop-cat"][data-id="Coffee drinks"]').click();
     await p.getByText(/Coffee drinks only/).waitFor();
     assert.equal(await p.locator('[data-act="wh-ins-shop-cats-all"]').getAttribute("aria-pressed"), "false");
     await noOverflow(p);
-    await p.locator('[data-act="wh-ins-shop-cats-all"]').click();
-    await p.locator('[data-act="wh-ins-shop-cats-all"][aria-pressed="true"]').waitFor();
+    if (phone) await p.locator("#shopCategory").selectOption("*");
+    else await p.locator('[data-act="wh-ins-shop-cats-all"]').click();
+    await p.locator('[data-act="wh-ins-shop-cats-all"][aria-pressed="true"]').waitFor({ state: "attached" });
+    if (phone) {
+      await p.locator("#shopComparePhone").selectOption("none"); await p.getByText(/compared with/).waitFor({ state: "detached" });
+      await p.locator("#shopComparePhone").selectOption("year"); await p.getByText(/compared with/).waitFor();
+    }
+    await p.getByText("What's included").click(); await p.getByText(/including VAT, after discounts/).waitFor();
     await p.locator("#shopDates").selectOption("today");
     await p.getByText(/Today so far, read every 15 minutes/).waitFor();
     await noOverflow(p);

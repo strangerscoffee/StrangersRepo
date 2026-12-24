@@ -194,19 +194,23 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
     const shown = d.sites.filter(s => s.role !== "off"), off = d.sites.filter(s => s.role === "off");
     const choose = (list, chosen) => list.map(([v, l]) => html`<option value="${v}" ${v === chosen ? raw("selected") : ""}>${l}</option>`);
     seen = d;
+    const early = !!r.compare && r.compare[0] < d.from;
     return html`<div class="shop-sales"><section class="ins-section glass" aria-labelledby="shopSalesTitle">
       <header class="ins-head"><h3 id="shopSalesTitle">Shop sales from Zettle</h3>
         <button class="btn sm soft" type="button" id="shopSettingsButton" data-act="wh-ins-shop-settings" aria-expanded="${String(settingsOpen)}" aria-controls="shopSettings">${svg("tune")}Settings</button></header>
       ${status(d)}${settingsOpen ? settings(d) : ""}</section>
       ${shown.length ? html`<div class="ins-viewbar shop-bar" role="group" aria-label="Dates and comparison">
         <label class="ins-pickone"><span>Dates</span><select id="shopDates">${choose(PERIODS, pick.period)}</select></label>
-        <label class="ins-pickone"><span>Compare with</span><select id="shopCompare">${choose(COMPARES, pick.compare)}</select></label></div>
+        ${d.categories.length ? html`<label class="ins-pickone shop-cat-pick"><span>Category</span><select id="shopCategory">${pick.hidden.length ? html`<option value="" selected disabled>Some left out</option>` : ""}${choose([["*", "All categories"], ...d.categories.map(c => [c.name, c.name])], pick.only || (pick.hidden.length ? "" : "*"))}</select></label>` : ""}
+        <label class="ins-pickone shop-compare-wide"><span>Compare with</span><select id="shopCompare">${choose(COMPARES, pick.compare)}</select></label></div>
       <section class="ins-section glass shop-figures">
       ${pick.period === "custom" ? html`<div class="shop-custom" role="group" aria-label="Custom dates"><label>From <input type="date" id="shopFrom" min="${d.from}" max="${d.today}" value="${r.from}" required></label>
           <label>To <input type="date" id="shopTo" min="${d.from}" max="${d.today}" value="${r.to}" required></label><button class="btn" type="button" data-act="wh-ins-shop-custom">Show dates</button></div>` : ""}
+      <label class="ins-pickone shop-compare-phone"><span>Compare with</span><select id="shopComparePhone">${choose(COMPARES, pick.compare)}</select></label>
       ${categorySwitches(d)}
       <p class="shop-period"><span class="pill warn">Retail</span> <b>${spanText(r.from, r.to)}${r.compare ? `, compared with ${spanText(...r.compare)}` : ""}</b></p>
-      <p class="hint shop-period">Takings at the tills including VAT, after discounts${pick.only ? `. ${pick.only} only` : pick.hidden.length ? `. Not counted: ${pick.hidden.join(", ")}` : ""}.${pick.only || pick.hidden.length ? " Card, cash and fees are for every category." : ""}${pick.period === "today" ? " Today so far, read every 15 minutes; the comparison is that whole day." : ""}${r.compare && r.compare[0] < d.from ? ` Sales before ${day(d.from)} aren't loaded, so the comparison may be incomplete.` : ""}</p>
+      ${pick.only || pick.hidden.length || pick.period === "today" || early ? html`<p class="hint shop-period">${pick.only ? `${pick.only} only. ` : pick.hidden.length ? `Not counted: ${pick.hidden.join(", ")}. ` : ""}${pick.period === "today" ? "Today so far, read every 15 minutes; the comparison is that whole day. " : ""}${early ? `Sales before ${day(d.from)} aren't loaded, so the comparison may be incomplete.` : ""}</p>` : ""}
+      <details class="shop-what"><summary>What's included</summary><p class="hint">Takings at the tills including VAT, after discounts. Card, cash and fees are for every category, whichever you choose.</p></details>
       ${d.total.pence || d.sites.some(s => s.role !== "off" && s.categories.length) ? "" : html`<p class="ins-note">No sales in these dates${pick.only ? ` for ${pick.only}` : ""}. Choose other dates${pick.only ? " or All categories" : ""}.</p>`}
       <div class="shop-cards">${shown.map(site => html`<details class="shop-card" data-shop="${site.uuid}"><summary><h4>${site.name}</h4>${figures(site.total, site.compare, site.espressoGrams, site.money, d.total.pence)}<span class="hint shop-more">Show coffees and categories</span></summary>${categoryTable(site)}${coffeeTable(site)}</details>`)}</div>
         <div class="shop-card shop-all"><h4>All shops</h4>${figures(d.total, d.compareTotal, d.espresso?.grams, d.money)}</div>
@@ -315,6 +319,7 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
       pick = { ...pick, period: "custom", from, to }; remember(); await rerender();
     }
     if (name === "wh-ins-shop-cats-all") { pick.hidden = []; pick.only = null; remember(); await rerender(); }
+    if (name === "wh-ins-shop-cat-pick" && id) { pick.only = id === "*" ? null : id; pick.hidden = []; remember(); await rerender(); }
     // Tap a category to see just it; tap it again (or All categories) to see everything.
     if (name === "wh-ins-shop-cat" && id) { pick.only = pick.only === id ? null : id; pick.hidden = []; remember(); await rerender(); }
     if (name === "wh-ins-shop-settings") { settingsOpen = !settingsOpen; await rerender(); }
