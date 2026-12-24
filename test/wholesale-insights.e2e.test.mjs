@@ -318,7 +318,7 @@ test("Sales reports: views near the top, kept in reach, with the dates and view 
     assert.ok(bar.height <= 90, `${name}: and doesn't take over the screen (${bar.height})`);
     const at = await p.evaluate(() => scrollY);
     await p.locator("#insSort").evaluate(e => { e.value = "grams"; e.dispatchEvent(new Event("change", { bubbles: true })); }); await settled(p);
-    assert.equal(await p.evaluate(() => scrollY), at, `${name}: the page doesn't jump`);
+    assert.ok(Math.abs(await p.evaluate(() => scrollY) - at) <= 1, `${name}: the page doesn't jump`); // a pixel either way is rounding
     // The keyboard stays on the control that was used.
     await p.evaluate(() => scrollTo(0, 0));
     await p.locator("#insCompare").focus(); await compareWith(p, "previous");
