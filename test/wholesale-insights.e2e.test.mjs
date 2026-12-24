@@ -160,7 +160,31 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   await p.locator('[data-act="wh-ins-period"][data-id="mtd"][aria-pressed="true"]').waitFor();
   await p.locator("#insTime", { hasText: "by day" }).waitFor();
   assert.equal(await p.locator('section[aria-labelledby="insTime"] .ins-col').count() || dd, dd, "one bar per day so far this month");
+  // Compared with the same days last year by default (the owner's request, 23 Dec 2026), or the month before.
+  assert.equal(await p.locator('[data-act="wh-ins-compare"][data-id="year"]').getAttribute("aria-pressed"), "true");
+  assert.match(await p.locator(".ins-tiles").innerText(), /same days last year/);
+  await p.locator('[data-act="wh-ins-compare"][data-id="previous"]').click();
+  await p.locator('[data-act="wh-ins-compare"][data-id="previous"][aria-pressed="true"]').waitFor();
   assert.match(await p.locator(".ins-tiles").innerText(), /same days last month|not enough history/);
+  assert.equal(await p.evaluate(() => localStorage.getItem("sc.admin.salesCompare")), "previous", "remembered on the device");
+  if (/▲|▼/.test(await p.locator(".ins-tiles").innerText())) assert.ok(await p.locator(".ins-was").count() > 0, "a dashed comparison line on the chart");
+  await p.locator('[data-act="wh-ins-compare"][data-id="none"]').click();
+  await p.locator('[data-act="wh-ins-compare"][data-id="none"][aria-pressed="true"]').waitFor();
+  assert.match(await p.locator(".ins-tiles").innerText(), /no comparison/);
+  assert.equal(await p.locator(".ins-was").count(), 0);
+  await p.locator('[data-act="wh-ins-compare"][data-id="year"]').click();
+  await p.locator('[data-act="wh-ins-compare"][data-id="year"][aria-pressed="true"]').waitFor();
+  // Custom dates: any span of the day-by-day history, compared with the same dates a year before.
+  await p.locator('[data-act="wh-ins-period"][data-id="custom"]').click();
+  const customForm = p.locator("[data-ins-custom]");
+  await customForm.waitFor();
+  const yesterday = new Date(Date.parse(ukToday + "T12:00:00Z") - 864e5).toISOString().slice(0, 10);
+  await customForm.locator('input[name="from"]').fill(yesterday);
+  await customForm.locator('input[name="to"]').fill(ukToday);
+  await p.locator('[data-act="wh-ins-custom"]').click();
+  // Wait for the redraw: a bar for each of the two days (or no sales).
+  await p.waitForFunction(() => { const n = document.querySelectorAll('section[aria-labelledby="insTime"] .ins-col').length; return n === 2 || (n === 0 && document.querySelector('section[aria-labelledby="insTime"] .hint')); });
+  assert.match(await p.locator(".ins-tiles").innerText(), /same dates last year/);
   await p.locator('[data-act="wh-ins-period"][data-id="lastmonth"]').click();
   await p.locator('[data-act="wh-ins-period"][data-id="lastmonth"][aria-pressed="true"]').waitFor();
   const lastCols = await p.locator('section[aria-labelledby="insTime"] .ins-col').count();
@@ -244,6 +268,13 @@ test("on a phone and an iPad, light and dark", async () => {
     await p.locator('[data-act="wh-ins-period"][data-id="mtd"][aria-pressed="true"]').waitFor();
     const periodOverflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(periodOverflow <= 1, `${name} ${colorScheme}: the period buttons don't make the page scroll sideways (${periodOverflow}px)`);
+    await p.locator('[data-act="wh-ins-period"][data-id="custom"]').click();
+    await p.locator("[data-ins-custom]").waitFor();
+    const customOverflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(customOverflow <= 1, `${name} ${colorScheme}: custom dates and Compare with fit (${customOverflow}px)`);
+    if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/custom-${name}-${colorScheme}.png` });
+    await p.locator('[data-act="wh-ins-period"][data-id="mtd"]').click();
+    await p.locator('[data-act="wh-ins-period"][data-id="mtd"][aria-pressed="true"]').waitFor();
     if (process.env.WHOLESALE_SCREENSHOT_DIR) { await p.waitForTimeout(500); await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/mtd-${name}-${colorScheme}.png` }); }
     await p.getByRole("button", { name:"By coffee", exact:true }).click();
     await p.locator(".ins-tiles").waitFor();

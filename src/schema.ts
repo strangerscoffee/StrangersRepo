@@ -1208,6 +1208,22 @@ const MIGRATIONS: Migration[] = [
     const { migrateShopSales } = await import("./shopSales");
     await migrateShopSales(env);
   } },
+  { id: 129, name: "Shop sales categories", run: async env => {
+    const { migrateShopCategories } = await import("./shopSales");
+    await migrateShopCategories(env);
+  } },
+  { id: 130, name: "Shop sales today", run: async env => {
+    const { migrateShopToday } = await import("./shopSales");
+    await migrateShopToday(env);
+  } },
+  { id: 131, name: "Shop sales discounts", run: async env => {
+    const { migrateShopDiscounts } = await import("./shopSales");
+    await migrateShopDiscounts(env);
+  } },
+  { id: 132, name: "Shop sales card payments and Zettle fees", run: async env => {
+    const { migrateShopFees } = await import("./shopSales");
+    await migrateShopFees(env);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

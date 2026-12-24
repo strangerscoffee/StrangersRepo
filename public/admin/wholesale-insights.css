@@ -186,6 +186,9 @@
   /* Six periods (with Month to date and Last month): three to a row on phones. */
   .ins-periods .seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
   .ins-periods .seg button{padding-inline:6px;white-space:normal;line-height:1.15}
+  .ins-periods .seg button:last-child:nth-child(3n+1){grid-column:1/-1}
+  .ins-compare .seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+  .ins-compare .seg button{padding-inline:6px;white-space:normal;line-height:1.15}
 }
 
 /* Incomplete weeks have their own labelled mark and never train the forecast. */
@@ -424,3 +427,45 @@ html[data-hide-figures] .ins-sales-detail :is(.ins-section[aria-labelledby=insFc
 .shop-sales .shop-site .w-queue-controls { flex-wrap: wrap; }
 .shop-sales details > summary { cursor: pointer; padding: 6px 0; font-weight: 600; }
 .shop-sales .shop-off { margin-top: 16px; }
+.shop-sales .shop-filters { display: grid; gap: 8px; margin-top: 12px; }
+.shop-sales .shop-filters .w-queue-controls { flex-wrap: wrap; }
+.shop-sales .shop-custom { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.shop-sales .shop-custom label { display: grid; gap: 2px; font-size: 13px; }
+.shop-sales .shop-cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-top: 12px; }
+.shop-sales .shop-card { border: 1px solid var(--sep, rgba(127,127,127,.25)); border-radius: 14px; padding: 12px 16px; min-width: 0; }
+.shop-sales .shop-card > summary { list-style: none; display: grid; gap: 2px; padding: 0; }
+.shop-sales .shop-card > summary::-webkit-details-marker { display: none; }
+.shop-sales .shop-card h4 { margin: 0; font-size: 15px; }
+.shop-sales .shop-card p { margin: 0; }
+.shop-sales .shop-card[open] { grid-column: 1 / -1; }
+.shop-sales .shop-card[open] .shop-more { display: none; }
+.shop-sales .shop-more { text-decoration: underline; }
+.shop-sales .shop-money { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.shop-sales .shop-change { font-size: 13px; font-weight: 600; }
+.shop-sales .shop-change.up { color: var(--ok, #1e7b34); }
+.shop-sales .shop-change.down { color: var(--bad, #b3261e); }
+.shop-sales .shop-all { margin-top: 12px; border-width: 2px; }
+.shop-sales .shop-all .shop-money { font-size: 34px; }
+.shop-sales .shop-chart { margin: 16px 0 0; }
+.shop-sales .shop-chart svg { width: 100%; height: 140px; display: block; }
+.shop-sales .shop-chart rect { fill: var(--accent, #2f6fde); }
+.shop-sales .shop-chart polyline { stroke: currentColor; stroke-width: 2; stroke-dasharray: 4 3; opacity: .7; }
+.shop-sales .shop-axis { display: flex; justify-content: space-between; }
+.shop-sales .shop-settings { margin-top: 12px; }
+
+.shop-sales .shop-cats { flex-wrap: wrap; margin-top: 8px; }
+.shop-sales .shop-sub { margin: 12px 0 4px; font-size: 15px; }
+.ins-shops-switch{margin-top:8px}
+/* Hide figures on Shop sales (the owner's request, 23 Dec 2026): every shop card's takings, bags, discounts, card,
+   cash, fees and change, inside the tap-to-open summary too, not only All shops. Shop names stay readable. */
+html[data-hide-figures] .w-sensitive .shop-sales .shop-card :is(.shop-money, .shop-change, .hint:not(.shop-more)){filter:blur(7px);user-select:none;-webkit-user-select:none}
+
+/* Sales reports comparisons (the owner's request, 23 Dec 2026): Compare with, custom dates and the dashed line. */
+.ins-compare{margin-top:8px}
+.ins-compare .seg{flex-wrap:wrap;max-width:100%}
+.ins-custom{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 12px;margin-top:8px}
+.ins-custom label{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+.ins-custom input{min-height:36px;min-width:0}
+.ins-custom .hint{flex-basis:100%;margin:0}
+.ins-was{position:absolute;left:6%;right:6%;height:0;border-top:2px dashed var(--fg,currentColor);opacity:.75;pointer-events:none;z-index:1}
+.ins-was-key{display:inline-block;width:18px;margin-inline-end:6px;height:0;border-top:2px dashed var(--fg,currentColor);opacity:.75;vertical-align:middle}

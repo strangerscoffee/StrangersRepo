@@ -26,11 +26,31 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     return html`<span class="ins-x ${wide ? "ins-x-wide" : ""}">${point.label}</span>`;
   };
   // Month to date and Last month (the owner's request, 17 Dec 2026) are made from the report's day-by-day rows.
-  const PERIODS = [["mtd", "Month to date"], ["lastmonth", "Last month"], ["4", "4 weeks"], ["13", "3 months"], ["52", "12 months"], ["all", "All"]];
-  const MONTHLY = new Set(["mtd", "lastmonth"]);
-  // How each period is named in "… on the … before", "in the last …" and "… before".
-  const PERIOD_WORDS = { mtd: { cmp: "the same days last month", now: "this month so far", before: "the same days last month" }, lastmonth: { cmp: "the month before", now: "last month", before: "the month before" } };
+  const PERIODS = [["mtd", "Month to date"], ["lastmonth", "Last month"], ["4", "4 weeks"], ["13", "3 months"], ["52", "12 months"], ["all", "All"], ["custom", "Custom dates"]];
+  const DAILY = new Set(["mtd", "lastmonth", "custom"]);
+  // What each period is compared with (the owner's request, 23 Dec 2026, like Shop sales): the same dates a year
+  // before (the default), the period just before, or nothing. Remembered on the device.
+  const COMPARES = [["year", "Last year"], ["previous", "Previous period"], ["none", "No comparison"]];
+  let compare = "year";
+  try { const c = localStorage.getItem("sc.admin.salesCompare"); if (COMPARES.some(([v]) => v === c)) compare = c; } catch { /* private browsing */ }
+  let custom = null; // {from, to} for Custom dates
+  // How the comparison is named in "… on …", "in …" and "… before".
+  function words() {
+    const name = PERIODS.find(([v]) => v === period)[1], single = period === "custom" && custom?.from === custom?.to;
+    const now = { mtd: "this month so far", lastmonth: "last month", custom: single ? "that day" : "in these dates" }[period] || `in the last ${name}`;
+    if (compare === "year") {
+      const cmp = { mtd: "the same days last year", lastmonth: "the same month last year", custom: single ? "the same day last year" : "the same dates last year" }[period] || `the same ${name} last year`;
+      return { cmp, now, before: cmp };
+    }
+    const cmp = { mtd: "the same days last month", lastmonth: "the month before", custom: single ? "the day before" : "the period before" }[period] || `the ${name} before`;
+    return { cmp, now, before: cmp };
+  }
   let period = "13", measure = "pence", data = null, stock = {}, loadedAt = 0, loadedFor = null;
+  // Sales reports: billed customers only (the default), or including our own shops as if billed (the owner's request,
+  // 23 Dec 2026). Only Sales reports reads the billed figures; the roast plan and forecast always use everything.
+  let includeShops = false;
+  try { includeShops = localStorage.getItem("sc.admin.salesShops") === "all"; } catch { /* private browsing */ }
+  const billedView = () => workspace === "sales" && !includeShops;
   // One customer at a time (their key from the customer list), or everyone.
   let customer = null, workspace = "roast", operationsView = "roast", generation = 0, selection = 0;
   let accountingYear = "", accountingAccount = "", accountingMonth = "", viewRevision = 0, sessionRevision = 0;
@@ -38,21 +58,22 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   const roastExpanded = new Set();
   // Cache period and unit changes only while the report remains open. Roastery can change its inputs elsewhere.
   async function load(read) {
-    if (!$(".ins-workspace") || !data || loadedFor !== customer || Date.now() - loadedAt > 60000) {
-      const running = ++generation, requested = customer;
+    const scope = billedView() ? "billed" : "all", key = (customer || "") + "|" + scope, query = p => p.length ? "?" + p.join("&") : "";
+    if (!$(".ins-workspace") || !data || loadedFor !== key || Date.now() - loadedAt > 60000) {
+      const running = ++generation, requested = customer, billed = scope === "billed" ? ["billed=1"] : [];
       try {
-        const result = await read(root + (requested ? "?customer=" + encodeURIComponent(requested) : ""));
+        const result = await read(root + query([...(requested ? ["customer=" + encodeURIComponent(requested)] : []), ...billed]));
         if (running !== generation) return null;
         data = result;
       } catch (error) {
         if (running !== generation) return null;
         // A failed scoped read is not evidence that the customer disappeared.
         if (!requested || error.status !== 404 || error.code !== "not_found") throw error;
-        const result = await read(root);
+        const result = await read(root + query(billed));
         if (running !== generation) return null;
         customer = null; data = result; toast(error.message);
       }
-      loadedAt = Date.now(); loadedFor = customer;
+      loadedAt = Date.now(); loadedFor = (customer || "") + "|" + scope;
     }
     return data;
   }
@@ -68,37 +89,57 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     SC.reveal(results, { offset: 4 });
   }
 
-  /* ---------- the selected period ---------- */
-  function monthSlice() {
-    const days = data.daily || [], today = data.today, ym = today.slice(0, 7);
-    const shift = (month, by) => { const [y, m] = month.split("-").map(Number), i = y * 12 + m - 1 + by; return `${Math.floor(i / 12)}-${String(i % 12 + 1).padStart(2, "0")}`; };
-    const end = (month) => { const [y, m] = month.split("-").map(Number); return `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, "0")}`; };
-    const within = (from, to) => days.filter((d) => d.week >= from && d.week <= to);
-    const span = (from, to) => Math.round((Date.parse(to) - Date.parse(from)) / 864e5) + 1;
-    let from, to, beforeFrom, beforeTo;
-    if (period === "mtd") {
-      from = `${ym}-01`; to = today;
-      const prev = shift(ym, -1); beforeFrom = `${prev}-01`;
-      const dayOfMonth = today.slice(8), last = end(prev);
-      beforeTo = `${prev}-${dayOfMonth}` > last ? last : `${prev}-${dayOfMonth}`;
-    } else {
-      const prev = shift(ym, -1), older = shift(ym, -2);
-      from = `${prev}-01`; to = end(prev); beforeFrom = `${older}-01`; beforeTo = end(older);
+  /* ---------- the selected period, and what it's compared with ---------- */
+  const addDay = (iso, by) => new Date(Date.parse(iso + "T12:00:00Z") + by * 864e5).toISOString().slice(0, 10);
+  const spanOf = (from, to) => Math.round((Date.parse(to) - Date.parse(from)) / 864e5) + 1;
+  // The same date a year before (29 February becomes the 28th).
+  const yearBack = (iso) => { const [y, m, d] = iso.split("-"); return m === "02" && d === "29" ? `${y - 1}-02-28` : `${y - 1}-${m}-${d}`; };
+  const monthEnd = (month) => { const [y, m] = month.split("-").map(Number); return `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, "0")}`; };
+  const shiftMonth = (month, by) => { const [y, m] = month.split("-").map(Number), i = y * 12 + m - 1 + by; return `${Math.floor(i / 12)}-${String(i % 12 + 1).padStart(2, "0")}`; };
+  const within = (from, to) => (data.daily || []).filter((d) => d.week >= from && d.week <= to);
+  // Days added up into one row (for weeks of days a year before, lined up with this year's weeks).
+  function merged(rows) {
+    const out = { week: rows[0].week, pence: 0, grams: 0, bags: 0, quarter: 0, half: 0, kilo: 0, other: 0, orders: 0, byCoffee: {} };
+    for (const r of rows) {
+      for (const k of ["pence", "grams", "bags", "quarter", "half", "kilo", "other", "orders"]) out[k] += r[k] || 0;
+      for (const [c, v] of Object.entries(r.byCoffee)) { const e = out.byCoffee[c] || (out.byCoffee[c] = [0, 0, 0, 0, 0]); v.forEach((x, i) => (e[i] += x)); }
     }
-    const before = within(beforeFrom, beforeTo);
-    return { now: within(from, to), before, comparable: before.length === span(beforeFrom, beforeTo), daily: true, from, to };
+    return out;
+  }
+  function dayCut(from, to, bFrom, bTo) {
+    const before = bFrom ? within(bFrom, bTo) : [];
+    return { now: within(from, to), before, comparable: !!bFrom && before.length === spanOf(bFrom, bTo), daily: true, from, to, bFrom, bTo };
   }
   function slice() {
-    if (MONTHLY.has(period)) return monthSlice();
+    const today = data.today, ym = today.slice(0, 7);
+    if (DAILY.has(period)) {
+      let from, to;
+      if (period === "mtd") { from = `${ym}-01`; to = today; }
+      else if (period === "lastmonth") { const prev = shiftMonth(ym, -1); from = `${prev}-01`; to = monthEnd(prev); }
+      else { ({ from, to } = custom || { from: addDay(today, -29), to: today }); }
+      if (compare === "none") return dayCut(from, to);
+      if (compare === "year") return from === to ? dayCut(from, to, addDay(from, -364), addDay(to, -364)) : dayCut(from, to, yearBack(from), yearBack(to));
+      if (period === "mtd") { const prev = shiftMonth(ym, -1), last = monthEnd(prev), same = `${prev}-${today.slice(8)}`; return dayCut(from, to, `${prev}-01`, same > last ? last : same); }
+      if (period === "lastmonth") { const older = shiftMonth(ym, -2); return dayCut(from, to, `${older}-01`, monthEnd(older)); }
+      const days = spanOf(from, to); return dayCut(from, to, addDay(from, -days), addDay(from, -1));
+    }
     const weeks = data.weekly, count = period === "all" ? weeks.length : Math.min(weeks.length, Number(period));
-    const now = weeks.slice(weeks.length - count), before = period === "all" ? [] : weeks.slice(Math.max(0, weeks.length - 2 * count), weeks.length - count);
-    return { now, before, comparable: before.length === count };
+    const now = weeks.slice(weeks.length - count);
+    if (period === "all" || compare === "none" || !now.length) return { now, before: [], comparable: false };
+    if (compare === "previous") { const before = weeks.slice(Math.max(0, weeks.length - 2 * count), weeks.length - count); return { now, before, comparable: before.length === count }; }
+    // Last year: the same weeks 52 weeks before (same weekdays), day by day so this week so far meets the same days.
+    const bFrom = addDay(now[0].week, -364), bTo = addDay(today, -364), days = within(bFrom, bTo);
+    if (days.length !== spanOf(bFrom, bTo)) return { now, before: [], comparable: false, bFrom, bTo };
+    const before = now.map((w, i) => { const start = addDay(w.week, -364), end = i === now.length - 1 ? bTo : addDay(start, 6); return merged(days.filter(d => d.week >= start && d.week <= end)); });
+    return { now, before, comparable: true, bFrom, bTo };
   }
   const sum = (rows, key) => rows.reduce((t, r) => t + r[key], 0);
   function change(now, before, ok) {
-    if (!ok || !before) return html`<span class="s">${ok ? `nothing in ${PERIOD_WORDS[period]?.cmp || "the period before"}` : period === "all" ? "all recorded history" : "not enough history to compare"}</span>`;
+    if (period === "all") return html`<span class="s">all recorded history</span>`;
+    if (compare === "none") return html`<span class="s">no comparison</span>`;
+    if (!ok || !before) return html`<span class="s">${ok ? `nothing in ${words().cmp}` : `not enough history to compare with ${words().cmp}`}</span>`;
     const p = Math.round(((now - before) / before) * 100);
-    return html`<span class="s ins-change ${p > 0 ? "up" : p < 0 ? "down" : ""}">${p > 0 ? "▲ " : p < 0 ? "▼ " : ""}${Math.abs(p)}% on ${PERIOD_WORDS[period]?.cmp || `the ${PERIODS.find(([v]) => v === period)[1]} before`}</span>`;
+    return html`<span class="s ins-change ${p > 0 ? "up" : p < 0 ? "down" : ""}">${p > 0 ? "▲ " : p < 0 ? "▼ " : ""}${Math.abs(p)}% on ${words().cmp}</span>`;
   }
   function tiles({ now, before, comparable, daily }) {
     const customers = new Set(); // customers ordering in the period: counted from the customer list's last orders
@@ -109,13 +150,13 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       ${t("Sales", money(sum(now, "pence")), change(sum(now, "pence"), sum(before, "pence"), comparable))}
       ${t("Coffee", kg(sum(now, "grams"), 0), change(sum(now, "grams"), sum(before, "grams"), comparable))}
       ${t("Bags", n(sum(now, "bags")), html`<span class="s">${n(sum(now, "quarter"))} × 250 g · ${n(sum(now, "half"))} × 500 g · ${n(sum(now, "kilo"))} × 1 kg${sum(now, "other") ? ` · ${n(sum(now, "other"))} other` : ""}</span>`)}
-      ${t("Orders", n(sum(now, "orders")), html`<span class="s">${data.customer || period === "lastmonth" ? "in the period" : `${customers.size} ${customers.size === 1 ? "customer" : "customers"} ordered`}</span>`)}</div>`;
+      ${t("Orders", n(sum(now, "orders")), html`<span class="s">${data.customer || period === "lastmonth" || period === "custom" ? "in the period" : `${customers.size} ${customers.size === 1 ? "customer" : "customers"} ordered`}</span>`)}</div>`;
   }
 
   /* ---------- bar chart: weekly up to 6 months, monthly beyond ---------- */
   function buckets(weeks, daily = false) {
-    if (daily) return weeks.map((w) => ({ label: day(w.week), tip: longDay(w.week), pence: w.pence, grams: w.grams, byCoffee: w.byCoffee }));
-    if (weeks.length <= 26) return weeks.map((w) => ({ label: day(w.week), tip: `Week of ${longDay(w.week)}`, pence: w.pence, grams: w.grams, byCoffee: w.byCoffee }));
+    if (daily && weeks.length <= 62) return weeks.map((w) => ({ label: day(w.week), tip: longDay(w.week), pence: w.pence, grams: w.grams, byCoffee: w.byCoffee }));
+    if (!daily && weeks.length <= 26) return weeks.map((w) => ({ label: day(w.week), tip: `Week of ${longDay(w.week)}`, pence: w.pence, grams: w.grams, byCoffee: w.byCoffee }));
     const by = new Map();
     for (const w of weeks) {
       const k = w.week.slice(0, 7), b = by.get(k) || { label: month(k + "-01"), tip: day(k + "-01", { month: "long", year: "numeric" }), pence: 0, grams: 0, byCoffee: {} };
@@ -140,7 +181,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
   // Stack each period's net amounts by coffee, with credits below the zero line.
   const TOP = 7;
-  function mix(points, fmt, label, idx) {
+  function mix(points, fmt, label, idx, was = null) {
     const totals = coffeeTotals(points);
     const ranked = [...totals.keys()].sort((a, b) => Math.abs(totals.get(b)[idx]) - Math.abs(totals.get(a)[idx]));
     const keys = ranked.slice(0, TOP), rest = ranked.slice(TOP);
@@ -154,7 +195,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       return { above, below, positive: above.reduce((total, [, amount]) => total + amount, 0),
         negative: below.reduce((total, [, amount]) => total + amount, 0) };
     });
-    const upper = Math.max(0, ...sides.map(point => point.positive)), lower = Math.max(0, ...sides.map(point => point.negative));
+    const upper = Math.max(0, ...sides.map(point => point.positive), ...(was || [])), lower = Math.max(0, ...sides.map(point => point.negative));
     const top = upper || !lower ? nice(upper) : 0, bottom = lower ? nice(lower) : 0;
     const position = value => (value + bottom) / (top + bottom) * 100;
     const zero = position(0);
@@ -169,30 +210,35 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       <div class="ins-cols">${points.map((point, index) => {
         const { above, below, positive, negative } = sides[index];
         const details = [...above, ...below.map(([key, amount]) => [key, -amount])].map(([key, amount]) => `\n${titleOf(key)}: ${fmt(amount)}`).join("");
-        return html`<div class="ins-col" title="${point.tip}: ${fmt(positive - negative)}${details}">${stack(above, positive, false)}${stack(below, negative, true)}${tick(point, index, points.length)}</div>`;
+        const then = was ? `\n${words().cmp[0].toUpperCase() + words().cmp.slice(1)}: ${fmt(was[index])}` : "";
+        return html`<div class="ins-col" title="${point.tip}: ${fmt(positive - negative)}${details}${then}">${stack(above, positive, false)}${stack(below, negative, true)}${was && was[index] > 0 ? html`<span class="ins-was" style="bottom:${position(was[index])}%" aria-hidden="true"></span>` : ""}${tick(point, index, points.length)}</div>`;
       })}</div></div>
-      <figcaption class="ins-legend">${series.map((k) => html`<span class="ins-legend-item">${swatch(k, titleOf(k))}<span class="ins-legend-name">${titleOf(k)}</span><b>${fmt(sumOf(k))}</b></span>`)}</figcaption></figure>`;
+      <figcaption class="ins-legend">${series.map((k) => html`<span class="ins-legend-item">${swatch(k, titleOf(k))}<span class="ins-legend-name">${titleOf(k)}</span><b>${fmt(sumOf(k))}</b></span>`)}${was ? html`<span class="ins-legend-item"><span class="ins-was-key" aria-hidden="true"></span><span class="ins-legend-name">Dashed line: ${words().cmp}</span><b>${fmt(was.reduce((t, v) => t + v, 0))}</b></span>` : ""}</figcaption></figure>`;
   }
-  function overTime({ now, daily }) {
+  function overTime({ now, before, comparable, daily }) {
     const fmt = measure === "pence" ? money : (g) => kg(g, 0);
     const idx = measure === "pence" ? 1 : 0;
     const hasAmounts = now.some(w => Object.values(w.byCoffee).some(v => v[idx] !== 0));
-    return html`<section class="ins-section glass" aria-labelledby="insTime"><header class="ins-head"><h3 id="insTime">${measure === "pence" ? "Sales" : "Coffee sold"} ${daily ? "by day" : now.length <= 26 ? "by week" : "by month"}, by coffee</h3>
+    const points = buckets(now, daily), then = comparable ? buckets(before, daily) : [];
+    // The comparison as a dashed line on each bar: what that bar's dates sold last year (or in the period before).
+    const was = then.length === points.length && then.length ? then.map(p => Object.values(p.byCoffee).reduce((t, v) => t + (v[idx] || 0), 0)) : null;
+    const by = daily ? (now.length <= 62 ? "by day" : "by month") : now.length <= 26 ? "by week" : "by month";
+    return html`<section class="ins-section glass" aria-labelledby="insTime"><header class="ins-head"><h3 id="insTime">${measure === "pence" ? "Sales" : "Coffee sold"} ${by}, by coffee</h3>
       <div class="seg" data-sc-slider="admin-insights-measure" role="group" aria-label="Show">${[["pence", "£ sales"], ["grams", "kg coffee"]].map(([v, l]) => html`<button type="button" data-act="wh-ins-measure" data-id="${v}" aria-pressed="${measure === v}">${l}</button>`)}</div></header>
-      ${hasAmounts ? mix(buckets(now, daily), fmt, `${measure === "pence" ? "Sales" : "Coffee sold"} over the period, by coffee`, idx) : html`<p class="hint">No sales in this period.</p>`}</section>`;
+      ${hasAmounts ? mix(points, fmt, `${measure === "pence" ? "Sales" : "Coffee sold"} over the period, by coffee`, idx, was) : html`<p class="hint">No sales in this period.</p>`}</section>`;
   }
 
   /* ---------- what's moving: the biggest risers and fallers this period, and customers due ---------- */
   function movers({ now, before, comparable }) {
-    const cur = coffeeTotals(now), prev = coffeeTotals(before), name = PERIODS.find(([v]) => v === period)[1];
+    const cur = coffeeTotals(now), prev = coffeeTotals(before);
     const cards = [];
     const card = (k, kind, headline, a, b) => cards.push(html`<article class="ins-move ${kind}" style="--w-coffee:${fillOf(k, titleOf(k))}"><span class="ins-move-edge" aria-hidden="true"></span><div><p class="ins-move-k">${kind === "up" ? "Rising" : kind === "down" ? "Falling" : "Top seller"}</p><h4>${titleOf(k)}</h4><p class="ins-move-v ${kind}">${headline}</p><p class="ins-move-s">${a}${b ? html`<br>${b}` : ""}</p></div>${spark(k, 12)}</article>`);
     if (comparable) {
       const changes = [...new Set([...cur.keys(), ...prev.keys()])].map((k) => { const a = cur.get(k)?.[0] || 0, b = prev.get(k)?.[0] || 0; return { k, a, b, d: a - b }; }).filter((x) => (x.b >= 2000 || x.a >= 2000) && (!x.b || Math.abs(x.d / x.b) >= 0.05)); // ignore changes under 5%
       const up = changes.filter((x) => x.d > 0).sort((x, y) => y.d - x.d)[0], down = changes.filter((x) => x.d < 0).sort((x, y) => x.d - y.d)[0];
-      const words = PERIOD_WORDS[period], nowText = words ? words.now : `the last ${name}`, beforeText = words ? words.before : `the ${name} before`;
-      if (up) card(up.k, "up", `▲ ${up.b ? `${Math.round((up.d / up.b) * 100)}%` : "new"}`, `${kg(up.a, 0)} ${words ? "" : "in "}${nowText}`, `${kg(up.b, 0)} ${beforeText}`);
-      if (down) card(down.k, "down", `▼ ${Math.round((-down.d / down.b) * 100)}%`, `${kg(down.a, 0)} ${words ? "" : "in "}${nowText}`, `${kg(down.b, 0)} ${beforeText}`);
+      const w = words();
+      if (up) card(up.k, "up", `▲ ${up.b ? `${Math.round((up.d / up.b) * 100)}%` : "new"}`, `${kg(up.a, 0)} ${w.now}`, `${kg(up.b, 0)} ${w.before}`);
+      if (down) card(down.k, "down", `▼ ${Math.round((-down.d / down.b) * 100)}%`, `${kg(down.a, 0)} ${w.now}`, `${kg(down.b, 0)} ${w.before}`);
     }
     const best = [...cur.entries()].sort((a, b) => b[1][0] - a[1][0])[0];
     if (best && best[1][0] > 0 && cards.length < 2) {
@@ -295,6 +341,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       <header class="ins-head"><div><h3 id="insRoast">Dispatch roast plan</h3><p class="hint">${longDay(input.start)} to ${longDay(input.end)} · UK dates</p></div>
         <div class="row"><button class="btn sm soft" type="button" data-act="wh-ins-batch">${svg("pen")}${data.roast.batchKg} kg green → ${data.roast.yieldKg} kg roasted</button></div></header>
       ${privateReportNote()}
+      ${espressoRow() ? html`<p class="hint">Not in this plan: about ${kg(espressoRow().neededGrams)} a week of espresso for ${data.roast.espresso.shops.join(" and ")} drinks. It's a line of its own in the weekly roast plan.</p>` : ""}
       <div class="ins-private-value ins-dispatch-content">
       ${dispatchFailure ? html`<p class="ins-note" role="alert">${dispatchFailure}</p>` : ""}
       <div class="ins-dispatch-days" role="group" aria-label="Dispatch day">${result.days.map(value => html`<button type="button" class="ins-day-button" data-act="wh-ins-dispatch-day" data-id="${value.day}" aria-pressed="${value.day === chosen.day}">
@@ -419,13 +466,21 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const batches = Math.ceil(need / y - 1e-9);
     return { ...r, have, need, batches, green: batches * data.roast.batchKg, roasted: batches * data.roast.yieldKg };
   }
+  // Espresso used in the demand shops' drinks (19 g a drink, last 4 weeks' average; src/shopSales.ts shopEspresso):
+  // one line of its own, not any one coffee, because the espresso coffee changes so often (the owner's choice).
+  function espressoRow() {
+    const e = !data.customer && data.roast.espresso;
+    if (!e?.gramsPerWeek) return null;
+    return { key: "shop-espresso", espresso: true, title: `Espresso for ${e.shops.join(" and ")} drinks (about)`, openGrams: 0, forecastGrams: e.gramsPerWeek, additionalForecastGrams: e.gramsPerWeek, neededGrams: e.gramsPerWeek };
+  }
+  const roastRows = () => [...data.roast.rows, espressoRow()].filter(Boolean).map(roastRow);
   function roast() {
-    const rows = data.roast.rows.map(roastRow), totalBatches = rows.reduce((t, r) => t + r.batches, 0), green = rows.reduce((t, r) => t + r.green, 0);
+    const rows = roastRows(), totalBatches = rows.reduce((t, r) => t + r.batches, 0), green = rows.reduce((t, r) => t + r.green, 0);
     return html`<section class="ins-section glass ins-roast" aria-labelledby="insRoastWeekly"><header class="ins-head"><h3 id="insRoastWeekly">${data.customer ? `${data.customer.name}'s share of the roast` : "Roast plan"} · week of ${longDay(data.roast.week)}</h3>
       <div class="row"><button class="btn sm soft" type="button" data-act="wh-ins-batch">${svg("pen")}${data.roast.batchKg} kg batches → ${data.roast.yieldKg} kg</button><button class="btn sm soft" type="button" data-act="wh-ins-print-week" ${rows.length ? "" : raw("disabled")}>${svg("doc")}Print</button></div></header>
       <p class="hint">Unpacked orders due by next week, including backlog, plus forecast demand not already booked for next week. Later scheduled deliveries are excluded. Add roasted coffee already in stock to take it off.</p>
       ${rows.length ? html`<div class="ins-table-wrap"><table class="ins-table" id="insRoastTable"><thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Ordered, not packed</th><th scope="col" class="num">Additional expected</th><th scope="col" class="num">Total demand</th><th scope="col" class="num">In stock (kg)</th><th scope="col" class="num">Batches</th><th scope="col" class="num">Green coffee</th></tr></thead>
-        <tbody>${rows.map((r) => html`<tr data-roast="${r.key}" class="${roastExpanded.has(r.key) ? "ins-roast-expanded" : ""}"><th scope="row">${swatch(r.key, r.title)}${r.title}<button class="link ins-roast-toggle" type="button" data-act="wh-ins-roast-details" data-id="${r.key}" aria-label="Calculation for ${r.title}" aria-expanded="${roastExpanded.has(r.key)}">Calculation ${svg("chev")}</button></th><td class="num" data-label="Ordered, not packed">${kg(r.openGrams)}</td><td class="num" data-label="Additional expected">${kg(r.additionalForecastGrams ?? r.forecastGrams)}</td>
+        <tbody>${rows.map((r) => html`<tr data-roast="${r.key}" class="${roastExpanded.has(r.key) ? "ins-roast-expanded" : ""}"><th scope="row">${r.espresso ? "" : swatch(r.key, r.title)}${r.title}${r.espresso ? html`<small class="hint">${data.roast.espresso.gramsPerDrink} g a drink, the last 4 weeks' average from the tills. Roast it as whichever coffee is on espresso.</small>` : html`<button class="link ins-roast-toggle" type="button" data-act="wh-ins-roast-details" data-id="${r.key}" aria-label="Calculation for ${r.title}" aria-expanded="${roastExpanded.has(r.key)}">Calculation ${svg("chev")}</button>`}</th><td class="num" data-label="Ordered, not packed">${kg(r.openGrams)}</td><td class="num" data-label="Additional expected">${kg(r.additionalForecastGrams ?? r.forecastGrams)}</td>
           <td class="num" data-label="Total demand">${kg(r.neededGrams)}</td><td class="num" data-label="Roasted stock"><input class="ins-stock" type="number" inputmode="decimal" min="0" step="0.5" value="${stock[r.key] || ""}" placeholder="0" data-ins-stock="${r.key}" aria-label="Roasted ${r.title} in stock, kg"></td>
           <td class="num" data-label="Batches"><b data-batches>${r.batches}</b></td><td class="num" data-label="Green coffee" data-green>${r.green} kg</td></tr>`)}</tbody>
         <tfoot><tr><th scope="row">Total</th><td class="num">${kg(rows.reduce((t, r) => t + r.openGrams, 0))}</td><td class="num">${kg(rows.reduce((t, r) => t + (r.additionalForecastGrams ?? r.forecastGrams), 0))}</td><td class="num">${kg(rows.reduce((t, r) => t + r.neededGrams, 0))}</td><td></td><td class="num"><b id="insBatches">${totalBatches}</b></td><td class="num" id="insGreen">${green} kg</td></tr></tfoot></table></div>`
@@ -433,7 +488,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
   function updateRoast(key, value) {
     stock[key] = value;
-    const rows = data.roast.rows.map(roastRow), r = rows.find((x) => x.key === key), tr = document.querySelector(`[data-roast="${CSS.escape(key)}"]`);
+    const rows = roastRows(), r = rows.find((x) => x.key === key), tr = document.querySelector(`[data-roast="${CSS.escape(key)}"]`);
     if (tr && r) { tr.querySelector("[data-batches]").textContent = String(r.batches); tr.querySelector("[data-green]").textContent = `${r.green} kg`; }
     const b = $("#insBatches"), g = $("#insGreen");
     if (b) b.textContent = String(rows.reduce((t, x) => t + x.batches, 0));
@@ -442,7 +497,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   document.addEventListener("input", (e) => { const t = e.target; if (t?.dataset?.insStock !== undefined && data) updateRoast(t.dataset.insStock, t.value); });
   function printRoast() {
     if (figureHidden()) return;
-    const { el } = SC, rows = data.roast.rows.map(roastRow);
+    const { el } = SC, rows = roastRows();
     const page = el("article", { class: "wp-page" },
       el("header", { class: "wp-head" }, el("div", {}, el("p", { class: "wp-kicker" }, "Strangers Coffee · Roast plan"), el("h2", {}, `Week of ${longDay(data.roast.week)}`), el("p", { class: "wp-id" }, `${data.roast.batchKg} kg batches, about ${data.roast.yieldKg} kg roasted each`)),
         el("div", { class: "wp-when" }, el("span", {}, "Printed"), el("b", {}, new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" }).format(new Date())))),
@@ -687,7 +742,14 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const { now } = cut;
     const rows = [...coffeeTotals(now)].sort((a, b) => b[1][1] - a[1][1]);
     const targeted = rows.find(([key]) => key === salesCoffee);
-    const dateRange = cut.daily ? `${longDay(cut.from)} – ${longDay(cut.to)}` : now.length ? `${longDay(now[0].week)} – ${longDay(data.today)}` : "";
+    const range = (a, b) => a === b ? longDay(a) : `${longDay(a)} – ${longDay(b)}`;
+    const dateRange = (cut.daily ? range(cut.from, cut.to) : now.length ? range(now[0].week, data.today) : "")
+      + (cut.comparable ? `, compared with ${cut.bFrom ? range(cut.bFrom, cut.bTo) : words().cmp}` : "");
+    const first = data.daily?.[0]?.week || data.today, chosen = custom || { from: addDay(data.today, -29), to: data.today };
+    const compareControls = period === "all" ? "" : html`<div class="segwrap ins-compare"><div class="seg" role="group" aria-label="Compare with">${COMPARES.map(([id, label]) => html`<button type="button" data-act="wh-ins-compare" data-id="${id}" aria-pressed="${String(compare === id)}">${label}</button>`)}</div></div>`;
+    const customControls = period !== "custom" ? "" : html`<form class="ins-custom" data-ins-custom><label>From<input type="date" name="from" min="${first}" max="${data.today}" value="${chosen.from}" required></label>
+      <label>To<input type="date" name="to" min="${first}" max="${data.today}" value="${chosen.to}" required></label><button class="btn sm" type="button" data-act="wh-ins-custom">Show</button>
+      <p class="hint">Day-by-day sales go back to ${longDay(first)}.</p></form>`;
     const title = salesSelection === "retail" ? "Retail (shop tills)" : salesSelection === "drivers" ? "Sales drivers" : salesSelection === "forecast" ? "Coffee forecast" : salesSelection === "customer" ? "By customer" : "Wholesale sales";
     const salesTab = (id, label) => html`<button class="btn soft sm" type="button" data-act="wh-ins-sales-view" data-id="${id}" aria-pressed="${String(salesSelection === id)}">${label}</button>`;
     const customerPicker = html`<button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${data.customer ? privateName(data.customer.name) : "Choose customer"}</button>
@@ -702,7 +764,9 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     return html`<div class="ins-sales-register${salesDetailOpen ? " ins-sales-open" : ""}">
       <section class="group glass iw-panel ins-sales-queue" aria-label="Sales report controls"><div class="ph-work-head">
         <div class="segwrap ins-periods"><div class="seg" data-sc-slider="admin-insights-period" role="group" aria-label="Period">${PERIODS.map(([id, label]) => html`<button type="button" data-act="wh-ins-period" data-id="${id}" aria-pressed="${period === id}">${label}</button>`)}</div></div></div>
-        <section class="ph-queue-group"><h4>Wholesale sales by coffee</h4><p class="hint ins-sales-note">Includes the Roastery shop at wholesale prices. Till sales are under Retail.</p>
+        ${customControls}${compareControls}
+        <div class="segwrap ins-shops-switch"><div class="seg" role="group" aria-label="Whose sales">${[["billed", "Billed customers"], ["all", "Including our shops"]].map(([id, label]) => html`<button type="button" data-act="wh-ins-sales-shops" data-id="${id}" aria-pressed="${String(includeShops === (id === "all"))}">${label}</button>`)}</div></div>
+        <section class="ph-queue-group"><h4>Wholesale sales by coffee</h4><p class="hint ins-sales-note">${includeShops ? "Includes our own shops at wholesale prices, as if they were billed. Till sales are under Retail." : `Businesses we invoice only. ${data.ownShops?.length ? `Our own shops (${data.ownShops.join(", ")} and the Roastery shop) are left out.` : "Our own shops are left out."}`}</p>
           ${rows.length ? html`<div class="iw-list">${rows.map(([key, values]) => html`<button class="item ph-row" type="button" data-act="wh-ins-sales-coffee" data-id="${key}" ${salesCoffee === key ? raw('data-selected="true" aria-current="true"') : ""}>
             <span class="ic acc" aria-hidden="true">${svg("coffee")}</span><span class="tx"><b>${titleOf(key)}</b><span class="ins-private-value">${kg(values[0])}</span></span><strong class="ins-private-value num">${money(values[1])}</strong></button>`)}</div>`
             : html`<p class="hint ins-sales-empty">${empty ? "No sales to show yet" : "No coffee sold in this period."}</p>`}</section>
@@ -1281,6 +1345,24 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
         }
       }
       if (name === "wh-ins-period" && PERIODS.some(([v]) => v === id) && period !== id) { period = id; await showSelection(); }
+      if (name === "wh-ins-compare" && COMPARES.some(([v]) => v === id) && compare !== id) {
+        compare = id;
+        try { localStorage.setItem("sc.admin.salesCompare", id); } catch { /* private browsing */ }
+        await showSelection();
+      }
+      if (name === "wh-ins-custom") {
+        const form = document.querySelector("[data-ins-custom]"), from = form?.elements.from.value, to = form?.elements.to.value;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(from || "") || !/^\d{4}-\d{2}-\d{2}$/.test(to || "")) { toast("Choose both dates."); return; }
+        if (from > to) { toast("The start date needs to be before the end date."); return; }
+        if (to > data.today) { toast("Choose dates up to today."); return; }
+        custom = { from: from < (data.daily?.[0]?.week || from) ? data.daily[0].week : from, to };
+        await showSelection();
+      }
+      if (name === "wh-ins-sales-shops" && ["billed", "all"].includes(id) && includeShops !== (id === "all")) {
+        includeShops = id === "all";
+        try { localStorage.setItem("sc.admin.salesShops", id); } catch { /* private browsing */ }
+        await showSelection();
+      }
       if (name === "wh-ins-pick" && data) openPicker();
       if (name === "wh-ins-customer") await choose(id);
       if (name === "wh-ins-measure" && ["pence", "grams"].includes(id) && measure !== id) { measure = id; await showSelection(); }

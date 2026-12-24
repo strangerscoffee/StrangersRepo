@@ -131,13 +131,25 @@ async function historyLines(env: Env, until: string | null) {
   return { lines, span, unreviewed };
 }
 
-async function calculateInsights(env: Env, today: string, only: string | null) {
+/** Our own shops (the businesses with Hide prices ticked: they order through the trade site but are never billed),
+ *  by account id and by name, so QuickBooks history under their names is known too. */
+async function ownShops(env: Env) {
+  const rows = await env.DB.prepare(`SELECT id, json_extract(data,'$.business') AS business, json_extract(data,'$.quickbooksName') AS qb
+    FROM wholesale_preview WHERE kind='customer' AND json_extract(data,'$.hidePrices')=1`).all<{ id: string; business: string | null; qb: string | null }>();
+  return { ids: new Set(rows.results.map(r => "account:" + r.id)), names: new Set(rows.results.flatMap(r => [r.business, r.qb]).filter((n): n is string => !!n).map(customerKey)), list: rows.results.map(r => r.business || "Own shop") };
+}
+
+async function calculateInsights(env: Env, today: string, only: string | null, billed = false) {
   const [s, site] = await Promise.all([settings(env), siteOrders(env, today)]);
   const until = s.historyUntil && site.first && s.historyUntil > site.first ? site.first : s.historyUntil || site.first;
   const { lines: history, span, unreviewed } = await historyLines(env, until);
   // Shops whose Zettle sales count as demand (the Roastery shop by default), like a customer.
-  const shop = await (await import("./shopSales")).shopLines(env);
-  const all = [...history, ...site.lines, ...shop];
+  const shopSales = await import("./shopSales");
+  const [shop, espresso] = await Promise.all([shopSales.shopLines(env), only ? Promise.resolve(null) : shopSales.shopEspresso(env, today)]);
+  // Billed customers only (the owner's request, 23 Dec 2026): Sales reports can leave out our own shops, whose coffee
+  // is otherwise counted at wholesale prices as if billed: their trade orders, their QuickBooks history and the shops' tills.
+  const own = billed ? await ownShops(env) : null;
+  const all = [...history, ...site.lines, ...shop].filter(l => !own || (l.source !== "shop" && !own.ids.has(l.identity || "") && !own.names.has(customerKey(l.customer))));
   // One customer: their own sales, forecast and share of the roast plan; the customer list stays whole for choosing.
   const customers = only ? buildCustomerSummaries({ today, lines: all, open: site.open }) : undefined;
   const customer = customers?.find((c) => c.key === only) || null;
@@ -154,7 +166,8 @@ async function calculateInsights(env: Env, today: string, only: string | null) {
   const proposal = forecastProposal(dispatch);
   const fingerprint = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(proposal)));
   const dispatchForecastKey = Array.from(new Uint8Array(fingerprint), byte => byte.toString(16).padStart(2, "0")).join("");
-  return { ...result, dispatch, dispatchForecastKey, customer, palette, settings: s, sources: { siteOrders: site.count, firstSiteOrder: site.first, historyRows: span?.n || 0, historyFirst: span?.first || null, historyLast: span?.last || null, historyUntil: until, historyUsed: history.length, shopLines: shop.length, unreviewedProducts: unreviewed } };
+  if (result.roast) (result.roast as any).espresso = espresso;
+  return { ...result, dispatch, dispatchForecastKey, customer, palette, settings: s, billed, ...(own ? { ownShops: own.list } : {}), sources: { siteOrders: site.count, firstSiteOrder: site.first, historyRows: span?.n || 0, historyFirst: span?.first || null, historyLast: span?.last || null, historyUntil: until, historyUsed: history.length, shopLines: shop.length, unreviewedProducts: unreviewed } };
 }
 
 function forecastProposal(dispatch: ReturnType<typeof dispatchEvidence>) {
@@ -163,10 +176,11 @@ function forecastProposal(dispatch: ReturnType<typeof dispatchEvidence>) {
   ).sort((a, b) => a.coffee.localeCompare(b.coffee));
 }
 
-export function refreshInsights(env: Env, only: string | null = null) {
+export function refreshInsights(env: Env, only: string | null = null, billed = false) {
   const today = ukDay(Date.now());
+  if (billed) return reportSnapshot(env, "insights-v6:billed:" + (only === null ? "all" : "customer:" + only), today, () => calculateInsights(env, today, only, true));
   // Advance the cache namespace when changing the forecast model or response shape (v5: daily rows for Month to date / Last month).
-  return reportSnapshot(env, "insights-v5:" + (only === null ? "all" : "customer:" + only), today, () => calculateInsights(env, today, only));
+  return reportSnapshot(env, "insights-v6:" + (only === null ? "all" : "customer:" + only), today, () => calculateInsights(env, today, only));
 }
 
 function cleanRow(value: any) {
@@ -231,7 +245,7 @@ export async function handleInsights(req: Request, env: Env, route: string, acto
   if (route === "insights" && req.method === "GET") {
     const only = new URL(req.url).searchParams.get("customer");
     if (only !== null && (only.length > 200 || !only.trim())) throw invalid("Choose a customer.");
-    return json(await refreshInsights(env, only));
+    return json(await refreshInsights(env, only, new URL(req.url).searchParams.get("billed") === "1"));
   }
   if (route === "insights/settings" && req.method === "GET") return json(await settings(env));
   if (route === "insights/settings" && req.method === "PUT") {

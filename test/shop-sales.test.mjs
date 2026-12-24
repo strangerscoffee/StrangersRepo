@@ -5,15 +5,23 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { startServer, SETUP_CODE } from "./harness.mjs";
 
-let srv, mock, ADMIN;
+let srv, mock, ADMIN, productsRefused = false;
+const library = [
+  { name: "Bom Jesus", category: { name: "Retail coffee" }, variants: [{ name: "250g" }] },
+  { name: "Bom Jesus 500g", category: { name: "Retail coffee" }, variants: [{ name: "" }] },
+  { name: "Flat White", category: { name: "Coffee drinks" }, variants: [] },
+];
 const reads = [];
+let financeRefused = false;
 const ukDay = ms => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
 const today = ukDay(Date.now());
 const back = n => ukDay(Date.parse(today + "T12:00:00Z") - n * 86400000);
 const dove = { uuid: "site-dove", displayName: "Dove Street" }, pot = { uuid: "site-pot", displayName: "Pottergate" }, ber = { uuid: "site-ber", displayName: "Ber Street" };
 const dayOfSales = () => [
-  { site: dove, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "2", unitPrice: 900 }, { name: "Flat White", quantity: "1", unitPrice: 350 }] },
-  { site: dove, products: [{ name: "Bom Jesus 500g", quantity: "1", unitPrice: 1600 }] },
+  { site: dove, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "2", unitPrice: 900 }, { name: "Flat White", quantity: "1", unitPrice: 350 }],
+    payments: [{ uuid: "PAY-CARD-1", type: "IZETTLE_CARD", amount: 2150 }] },
+  { site: dove, products: [{ name: "Bom Jesus 500g", quantity: "1", unitPrice: 1600 }], payments: [{ uuid: "pay-cash-1", type: "IZETTLE_CASH", amount: 1600 }] },
+  { site: dove, amount: 0, products: [{ name: "Staff coffee", quantity: "1", unitPrice: 300 }] }, // given away: all discount
   { site: pot, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "3", unitPrice: 900 }] },
   { site: ber, products: [{ name: "Bom Jesus", variantName: "250g", quantity: "5", unitPrice: 900 }] },
 ];
@@ -34,6 +42,12 @@ before(async () => {
       reads.push(ukDay(start + 2 * 3600000));
       return rs.end(JSON.stringify({ purchases: dayOfSales() }));
     }
+    if (rq.url.startsWith("/v2/accounts/")) {
+      if (financeRefused) { rs.statusCode = 403; return rs.end("{}"); }
+      // The same fee in both accounts (pending, then settled) and one for a payment on another day: counted once, and not at all.
+      return rs.end(JSON.stringify([{ originatorTransactionUuid: "pay-card-1", amount: -37, originatorTransactionType: "PAYMENT_FEE" }, { originatorTransactionUuid: "someone-else", amount: -99 }]));
+    }
+    if (rq.url.startsWith("/organizations/self/products/v2")) { if (productsRefused) { rs.statusCode = 403; return rs.end("{}"); } return rs.end(JSON.stringify(library)); }
     rs.statusCode = 404; rs.end("{}");
   }); });
   await new Promise(r => mock.listen(0, "127.0.0.1", r));
@@ -110,3 +124,68 @@ test("the Roastery shop counts at wholesale prices; till sales stay apart in the
   assert.equal((await call("GET", "/api/admin/wholesale/insights/shops/retail?from=x&to=y")).status, 400);
 });
 
+
+test("any period with a comparison: each shop's totals, all shops together and day by day", async () => {
+  const d = await ok("GET", `/api/admin/wholesale/insights/shops?from=${back(2)}&to=${back(1)}&cfrom=${back(5)}&cto=${back(3)}`);
+  const perDay = { grams: 2 * 250 + 500 + 3 * 250, pence: 1800 + 350 + 1600 + 3 * 900, bags: 2 + 1 + 3 };
+  assert.deepEqual(site(d, "site-dove").total, { grams: 2 * 1000, pence: 2 * 3750, bags: 6, discount: 2 * 300 }, "every product's takings after discounts (the free staff coffee is all discount); bags and kg from coffee");
+  assert.deepEqual(site(d, "site-dove").compare, { grams: 3 * 1000, pence: 3 * 3750, bags: 9, discount: 3 * 300 });
+  assert.deepEqual(d.total, { grams: 2 * perDay.grams, pence: 2 * perDay.pence, bags: 2 * perDay.bags, discount: 2 * 300 }, "left-out shops aren't in All shops");
+  assert.deepEqual(d.compareTotal, { grams: 3 * perDay.grams, pence: 3 * perDay.pence, bags: 3 * perDay.bags, discount: 3 * 300 });
+  assert.deepEqual(d.days.map(x => x.day), [back(2), back(1)]);
+  assert.equal(d.compareDays.length, 3);
+  assert.equal(d.days[0].pence, perDay.pence);
+  const none = await ok("GET", `/api/admin/wholesale/insights/shops?from=${back(1)}&to=${back(1)}`);
+  assert.equal(none.compare, null); assert.equal(none.compareTotal, null); assert.equal(site(none, "site-dove").compare, null);
+  for (const q of [`from=${back(1)}&to=${back(2)}`, "from=2020-01-01&to=2026-12-01", `from=${back(1)}&to=${back(1)}&cfrom=x&cto=y`])
+    assert.equal((await call("GET", `/api/admin/wholesale/insights/shops?${q}`)).status, 400, q);
+});
+
+test("categories come from the Zettle product library and can be switched off", async () => {
+  const q = `from=${back(2)}&to=${back(1)}&cfrom=${back(5)}&cto=${back(3)}`;
+  const all = await ok("GET", `/api/admin/wholesale/insights/shops?${q}`);
+  assert.ok(all.categoryStatus.readAt); assert.equal(all.categoryStatus.error, null);
+  assert.deepEqual(all.categories.map(c => [c.name, c.pence, c.hidden]), [["Retail coffee", 2 * (1800 + 1600 + 2700), false], ["Coffee drinks", 2 * 350, false], ["No category", 0, false]]);
+  assert.deepEqual(site(all, "site-dove").categories.map(c => c.name), ["Retail coffee", "Coffee drinks", "No category"]);
+  const drinks = await ok("GET", `/api/admin/wholesale/insights/shops?${q}&hide=${encodeURIComponent(JSON.stringify(["Retail coffee"]))}`);
+  assert.deepEqual(site(drinks, "site-dove").total, { grams: 0, pence: 2 * 350, bags: 0, discount: 2 * 300 }, "hiding the coffee category hides its bags too");
+  assert.equal(drinks.compareTotal.pence, 3 * 350);
+  assert.equal(drinks.categories.find(c => c.name === "Retail coffee").hidden, true, "a hidden category is still listed to switch back on");
+  assert.equal((await call("GET", `/api/admin/wholesale/insights/shops?${q}&hide=nope`)).status, 400);
+  const only = await ok("GET", `/api/admin/wholesale/insights/shops?${q}&only=${encodeURIComponent("Coffee drinks")}`);
+  assert.deepEqual(site(only, "site-dove").total, { grams: 0, pence: 2 * 350, bags: 0, discount: 0 }, "one category on its own");
+  assert.equal(only.only, "Coffee drinks"); assert.deepEqual([...only.hidden].sort(), ["No category", "Retail coffee"]);
+  productsRefused = true;
+  await ok("POST", "/api/admin/wholesale/insights/shops/sync", {});
+  const refused = await ok("GET", `/api/admin/wholesale/insights/shops?${q}`);
+  assert.match(refused.categoryStatus.error, /can't read products/);
+  assert.equal(refused.categories.length, 3, "the last categories read are kept");
+  assert.equal(refused.sync.error, null, "sales still read");
+  productsRefused = false;
+});
+
+test("about how much espresso went into drinks: on each shop and in the roast plan", async () => {
+  await ok("PUT", "/api/admin/wholesale/insights/shops/sites/site-dove", { role: "demand" });
+  const d = await ok("GET", `/api/admin/wholesale/insights/shops?from=${back(2)}&to=${back(1)}&cfrom=${back(5)}&cto=${back(3)}&only=${encodeURIComponent("Retail coffee")}`);
+  assert.equal(site(d, "site-dove").espressoGrams, 2 * 19, "one flat white a day, whatever category is shown");
+  assert.deepEqual(d.espresso, { grams: 2 * 19, compare: 3 * 19, gramsPerDrink: 19 });
+  const insights = await ok("GET", "/api/admin/wholesale/insights");
+  assert.deepEqual(insights.roast.espresso, { gramsPerWeek: Math.round(6 * 19 / 4), shops: ["Dove Street"], gramsPerDrink: 19 }, "the last 28 full days, over 4");
+});
+
+
+test("card payments, cash and Zettle's fees per shop: what's paid into the bank", async () => {
+  await ok("POST", "/api/admin/wholesale/insights/shops/sync", {});
+  const d = await ok("GET", `/api/admin/wholesale/insights/shops?from=${today}&to=${today}`);
+  const m = site(d, "site-dove").money;
+  assert.deepEqual({ card: m.card, cash: m.cash, fees: m.fees, bank: m.bank, feesRead: m.feesRead }, { card: 2150, cash: 1600, fees: 37, bank: 2113, feesRead: true }, "one fee, counted once, against its own payment");
+  assert.equal(d.money.card, 2150, "All shops: shops left out aren't counted");
+  assert.equal(d.feeStatus.error, null);
+  financeRefused = true;
+  await ok("POST", "/api/admin/wholesale/insights/shops/sync", {});
+  const refused = await ok("GET", `/api/admin/wholesale/insights/shops?from=${today}&to=${today}`);
+  assert.equal(site(refused, "site-dove").money.feesRead, false, "fees not read: no bank figure");
+  assert.match(refused.feeStatus.error, /Finance \(read\)/);
+  assert.equal(site(refused, "site-dove").total.pence > 0, true, "sales are still read");
+  financeRefused = false;
+});
