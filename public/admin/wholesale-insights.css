@@ -520,10 +520,13 @@ html[data-hide-figures] .w-sensitive .shop-sales .shop-card :is(.shop-money, .sh
 .ins-data .row{margin-top:4px}
 .ins-choices .ins-csv{min-height:44px;margin-inline-start:auto}
 .ins-legend-item b{white-space:nowrap}
-@media (max-width:820px){
-  /* The views no longer fit one line beside the dates: the dates go under them, still in the bar. */
-  .ins-viewbar{gap:8px;padding:6px 8px}
-  .ins-views button{padding:0 10px;font-size:14.5px}
+@media (max-width:1000px) and (min-width:761px){
+  /* An iPad: tighter views, and the dates without their label beside it, so the bar stays one row. */
+  .ins-viewbar{gap:6px;padding:6px 8px}
+  .ins-views{flex-wrap:nowrap;gap:2px}
+  .ins-views button{padding:0 8px;font-size:14px;white-space:nowrap}
+  .ins-sales .ins-viewbar>.ins-pickone:not(.ins-view-pick)>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .ins-sales .ins-viewbar>.ins-pickone:not(.ins-view-pick){flex:0 1 160px}
 }
 @media (max-width:1000px){.ins-cards .ins-roomy{display:none}}
 @media (max-width:760px){
