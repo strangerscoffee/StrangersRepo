@@ -20,7 +20,7 @@ const latestHistory = 7;
 type InvoiceRow = {
   id: number; number: string; orderId: string | null; orderReference: string | null; accountId: string | null;
   business: string | null; location: string | null; due: string | null; issued: string | null; issue: string | null;
-  observedAt: number | null; detail: string | null; balance: number | null; confirmedPaidBy: string | null; paymentId: string | null;
+  observedAt: number | null; detail: string | null; balance: number | null; confirmedPaidBy: string | null; paymentId: string | null; settling: number;
 };
 type UnbilledRow = { id: string; reference: string | null; business: string | null; location: string | null; dispatchedAt: number };
 
@@ -89,6 +89,9 @@ export async function paymentDailyReview(env: Env, company: Connection, receiptC
           WHEN o.export_id IS NULL OR o.read_started_at<?9 OR o.status NOT IN ('paid','part-paid','unpaid')
             OR o.outstanding_pence IS NULL OR o.sync_token='' OR (${changedInvoice}) THEN 'invoice-check'
           ELSE NULL END AS issue,
+        CASE WHEN o.status IN ('paid','part-paid','unpaid') AND o.outstanding_pence IS NOT NULL AND o.sync_token<>''
+          AND o.read_started_at>?9-86400000 AND NOT EXISTS(SELECT 1 FROM quickbooks_events q WHERE q.environment=?1 AND q.realm_id=?2
+            AND q.entity='Invoice' AND q.entity_id=e.remote_id AND q.state<>'done') THEN 1 ELSE 0 END AS settling,
         CASE WHEN o.paid_pence>0 AND e.id IS NOT NULL AND own.local_id IS NOT NULL THEN (
           SELECT MIN(l.payment_id) FROM quickbooks_payment_links l
           LEFT JOIN qb_payment_receipts p ON p.environment=?1 AND p.realm_id=?2 AND p.payment_id=l.payment_id
@@ -113,7 +116,11 @@ export async function paymentDailyReview(env: Env, company: Connection, receiptC
   ]);
   const invoiceRows = (invoices.results as InvoiceRow[]).slice(0, invoiceLimit);
   const unbilled = orders.results.slice(0, rowLimit) as UnbilledRow[];
-  const actionable = invoiceRows.filter(row => row.issue ? row.issue !== 'voided' : row.paymentId);
+  // A new invoice waits about a week for the nightly comparison with QuickBooks and clears by itself, so for its first
+  // two weeks that isn't listed (the owner's request, 24 Dec 2026), as long as its own balance has been read lately.
+  const quietSince = addDays(today, -14);
+  const settlingIn = (row: InvoiceRow) => row.issue === 'invoice-check' && !!row.settling && !!row.issued && row.issued >= quietSince;
+  const actionable = invoiceRows.filter(row => row.issue ? row.issue !== 'voided' && !settlingIn(row) : row.paymentId);
   const exceptions = actionable.slice(0, rowLimit).map(({ id, number, orderId, orderReference, accountId, business, location, paymentId, issue, detail }) =>
     ({ id, number, orderId, orderReference, accountId: issue === 'invoice-owner' ? null : accountId, business, location,
       paymentId: issue ? null : paymentId, issue: issue || 'receipt-check', detail: issue === 'invoice-difference' ? detail : null }));
