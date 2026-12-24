@@ -318,7 +318,7 @@ test("Sales reports: views near the top, kept in reach, with the dates and view 
     assert.ok(bar.height <= 90, `${name}: and doesn't take over the screen (${bar.height})`);
     const at = await p.evaluate(() => scrollY);
     await p.locator("#insSort").evaluate(e => { e.value = "grams"; e.dispatchEvent(new Event("change", { bubbles: true })); }); await settled(p);
-    assert.equal(await p.evaluate(() => scrollY), at, `${name}: the page doesn't jump`);
+    assert.ok(Math.abs(await p.evaluate(() => scrollY) - at) <= 1, `${name}: the page doesn't jump`); // a pixel either way is rounding
     // The keyboard stays on the control that was used.
     await p.evaluate(() => scrollTo(0, 0));
     await p.locator("#insCompare").focus(); await compareWith(p, "previous");
@@ -343,8 +343,11 @@ test("Sales reports: views near the top, kept in reach, with the dates and view 
     assert.equal(await p.locator('[data-act="wh-ins-view"][data-id="drivers"]').count(), 0);
     assert.equal(await p.locator("#insForecastWhose").inputValue(), "all");
     await p.locator("#insEvidence").waitFor();
-    const billed = p.waitForRequest(r => r.url().endsWith("/insights?billed=1"));
-    await p.locator("#insForecastWhose").selectOption("billed"); await billed;
+    let release; const held = new Promise(r => { release = r; });
+    await p.route(/\/insights\?billed=1$/, async route => { await held; await route.continue(); });
+    await p.locator("#insForecastWhose").selectOption("billed");
+    await p.locator('.ins-results[aria-busy="true"]').waitFor(); // it shows it's working while the figures load
+    release();
     await p.getByText(/our own shops are left out here/).waitFor();
     assert.equal(await p.locator("#insEvidence").count(), 0, "planning estimates are only saved from the whole forecast");
     assert.equal(await p.evaluate(() => document.activeElement.id), "insForecastWhose");
