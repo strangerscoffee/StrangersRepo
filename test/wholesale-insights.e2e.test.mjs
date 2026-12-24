@@ -34,7 +34,17 @@ async function openSalesReports(page) {
   await page.getByRole("link", { name: "Sales reports", exact: true }).click();
   await page.waitForURL(url => url.hash === "#payment-hub/reconciliation?tool=sales");
   await page.getByRole("heading", { name: "Sales reports", exact: true }).waitFor();
+  await page.locator(".ins-viewbar").waitFor();
 }
+// Sales reports: the view is a row of buttons, or a list on a phone; the dates and Compare with are lists everywhere.
+async function salesView(p, id) {
+  const list = p.locator("#insView");
+  if (await list.isVisible()) await list.selectOption(id); else await p.locator(`[data-act="wh-ins-sales-view"][data-id="${id}"]`).click();
+  await settled(p);
+}
+const settled = p => p.waitForFunction(() => { const r = document.querySelector(".ins-sales .ins-results"); return r && !r.hasAttribute("aria-busy"); });
+async function salesDates(p, id) { await p.locator("#insPeriod").selectOption(id); await settled(p); }
+async function compareWith(p, id) { await p.locator("#insCompare").selectOption(id); await settled(p); }
 async function openInsights(page) {
   await page.locator('#sideNav [data-go="wholesale"]:visible, #tabBar [data-go="wholesale"]:visible').click();
   if (new URL(page.url()).hash !== "#wholesale/insights") await selectWholesaleSection(page, "insights");
@@ -70,11 +80,8 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   const { ctx, p, errors } = await adminPage({ width: 1280, height: 900 });
   await openSalesReports(p);
   assert.match(await p.locator(".ins-workspace").innerText(), /1 site order since/);
-  assert.ok(await p.locator(".ins-workspace > .toolbar").evaluate(toolbar => {
-    const coverage = toolbar.querySelector(".hint").getBoundingClientRect();
-    const actions = toolbar.querySelector(".ins-actions").getBoundingClientRect();
-    return coverage.right <= actions.left && Math.abs(coverage.top + coverage.height / 2 - actions.top - actions.height / 2) <= 1;
-  }), "the data coverage and report actions share a row");
+  // The view and dates come straight under the heading, before the report.
+  assert.ok(await p.evaluate(() => document.querySelector(".ins-viewbar").getBoundingClientRect().bottom <= document.querySelector(".ins-results").getBoundingClientRect().top));
   // Excel export: preview, import, then the product matches open.
   await p.locator('[data-act="wh-ins-import"]').first().click();
   await p.locator("#insFile").setInputFiles(XLSX);
@@ -146,36 +153,33 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   const fills = await p.locator(".ins-seg").evaluateAll((els) => [...new Set(els.map((e) => getComputedStyle(e).backgroundImage + getComputedStyle(e).backgroundColor))]);
   assert.ok(fills.length >= 2, "coffees are drawn in different colours");
   assert.ok(await p.locator(".ins-move").count() >= 1);
+  await salesView(p, "coffee");
   assert.ok(await p.locator(".ins-trend .ins-spark").count() >= 2);
+  await salesView(p, "overview");
   // Period and measure switch without reloading the data; the chart has one bar per week up to 3 months.
-  await p.locator('[data-act="wh-ins-period"][data-id="4"]').click();
-  await p.locator('[data-act="wh-ins-period"][data-id="4"][aria-pressed="true"]').waitFor();
+  await salesDates(p, "4");
   assert.equal(await p.locator('section[aria-labelledby="insTime"] .ins-col').count(), 4);
   await p.locator('[data-act="wh-ins-measure"][data-id="grams"]').click();
   await p.locator("#insTime", { hasText: "Coffee sold by week" }).waitFor();
   // Month to date and Last month (the owner's request, 17 Dec 2026): a bar per day, compared with the same days before.
   const ukToday = new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" });
   const [yy, mm, dd] = ukToday.split("-").map(Number), daysLastMonth = new Date(Date.UTC(yy, mm - 1, 0)).getUTCDate();
-  await p.locator('[data-act="wh-ins-period"][data-id="mtd"]').click();
-  await p.locator('[data-act="wh-ins-period"][data-id="mtd"][aria-pressed="true"]').waitFor();
+  await salesDates(p, "mtd");
   await p.locator("#insTime", { hasText: "by day" }).waitFor();
   assert.equal(await p.locator('section[aria-labelledby="insTime"] .ins-col').count() || dd, dd, "one bar per day so far this month");
   // Compared with the same days last year by default (the owner's request, 23 Dec 2026), or the month before.
-  assert.equal(await p.locator('[data-act="wh-ins-compare"][data-id="year"]').getAttribute("aria-pressed"), "true");
+  assert.equal(await p.locator("#insCompare").inputValue(), "year");
   assert.match(await p.locator(".ins-tiles").innerText(), /same days last year/);
-  await p.locator('[data-act="wh-ins-compare"][data-id="previous"]').click();
-  await p.locator('[data-act="wh-ins-compare"][data-id="previous"][aria-pressed="true"]').waitFor();
+  await compareWith(p, "previous");
   assert.match(await p.locator(".ins-tiles").innerText(), /same days last month|not enough history/);
   assert.equal(await p.evaluate(() => localStorage.getItem("sc.admin.salesCompare")), "previous", "remembered on the device");
   if (/▲|▼/.test(await p.locator(".ins-tiles").innerText())) assert.ok(await p.locator(".ins-was").count() > 0, "a dashed comparison line on the chart");
-  await p.locator('[data-act="wh-ins-compare"][data-id="none"]').click();
-  await p.locator('[data-act="wh-ins-compare"][data-id="none"][aria-pressed="true"]').waitFor();
+  await compareWith(p, "none");
   assert.match(await p.locator(".ins-tiles").innerText(), /no comparison/);
   assert.equal(await p.locator(".ins-was").count(), 0);
-  await p.locator('[data-act="wh-ins-compare"][data-id="year"]').click();
-  await p.locator('[data-act="wh-ins-compare"][data-id="year"][aria-pressed="true"]').waitFor();
+  await compareWith(p, "year");
   // Custom dates: any span of the day-by-day history, compared with the same dates a year before.
-  await p.locator('[data-act="wh-ins-period"][data-id="custom"]').click();
+  await salesDates(p, "custom");
   const customForm = p.locator("[data-ins-custom]");
   await customForm.waitFor();
   const yesterday = new Date(Date.parse(ukToday + "T12:00:00Z") - 864e5).toISOString().slice(0, 10);
@@ -185,12 +189,11 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   // Wait for the redraw: a bar for each of the two days (or no sales).
   await p.waitForFunction(() => { const n = document.querySelectorAll('section[aria-labelledby="insTime"] .ins-col').length; return n === 2 || (n === 0 && document.querySelector('section[aria-labelledby="insTime"] .hint')); });
   assert.match(await p.locator(".ins-tiles").innerText(), /same dates last year/);
-  await p.locator('[data-act="wh-ins-period"][data-id="lastmonth"]').click();
-  await p.locator('[data-act="wh-ins-period"][data-id="lastmonth"][aria-pressed="true"]').waitFor();
+  await salesDates(p, "lastmonth");
   const lastCols = await p.locator('section[aria-labelledby="insTime"] .ins-col').count();
   assert.ok(lastCols === daysLastMonth || lastCols === 0, "one bar per day of last month");
   assert.match(await p.locator(".ins-workspace").innerText(), /\b1 [A-Z][a-z]+ \d{4} – \d{1,2} [A-Z][a-z]+ \d{4}/);
-  await p.locator('[data-act="wh-ins-period"][data-id="all"]').click();
+  await salesDates(p, "all");
   await p.locator("#insTime", { hasText: "by month" }).waitFor();
   const [download] = await Promise.all([p.waitForEvent("download"), p.locator('[data-act="wh-ins-csv"]').click()]);
   const csv = await (await download.createReadStream()).toArray().then((c) => Buffer.concat(c).toString());
@@ -207,7 +210,7 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   await p.locator("#insImportGo").click();
   await p.locator(".ins-products").waitFor({ timeout: 20000 });
   await p.locator('#sheet [data-sheet="close"]').first().click();
-  await p.getByRole("button", { name:"By customer", exact:true }).click();
+  await salesView(p, "customer");
   await p.locator(".ins-workspace", { hasText: "Market Stall Co" }).waitFor();
   // One customer: search, pick, and see just their sales and forecast; then back to everyone.
   await p.locator('[data-act="wh-ins-pick"]').click();
@@ -264,33 +267,77 @@ test("on a phone and an iPad, light and dark", async () => {
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.locator('section[aria-labelledby="insFc"]').screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/forecast-${name}-${colorScheme}.png` });
     await openSalesReports(p);
     // The six period buttons (with Month to date and Last month) fit without the page scrolling sideways.
-    await p.locator('[data-act="wh-ins-period"][data-id="mtd"]').click();
-    await p.locator('[data-act="wh-ins-period"][data-id="mtd"][aria-pressed="true"]').waitFor();
+    await salesDates(p, "mtd");
     const periodOverflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(periodOverflow <= 1, `${name} ${colorScheme}: the period buttons don't make the page scroll sideways (${periodOverflow}px)`);
-    await p.locator('[data-act="wh-ins-period"][data-id="custom"]').click();
+    await salesDates(p, "custom");
     await p.locator("[data-ins-custom]").waitFor();
     const customOverflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(customOverflow <= 1, `${name} ${colorScheme}: custom dates and Compare with fit (${customOverflow}px)`);
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/custom-${name}-${colorScheme}.png` });
-    await p.locator('[data-act="wh-ins-period"][data-id="mtd"]').click();
-    await p.locator('[data-act="wh-ins-period"][data-id="mtd"][aria-pressed="true"]').waitFor();
+    await salesDates(p, "mtd");
     if (process.env.WHOLESALE_SCREENSHOT_DIR) { await p.waitForTimeout(500); await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/mtd-${name}-${colorScheme}.png` }); }
-    await p.getByRole("button", { name:"By coffee", exact:true }).click();
+    await salesView(p, "overview");
     await p.locator(".ins-tiles").waitFor();
     await p.locator("#insTime", { hasText: "by day" }).waitFor();
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/mtd-detail-${name}-${colorScheme}.png`, fullPage: true });
     await p.locator('[data-act="wh-ins-pick"]').click(); await p.locator(".ins-pick-row").first().waitFor();
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/insights-picker-${name}-${colorScheme}.png` });
-    await p.locator(".ins-pick-row").first().click(); await p.locator("#insCustTitle").waitFor();
+    await p.locator(".ins-pick-row").first().click(); await settled(p); await salesView(p, "customer"); await p.locator("#insCustTitle").waitFor();
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/insights-one-${name}-${colorScheme}.png`, fullPage: true });
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 1, "one customer: no sideways scroll");
     await p.locator('[aria-label="Show all customers"]').click(); await p.locator("#insCust").waitFor();
-    const toolbar = p.locator('.ins-workspace > .toolbar');
-    const closedHeight = (await toolbar.boundingBox()).height;
-    await toolbar.locator('[data-act="wh-ins-products"]').click(); await p.locator(".ins-products").waitFor();
-    assert.equal((await toolbar.boundingBox()).height, closedHeight, "opening QuickBooks products keeps the report toolbar height");
+    await p.locator('[data-act="wh-ins-products"]').first().click(); await p.locator(".ins-products").waitFor();
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/insights-products-${name}-${colorScheme}.png` });
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+});
+
+test("Sales reports: views near the top, kept in reach, with the dates and view kept", async () => {
+  for (const [name, viewport, extra] of [["phone", { width: 390, height: 844 }, { isMobile: true, hasTouch: true }], ["iPad", { width: 820, height: 1180 }, { hasTouch: true }], ["desktop", { width: 1280, height: 900 }, {}]]) {
+    const { ctx, p, errors } = await adminPage(viewport, extra);
+    await openSalesReports(p);
+    await salesDates(p, "52");
+    await salesView(p, "coffee");
+    assert.match(await p.locator(".ins-scope").innerText(), /Wholesale[\s\S]*Billed customers only/);
+    // Every customer's sales add up to every coffee's, for the same dates.
+    const coffeeTotal = await p.locator('.ins-cards tfoot td[data-label="Sales"]').innerText();
+    await salesView(p, "customer");
+    assert.equal(await p.locator('.ins-cards tfoot td[data-label="Sales"]').innerText(), coffeeTotal, `${name}: customers add up to the same sales as coffees`);
+    assert.equal(await p.locator("#insPeriod").inputValue(), "52", "the dates stay when the view changes");
+    // Sort and search, on the page as it is.
+    await p.locator("#insSort").selectOption("name"); await settled(p);
+    const names = await p.locator(".ins-cards tbody .ins-cust-link").allInnerTexts();
+    assert.deepEqual(names, [...names].sort((a, b) => a.localeCompare(b)));
+    // Scrolled well down, the bar is still on screen, and changing the dates leaves the page where it is.
+    await p.locator(".ins-results").evaluate(e => { e.style.paddingBottom = "1500px"; });
+    await p.evaluate(() => scrollTo(0, 700));
+    const bar = await p.locator(".ins-viewbar").boundingBox();
+    assert.ok(bar.y >= 0 && bar.y < 140, `${name}: the bar stays in reach (${bar.y})`);
+    assert.ok(bar.height <= 90, `${name}: and doesn't take over the screen (${bar.height})`);
+    const at = await p.evaluate(() => scrollY);
+    await p.locator("#insSort").evaluate(e => { e.value = "grams"; e.dispatchEvent(new Event("change", { bubbles: true })); }); await settled(p);
+    assert.equal(await p.evaluate(() => scrollY), at, `${name}: the page doesn't jump`);
+    // The keyboard stays on the control that was used.
+    await p.evaluate(() => scrollTo(0, 0));
+    await p.locator("#insCompare").focus(); await compareWith(p, "previous");
+    assert.equal(await p.evaluate(() => document.activeElement.id), "insCompare");
+    await compareWith(p, "year");
+    // A refresh, or going away and back, shows the same report.
+    await p.reload(); await p.locator("#insCust").waitFor();
+    assert.equal(await p.locator("#insPeriod").inputValue(), "52", "the dates are kept after a refresh");
+    await p.evaluate(() => { location.hash = "#overview"; }); await p.locator(".ins-viewbar").waitFor({ state: "detached" }); await p.goBack(); await p.locator("#insCust").waitFor();
+    assert.equal(await p.locator("#insPeriod").inputValue(), "52", "and after going back");
+    // One coffee, and back to them all.
+    await salesView(p, "coffee");
+    await p.locator('[data-act="wh-ins-sales-coffee"]').first().click(); await p.locator("#insSalesTitle").waitFor();
+    await p.getByRole("button", { name: "All coffees" }).click(); await p.locator("#insCoffee").waitFor();
+    // Forecast says the dates don't apply, and the roast plan (print and CSV) is one tap away.
+    await salesView(p, "forecast");
+    assert.equal(await p.locator("#insPeriod").isDisabled(), true);
+    await p.locator(".ins-next").getByRole("link", { name: /Roast plan/ }).click();
+    await p.locator("#insRoast").waitFor();
     assert.deepEqual(errors, []);
     await ctx.close();
   }
@@ -399,7 +446,7 @@ test("a credit-only account shows its net adjustment and zero orders on desktop 
     const { ctx, p, errors } = await adminPage(viewport);
     try {
       await openSalesReports(p);
-      await p.getByRole("button", { name: "By customer", exact: true }).click();
+      await salesView(p, "customer");
       await p.locator('[data-act="wh-ins-pick"]').click();
       await p.locator("#insCustSearch").fill("Credit-only Fixture");
       const account = p.locator(".ins-pick-row", { hasText: "Credit-only Fixture" });
@@ -433,7 +480,7 @@ test("mixed sales and refunds show signed coffee amounts around zero without inv
     await p.locator('[data-act="wh-ins-pick"]').click();
     await p.locator("#insCustSearch").fill(customer);
     await p.locator(".ins-pick-row", { hasText: customer }).click();
-    await p.getByRole("button", { name: "By coffee", exact: true }).click();
+    await settled(p);
     const chart = p.locator('section[aria-labelledby="insTime"]');
     const bar = chart.locator('.ins-col[title*="-£380"]');
     await bar.waitFor({ timeout: 10000 });
@@ -445,11 +492,12 @@ test("mixed sales and refunds show signed coffee amounts around zero without inv
       const negative = column.querySelector(".ins-stack.negative").getBoundingClientRect();
       return positive.top < zero && negative.bottom > zero;
     }));
+    assert.doesNotMatch(await p.locator(".ins-moves").innerText(), /% of all coffee/);
+    await salesView(p, "coffee");
     const table = p.locator('[aria-label="Sales by coffee"] table');
     await table.waitFor();
-    assert.match(await table.getByRole("row", { name: /Rosalina/ }).innerText(), /-10 kg[\s\S]*-£475/);
-    assert.equal(await table.getByRole("columnheader", { name: "Share" }).count(), 0);
-    assert.doesNotMatch(await p.locator(".ins-moves").innerText(), /% of all coffee/);
+    assert.match(await table.getByRole("row", { name: /Rosalina/ }).innerText(), /-£475[\s\S]*-10 kg/);
+    assert.equal(await table.getByRole("columnheader", { name: "Share of kg" }).count(), 0);
     const [download] = await Promise.all([p.waitForEvent("download"), p.locator('[data-act="wh-ins-csv"]').click()]);
     const csv = Buffer.concat(await (await download.createReadStream()).toArray()).toString();
     const exportRows = await p.evaluate(text => window.SCSalesImport.csv(text), csv);

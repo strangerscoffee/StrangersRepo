@@ -1468,7 +1468,7 @@ body:has(#main>.w-invoicing) #sheet :is(.wi-head>.wi-close,.ph-tab-sheet .wp-she
   border-radius:var(--ph-control-radius);
   align-content:center;
 }
-.w-invoicing :is(.ph-payroll-review,.ins-sales-register) .seg>button{
+.w-invoicing :is(.ph-payroll-review) .seg>button{
   min-block-size:var(--ph-control-min);
   min-inline-size:var(--ph-control-min);
   border-radius:var(--ph-control-radius);
@@ -1490,7 +1490,7 @@ body:has(#main>.w-invoicing) #sheet :is(.wi-workflow-actions,.w-tab-sheet .w-act
   gap:var(--ph-gap);
 }
 .w-invoicing :is(.ph-receipt-subhead,.ph-invoice-detail-bar,
-  .ph-tool-pane>header,.ph-close-pane>header,.ph-payroll-detail>header,.ins-sales-detail>header){
+  .ph-tool-pane>header,.ph-close-pane>header,.ph-payroll-detail>header){
   min-block-size:var(--ph-bar-min);
   align-items:center;
   justify-content:flex-start;
@@ -1499,13 +1499,13 @@ body:has(#main>.w-invoicing) #sheet :is(.wi-workflow-actions,.w-tab-sheet .w-act
   padding-inline:var(--ph-pad);
 }
 .w-invoicing :is(.ph-receipt-subhead,.ph-invoice-detail-bar,
-  .ph-tool-pane>header,.ph-close-pane>header,.ph-payroll-detail>header,.ins-sales-detail>header)>:is(h3,strong){
+  .ph-tool-pane>header,.ph-close-pane>header,.ph-payroll-detail>header)>:is(h3,strong){
   margin:0;
   font-size:var(--ph-section-size);
   line-height:1.3;
   overflow-wrap:anywhere;
 }
-.w-invoicing :is(.ph-record-detail,.ph-payroll-detail,.ins-sales-detail) :is(.ph-back,.ph-tool-pane-back,.ph-close-back,.ph-payroll-back,.ins-sales-back){
+.w-invoicing :is(.ph-record-detail,.ph-payroll-detail) :is(.ph-back,.ph-tool-pane-back,.ph-close-back,.ph-payroll-back){
   order:-1;
   flex:none;
   justify-self:start;
@@ -1514,7 +1514,7 @@ body:has(#main>.w-invoicing) #sheet :is(.wi-workflow-actions,.w-tab-sheet .w-act
   border-color:transparent;
   color:var(--ph-mark);
 }
-.w-invoicing :is(.ph-back,.ph-tool-pane-back,.ph-close-back,.ph-payroll-back,.ins-sales-back)>.i{
+.w-invoicing :is(.ph-back,.ph-tool-pane-back,.ph-close-back,.ph-payroll-back)>.i{
   transform:rotate(180deg);
 }
 .w-invoicing .ph-tool-pane .ph-tool-pane-back.btn{order:-1}
@@ -1684,7 +1684,7 @@ body:has(#main>.w-invoicing) #sheet .wi-foot>.row>.btn:not(.soft){margin-inline-
 @media(max-width:775px){
   .w-invoicing,body:has(#main>.w-invoicing) #sheet{--ph-title-size:21px}
   .w-invoicing{--ph-pad:var(--ph-edge)}
-  .w-invoicing :is(.ph-record-detail,.ph-payroll-detail,.ins-sales-detail) :is(.ph-back,.ph-tool-pane-back,.ph-close-back,.ph-payroll-back,.ins-sales-back){
+  .w-invoicing :is(.ph-record-detail,.ph-payroll-detail) :is(.ph-back,.ph-tool-pane-back,.ph-close-back,.ph-payroll-back){
     padding-inline-start:0;
     padding-inline-end:var(--ph-control-gap);
   }

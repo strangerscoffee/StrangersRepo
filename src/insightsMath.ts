@@ -226,13 +226,20 @@ function combinedForecast(series: { week: string; grams: number }[], nextWeek: s
 /* ---------- everything for the page ---------- */
 export interface WeekRow { week: string; pence: number; grams: number; bags: number; quarter: number; half: number; kilo: number; other: number; orders: number; byCoffee: Record<string, [number, number, number, number, number]> }
 function customerAccumulator(today: string) {
-  const customers = new Map<string, { name: string; days: Set<string>; orders: Set<string>; pence: number; grams: number; recentPence: number; recentGrams: number; coffees: Map<string, number> }>();
+  const customers = new Map<string, { name: string; days: Set<string>; orders: Set<string>; pence: number; grams: number; recentPence: number; recentGrams: number; coffees: Map<string, number>; byDay: Map<string, { pence: number; grams: number; orders: Set<string> }> }>();
+  // Each customer day by day over the same 25 months as the report, so By customer follows the dates chosen on the page.
+  const daysFrom = addMonths(today.slice(0, 7) + "-01", -DAILY_MONTHS);
   function add(l: SaleLine) {
     const key = l.identity ?? customerKey(l.customer);
-    const cu = customers.get(key) || { name: l.customer || "Unknown", days: new Set<string>(), orders: new Set<string>(), pence: 0, grams: 0, recentPence: 0, recentGrams: 0, coffees: new Map<string, number>() };
+    const cu = customers.get(key) || { name: l.customer || "Unknown", days: new Set<string>(), orders: new Set<string>(), pence: 0, grams: 0, recentPence: 0, recentGrams: 0, coffees: new Map<string, number>(), byDay: new Map<string, { pence: number; grams: number; orders: Set<string> }>() };
     if (!l.adjustment) { cu.days.add(l.day); cu.orders.add(l.order); }
     cu.pence += l.pence; cu.grams += l.grams;
     if (daysBetween(l.day, today) < 91) { cu.recentPence += l.pence; cu.recentGrams += l.grams; }
+    if (l.day >= daysFrom) {
+      const d = cu.byDay.get(l.day) || { pence: 0, grams: 0, orders: new Set<string>() };
+      d.pence += l.pence; d.grams += l.grams; if (!l.adjustment) d.orders.add(l.order);
+      cu.byDay.set(l.day, d);
+    }
     cu.coffees.set(l.coffee, (cu.coffees.get(l.coffee) || 0) + l.grams);
     if (l.source === "site") cu.name = l.customer || cu.name;
     customers.set(key, cu);
@@ -246,7 +253,8 @@ function customerAccumulator(today: string) {
       const due = usual && last ? addDays(last, usual) : null, late = due ? daysBetween(due, today) : null;
       const status = !last ? "no-orders" : !usual ? "new" : late! > Math.max(14, usual) ? "quiet" : late! > Math.max(3, Math.round(usual * 0.25)) ? "overdue" : late! >= -3 ? "due" : "ok";
       const top = last ? [...c.coffees.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => titles.get(k) || k) : [];
-      return { key, name: c.name, orders: c.orders.size, pence: c.pence, grams: c.grams, recentPence: c.recentPence, recentGrams: c.recentGrams, first: days[0] ?? null, last, usualDays: usual, nextDue: due, status, top };
+      return { key, name: c.name, orders: c.orders.size, pence: c.pence, grams: c.grams, recentPence: c.recentPence, recentGrams: c.recentGrams, first: days[0] ?? null, last, usualDays: usual, nextDue: due, status, top,
+        days: [...c.byDay.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1).map(([d, v]): [string, number, number, number] => [d, v.pence, v.grams, v.orders.size]) };
     }).sort((a, b) => b.recentGrams - a.recentGrams || b.grams - a.grams);
   }
   return { add, summaries };

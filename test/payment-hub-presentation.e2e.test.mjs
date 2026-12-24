@@ -73,20 +73,20 @@ test('Payment Hub can open Admin search at narrow widths without replacing an in
   assert.equal(await draft.inputValue(),'Unsaved supplier name');
 });
 
-test('Sales coverage and import controls align with the report heading on a phone', { timeout:60_000 }, async t => {
+test('Sales view and import controls align with the report heading on a phone', { timeout:60_000 }, async t => {
   const context = await browserFixture(t, {width:390,height:844});
   const page = await context.newPage();
   await page.goto(hub + '/reconciliation?tool=sales');
   const heading = page.getByRole('heading', {name:'Sales reports',exact:true});
-  const toolbar = page.locator('.ins-workspace > .toolbar');
-  const importer = toolbar.getByRole('button', {name:'Import QuickBooks history',exact:true});
-  const coverage = toolbar.locator('.hint');
-  await coverage.waitFor();
+  const bar = page.locator('.ins-viewbar');
+  const importer = page.getByRole('button', {name:'Import QuickBooks history',exact:true});
+  await bar.waitFor();
   for (const width of [390,320]) {
     await page.setViewportSize({width,height:844});
-    const [title, note, button] = await Promise.all([heading.boundingBox(),coverage.boundingBox(),importer.boundingBox()]);
-    assert.ok(title.x > 0 && Math.abs(note.x - title.x) <= 1 && Math.abs(button.x - title.x) <= 1);
+    const [title, box, button] = await Promise.all([heading.boundingBox(),bar.locator('select').first().boundingBox(),importer.boundingBox()]);
+    assert.ok(title.x > 0 && Math.abs(box.x - title.x) <= 2);
     assert.ok(button.x + button.width <= width - title.x + 1);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   }
   await page.getByRole('button', {name:'Hide figures',exact:true}).click();
   const notice = page.getByText('Report figures and account names are hidden on this screen.');

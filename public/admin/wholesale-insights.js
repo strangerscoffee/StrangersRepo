@@ -54,7 +54,30 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   // One customer at a time (their key from the customer list), or everyone.
   let customer = null, workspace = "roast", operationsView = "roast", generation = 0, selection = 0;
   let accountingYear = "", accountingAccount = "", accountingMonth = "", viewRevision = 0, sessionRevision = 0;
-  let salesSelection = "overview", salesCoffee = "", salesDetailOpen = false;
+  // Sales reports: which view, sorted how. The view, dates and unit are kept on the device and the customer and coffee
+  // for this tab, so a refresh or coming back shows the same report (the owner's request, 24 Dec 2026).
+  const VIEWS = [["overview", "Overview"], ["coffee", "By coffee"], ["customer", "By customer"], ["retail", "Retail"], ["forecast", "Forecast"], ["drivers", "Sales drivers"]];
+  let salesSelection = "overview", salesCoffee = "", salesSort = "pence", salesSearch = "";
+  const KEEP = "sc.admin.salesReport", validDay = v => /^\d{4}-\d{2}-\d{2}$/.test(v || "");
+  function remember() {
+    try {
+      localStorage.setItem(KEEP, JSON.stringify({ view: salesSelection, period, custom, measure }));
+      sessionStorage.setItem(KEEP, JSON.stringify({ customer, coffee: salesCoffee }));
+    } catch { /* private browsing */ }
+  }
+  let kept = "";
+  function recall() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEEP) || "{}"), tab = JSON.parse(sessionStorage.getItem(KEEP) || "{}");
+      if (VIEWS.some(([v]) => v === saved.view)) salesSelection = saved.view;
+      if (PERIODS.some(([v]) => v === saved.period)) period = saved.period;
+      if (["pence", "grams"].includes(saved.measure)) measure = saved.measure;
+      if (validDay(saved.custom?.from) && validDay(saved.custom?.to) && saved.custom.from <= saved.custom.to) custom = { from: saved.custom.from, to: saved.custom.to };
+      if (typeof tab.coffee === "string") salesCoffee = tab.coffee;
+      if (typeof tab.customer === "string") kept = tab.customer; // used when Sales reports opens
+    } catch { /* private browsing or an older value */ }
+  }
+  recall();
   const roastExpanded = new Set();
   // Cache period and unit changes only while the report remains open. Roastery can change its inputs elsewhere.
   async function load(read) {
@@ -80,6 +103,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   const refresh = async () => { loadedAt = 0; await reload(); };
 
   async function showSelection({ focus, scroll = false } = {}) {
+    if (workspace === "sales" && $(".ins-viewbar")) return updateSales({ focus, top: scroll });
     const current = ++selection;
     if (!await reload() || current !== selection) return;
     const results = $(".ins-results");
@@ -142,15 +166,17 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     return html`<span class="s ins-change ${p > 0 ? "up" : p < 0 ? "down" : ""}">${p > 0 ? "▲ " : p < 0 ? "▼ " : ""}${Math.abs(p)}% on ${words().cmp}</span>`;
   }
   function tiles({ now, before, comparable, daily }) {
-    const customers = new Set(); // customers ordering in the period: counted from the customer list's last orders
-    const from = now[0]?.week;
-    for (const c of data.customers) if (from && c.last && c.last >= from) customers.add(c.name);
+    const customers = new Set(); // customers ordering in the period
+    if (now.length) {
+      const from = now[0].week, to = daily ? now[now.length - 1].week : data.today;
+      for (const c of data.customers) if (period === "all" ? c.last : c.days.some(([d, , , orders]) => orders && d >= from && d <= to)) customers.add(c.name);
+    }
     const t = (label, value, sub) => html`<div class="stat glass"><span class="k">${label}</span><span class="v">${value}</span>${sub}</div>`;
     return html`<div class="stats ins-tiles" role="group" aria-label="This period at a glance">
       ${t("Sales", money(sum(now, "pence")), change(sum(now, "pence"), sum(before, "pence"), comparable))}
       ${t("Coffee", kg(sum(now, "grams"), 0), change(sum(now, "grams"), sum(before, "grams"), comparable))}
       ${t("Bags", n(sum(now, "bags")), html`<span class="s">${n(sum(now, "quarter"))} × 250 g · ${n(sum(now, "half"))} × 500 g · ${n(sum(now, "kilo"))} × 1 kg${sum(now, "other") ? ` · ${n(sum(now, "other"))} other` : ""}</span>`)}
-      ${t("Orders", n(sum(now, "orders")), html`<span class="s">${data.customer || period === "lastmonth" || period === "custom" ? "in the period" : `${customers.size} ${customers.size === 1 ? "customer" : "customers"} ordered`}</span>`)}</div>`;
+      ${t("Orders", n(sum(now, "orders")), html`<span class="s">${data.customer || salesCoffee ? "in the period" : `${customers.size} ${customers.size === 1 ? "customer" : "customers"} ordered`}</span>`)}</div>`;
   }
 
   /* ---------- bar chart: weekly up to 6 months, monthly beyond ---------- */
@@ -509,26 +535,63 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
 
   /* ---------- by coffee and by customer ---------- */
-  function byCoffee({ now, before, comparable }) {
+  // A change beside the period it's compared with: arrow and words, never colour alone.
+  const changeCell = (now, before) => { const c = before ? Math.round(((now - before) / before) * 100) : null; return html`<td class="num ins-change ${c > 0 ? "up" : c < 0 ? "down" : ""}" data-label="Change">${c === null ? (now ? "new" : "–") : `${c > 0 ? "▲ " : c < 0 ? "▼ " : ""}${Math.abs(c)}%`}</td>`; };
+  // Tables on Sales reports: headings that sort, a sort list for phones, and a search once the list is long.
+  const SORTS = { coffee: [["pence", "Sales"], ["grams", "Weight"], ["name", "Name"], ["change", "Change"]],
+    customer: [["pence", "Sales"], ["grams", "Weight"], ["name", "Name"], ["change", "Change"], ["last", "Last order"]] };
+  const sortNow = (list) => SORTS[list].some(([v]) => v === salesSort) ? salesSort : "pence";
+  const sortHead = (id, label, list, num = true) => html`<th scope="col" class="${num ? "num" : ""}" aria-sort="${sortNow(list) === id ? (id === "name" ? "ascending" : "descending") : "none"}"><button class="ins-sort" type="button" data-act="wh-ins-sort" data-id="${id}">${label}<span aria-hidden="true">${sortNow(list) === id ? (id === "name" ? " ↑" : " ↓") : ""}</span></button></th>`;
+  const rate = (r) => r.before ? (r.pence - r.before) / Math.abs(r.before) : r.pence ? Infinity : -Infinity;
+  const sorted = (rows, list) => { const by = sortNow(list); return rows.sort((a, b) => (by === "name" ? 0 : by === "last" ? (b.last || "").localeCompare(a.last || "") : by === "change" ? (rate(b) > rate(a) ? 1 : rate(b) < rate(a) ? -1 : 0) : b[by] - a[by]) || a.name.localeCompare(b.name)); };
+  const listTools = (list, count, what) => html`<div class="ins-list-tools">${count > 8 ? html`<label class="search">${svg("search")}<input id="insListSearch" type="search" autocomplete="off" aria-label="Search ${what}" placeholder="Search ${what}" value="${salesSearch}"></label>` : ""}
+    <label class="ins-pickone"><span>Sort by</span><select id="insSort">${SORTS[list].map(([v, l]) => html`<option value="${v}" ${sortNow(list) === v ? raw("selected") : ""}>${l}</option>`)}</select></label></div>`;
+  const plain = (text) => text.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+  // Search hides rows already on the page, so typing never waits for anything.
+  function filterList() {
+    const words = plain(salesSearch).trim().split(/\s+/), rows = [...document.querySelectorAll(".ins-results [data-find]")];
+    let shown = 0;
+    for (const row of rows) { row.hidden = !words.every(w => row.dataset.find.includes(w)); if (!row.hidden) shown++; }
+    const none = $("#insNoMatch"); if (none) { none.hidden = !rows.length || shown > 0; }
+  }
+  const noMatch = html`<p class="hint" id="insNoMatch" role="status" hidden>Nothing matches that search. Clear it to see everything.</p>`;
+  function byCoffee(report) {
+    const { now, before, comparable } = report;
     const cur = coffeeTotals(now), prev = coffeeTotals(before), total = sum(now, "grams");
     const showShare = total > 0 && [...cur.values()].every(([grams]) => grams >= 0);
-    const title = titleOf;
-    const rows = [...cur.entries()].sort((a, b) => b[1][0] - a[1][0]);
-    return html`<section class="ins-section glass" aria-labelledby="insCoffee"><header class="ins-head"><h3 id="insCoffee">By coffee</h3></header>
-      ${rows.length ? html`<div class="ins-table-wrap" tabindex="0" role="region" aria-label="Sales by coffee"><table class="ins-table"><thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Weight</th><th scope="col" class="num">250 g bags</th><th scope="col" class="num">500 g bags</th><th scope="col" class="num">1 kg bags</th><th scope="col" class="num">Sales</th>${showShare ? html`<th scope="col" class="num">Share</th>` : ""}<th scope="col" class="ins-trend-h">Last 12 weeks</th>${comparable ? html`<th scope="col" class="num">Change</th>` : ""}</tr></thead>
-        <tbody>${rows.map(([k, v]) => { const p = prev.get(k)?.[0] || 0, c = p ? Math.round(((v[0] - p) / p) * 100) : null;
-          return html`<tr><th scope="row">${swatch(k, title(k))}${title(k)}</th><td class="num">${kg(v[0])}</td><td class="num">${n(v[2])}</td><td class="num">${n(v[4])}</td><td class="num">${n(v[3])}</td><td class="num">${money(v[1])}</td>
-            ${showShare ? html`<td class="num"><span class="ins-share"><span style="width:${(v[0] / total) * 100}%;--w-coffee:${fillOf(k, title(k))}"></span></span>${Math.round((v[0] / total) * 100)}%</td>` : ""}<td class="ins-trend">${spark(k, 12)}</td>${comparable ? html`<td class="num ins-change ${c > 0 ? "up" : c < 0 ? "down" : ""}">${c === null ? "new" : `${c > 0 ? "▲" : c < 0 ? "▼" : ""} ${Math.abs(c)}%`}</td>` : ""}</tr>`; })}</tbody></table></div>`
-        : html`<p class="hint">No coffee sold in this period.</p>`}</section>`;
+    const rows = sorted([...cur.entries()].map(([k, v]) => ({ k, v, name: titleOf(k), pence: v[1], grams: v[0], before: prev.get(k)?.[1] || 0 })), "coffee");
+    return html`<section class="ins-section glass" aria-labelledby="insCoffee"><header class="ins-head"><h3 id="insCoffee">${data.customer ? "What they bought" : "Sales by coffee"}</h3></header>
+      ${rows.length ? html`${listTools("coffee", rows.length, "coffees")}<div class="ins-table-wrap" tabindex="0" role="region" aria-label="Sales by coffee"><table class="ins-table ins-cards"><thead><tr>${sortHead("name", "Coffee", "coffee", false)}${sortHead("pence", "Sales", "coffee")}${sortHead("grams", "Weight", "coffee")}<th scope="col" class="num">250 g bags</th><th scope="col" class="num">500 g bags</th><th scope="col" class="num">1 kg bags</th>${showShare ? html`<th scope="col" class="num">Share of kg</th>` : ""}<th scope="col" class="ins-trend-h">Last 12 weeks</th>${comparable ? sortHead("change", "Change", "coffee") : ""}</tr></thead>
+        <tbody>${rows.map(({ k, v, name, pence, before }) => html`<tr data-find="${plain(name)}"><th scope="row"><button class="link ins-cust-link" type="button" data-act="wh-ins-sales-coffee" data-id="${k}">${swatch(k, name)}<span>${name}</span></button></th><td class="num" data-label="Sales">${money(pence)}</td><td class="num" data-label="Weight">${kg(v[0])}</td><td class="num ins-wide" data-label="250 g bags">${n(v[2])}</td><td class="num ins-wide" data-label="500 g bags">${n(v[4])}</td><td class="num ins-wide" data-label="1 kg bags">${n(v[3])}</td>
+            ${showShare ? html`<td class="num ins-wide" data-label="Share of kg"><span class="ins-share"><span style="width:${(v[0] / total) * 100}%;--w-coffee:${fillOf(k, name)}"></span></span>${Math.round((v[0] / total) * 100)}%</td>` : ""}<td class="ins-trend ins-wide">${spark(k, 12)}</td>${comparable ? changeCell(pence, before) : ""}</tr>`)}</tbody>
+        <tfoot><tr><th scope="row">All coffee</th><td class="num" data-label="Sales">${money(sum(now, "pence"))}</td><td class="num" data-label="Weight">${kg(total)}</td><td class="num ins-wide">${n(sum(now, "quarter"))}</td><td class="num ins-wide">${n(sum(now, "half"))}</td><td class="num ins-wide">${n(sum(now, "kilo"))}</td>${showShare ? html`<td class="ins-wide"></td>` : ""}<td class="ins-wide"></td>${comparable ? changeCell(sum(now, "pence"), sum(before, "pence")) : ""}</tr></tfoot></table></div>${noMatch}`
+        : html`<p class="hint">No coffee sold in these dates. Choose other dates above${data.customer ? ", or show all customers" : ""}.</p>`}</section>`;
+  }
+  // One coffee on its own: the same report with only that coffee's bags.
+  function oneCoffee(report) {
+    const only = (rows) => rows.map((w) => { const v = w.byCoffee[salesCoffee] || [0, 0, 0, 0, 0]; return { ...w, grams: v[0], pence: v[1], quarter: v[2], kilo: v[3], half: v[4], byCoffee: w.byCoffee[salesCoffee] ? { [salesCoffee]: v } : {} }; });
+    const one = { ...report, now: only(report.now), before: only(report.before) }, { now, before, comparable } = one, title = titleOf(salesCoffee);
+    const tile = (label, value, sub) => html`<div class="stat glass"><span class="k">${label}</span><span class="v">${value}</span>${sub}</div>`;
+    return html`<div class="ins-one"><button class="btn soft sm" type="button" data-act="wh-ins-sales-back">${svg("chev")}All coffees</button><h3 id="insSalesTitle" tabindex="-1">${swatch(salesCoffee, title)}${title}</h3></div>
+      <div class="stats ins-tiles" role="group" aria-label="${title} in these dates">${tile("Sales", money(sum(now, "pence")), change(sum(now, "pence"), sum(before, "pence"), comparable))}
+        ${tile("Coffee", kg(sum(now, "grams")), change(sum(now, "grams"), sum(before, "grams"), comparable))}
+        ${tile("250 g bags", n(sum(now, "quarter")), html`<span class="s">${n(sum(now, "half"))} × 500 g</span>`)}${tile("1 kg bags", n(sum(now, "kilo")), html`<span class="s">in these dates</span>`)}</div>
+      ${overTime(one)}`;
   }
   const STATUS = { due: ["Due now", "warn"], overdue: ["Overdue", "bad"], quiet: ["Gone quiet", "bad"], ok: ["On track", "ok"], new: ["New", ""], "no-orders": ["No orders", ""] };
-  function customers() {
-    const rows = data.customers;
-    return html`<section class="ins-section glass" aria-labelledby="insCust"><header class="ins-head"><h3 id="insCust">Customers</h3></header>
-      <p class="hint">Each customer's usual gap between orders, and whether they're due. "Gone quiet" means well past their usual order.</p>
-      ${rows.length ? html`<div class="ins-table-wrap" tabindex="0" role="region" aria-label="Sales by customer"><table class="ins-table"><thead><tr><th scope="col">Customer</th><th scope="col" class="num">Last 3 months</th><th scope="col" class="num">Coffee, 3 months</th><th scope="col" class="num">Orders</th><th scope="col">Last order</th><th scope="col">Usually orders</th><th scope="col">Status</th></tr></thead>
-        <tbody>${rows.map((c) => html`<tr><th scope="row"><button class="link ins-cust-link" type="button" data-act="wh-ins-customer" data-id="${c.key}">${c.name}</button><small>${c.top.join(", ")}</small></th><td class="num">${money(c.recentPence)}</td><td class="num">${kg(c.recentGrams)}</td><td class="num">${n(c.orders)}</td><td>${longDay(c.last)}</td><td>${c.usualDays ? `every ${c.usualDays} days` : "–"}${c.nextDue ? html`<small>next ${day(c.nextDue)}</small>` : ""}</td><td><span class="pill ${STATUS[c.status][1]}">${STATUS[c.status][0]}</span></td></tr>`)}</tbody></table></div>`
-        : html`<p class="hint">No customers yet.</p>`}</section>`;
+  function customers(report) {
+    const { from, to, bFrom, bTo } = spans(report), all = period === "all";
+    const within = (c, a, b) => { let p = 0, g = 0, o = 0; if (a && b) for (const [d, pence, grams, orders] of c.days) if (d >= a && d <= b) { p += pence; g += grams; o += orders; } return [p, g, o]; };
+    const list = data.customers.map((c) => { const [pence, grams, orders] = all ? [c.pence, c.grams, c.orders] : within(c, from, to); return { c, name: c.name, last: c.last, pence, grams, orders, before: report.comparable ? within(c, bFrom, bTo)[0] : 0 }; });
+    const rows = sorted(list.filter((r) => r.pence || r.grams || r.orders), "customer"), away = list.filter((r) => !(r.pence || r.grams || r.orders) && r.before > 0).sort((a, b) => b.before - a.before);
+    const total = (k) => rows.reduce((t, r) => t + r[k], 0);
+    return html`<section class="ins-section glass" aria-labelledby="insCust"><header class="ins-head"><h3 id="insCust">Sales by customer</h3><span class="hint">${n(rows.length)} ${rows.length === 1 ? "customer" : "customers"}</span></header>
+      <p class="hint">Sales are for your dates. Status is as of today, from each customer's usual gap between orders. "Gone quiet" means well past their usual order.</p>
+      ${rows.length ? html`${listTools("customer", rows.length, "customers")}<div class="ins-table-wrap" tabindex="0" role="region" aria-label="Sales by customer"><table class="ins-table ins-cards ins-cards-2"><thead><tr>${sortHead("name", "Customer", "customer", false)}${sortHead("pence", "Sales", "customer")}${sortHead("grams", "Weight", "customer")}<th scope="col" class="num">Orders</th>${report.comparable ? sortHead("change", "Change", "customer") : ""}${sortHead("last", "Last order", "customer", false)}<th scope="col" class="ins-roomy">Usually orders</th><th scope="col">Status</th></tr></thead>
+        <tbody>${rows.map(({ c, pence, grams, orders, before }) => html`<tr data-find="${plain(c.name)}"><th scope="row"><button class="link ins-cust-link" type="button" data-act="wh-ins-customer" data-id="${c.key}">${c.name}</button><small>${c.top.join(", ")}</small></th><td class="num" data-label="Sales">${money(pence)}</td><td class="num" data-label="Weight">${kg(grams)}</td><td class="num ins-wide" data-label="Orders">${n(orders)}</td>${report.comparable ? changeCell(pence, before) : ""}<td class="ins-wide" data-label="Last order">${longDay(c.last)}</td><td class="ins-wide ins-roomy" data-label="Usually orders">${c.usualDays ? `every ${c.usualDays} days` : "–"}${c.nextDue ? html`<small>next ${day(c.nextDue)}</small>` : ""}</td><td data-label="Status"><span class="pill ${STATUS[c.status][1]}">${STATUS[c.status][0]}</span></td></tr>`)}</tbody>
+        <tfoot><tr><th scope="row">All customers</th><td class="num" data-label="Sales">${money(total("pence"))}</td><td class="num" data-label="Weight">${kg(total("grams"))}</td><td class="num ins-wide">${n(total("orders"))}</td>${report.comparable ? changeCell(total("pence"), sum(report.before, "pence")) : ""}<td class="ins-wide"></td><td class="ins-wide ins-roomy"></td><td></td></tr></tfoot></table></div>${noMatch}`
+        : html`<p class="hint">No customers bought coffee in these dates. Choose other dates above.</p>`}
+      ${away.length ? html`<details class="ins-source-details"><summary>${n(away.length)} bought ${words().before} but not ${words().now}</summary><ul class="ins-evidence-list ins-private-value">${away.map(({ c, before }) => html`<li><span><button class="link ins-cust-link" type="button" data-act="wh-ins-customer" data-id="${c.key}">${c.name}</button><small>Last order ${longDay(c.last)}</small></span><strong>${money(before)}</strong></li>`)}</ul></details>` : ""}</section>`;
   }
 
   /* ---------- one customer ---------- */
@@ -597,12 +660,9 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const next = key || null;
     if (customer === next) return;
     customer = next;
-    if (workspace === "sales") {
-      salesSelection = "customer";
-      salesCoffee = "";
-      salesDetailOpen = true;
-    }
-    await showSelection({ scroll: true, focus: workspace === "sales" ? "#insSalesTitle" : "" });
+    // Choosing a customer keeps the view and dates: the whole report becomes theirs.
+    if (workspace === "sales") { salesCoffee = ""; salesSearch = ""; if (next && salesSelection === "customer") return updateSales({ focus: "#insCustTitle", top: true }); }
+    await showSelection({ scroll: true });
   }
 
   /* ---------- reviewed QuickBooks accounting ---------- */
@@ -722,61 +782,169 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     </section>`;
   }
 
-  function retailView(r) {
-    if (!r) return "";
-    if (r.error) return html`<p class="err" role="alert">${r.error}</p>`;
-    const size = html`<p class="hint">Bagged coffee sold over the till at till prices, ${longDay(r.from)} – ${longDay(r.to)}. Kept apart from wholesale: the shops' trade orders, and the Roastery shop at wholesale prices, are in the wholesale figures.</p>`;
-    if (!r.shops.length) return html`${size}<p class="hint">No shop sales yet. <a class="link" href="#wholesale/insights/shops">Shop sales</a></p>`;
-    return html`${size}<div class="ph-work-identity"><h4>All shops</h4><strong class="ph-work-amount ins-private-value">${money(r.total.pence)}</strong>
-      <p class="hint ins-private-value">${kg(r.total.grams)} · ${n(r.total.bags)} bags</p></div>
-      ${r.shops.map(shop => html`<section class="ins-section"><h4>${shop.name} <small class="hint">${shop.role === "demand" ? "No trade orders" : "Also orders through the trade site"}</small></h4>
-        ${shop.coffees.length ? html`<div class="ins-table-wrap" tabindex="0" role="region" aria-label="${shop.name}: retail sales"><table class="ins-table ins-private-value">
-          <thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Bags</th><th scope="col" class="num">Weight</th><th scope="col" class="num">Till sales</th></tr></thead>
-          <tbody>${shop.coffees.map(c => html`<tr><th scope="row">${c.title}</th><td class="num">${n(c.bags)}</td><td class="num">${kg(c.grams)}</td><td class="num">${money(c.pence)}</td></tr>`)}</tbody>
-          <tfoot><tr><th scope="row">Total</th><td class="num">${n(shop.bags)}</td><td class="num">${kg(shop.grams)}</td><td class="num">${money(shop.pence)}</td></tr></tfoot></table></div>`
-          : html`<p class="hint">No checked coffee sold in this period.</p>`}</section>`)}
-      <div class="ph-record-actions"><a class="btn soft" href="#wholesale/insights/shops">Shop sales and products</a></div>`;
+  // The dates a report covers and is compared with, weekly periods included.
+  function spans(cut) {
+    const from = cut.from || cut.now[0]?.week || data.today, to = cut.to || data.today;
+    if (!cut.comparable) return { from, to };
+    return { from, to, bFrom: cut.bFrom || cut.before[0]?.week, bTo: cut.bTo || addDay(from, -1) };
+  }
+  const range = (a, b) => a === b ? longDay(a) : `${longDay(a)} – ${longDay(b)}`;
+
+  function retailView(extras) {
+    const r = extras.retail;
+    if (!r || r.error) return html`<section class="ins-section glass"><h3>Retail sales couldn't load</h3><p role="alert">${r?.error || "Check your connection."}</p><div><button class="btn soft" type="button" data-act="wh-ins-refresh">Try again</button></div></section>`;
+    if (!r.shops.length) return html`<section class="ins-section glass"><h3>No shop sales yet</h3><p class="hint">Sales appear here once Zettle has been read and its coffees are matched.</p><div><a class="btn soft" href="#wholesale/insights/shops">Open Shop sales</a></div></section>`;
+    const was = extras.retailBefore, known = !!was && was.total.pence > 0;
+    const tile = (label, value, sub) => html`<div class="stat glass"><span class="k">${label}</span><span class="v">${value}</span>${sub}</div>`;
+    const before = (shop) => was?.shops.find((s) => s.uuid === shop.uuid)?.pence || 0;
+    return html`<div class="stats ins-tiles ins-tiles-3" role="group" aria-label="Retail in these dates">${tile("Till sales", money(r.total.pence), change(r.total.pence, was?.total.pence, known))}
+        ${tile("Coffee", kg(r.total.grams, 0), change(r.total.grams, was?.total.grams, known))}${tile("Bags", n(r.total.bags), change(r.total.bags, was?.total.bags, known))}</div>
+      <section class="ins-section glass" aria-labelledby="insRetail"><header class="ins-head"><h3 id="insRetail">Shop by shop</h3><a class="btn sm soft" href="#wholesale/insights/shops">Shop sales</a></header>
+        <div class="ins-table-wrap" tabindex="0" role="region" aria-label="Retail by shop"><table class="ins-table ins-cards"><thead><tr><th scope="col">Shop</th><th scope="col" class="num">Till sales</th><th scope="col" class="num">Weight</th><th scope="col" class="num">Bags</th>${known ? html`<th scope="col" class="num">Change</th>` : ""}</tr></thead>
+        <tbody>${r.shops.map((s) => html`<tr><th scope="row">${s.name}</th><td class="num" data-label="Till sales">${money(s.pence)}</td><td class="num" data-label="Weight">${kg(s.grams)}</td><td class="num" data-label="Bags">${n(s.bags)}</td>${known ? changeCell(s.pence, before(s)) : ""}</tr>`)}</tbody></table></div></section>
+      ${r.shops.filter((s) => s.coffees.length).map((shop) => html`<section class="ins-section glass"><header class="ins-head"><h3>${shop.name}</h3><span class="hint">${n(shop.coffees.length)} ${shop.coffees.length === 1 ? "coffee" : "coffees"}</span></header>
+        <div class="ins-table-wrap" tabindex="0" role="region" aria-label="${shop.name}: retail sales"><table class="ins-table ins-cards">
+          <thead><tr><th scope="col">Coffee</th><th scope="col" class="num">Till sales</th><th scope="col" class="num">Weight</th><th scope="col" class="num">Bags</th></tr></thead>
+          <tbody>${shop.coffees.map((c) => html`<tr><th scope="row">${c.title}</th><td class="num" data-label="Till sales">${money(c.pence)}</td><td class="num" data-label="Weight">${kg(c.grams)}</td><td class="num" data-label="Bags">${n(c.bags)}</td></tr>`)}</tbody></table></div></section>`)}`;
   }
 
-  function salesRegister(cut, empty, customerLabel, retailData) {
-    const { now } = cut;
-    const rows = [...coffeeTotals(now)].sort((a, b) => b[1][1] - a[1][1]);
-    const targeted = rows.find(([key]) => key === salesCoffee);
-    const range = (a, b) => a === b ? longDay(a) : `${longDay(a)} – ${longDay(b)}`;
-    const dateRange = (cut.daily ? range(cut.from, cut.to) : now.length ? range(now[0].week, data.today) : "")
-      + (cut.comparable ? `, compared with ${cut.bFrom ? range(cut.bFrom, cut.bTo) : words().cmp}` : "");
-    const first = data.daily?.[0]?.week || data.today, chosen = custom || { from: addDay(data.today, -29), to: data.today };
-    const compareControls = period === "all" ? "" : html`<div class="segwrap ins-compare"><div class="seg" role="group" aria-label="Compare with">${COMPARES.map(([id, label]) => html`<button type="button" data-act="wh-ins-compare" data-id="${id}" aria-pressed="${String(compare === id)}">${label}</button>`)}</div></div>`;
-    const customControls = period !== "custom" ? "" : html`<form class="ins-custom" data-ins-custom><label>From<input type="date" name="from" min="${first}" max="${data.today}" value="${chosen.from}" required></label>
-      <label>To<input type="date" name="to" min="${first}" max="${data.today}" value="${chosen.to}" required></label><button class="btn sm" type="button" data-act="wh-ins-custom">Show</button>
-      <p class="hint">Day-by-day sales go back to ${longDay(first)}.</p></form>`;
-    const title = salesSelection === "retail" ? "Retail (shop tills)" : salesSelection === "drivers" ? "Sales drivers" : salesSelection === "forecast" ? "Coffee forecast" : salesSelection === "customer" ? "By customer" : "Wholesale sales";
-    const salesTab = (id, label) => html`<button class="btn soft sm" type="button" data-act="wh-ins-sales-view" data-id="${id}" aria-pressed="${String(salesSelection === id)}">${label}</button>`;
-    const customerPicker = html`<button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${data.customer ? privateName(data.customer.name) : "Choose customer"}</button>
-      ${data.customer ? html`<button class="btn soft sm" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}All customers</button>` : ""}`;
-    const totals = targeted?.[1];
-    const coffeeFacts = targeted ? html`<dl class="iw-pairs ins-private-value"><div><dt>Coffee sold</dt><dd>${kg(totals[0])}</dd></div>
-      <div><dt>250 g bags</dt><dd>${n(totals[2])}</dd></div><div><dt>500 g bags</dt><dd>${n(totals[4])}</dd></div><div><dt>1 kg bags</dt><dd>${n(totals[3])}</dd></div></dl>` : "";
-    const summary = html`<div class="ph-work-identity"><h4>${targeted ? titleOf(targeted[0]) : customerLabel}</h4><p class="hint">${dateRange}</p>
-      <strong class="ph-work-amount ins-private-value">${money(totals?.[1] ?? sum(now, "pence"))}</strong></div>
-      ${coffeeFacts}${!targeted ? html`${overTime(cut)}${tiles(cut)}${movers(cut)}` : ""}${byCoffee(cut)}
-      <div class="ph-record-actions">${customerPicker}</div>`;
-    return html`<div class="ins-sales-register${salesDetailOpen ? " ins-sales-open" : ""}">
-      <section class="group glass iw-panel ins-sales-queue" aria-label="Sales report controls"><div class="ph-work-head">
-        <div class="segwrap ins-periods"><div class="seg" data-sc-slider="admin-insights-period" role="group" aria-label="Period">${PERIODS.map(([id, label]) => html`<button type="button" data-act="wh-ins-period" data-id="${id}" aria-pressed="${period === id}">${label}</button>`)}</div></div></div>
-        ${customControls}${compareControls}
-        <div class="segwrap ins-shops-switch"><div class="seg" role="group" aria-label="Whose sales">${[["billed", "Billed customers"], ["all", "Including our shops"]].map(([id, label]) => html`<button type="button" data-act="wh-ins-sales-shops" data-id="${id}" aria-pressed="${String(includeShops === (id === "all"))}">${label}</button>`)}</div></div>
-        <section class="ph-queue-group"><h4>Wholesale sales by coffee</h4><p class="hint ins-sales-note">${includeShops ? "Includes our own shops at wholesale prices, as if they were billed. Till sales are under Retail." : `Businesses we invoice only. ${data.ownShops?.length ? `Our own shops (${data.ownShops.join(", ")} and the Roastery shop) are left out.` : "Our own shops are left out."}`}</p>
-          ${rows.length ? html`<div class="iw-list">${rows.map(([key, values]) => html`<button class="item ph-row" type="button" data-act="wh-ins-sales-coffee" data-id="${key}" ${salesCoffee === key ? raw('data-selected="true" aria-current="true"') : ""}>
-            <span class="ic acc" aria-hidden="true">${svg("coffee")}</span><span class="tx"><b>${titleOf(key)}</b><span class="ins-private-value">${kg(values[0])}</span></span><strong class="ins-private-value num">${money(values[1])}</strong></button>`)}</div>`
-            : html`<p class="hint ins-sales-empty">${empty ? "No sales to show yet" : "No coffee sold in this period."}</p>`}</section>
-        <footer class="ph-work-footer">${salesTab("customer", "By customer")}${salesTab("overview", "By coffee")}${salesTab("retail", "Retail")}${salesTab("forecast", "Forecast")}${salesTab("drivers", "Sales drivers")}</footer>
-      </section>
-      <section class="group glass iw-panel ins-sales-detail ins-results" aria-labelledby="insSalesTitle"><header>
-        <button class="btn soft sm ins-sales-back" type="button" data-act="wh-ins-sales-back">${svg("chev")} Back</button><h3 id="insSalesTitle" tabindex="-1">${title}</h3></header>
-        <div class="iw-panel-body">${salesSelection === "retail" ? retailView(retailData) : salesSelection === "drivers" ? salesDriversView() : salesSelection === "forecast" ? html`${forecast()}<div class="ph-record-actions">${salesTab("overview", "Review historical sales")}</div>`
-          : salesSelection === "customer" ? html`<div class="ph-record-actions">${customerPicker}</div>${data.customer ? customerCard(data.customer) : customers()}` : summary}</div></section>
-    </div>`;
+  /* ---------- Sales reports: one bar for the view and dates that stays in reach, the report under it ---------- */
+  // Read once per view and period while the page is open; the report itself is cached by load().
+  const retailCache = new Map();
+  async function retailFor(read, from, to) {
+    const key = from + to, hit = retailCache.get(key);
+    if (hit && Date.now() - hit.at < 60000) return hit.data;
+    const result = await read(`${root}/shops/retail?from=${from}&to=${to}`);
+    retailCache.set(key, { at: Date.now(), data: result });
+    return result;
+  }
+  async function salesExtras(read, cut) {
+    const out = {};
+    extraError = "";
+    if (salesSelection === "retail") {
+      const { from, to, bFrom, bTo } = spans({ ...cut, comparable: cut.comparable || !!cut.bFrom });
+      const [now, before] = await Promise.allSettled([retailFor(read, from, to), bFrom ? retailFor(read, bFrom, bTo) : null]);
+      out.retail = now.status === "fulfilled" ? now.value : { error: now.reason?.message || "Couldn't load the shop sales." };
+      out.retailBefore = before.status === "fulfilled" ? before.value : null;
+    }
+    if (salesSelection === "drivers") try {
+      const [module, response] = await Promise.all([import("/shared/sales-bridge.js"), read(root + "/sales-explained")]);
+      salesModule = module; salesDrivers = response;
+    } catch (error) { salesDrivers = null; extraError = error.message; }
+    return out;
+  }
+  const options = (list, chosen) => list.map(([v, l]) => html`<option value="${v}" ${v === chosen ? raw("selected") : ""}>${l}</option>`);
+  // What the figures are, in words: wholesale or retail, whose sales, and the dates.
+  function scopeLine(cut) {
+    const { from, to, bFrom, bTo } = spans(cut), own = data.ownShops || [];
+    const kind = salesSelection === "retail" ? "Retail" : "Wholesale";
+    const what = salesSelection === "retail" ? "Bagged coffee sold in the shops, at till prices."
+      : salesSelection === "drivers" ? "Choose whose sales with the filters below."
+      : data.customer ? html`${privateName(data.customer.name)} only.` : includeShops ? "Billed customers, plus our own shops at wholesale prices as if billed." : "Billed customers only.";
+    const dates = salesSelection === "forecast" ? "The next 8 weeks. Your dates aren't used here." : salesSelection === "drivers" ? "The last 4 full weeks against the 4 before. Your dates aren't used here."
+      : `${range(from, to)}${cut.comparable ? `, compared with ${range(bFrom, bTo)}` : ""}`;
+    return html`<p><span class="pill ${salesSelection === "retail" ? "warn" : "ok"}">${kind}</span> <b>${dates}</b></p>
+      <p class="hint">${what}${kind === "Wholesale" && !data.customer && !includeShops && salesSelection !== "drivers" ? ` Left out: ${own.length ? own.join(", ") + " and " : ""}the Roastery shop.` : ""}${salesSelection === "retail" ? " Not included in the wholesale figures." : ""}</p>`;
+  }
+  function salesFiltersRow() {
+    const wholesale = salesSelection !== "retail", first = data.daily?.[0]?.week || data.today, chosen = custom || { from: addDay(data.today, -29), to: data.today };
+    if (salesSelection === "drivers") return "";
+    const dated = salesSelection !== "forecast";
+    return html`${dated && period === "custom" ? html`<form class="ins-custom" data-ins-custom><label>From<input type="date" name="from" min="${first}" max="${data.today}" value="${chosen.from}" required></label>
+        <label>To<input type="date" name="to" min="${first}" max="${data.today}" value="${chosen.to}" required></label><button class="btn" type="button" data-act="wh-ins-custom">Show dates</button><p class="hint">Daily sales go back to ${longDay(first)}.</p></form>` : ""}
+      ${dated && period !== "all" ? html`<label class="ins-pickone"><span>Compare with</span><select id="insCompare">${options(COMPARES, compare)}</select></label>` : ""}
+      ${wholesale ? html`<label class="ins-pickone"><span>Whose sales</span><select id="insWhose">${options([["billed", "Billed only"], ["all", "With our shops"]], includeShops ? "all" : "billed")}</select></label>
+      <div class="ins-pickone"><span aria-hidden="true">Customer</span><div class="row"><button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${data.customer ? privateName(data.customer.name) : "All customers"}</button>
+        ${data.customer ? html`<button class="btn soft" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}</button>` : ""}</div></div>` : ""}
+      ${data.weekly.length ? html`<button class="btn soft ins-csv" type="button" data-act="wh-ins-csv" title="Every week by coffee, and the forecast">${svg("dl")}Download CSV</button>` : ""}`;
+  }
+  function salesResults(cut, empty, extras) {
+    if (salesSelection === "retail") return retailView(extras);
+    if (salesSelection === "drivers") return salesDriversView();
+    if (salesSelection === "forecast") return html`<div class="ins-next group"><p>To plan roasting, use the roast plan: it covers all coffee, including our own shops.</p><a class="btn soft" href="#wholesale/insights/roast">Roast plan: print or CSV</a></div>${forecast()}`;
+    if (empty) return html`<section class="ins-section glass"><h3>No sales to show yet</h3><p class="hint">Sales appear here from the first trade order. To see earlier sales, import your QuickBooks history below.</p></section>`;
+    if (salesSelection === "coffee") return salesCoffee ? oneCoffee(cut) : byCoffee(cut);
+    if (salesSelection === "customer") return data.customer ? html`${customerCard(data.customer)}${tiles(cut)}${overTime(cut)}${byCoffee(cut)}` : customers(cut);
+    return html`${tiles(cut)}${overTime(cut)}${movers(cut)}`;
+  }
+  function salesPage(cut, empty, extras, sourceText, s) {
+    remember();
+    const fixed = ["forecast", "drivers"].includes(salesSelection);
+    return html`<div class="ins-workspace ins-finance ins-sales">${privateReportNote()}
+      <div class="ins-viewbar" role="group" aria-label="View and dates">
+        <div class="ins-views" role="group" aria-label="View">${VIEWS.map(([id, label]) => html`<button type="button" data-act="wh-ins-sales-view" data-id="${id}" aria-pressed="${String(salesSelection === id)}">${label}</button>`)}</div>
+        <label class="ins-pickone ins-view-pick"><span>View</span><select id="insView">${options(VIEWS, salesSelection)}</select></label>
+        <label class="ins-pickone"><span>Dates</span><select id="insPeriod" ${fixed ? raw("disabled") : ""}>${options(PERIODS, period)}</select></label></div>
+      <div class="ins-choices">${salesFiltersRow()}</div>
+      <div class="ins-scope"><div class="ins-scope-text" role="status">${scopeLine(cut)}</div></div>
+      <div class="ins-results">${salesResults(cut, empty, extras)}</div>
+      <section class="ins-section glass ins-data" aria-labelledby="insData"><h3 id="insData">Where these figures come from</h3><p class="hint ins-private-value">${sourceText}</p>
+        ${s.unreviewedProducts ? html`<div class="ins-note group"><p><b><span class="ins-private-value">${s.unreviewedProducts} QuickBooks ${s.unreviewedProducts === 1 ? "product needs" : "products need"} checking.</span><span class="ins-private-mask">QuickBooks products need checking.</span></b> Check the coffee and bag size mappings for the imported history.</p><button class="btn sm soft" type="button" data-act="wh-ins-products">Check products</button></div>` : ""}
+        <div class="row ins-actions"><button class="btn soft" type="button" data-act="wh-ins-import">${svg("plus")}Import QuickBooks history</button>${s.historyRows ? html`<button class="btn soft" type="button" data-act="wh-ins-products">QuickBooks products${s.unreviewedProducts ? html` <span class="badge ins-private-value">${s.unreviewedProducts}</span>` : ""}</button>` : ""}
+          <a class="btn soft" href="#wholesale/insights/roast">Roast plan</a><a class="btn soft" href="#wholesale/insights/shops">Shop sales</a></div></section></div>`;
+  }
+  // Changing the view, dates or a filter redraws only the report under the bar: the bar, its focus and the page's place
+  // stay as they are. A new view read from further down starts at its top, just under the bar.
+  async function updateSales({ focus, top = false } = {}) {
+    const current = ++selection, page = $(".ins-sales"), results = page?.querySelector(".ins-results");
+    if (!results) return;
+    remember();
+    const bar = page.querySelector(".ins-viewbar"), fixed = ["forecast", "drivers"].includes(salesSelection);
+    const active = document.activeElement?.id;
+    for (const button of bar.querySelectorAll("[data-act=wh-ins-sales-view]")) button.setAttribute("aria-pressed", String(button.dataset.id === salesSelection));
+    bar.querySelector("#insView").value = salesSelection;
+    bar.querySelector("#insPeriod").value = period; bar.querySelector("#insPeriod").disabled = fixed;
+    results.setAttribute("aria-busy", "true");
+    results.style.minHeight = results.offsetHeight + "px"; // the page keeps its length until the new report is in
+    const read = (path) => api("GET", path);
+    try {
+      if (!await load(read)) return;
+      const cut = slice(), extras = await salesExtras(read, cut);
+      if (current !== selection || !results.isConnected) return;
+      const empty = !data.weekly.length && !data.roast.rows.length;
+      put(page.querySelector(".ins-choices"), salesFiltersRow());
+      put(page.querySelector(".ins-scope-text"), scopeLine(cut));
+      put(results, salesResults(cut, empty, extras));
+      filterList();
+    } catch (error) {
+      if (current !== selection || !results.isConnected) return;
+      put(results, html`<section class="ins-section glass"><h3>The report couldn't load</h3><p role="alert">${error.message || "Check your connection."}</p><div><button class="btn soft" type="button" data-act="wh-ins-refresh">Try again</button></div></section>`);
+    } finally {
+      if (current === selection && results.isConnected) { results.removeAttribute("aria-busy"); results.style.minHeight = ""; }
+    }
+    if (top) {
+      const under = bar.getBoundingClientRect().bottom + 8, start = page.querySelector(".ins-scope").getBoundingClientRect().top;
+      if (start < under) window.scrollBy(0, start - under);
+    }
+    const target = focus ? $(focus) : active && document.activeElement?.id !== active ? document.getElementById(active) : null;
+    target?.focus({ preventScroll: true });
+    if (top) SC.reveal(results, { offset: 4 });
+  }
+  async function salesAct(name, id) {
+    if (name === "wh-ins-sales-view" && VIEWS.some(([v]) => v === id) && (salesSelection !== id || salesCoffee)) { salesSelection = id; salesCoffee = ""; salesSearch = ""; await updateSales({ top: true }); }
+    if (name === "wh-ins-sales-coffee") { salesSelection = "coffee"; salesCoffee = id; await updateSales({ top: true, focus: "#insSalesTitle" }); }
+    if (name === "wh-ins-sales-back") { const was = salesCoffee; salesCoffee = ""; await updateSales({ top: true, focus: `[data-act="wh-ins-sales-coffee"][data-id="${CSS.escape(was)}"]` }); }
+    if (name === "wh-ins-sort" && [...SORTS.coffee, ...SORTS.customer].some(([v]) => v === id) && salesSort !== id) { salesSort = id; await updateSales({ focus: document.activeElement?.id === "insSort" ? "#insSort" : `[data-act="wh-ins-sort"][data-id="${id}"]` }); }
+    if (name === "wh-ins-period" && PERIODS.some(([v]) => v === id) && period !== id) { period = id; await updateSales(); }
+    if (name === "wh-ins-compare" && COMPARES.some(([v]) => v === id) && compare !== id) {
+      compare = id;
+      try { localStorage.setItem("sc.admin.salesCompare", id); } catch { /* private browsing */ }
+      await updateSales();
+    }
+    if (name === "wh-ins-custom") {
+      const form = document.querySelector("[data-ins-custom]"), from = form?.elements.from.value, to = form?.elements.to.value;
+      if (!validDay(from) || !validDay(to)) { toast("Choose both dates."); return; }
+      if (from > to) { toast("The start date needs to be before the end date."); return; }
+      if (to > data.today) { toast("Choose dates up to today."); return; }
+      const first = data.daily?.[0]?.week;
+      custom = { from: first && from < first ? first : from, to };
+      await updateSales();
+    }
+    if (name === "wh-ins-sales-shops" && ["billed", "all"].includes(id) && includeShops !== (id === "all")) {
+      includeShops = id === "all";
+      try { localStorage.setItem("sc.admin.salesShops", id); } catch { /* private browsing */ }
+      await updateSales();
+    }
   }
 
   function orderEvidence(rows) {
@@ -1022,10 +1190,12 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   /* ---------- the page ---------- */
   async function view(read = path => api("GET", path), {finance} = {}) {
     workspace = finance || operationsView;
+    if (workspace === "sales" && kept) { customer = kept; }
+    kept = "";
     const reading = ++viewRevision;
     const [loaded, options] = await Promise.all([
       load(read),
-      read(accountingRoot + "/status").catch(() => null),
+      finance === "sales" ? null : read(accountingRoot + "/status").catch(() => null),
     ]);
     if (!loaded || reading !== viewRevision) return html``;
     const accountingAvailable = options?.available === true;
@@ -1040,15 +1210,13 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       catch (error) { issue = error.message || "Could not load reviewed QuickBooks history."; }
       if (reading !== viewRevision || workspace !== "accounting" || path !== accountingPath()) return html``;
     }
-    // Retail: bagged coffee sold over the shops' tills (src/shopSales.ts), kept apart from wholesale.
-    let retailData = null;
-    if (workspace === "sales" && salesSelection === "retail") {
-      const from = cut.daily ? cut.from : cut.now[0]?.week || data.today, to = cut.daily ? cut.to : data.today;
-      try { retailData = await read(`${root}/shops/retail?from=${from}&to=${to}`); } catch (error) { retailData = { error: error.message || "Could not load the shop sales." }; }
+    if (workspace === "sales") {
+      const extras = await salesExtras(read, cut);
       if (reading !== viewRevision) return html``;
+      return salesPage(cut, empty, extras, sourceText, s);
     }
     const operationalRead = workspace === "roast" ? "stock" : workspace === "forecast" && !data.customer ? "forecast-evidence" :
-      workspace === "followups" ? "followups" : workspace === "drivers" || workspace === "sales" && salesSelection === "drivers" ? "sales-explained" : "";
+      workspace === "followups" ? "followups" : workspace === "drivers" ? "sales-explained" : "";
     let supplemental, error;
     try {
       if (operationalRead === "stock") {
@@ -1073,12 +1241,9 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const views = finance ? [] : [["roast", "Roast plan"], ["forecast", "Forecast"], ["followups", "Customer follow-ups"], ["drivers", "Sales drivers"], ["shops", "Shop sales"]];
     const customerLabel = finance && data.customer ? privateName(data.customer.name) : data.customer?.name || "All customers";
     return html`<div class="ins-workspace${finance ? " ins-finance" : ""}">${finance ? privateReportNote() : ""}${workspace === "accounting" ? "" : html`<div class="toolbar"><p class="hint${finance ? " ins-private-value" : ""}">${sourceText}</p>
-      ${finance ? html`<div class="row ins-actions"><button class="btn soft" type="button" data-act="wh-ins-import">${svg("plus")}Import QuickBooks history</button>${s.historyRows ? html`<button class="btn soft" type="button" data-act="wh-ins-products">QuickBooks products${s.unreviewedProducts ? html` <span class="badge ins-private-value">${s.unreviewedProducts}</span>` : ""}</button>` : ""}${empty ? "" : html`<button class="btn soft" type="button" data-act="wh-ins-csv">${svg("dl")}Download CSV</button>`}</div>`
-        : html`<div class="row"><a class="btn soft" href="#payment-hub/reconciliation?tool=sales">Sales reports</a>${accountingAvailable ? html`<a class="btn soft" href="#payment-hub/reconciliation?tool=accounting">QuickBooks accounting</a>` : ""}</div>`}</div>
-      ${finance && s.unreviewedProducts ? html`<div class="ins-note group"><p><b><span class="ins-private-value">${s.unreviewedProducts} QuickBooks ${s.unreviewedProducts === 1 ? "product needs" : "products need"} checking.</span><span class="ins-private-mask">QuickBooks products need checking.</span></b> Check the coffee and bag size mappings for the imported history.</p><button class="btn sm soft" type="button" data-act="wh-ins-products">Check products</button></div>` : ""}`}
+      <div class="row"><a class="btn soft" href="#payment-hub/reconciliation?tool=sales">Sales reports</a>${accountingAvailable ? html`<a class="btn soft" href="#payment-hub/reconciliation?tool=accounting">QuickBooks accounting</a>` : ""}</div></div>`}
       ${views.length ? html`<div class="w-queue-controls" role="group" aria-label="Insights views">${views.map(([id,label]) => html`<button class="btn sm soft" type="button" data-act="wh-ins-view" data-id="${id}" aria-pressed="${workspace === id}">${label}</button>`)}</div>` : ""}
       ${workspace === "accounting" ? html`<div class="ins-results">${accountingReport(accounting, issue)}</div>` :
-      workspace === "sales" ? salesRegister(cut, empty, customerLabel, retailData) :
       workspace === "followups" ? html`<div class="ins-results">${followupView()}</div>` :
       workspace === "drivers" ? html`<div class="ins-results">${salesDriversView()}</div>` :
       workspace === "shops" ? html`<div class="ins-results">${await shopView()}</div>` : html`
@@ -1273,6 +1438,8 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   let capturePending = false;
   document.addEventListener("change", event => {
     const control = event.target;
+    const sales = { insView: "wh-ins-sales-view", insPeriod: "wh-ins-period", insCompare: "wh-ins-compare", insWhose: "wh-ins-sales-shops", insSort: "wh-ins-sort" }[control.id];
+    if (sales) { void salesAct(sales, control.value).catch(error => toast(error.message || "Couldn't update the report.")); return; }
     if (control.id === "insScenario") scenario = { kind: control.value };
     else if (control.id === "insMoveOrder") scenario = { ...scenario, order: control.value };
     else if (control.id === "insMoveDay" && control.reportValidity()) scenario = { ...scenario, day: control.value };
@@ -1290,6 +1457,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     $("#" + control.id)?.focus({ preventScroll: true });
   });
   document.addEventListener("input", event => {
+    if (event.target.id === "insListSearch") { salesSearch = event.target.value; filterList(); return; }
     const form = event.target.closest?.("#insMargin");
     if (!form) return;
     const output = $("#insMarginResult");
@@ -1303,12 +1471,12 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
 
   return {
     view, settingsView,
-    state: () => ({ operationsView, followupFilter, period, measure, customer, accountingYear, accountingAccount, accountingMonth, salesSelection, salesCoffee, salesDetailOpen }),
-    restore(saved) { if (saved) ({ operationsView = "roast", followupFilter = "all", period, measure, customer, accountingYear = "", accountingAccount = "", accountingMonth = "",
-      salesSelection = "overview", salesCoffee = "", salesDetailOpen = false } = saved); },
+    state: () => ({ operationsView, followupFilter, period, custom, measure, customer, accountingYear, accountingAccount, accountingMonth, salesSelection, salesCoffee, salesSort, salesSearch }),
+    restore(saved) { if (saved) ({ operationsView = "roast", followupFilter = "all", period, custom = null, measure, customer, accountingYear = "", accountingAccount = "", accountingMonth = "",
+      salesSelection = "overview", salesCoffee = "", salesSort = "pence", salesSearch = "" } = saved); },
     openRoastPlan() { operationsView = "roast"; customer = null; dispatchDay = ""; },
     openView(id) { if (["roast", "forecast", "followups", "drivers", "shops"].includes(id)) { operationsView = id; customer = null; } },
-    clear() { shopSales = undefined; generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = operationsView = "roast"; followupFilter = "all"; period = "13"; measure = "pence"; accountingYear = accountingAccount = accountingMonth = salesCoffee = ""; salesSelection = "overview"; salesDetailOpen = false; roastExpanded.clear(); counts = []; stockVersions = new Map(); dispatchDay = ""; scenario = { kind: "expected" }; evidence = followups = salesDrivers = null; salesFilters = { channel: "external", coffee: "", branch: "" }; },
+    clear() { shopSales = undefined; generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = operationsView = "roast"; followupFilter = "all"; period = "13"; measure = "pence"; accountingYear = accountingAccount = accountingMonth = salesCoffee = ""; salesSelection = "overview"; salesSort = "pence"; salesSearch = ""; custom = null; kept = ""; retailCache.clear(); try { sessionStorage.removeItem(KEEP); } catch { /* private browsing */ } roastExpanded.clear(); counts = []; stockVersions = new Map(); dispatchDay = ""; scenario = { kind: "expected" }; evidence = followups = salesDrivers = null; salesFilters = { channel: "external", coffee: "", branch: "" }; },
     async act(name, id) {
       if (name.startsWith("wh-ins-shop-")) { await shopSales?.act(name, id); return; }
       if (name === "wh-ins-view" && ["roast","forecast","followups","drivers","shops"].includes(id) && operationsView !== id) {
@@ -1323,19 +1491,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       if (name === "wh-ins-followup-filter") filterFollowups(id);
       if (name === "wh-ins-accounting-pick") openAccountingPicker();
       if (name === "wh-ins-accounting-reset") { accountingYear = accountingAccount = accountingMonth = ""; await showSelection(); }
-      if (name === "wh-ins-sales-view" && ["overview", "customer", "forecast", "drivers", "retail"].includes(id)) {
-        salesSelection = id; salesCoffee = ""; salesDetailOpen = true;
-        await showSelection({ focus: "#insSalesTitle" });
-      }
-      if (name === "wh-ins-sales-coffee") {
-        salesSelection = "overview"; salesCoffee = id; salesDetailOpen = true;
-        await showSelection({ focus: "#insSalesTitle" });
-      }
-      if (name === "wh-ins-sales-back") {
-        salesDetailOpen = false;
-        const origin = salesCoffee ? `[data-act="wh-ins-sales-coffee"][data-id="${CSS.escape(salesCoffee)}"]` : `[data-act="wh-ins-sales-view"][data-id="${salesSelection}"]`;
-        await showSelection({ focus: origin });
-      }
+      if (["wh-ins-sales-view", "wh-ins-sales-coffee", "wh-ins-sales-back", "wh-ins-period", "wh-ins-compare", "wh-ins-custom", "wh-ins-sales-shops", "wh-ins-sort"].includes(name)) await salesAct(name, id);
       if (name === "wh-ins-roast-details") {
         const row = document.querySelector(`[data-roast="${CSS.escape(id)}"]`);
         if (row) {
@@ -1343,25 +1499,6 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
           if (open) roastExpanded.add(id); else roastExpanded.delete(id);
           row.querySelector(".ins-roast-toggle").setAttribute("aria-expanded", String(open));
         }
-      }
-      if (name === "wh-ins-period" && PERIODS.some(([v]) => v === id) && period !== id) { period = id; await showSelection(); }
-      if (name === "wh-ins-compare" && COMPARES.some(([v]) => v === id) && compare !== id) {
-        compare = id;
-        try { localStorage.setItem("sc.admin.salesCompare", id); } catch { /* private browsing */ }
-        await showSelection();
-      }
-      if (name === "wh-ins-custom") {
-        const form = document.querySelector("[data-ins-custom]"), from = form?.elements.from.value, to = form?.elements.to.value;
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(from || "") || !/^\d{4}-\d{2}-\d{2}$/.test(to || "")) { toast("Choose both dates."); return; }
-        if (from > to) { toast("The start date needs to be before the end date."); return; }
-        if (to > data.today) { toast("Choose dates up to today."); return; }
-        custom = { from: from < (data.daily?.[0]?.week || from) ? data.daily[0].week : from, to };
-        await showSelection();
-      }
-      if (name === "wh-ins-sales-shops" && ["billed", "all"].includes(id) && includeShops !== (id === "all")) {
-        includeShops = id === "all";
-        try { localStorage.setItem("sc.admin.salesShops", id); } catch { /* private browsing */ }
-        await showSelection();
       }
       if (name === "wh-ins-pick" && data) openPicker();
       if (name === "wh-ins-customer") await choose(id);

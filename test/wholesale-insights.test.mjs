@@ -223,7 +223,7 @@ test("imported credits and refunds reduce net sales while preserving purchase da
   ]);
   const after = await read(scoped);
   assert.deepEqual(after.customer, {
-    ...before.customer, pence: 34200, grams: 18000, recentPence: 34200, recentGrams: 18000,
+    ...before.customer, pence: 34200, grams: 18000, recentPence: 34200, recentGrams: 18000, days: [...before.customer.days, [creditDay, -3800, -2000, 0]],
   });
   const week = after.weekly.find(row => row.week === mondayOf(creditDay));
   assert.deepEqual([week.orders, week.grams, week.pence], [0, -2000, -3800]);
@@ -237,7 +237,7 @@ test("imported credits and refunds reduce net sales while preserving purchase da
   assert.ok(Array.isArray(adjustments.daily), "a report cached before the day-by-day figures is worked out again");
   assert.deepEqual(adjustments.customer, {
     key: "only adjustments", name: "Only Adjustments", orders: 0, pence: -3800, grams: -2000,
-    recentPence: -3800, recentGrams: -2000, first: null, last: null, usualDays: null, nextDue: null, status: "no-orders", top: [],
+    recentPence: -3800, recentGrams: -2000, first: null, last: null, usualDays: null, nextDue: null, status: "no-orders", top: [], days: [[creditDay, -3800, -2000, 0]],
   });
   const adjustmentWeek = adjustments.weekly.find(row => row.week === mondayOf(creditDay));
   assert.deepEqual([adjustmentWeek.orders, adjustmentWeek.grams, adjustmentWeek.pence], [0, -2000, -3800]);

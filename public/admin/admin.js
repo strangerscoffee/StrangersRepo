@@ -1879,7 +1879,7 @@
   }
   function updateBadge(id) {
     renderNav();
-    // Keep the More buttons, focus and any open dialog intact while counts change.
+    // Keep More, focus and open dialogs intact while counts change.
     const button = S.page === "more" && $(`#main .more-link[data-go="${id}"]`);
     if (button) {
       button.querySelector(".badge")?.remove();
@@ -2156,7 +2156,7 @@
     if (route.order && !route.workspace) wholesale.selectOrder(route.order);
     if (route.section === "royal-mail" && route.view) wholesale.selectShippingView(route.view, { requestedOnly: route.requestedOnly });
     if (route.roastPlan) wholesale.openRoastPlan?.();
-    if (route.view === "shops") wholesale.openInsightsView?.("shops");
+    if (["shops", "roast"].includes(route.view)) wholesale.openInsightsView?.(route.view);
   }
   let retryPage, plannerState;
   async function show(page, options = {}) {
@@ -2330,19 +2330,19 @@
         : await VIEWS[nextPage](read);
       if (!current()) return;
       const openDetails = keepScroll ? [...main.querySelectorAll("details[open][data-preserve-open]")].map(el => el.dataset.preserveOpen) : [];
-      // Only restore the same result set and person. A different profile starts at its heading.
+      // Restore only the same results and person; a different profile starts at its heading.
       if (nextPage==="consumer" && !nextTool && consumer?.currentSection()==="customers" && consumer.usesDirectory()) {
         return show("crm",{crm:{section:"customers",source:"consumer"},fromHistory:true,focusContent:true});
       }
       const peoplePanes = keepScroll ? peoplePaneOffsets() : options.peoplePanes;
       const settingsFocus = startingFocus && document.activeElement !== startingFocus && document.activeElement !== document.body
         ? document.activeElement : null;
-      // An operator can start typing after a live refresh began. Capture the field just before replacement.
+      // Someone may start typing during a live refresh: capture the field just before replacement.
       const searchId = nextPage === "wholesale" ? "wq" : nextPage === "payment-hub" ? "wiSearch" :
         nextPage === "roasting" ? roasting?.refreshSearchId?.() : "";
       const activeSearch = keepScroll && searchId && document.activeElement?.id === searchId ? document.activeElement : null;
       const selection = activeSearch && [activeSearch.selectionStart, activeSearch.selectionEnd, activeSearch.selectionDirection];
-      // A pending refresh can finish between opening Print and choosing an action.
+      // A refresh can finish while the Print menu is open.
       const printFocus = keepScroll && nextPage === "wholesale"
         ? main.querySelector(".w-print-menu[open] :focus") : null;
       put(main, view);
