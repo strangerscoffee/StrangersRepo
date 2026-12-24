@@ -99,3 +99,7 @@ declare module "*consumer-preview/assets/editor-seo.js" {
     allowIndexing?: boolean;
   }): PageSeo;
 }
+
+declare module "*consumer-preview/assets/products.js" {
+  export const products: Array<{ id: string; name: string; url?: string }>;
+}

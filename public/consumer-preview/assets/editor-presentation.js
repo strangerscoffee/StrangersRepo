@@ -1,5 +1,6 @@
 import {MOBILE_QUERY, orderedSections, sectionStylesheet} from './editor-layout.js';
 import {photo} from './editor-photo-url.js';
+import {shopPath} from './product-paths.js';
 import {formattedText, setFormattedText} from './editor-text.js';
 
 function widgetElement(doc, widget, preview, design, commerce) {
@@ -50,7 +51,7 @@ function customNavigation(doc, design) {
   const links = design.navigation || Object.entries(design.pages)
     .filter(([key, page]) => key.startsWith('custom:') && page.inNavigation)
     .map(([key, page]) => ({href: '/pages/' + key.slice(7) + '/', title: page.title}));
-  const existing = new Map(Array.from(nav.querySelectorAll('[data-consumer-page-link]'), a => [a.getAttribute('href'), a]));
+  const existing = new Map(Array.from(nav.querySelectorAll('[data-consumer-page-link]'), a => [shopPath(a.getAttribute('href')), a]));
   for (const {href, title} of links) {
     if (!href || !title) continue;
     const link = existing.get(href) || doc.createElement('a');

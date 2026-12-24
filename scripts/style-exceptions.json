@@ -186,8 +186,7 @@
     "public/admin/wholesale-insights.css": {
       "textSizes": { "10px": 1, "11.5px": 2, "11px": 2, "12.5px": 1, "12px": 7, "13.5px": 1, "13px": 5, "14.5px": 1, "14px": 5, "15px": 1, "16px": 1, "17px": 3, "18px": 3, "20px": 1, "24px": 1, "clamp(16px,3vw,26px)": 1, "clamp(19px,2.5vw,24px)": 1, "clamp(22px,2.6vw,30px)": 1, "clamp(26px,5vw,42px)": 1 },
       "corners": { "0 0 4px 4px": 1, "12px": 1, "16px": 1, "3px": 2, "4px": 2, "4px 4px 0 0": 2, "6px": 1, "99px": 2 },
-      "shadows": { "inset 0 -2px var(--accent)": 1, "inset 0 0 0 1.5px var(--accent)": 2 },
-      "colours": { "rgba(127,127,127,.25)": 1 }
+      "shadows": { "inset 0 -2px var(--accent)": 1, "inset 0 0 0 1.5px var(--accent)": 2 }
     },
     "public/admin/wholesale-insights.js": {
       "colours": { "#8A8F98": 1 }

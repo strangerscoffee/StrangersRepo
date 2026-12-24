@@ -481,8 +481,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL, me
   const links = appLinks(url, env.ROTA_HOST, env.ADMIN_HOST, env.PREVIEW_HOST, env.LEGACY_PREVIEW_HOST);
   // The wholesale customer domain must not mint staff cookies or accept them for ordering.
   const staffDomain = (env.COOKIE_DOMAIN || "").toLowerCase().replace(/^\./, "");
-  // Staging's ordering address is under its staff domain, but keeps the same separation as live.
-  const customerOnly = app === "preview" && !!staffDomain && (STAGING || (url.hostname !== staffDomain && !url.hostname.endsWith("." + staffDomain)));
+  const customerOnly = app === "preview" && !!staffDomain && url.hostname !== staffDomain && !url.hostname.endsWith("." + staffDomain);
   if (customerOnly && p.startsWith("/api/") && !p.startsWith("/api/wholesale/") && p !== "/api/errors") throw new ApiError(404, "not_found", "Not available on the ordering address.");
   const wholesaleHost = app === "preview" || app === "diary";
   const wholesaleSignin = app === "preview" ? "/signin" : "/wholesale/signin";
@@ -536,7 +535,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL, me
     }
     return staticFile(req,env,p);
   }
-  if (isGet && isPublicCode(app, p)) return staticFile(req, env, p);
+  // Staging has Admin at the diary's address, so the shop editor's own files (/api/admin/consumer/editor/assets/) come here.
+  if (isGet && isPublicCode(app, p) && !(STAGING && p.startsWith("/api/"))) return staticFile(req, env, p);
   // On its own host the rota lives at /, so /rota/ (the address used in local dev) goes there.
   if (app === "rota" && isGet && (p === "/rota" || p === "/rota/" || p === "/rota/index.html")) return redirect("/" + url.search);
 

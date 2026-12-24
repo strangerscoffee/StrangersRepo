@@ -3,9 +3,9 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { SETUP_CODE, startServer } from "./harness.mjs";
-import { LOGIN, origins, pair, PASSWORD, startStaging } from "./staging-fixture.mjs";
+import { LOGIN, ORIGIN, pair, PASSWORD, startStaging } from "./staging-fixture.mjs";
 
-const PAGE = origins.diary + "/staging/data";
+const PAGE = ORIGIN + "/staging/data";
 // Workers Free allows 50 D1 queries a request; signing in and saving the place take a few of those.
 const MOST_QUERIES = 42;
 let site, db, admin, fresh;
@@ -19,7 +19,7 @@ async function counts() {
   return out;
 }
 async function signIn(username, password) {
-  const r = await site.json("POST", origins.diary + "/api/auth/login", { username, password });
+  const r = await site.json("POST", ORIGIN + "/api/auth/login", { username, password });
   return { ...r, cookie: r.status === 200 ? site.door + "; " + pair(r.response, "dev_sfbb_session") : null };
 }
 async function finish() {
@@ -52,11 +52,11 @@ test("only staging's own admin, from the page itself, can fill it", async () => 
   await reads(site.door);
   assert.equal((await post({ action: "start" }, site.door)).status, 403);
   assert.equal((await site.json("POST", PAGE, { action: "start" }, admin.split("; ").pop())).status, 401, "the door still has to be open");
-  for (const origin of ["https://staffstrangerscoffee.com", origins.rota, "null"]) assert.equal((await post({ action: "start" }, admin, { origin })).status, 403, origin);
+  for (const origin of ["https://staffstrangerscoffee.com", "https://rota.dev.staffstrangerscoffee.com", "https://shop.dev.staffstrangerscoffee.com", "null"]) assert.equal((await post({ action: "start" }, admin, { origin })).status, 403, origin);
 
   for (const role of ["staff", "manager", "admin"]) {
-    await site.json("POST", origins.diary + "/api/admin/users", { name: "Hand Made " + role, username: "hand." + role, role, password: "temporary-password" }, admin);
-    const changed = await site.json("POST", origins.diary + "/api/auth/change", { username: "hand." + role, password: "temporary-password", newPassword: "hand-made-password" });
+    await site.json("POST", ORIGIN + "/api/admin/users", { name: "Hand Made " + role, username: "hand." + role, role, password: "temporary-password" }, admin);
+    const changed = await site.json("POST", ORIGIN + "/api/auth/change", { username: "hand." + role, password: "temporary-password", newPassword: "hand-made-password" });
     const cookie = site.door + "; " + pair(changed.response, "dev_sfbb_session");
     await reads(cookie);
     for (const body of [{ action: "start" }, { action: "step" }]) assert.equal((await post(body, cookie)).status, 403);
@@ -65,12 +65,12 @@ test("only staging's own admin, from the page itself, can fill it", async () => 
   assert.deepEqual(await rows("SELECT name FROM sqlite_master WHERE name='staging_seed' AND EXISTS (SELECT 1 FROM users WHERE username='tilly.marsh')"), [], "nothing was made");
 
   const page = await site.fetchAt(PAGE, { cookie: admin }), html = await page.text();
-  assert.equal(page.status, 200); assert.match(html, /data-next="https:\/\/dev\.staffstrangerscoffee\.com\/" data-start="start"/); assert.match(html, /<form id="again" hidden>/);
+  assert.equal(page.status, 200); assert.match(html, /data-next="\/" data-start="start"/); assert.match(html, /<form id="again" hidden>/);
   for (const name of ["tilly.marsh", "larkspur.hotel"]) assert.match(html, new RegExp(`<strong>${name.replace(".", "\\.")}</strong>`));
-  for (const next of ["https://evil.example/", "//evil.example", "https://staffstrangerscoffee.com/", "javascript:alert(1)"]) {
-    assert.match(await (await site.fetchAt(PAGE + "?next=" + encodeURIComponent(next), { cookie: admin })).text(), /data-next="https:\/\/dev\.staffstrangerscoffee\.com\/"/, next);
+  for (const next of ["https://evil.example/", "//evil.example", "https://staffstrangerscoffee.com/", "https://rota.dev.staffstrangerscoffee.com/", "/staging/door", "javascript:alert(1)"]) {
+    assert.match(await (await site.fetchAt(PAGE + "?next=" + encodeURIComponent(next), { cookie: admin })).text(), /data-next="\/"/, next);
   }
-  assert.match(await (await site.fetchAt(PAGE + "?next=" + encodeURIComponent(origins.shop + "/coffee"), { cookie: admin })).text(), /data-next="https:\/\/shop\.dev\.staffstrangerscoffee\.com\/coffee"/);
+  assert.match(await (await site.fetchAt(PAGE + "?next=" + encodeURIComponent("/shop/coffee/?a=1"), { cookie: admin })).text(), /data-next="\/shop\/coffee\/\?a=1"/);
   assert.match(page.headers.get("content-security-policy"), /script-src 'self';/); assert.doesNotMatch(page.headers.get("content-security-policy"), /script-src[^;]*unsafe/);
 });
 
@@ -79,7 +79,7 @@ test("it fills in small steps, one at a time, and carries on from where it got t
   const started = await post({ action: "start" });
   assert.equal(started.status, 200, started.raw); assert.equal(started.data.phase, "filling");
   // Until it is finished, signing in leads back to it, and opening it carries on.
-  assert.equal((await site.enter(PASSWORD, { origin: origins.rota, next: "/?a=1" })).headers.get("location"), PAGE + "?next=" + encodeURIComponent(origins.rota + "/?a=1"));
+  assert.equal((await site.enter(PASSWORD, { next: "/rota/?a=1" })).headers.get("location"), "/staging/data?next=" + encodeURIComponent("/rota/?a=1"));
   assert.match(await (await site.fetchAt(PAGE, { cookie: admin })).text(), /data-start="step"/);
   // While one step is running, another page is told to wait; one that was cut off can be taken over after a minute.
   await db.prepare("UPDATE staging_seed SET lease=?").bind(Date.now() + 30_000).run();
@@ -114,9 +114,16 @@ test("every sample person signs in with the same password as staging, in their o
   const accounts = await rows("SELECT username, approval_status FROM wholesale_accounts");
   assert.equal(accounts.length, 13);
   for (const { username, approval_status } of accounts) {
-    const r = await site.json("POST", origins.wholesale + "/api/wholesale/auth/login", { username, password: PASSWORD });
+    const r = await site.json("POST", ORIGIN + "/api/wholesale/auth/login", { username, password: PASSWORD });
     assert.equal(r.status, approval_status === "approved" ? 200 : 403, username + r.raw);
   }
+  // At the one address, a business signed in on the same device comes before staging's admin, until it signs out.
+  const session = async (cookie) => (await site.json("GET", ORIGIN + "/api/wholesale/session", undefined, cookie)).data;
+  const customer = (await site.json("POST", ORIGIN + "/api/wholesale/auth/login", { username: "larkspur.hotel", password: PASSWORD }, admin)).response, both = admin + "; " + pair(customer, "dev_sf_wholesale_session");
+  const [staff, business] = [await session(admin), await session(both)];
+  assert.deepEqual([staff.me.role, staff.preview, staff.customer], ["admin", true, null]);
+  assert.deepEqual([business.me.role, business.preview, business.customer.business], ["wholesale", false, "Larkspur Hotel"]);
+  assert.equal((await site.json("GET", ORIGIN + "/api/auth/me", undefined, both)).data.user.name, "Staging admin", "still staff everywhere else");
 });
 
 test("each area has what its screens need", async () => {
@@ -145,13 +152,13 @@ test("each area has what its screens need", async () => {
   const total = Object.values(orders).reduce((a, b) => a + b); assert.ok(total >= 55 && total <= 75, `${total} orders`);
   assert.ok(await one("SELECT MIN(json_extract(data,'$.createdAt')) FROM wholesale_preview WHERE kind='order'") < Date.now() - 320 * 864e5);
   assert.equal(await one("SELECT COUNT(*) FROM wholesale_royal_mail_box_plans"), 1);
-  const tabs = await get(origins.admin + "/api/admin/wholesale/tabs"); assert.equal(tabs.open.length, 2); assert.equal(tabs.cleared.length, 1);
-  const payments = new Set((await get(origins.admin + "/api/admin/wholesale/invoices")).invoices.map((i) => i.payment.status));
+  const tabs = await get(ORIGIN + "/api/admin/wholesale/tabs"); assert.equal(tabs.open.length, 2); assert.equal(tabs.cleared.length, 1);
+  const payments = new Set((await get(ORIGIN + "/api/admin/wholesale/invoices")).invoices.map((i) => i.payment.status));
   for (const status of ["paid", "part-paid", "overdue", "unpaid"]) assert.ok(payments.has(status), `${status} in ${[...payments]}`);
   assert.equal(await one("SELECT COUNT(*) FROM wholesale_preview WHERE kind='customer'"), 13);
 
-  const insights = await get(origins.admin + "/api/admin/wholesale/insights"); assert.ok(insights.weekly.length > 52); assert.ok(insights.customers.length > 5);
-  assert.ok((await get(origins.diary + "/api/staff-orders/orders", (await signIn("tilly.marsh", PASSWORD)).cookie)).orders.length > 0);
+  const insights = await get(ORIGIN + "/api/admin/wholesale/insights"); assert.ok(insights.weekly.length > 52); assert.ok(insights.customers.length > 5);
+  assert.ok((await get(ORIGIN + "/api/staff-orders/orders", (await signIn("tilly.marsh", PASSWORD)).cookie)).orders.length > 0);
   // Some of the emails it would have sent are there to look at.
   assert.ok(await one("SELECT COUNT(*) FROM staging_outbox") >= 4);
 });
@@ -178,7 +185,7 @@ test("a step run twice changes nothing", async () => {
 });
 
 test("Start again clears everything but staging's admin and accounts made by hand, then fills it afresh", async () => {
-  await site.json("POST", origins.diary + "/api/db/set", { path: "sites/cafe/handover/by-hand", data: { text: "Added by a tester", day: "2026-01-01", by: "web:Staging admin", at: 1, cleared: null } }, admin);
+  await site.json("POST", ORIGIN + "/api/db/set", { path: "sites/cafe/handover/by-hand", data: { text: "Added by a tester", day: "2026-01-01", by: "web:Staging admin", at: 1, cleared: null } }, admin);
   assert.equal((await rows("SELECT path FROM docs WHERE path LIKE '%by-hand' AND deleted=0")).length, 1);
   const before = await counts(), started = await post({ action: "start", again: true });
   assert.equal(started.status, 200, started.raw); assert.equal(started.data.phase, "clearing");
@@ -187,7 +194,7 @@ test("Start again clears everything but staging's admin and accounts made by han
   const { KEEP } = await keepList();
   assert.deepEqual(Object.keys(cleared).filter((name) => !KEEP.has(name)), []);
   assert.deepEqual((await rows("SELECT username FROM users ORDER BY 1")).map((r) => r.username), ["hand.admin", "hand.manager", "hand.staff", "strangers"]);
-  assert.equal((await site.json("GET", origins.diary + "/api/auth/me", undefined, admin)).status, 200, "still signed in");
+  assert.equal((await site.json("GET", ORIGIN + "/api/auth/me", undefined, admin)).status, 200, "still signed in");
   assert.equal((await rows("SELECT data FROM docs WHERE path LIKE '%by-hand'"))[0].data, null, "a device that has it saved is told it's gone");
   await finish();
   const after = await counts();
@@ -201,12 +208,12 @@ test("Start again clears everything but staging's admin and accounts made by han
 
 // Read from the source: the module needs the Worker's own runtime.
 test("a problem part way lets the admin out to put it right, and trying again carries on", async () => {
-  const home = () => site.fetchAt(origins.diary + "/", { cookie: admin, headers: { accept: "text/html" } });
+  const home = () => site.fetchAt(ORIGIN + "/", { cookie: admin, headers: { accept: "text/html" } });
   await post({ action: "start", again: true });
   let state; do { state = (await post({ action: "step" })).data; } while (state.phase === "clearing");
   await db.prepare("DELETE FROM users WHERE id LIKE '5a3b1e%'").run(); await db.prepare("UPDATE staging_seed SET data=json_set(data,'$.unit',0)").run();
   await db.prepare("UPDATE users SET name='Tilly Marsh', name_key='tilly marsh' WHERE username='hand.staff'").run();
-  assert.equal((await home()).headers.get("location"), PAGE + "?next=" + encodeURIComponent(origins.diary + "/"));
+  assert.equal((await home()).headers.get("location"), "/staging/data?next=" + encodeURIComponent("/"));
   const stopped = await post({ action: "step" });
   assert.equal(stopped.status, 500); assert.match(stopped.data.message, /An account you made is also called Tilly Marsh\. Rename it in Admin/);
   assert.equal((await home()).status, 200);

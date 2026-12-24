@@ -77,6 +77,13 @@ export const productRoutes = Object.freeze({
   }
 });
 
+// Staging keeps the shop's pages under /shop on the diary's address (data-shop-base on <html>). Everywhere else this is ''.
+export const shopBase = globalThis.document?.documentElement?.dataset?.shopBase || '';
+/** A path or link without that base, to compare with the shop's own paths. */
+export const shopPath = path => path?.startsWith(shopBase + '/') ? path.slice(shopBase.length) : path;
+/** How to ask for something as nobody in particular. Staging opens for no one without its own cookie. */
+export const anonymous = shopBase ? 'same-origin' : 'omit';
+
 const slugById = new Map(Object.entries(productRoutes).map(([slug, { id }]) => [id, slug]));
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const routePattern = /^\/coffee\/p\/((?:id--)?[a-z0-9]+(?:-[a-z0-9]+)*)\/?$/;
@@ -96,7 +103,7 @@ export function productPath(product) {
 }
 
 export function productFromPath(path, catalogue) {
-  const slug = routePattern.exec(path)?.[1];
+  const slug = routePattern.exec(shopPath(path))?.[1];
   if (!slug) return null;
   if (slug.startsWith('id--')) {
     const id = slug.slice(4);

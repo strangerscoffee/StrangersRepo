@@ -218,7 +218,7 @@ export async function diagnoseBuild(build, { CLOUDFLARE_ACCOUNT_ID: account, CLO
   checked(/^[\da-f]{32}$/i.test(account) && token, 'Set CLOUDFLARE_ACCOUNT_ID and a user-owned CLOUDFLARE_BUILDS_READ_TOKEN with access to build logs.');
   const url = new URL(`https://api.cloudflare.com/client/v4/accounts/${account}/builds/builds/${build}/logs`);
   const hints = [
-    [/Set the Workers Builds Preview command|wrangler versions upload/, 'Select npm run preview:worker as the Preview command in Settings → Builds.'],
+    [/Set the Workers Builds Preview command|wrangler versions upload/, 'Select npm run preview:worker as the Preview command in Settings → Build.'],
     [/did not provide WORKERS_CI_BRANCH|did not provide the branch|does not match the checked-out Git revision/, 'Check the repository connection, build branch and checked-out commit.'],
     [/No Worker Preview host|dedicated preview-only|no active branch|dedicated review hostname/, 'Check the dedicated Preview hostname, Preview URL switch and STRANGERS_PREVIEW_HOST_SUFFIX.'],
     [/Bind a separate D1|references live storage|Only review DB|unexpected secret/, 'Check the Preview base configuration for isolated DB and FILES bindings and review-only secrets.'],

@@ -4,7 +4,7 @@ import { type Env, ApiError, json, readBytes } from "./http";
 import { cleanEmail } from "./email/address";
 import { sendRetailAccountMail } from "./retailAccountMail";
 import { retailInstagram } from "./retailInstagram";
-import { siteOrigins } from "./staging";
+import { siteLinks, siteOrigins } from "./staging";
 import { retailServicePublicKey, retailServiceRequest } from "./retailService";
 import { retailCatalogueResponse, retailProductPhoto } from "./consumerCatalogue";
 import { anonymousRetailRequest, canUseCatalogueEdition, type DisplayCatalogue, readRetailDesignEdition, readRetailDisplayCatalogue } from "./consumerPublication";
@@ -153,7 +153,7 @@ async function authApi(req: Request, env: Env, action: string, ctx?: ExecutionCo
     const kind = action === "register" ? "verify" : "reset";
     const email = typeof mail?.email === "string" ? cleanEmail(mail.email) : "";
     if (email && mail?.kind === kind && proof(mail.token)) {
-      const delivery = sendRetailAccountMail(env, BRANDED_RETAIL_ORIGIN, kind, email, mail.token);
+      const delivery = sendRetailAccountMail(env, siteLinks.shop, kind, email, mail.token);
       if (ctx) ctx.waitUntil(delivery);
       else await delivery;
     }

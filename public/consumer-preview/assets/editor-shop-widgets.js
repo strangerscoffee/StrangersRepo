@@ -89,7 +89,7 @@ export function applyLinkedProductFields(doc, design, {preview = false, desired,
   }
   for (const [selector, title, imageSelector, descriptionSelector] of cards) {
     for (const card of doc.querySelectorAll(selector)) {
-      const link = card.matches('a') ? card : card.querySelector('a[href^="/coffee/p/"]');
+      const link = card.matches('a') ? card : card.querySelector('a[href*="/coffee/p/"]');
       const route = productFromPath(link?.getAttribute('href')?.split(/[?#]/, 1)[0] || '', products);
       const id = card.dataset.catalogueId || route?.id;
       if (!id) continue;

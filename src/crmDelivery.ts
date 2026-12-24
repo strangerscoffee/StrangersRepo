@@ -8,7 +8,7 @@ import { recipientSuppressed } from "./email/delivery";
 import { sendOutcome } from "./email/send";
 import { esc } from "./email/templates";
 import { ApiError, invalid, json, readBytes, readJson, type Env } from "./http";
-import { siteOrigins } from "./staging";
+import { siteLinks } from "./staging";
 import {
   canonicalDestination, consentFor, crmSender, DAY, deliveryActive, deliveryChannel, deliveryChannels,
   deliveryConfigured, deliveryFlags, deliveryIdentity, deliveryIsCurrent, deliveryNotFound, deliveryOccasion,
@@ -218,10 +218,10 @@ type Intent = {
 function officialContext(profile: Profile): CrmMessageContext {
   return profile.source === "consumer" ? {
     firstName: profile.name.trim().split(/\s+/)[0],
-    links: { shop: siteOrigins.publicShop + "/", contact: siteOrigins.publicShop + "/contact" },
+    links: { shop: siteLinks.publicShop + "/", contact: siteLinks.publicShop + "/contact" },
   } : {
     businessName: profile.name,
-    links: { wholesaleAccount: siteOrigins.wholesale + "/", contact: siteOrigins.publicShop + "/contact" },
+    links: { wholesaleAccount: siteLinks.wholesale + "/", contact: siteLinks.publicShop + "/contact" },
   };
 }
 

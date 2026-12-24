@@ -1341,8 +1341,11 @@ $("#preview-sign-out").addEventListener("click", async () => {
   invalidateBasketReview();
   closeAccountMenu();
   if (session?.me.role !== "wholesale") return SC.signOut();
+  // On staging someone can be signed in as staff here too, and would otherwise see this page reload as the staff preview.
+  const leave = () => setTimeout(goSignIn);
+  if (document.documentElement.dataset.cookiePrefix) window.addEventListener("sc:session-invalid", leave);
   try { await api("/api/wholesale/auth/logout", {}); goSignIn(); }
-  catch (error) { toast(error.message); }
+  catch (error) { window.removeEventListener("sc:session-invalid", leave); toast(error.message); }
 });
 $("#retry-catalogue").addEventListener("click", start);
 window.addEventListener("pageshow", (event) => {

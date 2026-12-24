@@ -12,29 +12,51 @@ export const STAGING: boolean = typeof STRANGERS_STAGING !== "undefined" && STRA
 
 const ROOT = "dev.staffstrangerscoffee.com";
 const PREFIX = "dev_"; // every staging cookie's name starts with this, so a live one can never be taken for it
-const STAGING_ORIGINS = {
-  staff: `https://${ROOT}`, rota: `https://rota.${ROOT}`, admin: `https://admin.${ROOT}`,
-  wholesale: `https://trade.${ROOT}`, shop: `https://shop.${ROOT}`,
-};
-const HOSTS = new Set(Object.values(STAGING_ORIGINS).map(origin => new URL(origin).hostname));
+// Everything on staging is at this one address: the site serves the rota at /rota/, Admin at /admin and ordering at
+// /wholesale/ by itself when they have no addresses of their own, and the shop is put at /shop/ below.
+const SITE = `https://${ROOT}`;
+/** Where the site thinks its shop is. It exists only inside this Worker: nobody can open it. */
+const SHOP = `https://shop.${ROOT}`;
 const LIVE_ORIGINS = {
   staff: "https://staffstrangerscoffee.com", rota: "https://rota.staffstrangerscoffee.com", admin: "https://admin.staffstrangerscoffee.com",
   wholesale: "https://strangerscoffee.trade", shop: "https://preview.staffstrangerscoffee.com", publicShop: "https://strangerscoffee.com",
 };
 
-/** The site's own addresses, for code that writes them into links and checks. `publicShop` is the current online shop. */
-export const siteOrigins = STAGING ? { ...STAGING_ORIGINS, publicShop: STAGING_ORIGINS.shop } : LIVE_ORIGINS;
+/** The site's own addresses, to compare with a request's or a link's. `publicShop` is the current online shop. */
+export const siteOrigins = STAGING ? { staff: SITE, rota: SITE, admin: SITE, wholesale: SITE, shop: SHOP, publicShop: SHOP } : LIVE_ORIGINS;
+/** What a link to each starts with, before its path. */
+export const siteLinks = STAGING ? { wholesale: SITE + "/wholesale", shop: SITE + "/shop", publicShop: SITE + "/shop" } : LIVE_ORIGINS;
 
+// The shop's code, pictures and APIs keep their own paths, which nothing else uses (the same list as isRetailPath in
+// src/platform/routes.ts). Everything else of the shop's is a page, and goes under /shop.
+const SHOP_FILE = /^\/(?:consumer-(?:preview|auth|social|media|product-media)|api\/(?:account|retail)|_releases\/[a-f0-9]{20}\/consumer-preview)(?=[/?#]|$)/;
+const SHOP_PAGE = /^\/(?:coffee|checkout|account|location|about|brewguides|contact|shipping|privacy-policy|terms-conditions|pages)(?=\/|$)/;
+const inShop = (path: string) => path === "/shop" || path.startsWith("/shop/");
+const shopPath = (path: string) => SHOP_FILE.test(path) ? path : "/shop" + path;
+
+// Where each live address's own paths are here. The rest are the same: /orders, /wholesale/terms, /rota/rota.js.
+const HERE: Record<keyof typeof LIVE_ORIGINS, (path: string) => string> = {
+  staff: path => path,
+  rota: path => path === "/" ? "/rota/" : path,
+  admin: path => path === "/" ? "/admin" : path,
+  wholesale: path => /^\/(?:(?:signin|privacy|terms)(?:\.html)?)?$/.test(path) ? "/wholesale" + path : path,
+  shop: shopPath, publicShop: shopPath,
+};
 const FOR_LIVE_HOST = new Map(Object.entries(LIVE_ORIGINS).flatMap(([name, origin]) => {
-  const { hostname } = new URL(origin), ours = name === "publicShop" ? STAGING_ORIGINS.shop : STAGING_ORIGINS[name as keyof typeof STAGING_ORIGINS];
-  return [[hostname, ours], ["www." + hostname, ours]];
+  const { hostname } = new URL(origin), here = HERE[name as keyof typeof HERE];
+  return [[hostname, here], ["www." + hostname, here]] as const;
 }));
 /** Where a link to one of the live site's own addresses goes on staging, or null for any other link. */
 export function stagingLink(link: string): string | null {
   try {
-    const url = new URL(link, "https://relative.invalid"), ours = FOR_LIVE_HOST.get(url.hostname);
-    return ours ? ours + url.pathname + url.search + url.hash : null;
+    const url = new URL(link, "https://relative.invalid"), here = FOR_LIVE_HOST.get(url.hostname);
+    return here ? SITE + here(url.pathname) + url.search + url.hash : null;
   } catch { return null; }
+}
+/** Where a link the shop wrote to itself goes, or null for any other link. */
+function shopLink(link: string): string | null {
+  const path = link.startsWith(SHOP + "/") ? link.slice(SHOP.length) : link;
+  return /^\/(?!\/)/.test(path) ? (path === link ? "" : SITE) + shopPath(path) : null;
 }
 
 /* ---------- nothing leaves staging ---------- */
@@ -66,7 +88,7 @@ if (STAGING) {
   const network = globalThis.fetch.bind(globalThis);
   globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => guardedFetch(network, input, init);
   // For the shop editor's modules, which the browser shares (public/consumer-preview/assets/editor-model.js).
-  Object.assign(globalThis, { strangersShopOrigin: STAGING_ORIGINS.shop });
+  Object.assign(globalThis, { strangersShopOrigin: siteLinks.shop });
   // The other ways out the runtime offers. The site uses none of them (test/staging-config.test.mjs also checks that
   // the build imports no sockets or email module).
   for (const name of ["WebSocket", "EventSource"] as const) {
@@ -129,7 +151,7 @@ async function savedEmails(env: Env, id?: string): Promise<SavedEmail[]> {
 
 /* ---------- cookies ---------- */
 
-// Live's shared cookies have Domain=staffstrangerscoffee.com, so browsers send them to staging's addresses too. Only
+// Live's shared cookies have Domain=staffstrangerscoffee.com, so browsers send them to staging too. Only
 // staging's own names get past here, in either direction. __Host- cookies keep that prefix, which browsers enforce.
 const HOST_PREFIX = "__Host-";
 const stagingName = (name: string) => name.startsWith(HOST_PREFIX) ? HOST_PREFIX + PREFIX + name.slice(HOST_PREFIX.length) : PREFIX + name;
@@ -191,15 +213,6 @@ function safeNext(value: unknown, url: URL): string {
   return "/";
 }
 
-/** The same, on any of staging's addresses. */
-function stagingNext(value: string | null): string {
-  try {
-    const { origin } = new URL(value!);
-    if (Object.values(STAGING_ORIGINS).includes(origin)) return origin + safeNext(value, new URL(origin));
-  } catch { /* not an address */ }
-  return STAGING_ORIGINS.staff + "/";
-}
-
 /** Whose tries these are. One connection has a whole IPv6 /64 of addresses, so its first half is what counts. */
 function caller(ip: string): string {
   if (!ip.includes(":") || ip.includes(".")) return ip || "local";
@@ -243,7 +256,7 @@ async function enter(req: Request, env: Env, url: URL, hooks: Hooks): Promise<Re
   const token = await auth.signToken(env, doorToken(env), { e: Date.now() + DOOR_DAYS * 864e5 });
   const out = new Response(null, { status: 303, headers: {
     // An empty staging site fills itself first.
-    location: seed?.phase === "done" ? next : fillFirst(url.origin + next),
+    location: seed?.phase === "done" ? next : fillFirst(next),
     "cache-control": "no-store",
     "set-cookie": `${DOOR_COOKIE}=${token}; Path=/; Domain=${ROOT}; HttpOnly; Secure; SameSite=Lax; Max-Age=${DOOR_DAYS * 86400}`,
   } });
@@ -295,15 +308,13 @@ const JOBS: Record<string, { label: string; cron: string }> = {
 async function stagingPage(req: Request, env: Env, url: URL, hooks: Hooks, ctx: ExecutionContext, site: Site): Promise<Response> {
   const path = url.pathname, get = req.method === "GET" || req.method === "HEAD";
   if (path === "/staging/strip.css" && get) return new Response(stripCss, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "private, max-age=60" } });
-  // One address for these pages: the diary's, where staff sign in.
-  if (url.origin !== STAGING_ORIGINS.staff) return get ? redirect(STAGING_ORIGINS.staff + path + url.search) : page(noticePage("Not found", ""), 404);
   const { ensureSchema } = await import("./schema");
   await ensureSchema(env);
   if (path === "/staging/data" && get) {
     // Anyone past the door may see who they can sign in as. Only staging's own admin can fill it.
     const [{ sessionUser }, { ADMIN }, seed] = await Promise.all([import("./auth"), import("./stagingLogin"), hooks.sampleData()]);
     const admin = (await sessionUser(req, env))?.id === ADMIN.id;
-    return page(dataPage(await seed.seedStatus(env), admin, stagingNext(url.searchParams.get("next")), seed.sampleStaff, seed.sampleBusinesses), 200, { "content-security-policy":
+    return page(dataPage(await seed.seedStatus(env), admin, safeNext(url.searchParams.get("next"), url), seed.sampleStaff, seed.sampleBusinesses), 200, { "content-security-policy":
       "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'" });
   }
   if (!await seedAllowed(env, req)) {
@@ -347,9 +358,7 @@ async function stagingPage(req: Request, env: Env, url: URL, hooks: Hooks, ctx: 
 
 const redirect = (location: string, status = 302) => new Response(null, { status, headers: { location, "cache-control": "no-store" } });
 
-// The sign-in form can end on another of staging's addresses (the rota's sign-in is the diary's), and browsers check
-// every step of the way there.
-const pagePolicy = `default-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'self' ${Object.values(STAGING_ORIGINS).join(" ")}; base-uri 'none'; frame-ancestors 'none'`;
+const pagePolicy = "default-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 function page(html: string, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(html, { status, headers: {
@@ -361,9 +370,9 @@ function page(html: string, status = 200, headers: Record<string, string> = {}):
 /* ---------- the way in and out ---------- */
 
 // What the site may see of the Worker's settings. A provider's key added to staging by mistake is left out here (and
-// its calls would be refused above).
+// its calls would be refused above), and so is a separate address for one of its parts.
 const SETTINGS = ["DB", "FILES", "ASSETS", "LIVE", "CONSUMER_EDITOR", "QUICKBOOKS_RECEIPTS", "WORKER_VERSION", "STAGING_LOGIN_SALT", "STAGING_LOGIN_HASH",
-  "WRITE_LIMIT_PER_15_MIN", "COOKIE_DOMAIN", "ROTA_HOST", "ADMIN_HOST", "PREVIEW_HOST", "LEGACY_PREVIEW_HOST"] as const;
+  "WRITE_LIMIT_PER_15_MIN", "COOKIE_DOMAIN"] as const;
 const siteSettings = new WeakMap<object, Env>();
 function settingsFor(raw: Env): Env {
   let env = siteSettings.get(raw);
@@ -377,7 +386,7 @@ function settingsFor(raw: Env): Env {
 
 async function respond(req: Request, raw: Env, ctx: ExecutionContext, site: Site, hooks: Hooks): Promise<Response> {
   const url = new URL(req.url);
-  if (!HOSTS.has(url.hostname)) return new Response("Not a staging address.", { status: 404 });
+  if (url.hostname !== ROOT) return new Response("Not a staging address.", { status: 404 });
   if (url.protocol === "http:") { url.protocol = "https:"; return redirect(url.href, 301); }
   if (url.pathname === "/robots.txt") return new Response("User-agent: *\nDisallow: /\n", { headers: { "content-type": "text/plain; charset=utf-8" } });
   if (!hasLogin(raw)) return page(noticePage("Staging is closed", "It has no login. Ask Claude to make one and update staging."), 503);
@@ -392,19 +401,35 @@ async function respond(req: Request, raw: Env, ctx: ExecutionContext, site: Site
   if (cookies) headers.set("cookie", cookies); else headers.delete("cookie");
   let inside = new Request(req, { headers });
   if (url.pathname === "/staging" || url.pathname.startsWith("/staging/")) return leave(await stagingPage(inside, env, url, hooks, ctx, site), req, url);
-  if (req.method === "GET" && isPage(req, url) && (req.headers.get("accept") || "").includes("text/html") && await stillFilling(inside, env, hooks)) return redirect(fillFirst(url.href));
+  if (req.method === "GET" && isPage(req, url) && (req.headers.get("accept") || "").includes("text/html") && await stillFilling(inside, env, hooks)) return redirect(fillFirst(url.pathname + url.search));
   if (req.method === "POST" && /^\/api\/auth\/(?:setup|recover)$/.test(url.pathname)) {
     return Response.json({ code: "permission_denied", message: "Staging has one built-in admin. Ask Claude for a new login." }, { status: 403, headers: { "cache-control": "no-store" } });
   }
   if (req.method === "POST" && /^\/api\/(?:wholesale\/)?auth\/login$/.test(url.pathname)) {
     inside = await (await import("./stagingLogin")).siteLogin(inside, env, url.pathname === "/api/auth/login");
   }
-  return leave(await site.fetch(inside, env, ctx), req, url);
+  if (url.pathname === "/shop") return redirect("/shop/" + url.search);
+  if (["GET", "HEAD"].includes(req.method) && SHOP_PAGE.test(url.pathname)) return redirect("/shop" + url.pathname + url.search);
+  const shop = inShop(url.pathname) || SHOP_FILE.test(url.pathname);
+  return leave(await site.fetch(shop ? forShop(inside) : inside, env, ctx), req, url, shop);
+}
+
+/** The request as the shop would get it at its own address. Another site's Origin or Referer stays as it is. */
+function forShop(req: Request): Request {
+  const inward = (link: string) => {
+    const { origin, pathname, search } = new URL(link);
+    return origin === SITE ? SHOP + (inShop(pathname) ? pathname.slice(5) || "/" : pathname) + search : link;
+  };
+  const headers = new Headers(req.headers), origin = headers.get("origin"), referer = headers.get("referer");
+  if (origin === SITE) headers.set("origin", SHOP);
+  else if (origin === SHOP) headers.set("origin", "null"); // no page has the inside address
+  if (referer && URL.canParse(referer)) headers.set("referer", inward(referer));
+  return new Request(new Request(inward(req.url), req), { headers });
 }
 
 /** Something someone is looking at: not in a frame (the planner, the shop editor), nor HTML a script asked for. */
 const isPage = (req: Request, url: URL) => (req.headers.get("sec-fetch-dest") || "document") === "document" && !url.pathname.startsWith("/api/");
-const fillFirst = (next: string) => `${STAGING_ORIGINS.staff}/staging/data?next=${encodeURIComponent(next)}`;
+const fillFirst = (next: string) => `/staging/data?next=${encodeURIComponent(next)}`;
 
 /** True for staging's own admin while the sample data is part way, as when the page doing it was closed. One that
  *  stopped at a problem lets them past, to put it right. */
@@ -415,8 +440,9 @@ async function stillFilling(req: Request, env: Env, hooks: Hooks): Promise<boole
   return (await sessionUser(req, env))?.id === ADMIN.id;
 }
 
-/** A response from the site, with staging's cookie names and, on a page someone is looking at, the marker. */
-function leave(res: Response, req: Request, url: URL): Response {
+/** A response from the site, with staging's cookie names and, on a page someone is looking at, the marker. `shop`: it is
+ *  the shop's, whose links to itself get /shop. */
+function leave(res: Response, req: Request, url: URL, shop = false): Response {
   if (res.status === 101) return res; // an opened live connection can't be copied
   const out = new Response(res.body, res);
   const cookies = out.headers.getSetCookie();
@@ -426,37 +452,52 @@ function leave(res: Response, req: Request, url: URL): Response {
     if (mapped) out.headers.append("set-cookie", mapped);
     else console.error(JSON.stringify({ event: "staging_cookie_refused", name: cookie.split("=")[0] }));
   }
+  const location = out.headers.get("location");
+  if (shop && location) out.headers.set("location", shopLink(location) ?? location);
   const savedEmail = url.pathname.startsWith("/staging/outbox/") && url.pathname.endsWith("/html"); // shown exactly as it was made
   if (!out.body || savedEmail || !/^text\/html(?:;|$)/i.test(out.headers.get("content-type") || "")) return out;
   out.headers.delete("etag"); out.headers.delete("last-modified");
   const rewriter = new HTMLRewriter().on("html", { element(html) {
     // For the page's own scripts: public/shared/core.js, public/signin.js, Admin's Consumer and CRM pages, the shop editor.
     html.setAttribute("data-cookie-prefix", PREFIX);
-    html.setAttribute("data-shop-origin", STAGING_ORIGINS.shop);
-    html.setAttribute("data-admin-origin", STAGING_ORIGINS.admin);
+    html.setAttribute("data-shop-origin", siteLinks.shop);
+    html.setAttribute("data-admin-origin", siteOrigins.admin);
+    if (shop) html.setAttribute("data-shop-base", "/shop"); // public/consumer-preview/assets/product-paths.js
   } });
   // A page's links to the live site's own addresses lead to staging's instead. Links made by a page's scripts use the
   // attributes above. The shop editor's canvas (/api/) isn't followed and must show what is saved.
   if (!url.pathname.startsWith("/api/")) {
-    for (const [selector, name] of [["a[href], area[href]", "href"], ["form[action]", "action"]]) {
-      rewriter.on(selector, { element(element) { const ours = stagingLink(element.getAttribute(name)!); if (ours) element.setAttribute(name, ours); } });
+    const ours = (link: string) => stagingLink(link) ?? (shop ? shopLink(link) : null);
+    for (const [selector, name] of [["a[href], area[href], link[href]", "href"], ["form[action]", "action"]]) {
+      rewriter.on(selector, { element(element) { const link = ours(element.getAttribute(name)!); if (link) element.setAttribute(name, link); } });
     }
-    let inside = ""; // what is in <noscript> arrives as text, in pieces
-    rewriter.on("noscript", { text(piece) {
-      inside += piece.text;
-      if (!piece.lastInTextNode) { piece.remove(); return; }
-      piece.replace(inside.replace(/(\s(?:href|action)=")([^"]*)/g, (all, start, link) => { const ours = stagingLink(link); return ours ? start + ours : all; }), { html: true });
-      inside = "";
-    } });
+    // What is in <noscript> arrives as text.
+    wholeText(rewriter, "noscript", html => html.replace(/(\s(?:href|action)=")([^"]*)/g, (all, start, link) => { const to = ours(link); return to ? start + to : all; }));
+    if (shop) {
+      // What search engines and link previews read has whole addresses.
+      rewriter.on(`meta[content^="${SHOP}/"]`, { element(meta) { meta.setAttribute("content", shopLink(meta.getAttribute("content")!)!); } });
+      wholeText(rewriter, 'script[type="application/ld+json"]', data => data.replace(new RegExp(SHOP + '/[^"]*', "g"), link => shopLink(link)!));
+    }
   }
   // Staging's admin is built in, so there is no setup code to reset a password with.
-  if (url.origin === STAGING_ORIGINS.staff && url.pathname === "/signin") rewriter.on('[data-go="recover"]', { element(button) { button.setAttribute("hidden", ""); } });
+  if (url.pathname === "/signin") rewriter.on('[data-go="recover"]', { element(button) { button.setAttribute("hidden", ""); } });
   if (isPage(req, url)) {
     rewriter.on("head", { element(head) { head.append('<link rel="stylesheet" href="/staging/strip.css">', { html: true }); } })
-      .on("body", { element(body) { body.prepend(stripHtml(STAGING_ORIGINS), { html: true }); } });
-    if (url.origin === STAGING_ORIGINS.wholesale && url.pathname === "/signin") rewriter.on("#login-intro", { element(intro) { intro.after(tradeHint(STAGING_ORIGINS.staff), { html: true }); } });
+      .on("body", { element(body) { body.prepend(stripHtml(SITE), { html: true }); } });
+    if (url.pathname === "/wholesale/signin") rewriter.on("#login-intro", { element(intro) { intro.after(tradeHint(SITE), { html: true }); } });
   }
   return rewriter.transform(out);
+}
+
+/** Changes all of an element's text, which otherwise comes in pieces. */
+function wholeText(rewriter: HTMLRewriter, selector: string, change: (text: string) => string) {
+  let inside = "";
+  rewriter.on(selector, { text(piece) {
+    inside += piece.text;
+    if (!piece.lastInTextNode) { piece.remove(); return; }
+    piece.replace(change(inside), { html: true });
+    inside = "";
+  } });
 }
 
 type Site = {

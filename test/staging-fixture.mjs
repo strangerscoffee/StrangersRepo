@@ -12,9 +12,10 @@ export function makeLogin() {
   return { password, kept: { salt, hash: "p10000:" + pbkdf2Sync(password, salt, 10000, 32, "sha256").toString("hex") } };
 }
 export const LOGIN = makeLogin(), PASSWORD = LOGIN.password;
-export const origins = {
-  diary: "https://dev.staffstrangerscoffee.com", rota: "https://rota.dev.staffstrangerscoffee.com", admin: "https://admin.dev.staffstrangerscoffee.com",
-  wholesale: "https://trade.dev.staffstrangerscoffee.com", shop: "https://shop.dev.staffstrangerscoffee.com",
+export const ORIGIN = "https://dev.staffstrangerscoffee.com";
+/** The six addresses, as the owner asked for them. */
+export const places = {
+  diary: ORIGIN + "/", orders: ORIGIN + "/orders", rota: ORIGIN + "/rota/", admin: ORIGIN + "/admin", wholesale: ORIGIN + "/wholesale/", shop: ORIGIN + "/shop/",
 };
 
 export const bundleWorker = (define) => build({
@@ -53,7 +54,7 @@ export async function startStaging({ vars = {}, https = false, assets = ROOT + "
   let door = "", admin = "";
   const fetchAt = (url, { cookie = door, headers = {}, ...init } = {}) =>
     runtime.dispatchFetch(url, { redirect: "manual", ...init, headers: { ...(cookie ? { cookie } : {}), ...headers } });
-  const enter = (password, { username = "strangers", origin = origins.diary, next = "/", headers = {} } = {}) => fetchAt(origin + "/staging/door", {
+  const enter = (password, { username = "strangers", origin = ORIGIN, next = "/", headers = {} } = {}) => fetchAt(origin + "/staging/door", {
     method: "POST", cookie: "", headers: { origin, "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams({ username, password, next }).toString(),
   });
   const json = async (method, url, body, cookie = door, headers = {}) => {
@@ -77,4 +78,22 @@ export async function startStaging({ vars = {}, https = false, assets = ROOT + "
 /** One cookie a response sets (not one it clears), as name=value. */
 export function pair(response, name) {
   return response.headers.getSetCookie().filter((c) => c.startsWith(name + "=") && !/max-age=0/i.test(c)).pop()?.split(";")[0];
+}
+
+/** What went wrong on a browser's pages: a script or console error, a file that didn't load, or anything asked for
+ *  from an address other than staging's. */
+export function watch(context) {
+  const faults = [], files = ["stylesheet", "script", "image", "font", "media", "manifest"];
+  const on = (request) => { try { return request.frame().url(); } catch { return "a closed page"; } };
+  context.on("weberror", (error) => faults.push(`${error.page()?.url()} ${error.error().message}`));
+  context.on("console", (message) => {
+    // The browser's own line for a refused request: what matters of those is checked below.
+    if (/^Failed to load resource/.test(message.text())) return;
+    if (message.type() === "error" || /Content Security Policy/i.test(message.text())) faults.push(`${message.page()?.url()} ${message.text()}`);
+  });
+  context.on("request", (request) => { const { protocol, origin } = new URL(request.url()); if (/^http/.test(protocol) && origin !== ORIGIN) faults.push(`${on(request)} asked for ${request.url()}`); });
+  // Not 503: that is a provider staging refuses to call (shop accounts, support enquiries), and the pages say so.
+  context.on("response", (response) => { if (response.status() === 500 || response.status() >= 400 && files.includes(response.request().resourceType())) faults.push(`${on(response.request())} ${response.status()} ${response.url()}`); });
+  context.on("requestfailed", (request) => { if (request.failure()?.errorText !== "net::ERR_ABORTED") faults.push(`${on(request)} ${request.failure()?.errorText} ${request.url()}`); });
+  return faults;
 }

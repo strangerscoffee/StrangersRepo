@@ -133,7 +133,7 @@ test('staging must be serving exactly this commit', async () => {
   await assert.rejects(readStagingRelease(address, staging(marker, 200)), /didn't ask for its login/);
   for (const page of ['', marker + marker, '<meta name="sc-release" content="abc">']) await assert.rejects(readStagingRelease(address, staging(page)), /doesn't say which version/);
   asked.length = 0;
-  for (const live of ['https://staffstrangerscoffee.com', 'https://strangerscoffee.trade', 'https://admin.staffstrangerscoffee.com', 'http://dev.staffstrangerscoffee.com', 'https://dev.staffstrangerscoffee.com.example.com']) {
+  for (const live of ['https://staffstrangerscoffee.com', 'https://strangerscoffee.trade', 'https://admin.staffstrangerscoffee.com', 'http://dev.staffstrangerscoffee.com', 'https://dev.staffstrangerscoffee.com.example.com', 'https://rota.dev.staffstrangerscoffee.com']) {
     await assert.rejects(readStagingRelease(live, staging(marker)), /only reads https:\/\/dev\.staffstrangerscoffee\.com/);
   }
   assert.deepEqual(asked, [], 'a live address is never asked');

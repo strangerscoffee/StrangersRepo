@@ -79,7 +79,7 @@ export function checkMain(root, commit) {
 /** The commit staging says it is serving, read from the sign-in form anyone gets. */
 export async function readStagingRelease(address, request = fetch) {
   const url = new URL(address);
-  if (url.protocol !== 'https:' || url.port || url.username || (url.hostname !== STAGING && !url.hostname.endsWith('.' + STAGING))) throw new Error(`--url only reads https://${STAGING}.`);
+  if (url.protocol !== 'https:' || url.port || url.username || url.hostname !== STAGING) throw new Error(`--url only reads https://${STAGING}.`);
   const page = await request(new URL('/', url), { redirect: 'manual', signal: AbortSignal.timeout(20000), headers: { accept: 'text/html' } });
   const html = await page.text();
   if (page.status === 503) throw new Error('Staging is closed or unavailable (it answered 503).');

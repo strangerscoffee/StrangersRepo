@@ -1,6 +1,6 @@
 import { restockPath } from './restock-plan.js';
 import { originalProduct, products } from './products.js';
-import { productFromPath, productPath } from './product-paths.js';
+import { productFromPath, productPath, shopPath } from './product-paths.js';
 import { brewLinkLabel, brewRecipes, brewRecommendation, brewTitle, originPhotoAlts, productContent, productDescription, productPhotoLabel } from './product-content.js';
 import { escapeHtml as html } from './html.js';
 import { noteDrawing } from './note-drawings.js';
@@ -372,7 +372,7 @@ function setupRecipe(page, selected, focused) {
       photo.width = recipe.width;
       photo.height = recipe.height;
     }
-    if (guide.getAttribute('href') === '/brewguides/#' + previous) guide.href = '/brewguides/#' + method;
+    if (shopPath(guide.getAttribute('href')) === '/brewguides/#' + previous) guide.href = '/brewguides/#' + method;
     buttons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.brewMethod === method)));
     title.textContent = recipe.name;
     stats.innerHTML = brewStats(recipe);
@@ -428,7 +428,7 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
   if (story?.open && newStory) newStory.open = true;
   if (focusedStory || previousLink) {
     const group = ['[data-product-flight-section]', '[data-product-related-section]'].find(selector => previousLink?.closest(selector)) ?? '';
-    const sameLink = previousLink && [...page.querySelectorAll(`${group} a`)].find(link => link.href === previousLink.href);
+    const sameLink = previousLink && [...page.querySelectorAll(`${group} a`)].find(link => link.getAttribute('href') === shopPath(previousLink.getAttribute('href')));
     const target = sameLink || (focusedStory && newStory?.querySelector('summary')) || page.querySelector('.retail-product-crumb a');
     target?.focus({ preventScroll: true });
   }

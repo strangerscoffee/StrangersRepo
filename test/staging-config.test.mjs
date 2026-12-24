@@ -9,10 +9,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkRun, checkStaging, cleanEnvironment, readLogin, readProduction, STAGING_BRANCH, stagingConfig, waitForStaging } from "../scripts/deploy-staging.mjs";
 import { ROOT } from "./harness.mjs";
-import { bundleWorker, LOGIN, origins, pair, PASSWORD, startStaging } from "./staging-fixture.mjs";
+import { bundleWorker, LOGIN, ORIGIN, pair, PASSWORD, startStaging } from "./staging-fixture.mjs";
 
 const production = await readProduction();
-const HOSTS = Object.values(origins).map((origin) => new URL(origin).hostname);
+const HOST = new URL(ORIGIN).hostname;
 const make = (change = () => {}) => { const config = stagingConfig(production, LOGIN.kept); change(config); return config; };
 const refused = (message, change, env) => assert.throws(() => checkStaging(make(change), production, env), message);
 const cli = (args, env = {}) => spawnSync(process.execPath, [ROOT + "/scripts/deploy-staging.mjs", ...args], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env } });
@@ -33,12 +33,12 @@ async function copy(t) {
   await writeFile(join(app, "node_modules/wrangler/bin/wrangler.js"), 'const fs = require("node:fs");' + note + 'const config = JSON.parse(fs.readFileSync(file, "utf8"));console.log("Uploaded", process.env.CLOUDFLARE_API_TOKEN, config.vars.STAGING_LOGIN_SALT, config.vars.STAGING_LOGIN_HASH.slice(0, 35) + "...");');
   return { folder, app };
 }
-/** A module that answers for the Cloudflare account and for staging's addresses, and refuses every other request. */
+/** A module that answers for the Cloudflare account and for staging's address, and refuses every other request. */
 const standIn = ({ api, sha }) => new URL("data:text/javascript," + encodeURIComponent(`
   const answers = ${JSON.stringify(api)}, account = "https://api.cloudflare.com/client/v4/accounts/${"0".repeat(32)}/";
   globalThis.fetch = async (url, options = {}) => {
     url = String(url);
-    if (${JSON.stringify(HOSTS)}.some((host) => url === "https://" + host + "/")) return new Response('<meta name="sc-release" content="${sha}"><form action="/staging/door"><input name="password">', { status: 401 });
+    if (url === ${JSON.stringify(ORIGIN + "/")}) return new Response('<meta name="sc-release" content="${sha}"><form action="/staging/door"><input name="password">', { status: 401 });
     const path = url.slice(account.length);
     if (!url.startsWith(account) || (options.method ?? "GET") !== "GET" || !(path in answers)) throw new Error("Unexpected request: " + path);
     if (options.redirect !== "error" || options.headers.authorization !== "Bearer made-up-token-value") throw new Error("Unexpected credentials");
@@ -48,14 +48,17 @@ const standIn = ({ api, sha }) => new URL("data:text/javascript," + encodeURICom
     return typeof answer === "number" ? Response.json({ success: false, errors: [{ code: 10000 }] }, { status: answer }) : Response.json({ success: true, result: answer });
   };`)).href;
 
-test("staging has its own Worker, addresses, database and files, and nothing of the live site's", () => {
+test("staging has its own Worker, one address, its own database and files, and nothing of the live site's", () => {
   const config = checkStaging(make(), production, {});
   assert.equal(config.name, "strangers-staging");
   assert.deepEqual(config.d1_databases, [{ binding: "DB", database_name: "strangers-staging" }]);
   assert.deepEqual(config.kv_namespaces, [{ binding: "FILES" }]);
   assert.deepEqual(config.triggers, { crons: [] });
   assert.equal(config.workers_dev, false); assert.equal(config.preview_urls, false);
-  assert.deepEqual(config.routes.map((r) => r.pattern), ["dev", "rota.dev", "admin.dev", "trade.dev", "shop.dev"].map((h) => h + ".staffstrangerscoffee.com"));
+  assert.deepEqual(config.routes, [{ pattern: "dev.staffstrangerscoffee.com", custom_domain: true }]);
+  // With none of these the site serves everything at one address. Live keeps all four.
+  for (const name of ["ROTA_HOST", "ADMIN_HOST", "PREVIEW_HOST", "LEGACY_PREVIEW_HOST"]) { assert.equal(name in config.vars, false, name); assert.ok(production.vars[name], name); }
+  assert.equal(config.vars.COOKIE_DOMAIN, "dev.staffstrangerscoffee.com");
   for (const key of ["browser", "ai", "queues", "services", "send_email", "secrets_store_secrets", "tail_consumers", "r2_buckets", "build", "env"]) assert.equal(key in config, false, key);
 
   // No live variable's value, store or address appears anywhere, apart from the settings the two share on purpose.
@@ -79,10 +82,13 @@ test("a new setting in the live config isn't carried into staging", () => {
 test("it refuses anything that could touch the live site", () => {
   refused(/live Worker/, (c) => { c.name = production.name; });
   refused(/must be called strangers-staging/, (c) => { c.name = "something-else"; });
-  for (const { pattern } of production.routes) refused(/live address/, (c) => { c.routes[2].pattern = pattern; });
-  for (const pattern of ["example.com", "staging.staffstrangerscoffee.com", "xdev.staffstrangerscoffee.com", "dev.staffstrangerscoffee.com.example.com", "dev.staffstrangerscoffee.com/*", "*.dev.staffstrangerscoffee.com"]) refused(/not dev\.staffstrangerscoffee\.com or an address under it/, (c) => { c.routes[1].pattern = pattern; });
-  refused(/plain custom domain/, (c) => { c.routes[1] = { pattern: "rota.dev.staffstrangerscoffee.com", zone_name: "staffstrangerscoffee.com" }; });
-  refused(/no addresses/, (c) => { c.routes = []; });
+  for (const { pattern } of production.routes) refused(/live address/, (c) => { c.routes[0].pattern = pattern; });
+  for (const pattern of ["example.com", "staging.staffstrangerscoffee.com", "xdev.staffstrangerscoffee.com", "dev.staffstrangerscoffee.com.example.com", "dev.staffstrangerscoffee.com/*", "*.dev.staffstrangerscoffee.com", "rota.dev.staffstrangerscoffee.com", "shop.dev.staffstrangerscoffee.com"]) {
+    refused(/not dev\.staffstrangerscoffee\.com\./, (c) => { c.routes[0].pattern = pattern; });
+    refused(/must have one address/, (c) => { c.routes.push({ pattern, custom_domain: true }); });
+  }
+  refused(/plain custom domain/, (c) => { c.routes[0] = { pattern: "dev.staffstrangerscoffee.com", zone_name: "staffstrangerscoffee.com" }; });
+  for (const routes of [[], undefined]) refused(/must have one address/, (c) => { c.routes = routes; });
   refused(/live database/, (c) => { c.d1_databases[0].database_name = production.d1_databases[0].database_name; });
   // Live ids aren't in wrangler.jsonc (Cloudflare provisions them), but would be refused if they were.
   const withIds = { ...production, d1_databases: [{ binding: "DB", database_name: "live", database_id: "live-db" }], kv_namespaces: [{ binding: "FILES", id: "live-kv" }] };
@@ -95,6 +101,7 @@ test("it refuses anything that could touch the live site", () => {
   refused(/staging switch/, (c) => { c.define = {}; });
   for (const key of ["ai", "browser", "queues", "services", "send_email"]) refused(new RegExp(`"${key}" doesn't belong`), (c) => { c[key] = {}; });
   refused(/variable WHATSAPP_PHONE_NUMBER_ID doesn't belong/, (c) => { c.vars.WHATSAPP_PHONE_NUMBER_ID = "1"; });
+  for (const name of ["ROTA_HOST", "ADMIN_HOST", "PREVIEW_HOST", "LEGACY_PREVIEW_HOST"]) refused(new RegExp(`variable ${name} doesn't belong`), (c) => { c.vars[name] = "rota.dev.staffstrangerscoffee.com"; });
   refused(/variable RESEND_API_KEY doesn't belong/, (c) => { c.vars.RESEND_API_KEY = "re_made_up"; });
 });
 
@@ -186,7 +193,7 @@ test("a new password is saved privately outside the repository, never shown, onl
     await site.setLogin(login);
     const opened = await site.enter(password); assert.equal(opened.status, 303);
     const door = pair(opened, "dev_staging_door");
-    assert.equal((await site.json("POST", origins.diary + "/api/auth/login", { username: "strangers", password }, door)).status, 200);
+    assert.equal((await site.json("POST", ORIGIN + "/api/auth/login", { username: "strangers", password }, door)).status, 200);
     assert.equal((await site.enter(PASSWORD)).status, 401);
   } finally { await site.stop(); }
 
@@ -207,13 +214,13 @@ const hostile = {
 /** The Cloudflare account before staging exists: live has its addresses, and nothing else is there. */
 const empty = {
   "workers/domains?enabled=true&hostname=staffstrangerscoffee.com": [{ enabled: true, hostname: "staffstrangerscoffee.com", service: "strangersrepo" }],
-  ...Object.fromEntries(HOSTS.map((host) => ["workers/domains?hostname=" + host, []])),
+  ["workers/domains?hostname=" + HOST]: [],
   "workers/scripts/strangersrepo/settings": { bindings: [{ type: "d1", name: "DB", id: "LIVE-DB" }, { type: "kv_namespace", name: "FILES", namespace_id: "live-files" }] },
   "d1/database/strangers-staging": 404, "workers/scripts/strangers-staging/settings": 404, "storage/kv/namespaces?per_page=100": [{ id: "live-files", title: "strangersrepo-files" }],
 };
 /** And once it does. */
 const there = {
-  ...empty, ...Object.fromEntries(HOSTS.map((host) => ["workers/domains?hostname=" + host, [{ enabled: true, hostname: host, service: "strangers-staging" }]])),
+  ...empty, ["workers/domains?hostname=" + HOST]: [{ enabled: true, hostname: HOST, service: "strangers-staging" }],
   "d1/database/strangers-staging": { uuid: "staging-db", name: "strangers-staging" },
   "workers/scripts/strangers-staging/settings": { bindings: [{ type: "d1", name: "DB", id: "staging-db" }, { type: "kv_namespace", name: "FILES", namespace_id: "staging-files" }] },
 };
@@ -239,7 +246,7 @@ test("a push to staging's branch deploys strangers-staging and nothing else, how
     assert.match(file, /^\.\/\.wrangler\.staging-\d+\.json$/);
     assert.deepEqual(given, { script: "wrangler.js", args: ["deploy", "--config", file], env: { ...kept, CLOUDFLARE_API_TOKEN: TOKEN }, tty: false });
     assert.deepEqual(config, JSON.parse(JSON.stringify(make())));
-    assert.equal(config.name, "strangers-staging"); assert.deepEqual(config.routes.map((route) => route.pattern).sort(), [...HOSTS].sort());
+    assert.equal(config.name, "strangers-staging"); assert.deepEqual(config.routes.map((route) => route.pattern), [HOST]);
     assert.match(stdout, new RegExp(`STAGING IS READY \\(${sha.slice(0, 8)}\\)\nhttps://dev\\.staffstrangerscoffee\\.com\n$`));
     for (const secret of [TOKEN, ACCOUNT, LOGIN.kept.salt, LOGIN.kept.hash.slice(0, 20), LOGIN.kept.hash.slice(7, 20)]) assert.ok(!(stdout + stderr).includes(secret));
     assert.equal(readdirSync(app).some((name) => name.startsWith(".wrangler.staging")), false, "cleared up");
@@ -273,10 +280,10 @@ test("other databases in the account don't stop a first run", async (t) => {
 
 test("nothing is built or deployed if an address, database or file store is another Worker's, or Cloudflare can't say", async (t) => {
   const { app, build } = await checkout(t);
-  const shop = "workers/domains?hostname=shop.dev.staffstrangerscoffee.com", live = "workers/scripts/strangersrepo/settings", d1 = "d1/database/strangers-staging", own = "workers/scripts/strangers-staging/settings";
+  const address = "workers/domains?hostname=" + HOST, live = "workers/scripts/strangersrepo/settings", d1 = "d1/database/strangers-staging", own = "workers/scripts/strangers-staging/settings";
   const cases = [
-    [{ [shop]: [{ hostname: "shop.dev.staffstrangerscoffee.com", service: "strangersrepo" }] }, /shop\.dev\.staffstrangerscoffee\.com belongs to another Worker \(strangersrepo\)/],
-    [{ [shop]: [{ hostname: "Shop.dev.staffstrangerscoffee.com", service: "something-else", enabled: false }] }, /belongs to another Worker \(something-else\)/],
+    [{ [address]: [{ hostname: HOST, service: "strangersrepo" }] }, /not deployed\. dev\.staffstrangerscoffee\.com belongs to another Worker \(strangersrepo\)/],
+    [{ [address]: [{ hostname: "Dev.staffstrangerscoffee.com", service: "something-else", enabled: false }] }, /belongs to another Worker \(something-else\)/],
     [{ "workers/domains?enabled=true&hostname=staffstrangerscoffee.com": [{ enabled: true, hostname: "staffstrangerscoffee.com", service: "strangers-staging" }] }, /has the live site's address/],
     [{ "workers/domains?enabled=true&hostname=staffstrangerscoffee.com": [] }, /Could not identify the deployed production Worker/],
     [{ [d1]: { uuid: "live-db", name: "strangers-staging" } }, /Staging's database is the live site's/],
@@ -286,7 +293,7 @@ test("nothing is built or deployed if an address, database or file store is anot
     [{ [live]: { bindings: [{ type: "d1", name: "DB", id: "live-db" }] } }, /which database and files the live site uses/],
     [{ [d1]: 403 }, /edit the token strangersrepo builds with, and add: Account, D1, Edit/],
     ...Object.keys(there).filter((path) => path !== d1).map((path) => [{ [path]: 403 }, /Cloudflare could not read .* \(HTTP 403/]),
-    [{ [live]: 404 }, /could not read the live site's database and files/], [{ [d1]: [] }, /Staging's database/], [{ [d1]: 500 }, /could not read staging's database/], [{ [shop]: null }, /which Worker has shop\.dev/],
+    [{ [live]: 404 }, /could not read the live site's database and files/], [{ [d1]: [] }, /Staging's database/], [{ [d1]: 500 }, /could not read staging's database/], [{ [address]: null }, /which Worker has dev\./],
   ];
   for (const [change, message] of cases) {
     const base = "storage/kv/namespaces?per_page=100" in change ? empty : there;
@@ -298,8 +305,8 @@ test("nothing is built or deployed if an address, database or file store is anot
 });
 
 test("an address taken while the browser files were being built still stops it", async (t) => {
-  const { app, build } = await checkout(t), shop = "workers/domains?hostname=shop.dev.staffstrangerscoffee.com";
-  const { status, stderr } = build({ ...there, [shop]: { next: [there[shop], [{ hostname: "shop.dev.staffstrangerscoffee.com", service: "strangersrepo" }]] } });
+  const { app, build } = await checkout(t), address = "workers/domains?hostname=" + HOST;
+  const { status, stderr } = build({ ...there, [address]: { next: [there[address], [{ hostname: HOST, service: "strangersrepo" }]] } });
   assert.equal(status, 1); assert.match(stderr, /belongs to another Worker/);
   assert.deepEqual((await seen(app)).map((one) => one.script), ["build-assets.mjs"]);
 });
@@ -313,7 +320,7 @@ test("the last look refuses any other config, argument or setting", async (t) =>
     return checkRun({ file, args, env: { ...env, ...extra } }, production, LOGIN.kept, files);
   };
   await look();
-  for (const change of [(c) => { c.name = "strangersrepo"; }, (c) => { c.routes.push({ pattern: "extra.dev.staffstrangerscoffee.com", custom_domain: true }); }, (c) => { c.vars.EXTRA = "1"; }, (c) => { c.kv_namespaces[0].id = "other"; }, (c) => { c.account_id = "x"; }]) await assert.rejects(look({ change }), /changed after they were checked/);
+  for (const change of [(c) => { c.name = "strangersrepo"; }, (c) => { c.vars.ROTA_HOST = "rota.dev.staffstrangerscoffee.com"; }, (c) => { c.routes.push({ pattern: "extra.dev.staffstrangerscoffee.com", custom_domain: true }); }, (c) => { c.vars.EXTRA = "1"; }, (c) => { c.kv_namespaces[0].id = "other"; }, (c) => { c.account_id = "x"; }]) await assert.rejects(look({ change }), /changed after they were checked/);
   for (const args of [["deploy"], ["deploy", "--config", "wrangler.jsonc"], ["deploy", "--config", file, "--name", "strangersrepo"], ["versions", "upload", "--config", file], ["deploy", "--config", file, "--dry-run"]]) await assert.rejects(look({ args }), /something else to do/, args.join(" "));
   for (const [name, value] of Object.entries({ WRANGLER_CI_OVERRIDE_NAME: "strangersrepo", WRANGLER_CI_MATCH_TAG: "x", CLOUDFLARE_ENV: "x", NODE_OPTIONS: "--import x", WRANGLER_SEND_METRICS: "true", SETUP_CODE: "s" })) await assert.rejects(look({ extra: { [name]: value } }), new RegExp("don't belong in staging's build: " + name), name);
   await assert.rejects(look({ files: "left-behind" }), /changed after/);
@@ -356,25 +363,27 @@ test("when Wrangler fails, the last lines say what to do, without a secret", asy
     assert.match(stderr, /STAGING NEEDS ATTENTION\. The live site was not touched\.\nStaging was not deployed\./);
     assert.ok(!(stdout + stderr).includes(TOKEN) && !(stdout + stderr).includes(ACCOUNT)); assert.doesNotMatch(stderr, /\n\s+at /);
   }
-  // It puts the version on staging first, and the addresses and schedule after.
+  // It puts the version on staging first, and the address and schedule after.
   const late = await fail("Uploaded 3 of 5 assets\nUploaded strangers-staging (4.08 sec)\nA request to the Cloudflare API (/accounts/x/workers/scripts/strangers-staging/domains/records) failed.\n  Authentication error [code: 10000]");
   assert.equal(late.status, 1); assert.doesNotMatch(late.stderr, /was not deployed/);
   assert.match(late.stderr, /not touched\.\nThe new version is on staging, but setting it up didn't finish\. .*Zone, Workers Routes, Edit/);
   assert.match((await fail("Uploaded 3 of 5 assets\nfailed")).stderr, /Staging was not deployed/);
 });
 
-test("after deploying it waits for all five addresses to show this version's sign-in form", async () => {
+test("after deploying it waits for the address to show this version's sign-in form", async () => {
   const sha = "a".repeat(40), page = (release, status = 401) => new Response(`<meta name="sc-release" content="${release}"><form action="/staging/door"><input name="password">`, { status });
-  const wait = async (answer, tries = 3) => { const pauses = [], asked = []; const left = await waitForStaging(sha, { tries, pause: async (ms) => { pauses.push(ms); }, request: async (url) => { asked.push(url); return answer(new URL(url).hostname, pauses.length); } }); return { left, pauses, asked }; };
-  const at = await wait(() => page(sha));
-  assert.deepEqual([at.left, at.pauses, at.asked.sort()], [[], [], HOSTS.map((host) => `https://${host}/`).sort()]);
+  const wait = async (answer, tries = 3) => { const pauses = [], asked = []; const wrong = await waitForStaging(sha, { tries, pause: async (ms) => { pauses.push(ms); }, request: async (url) => { asked.push(url); return answer(pauses.length); } }); return { wrong, pauses, asked }; };
+  assert.deepEqual(await wait(() => page(sha)), { wrong: null, pauses: [], asked: [ORIGIN + "/"] });
   // The new version and a new certificate both take a moment.
-  const slow = await wait((host, turn) => { if (turn === 0) throw new Error("certificate"); return page(turn === 1 ? "b".repeat(40) : sha); });
-  assert.deepEqual([slow.left, slow.pauses.length], [[], 2]);
-  const never = await wait((host) => { if (host.startsWith("shop.")) throw new Error("certificate"); if (host.startsWith("rota.")) return new Response("", { status: 525 }); return page(sha); });
-  assert.deepEqual(never.left.map(({ host, waiting }) => [host, waiting]), [["rota.dev.staffstrangerscoffee.com", true], ["shop.dev.staffstrangerscoffee.com", true]]);
-  assert.match((await wait(() => page("b".repeat(40)))).left[0].why, /another version/);
-  assert.match((await wait(() => new Response("Staging is closed", { status: 503 }))).left[0].why, /answered 503 without the sign-in form/);
+  const slow = await wait((turn) => { if (turn === 0) throw new Error("certificate"); return page(turn === 1 ? "b".repeat(40) : sha); });
+  assert.deepEqual([slow.wrong, slow.pauses.length], [null, 2]);
+  for (const never of [() => { throw new Error("certificate"); }, () => new Response("", { status: 525 })]) {
+    const { wrong, pauses, asked } = await wait(never);
+    assert.deepEqual([wrong, pauses.length, asked.length], [{ waiting: true }, 2, 3]);
+  }
+  assert.match((await wait(() => page("b".repeat(40)))).wrong.why, /another version/);
+  assert.match((await wait(() => new Response("Staging is closed", { status: 503 }))).wrong.why, /answered 503 without the sign-in form/);
+  assert.match((await wait(() => page(sha, 200))).wrong.why, /answered 200/);
 });
 
 test("deploying by hand makes the same checks and gives Wrangler the same clean settings", async (t) => {
@@ -405,6 +414,19 @@ test("the live config and its deploy command have no staging switch", async () =
   for (const file of ["wrangler.jsonc", "scripts/deploy-production.mjs"]) assert.doesNotMatch(await readFile(ROOT + "/" + file, "utf8"), /STRANGERS_STAGING/, file);
   // One module reads it.
   assert.equal(execFileSync("grep", ["-rl", "STRANGERS_STAGING", "src", "public"], { cwd: ROOT, encoding: "utf8" }).trim(), "src/staging.ts");
+});
+
+test("on the live site every address is what it was, and its handlers are the site's own", async () => {
+  const live = await import("../src/staging.ts"), addresses = {
+    staff: "https://staffstrangerscoffee.com", rota: "https://rota.staffstrangerscoffee.com", admin: "https://admin.staffstrangerscoffee.com",
+    wholesale: "https://strangerscoffee.trade", shop: "https://preview.staffstrangerscoffee.com", publicShop: "https://strangerscoffee.com",
+  };
+  assert.equal(live.STAGING, false);
+  assert.deepEqual(live.siteOrigins, addresses); assert.deepEqual(live.siteLinks, addresses);
+  assert.equal(globalThis.strangersShopOrigin, undefined);
+  const site = { fetch() {}, scheduled() {}, queue() {}, email() {} };
+  assert.equal(live.stagingSite(site), site);
+  assert.deepEqual(production.routes.map((route) => route.pattern).sort(), ["admin.staffstrangerscoffee.com", "preview.staffstrangerscoffee.com", "rota.staffstrangerscoffee.com", "staffstrangerscoffee.com", "strangerscoffee.trade", "www.staffstrangerscoffee.com", "www.strangerscoffee.trade"]);
 });
 
 test("neither build can open a socket or send mail through Cloudflare, and the live one holds no staging address", async () => {

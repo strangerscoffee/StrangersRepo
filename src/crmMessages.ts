@@ -1,6 +1,6 @@
 import { esc } from "./email/templates";
 import { crmHeroAlt, messageTemplates, type MessageChannel, type MessageCopy, type MessageOccasion, type MessageValues } from "./crmMessageContent";
-import { siteOrigins } from "./staging";
+import { siteLinks, siteOrigins } from "./staging";
 
 export interface CrmMessageContext {
   firstName?: string;
@@ -46,11 +46,12 @@ export const crmOccasions: MessageOccasion[] = messageTemplates.map(({id, label,
   ({ id, label, group, channels: [...channels], marketing, description }));
 
 const BRAND = "Strangers Coffee Company";
-const { publicShop: RETAIL, shop: RETAIL_PREVIEW, wholesale: WHOLESALE, admin: ADMIN } = siteOrigins;
+const { publicShop: RETAIL, shop: RETAIL_PREVIEW, wholesale: WHOLESALE } = siteLinks;
+const ADMIN = siteOrigins.admin;
 const MEDIA_PATH = "/admin/crm-media/";
 const MEDIA = ADMIN + MEDIA_PATH;
 const LOGO = MEDIA + "mark.png";
-const retailOrigins = new Set([RETAIL, RETAIL.replace("https://", "https://www."), RETAIL_PREVIEW]);
+const retailOrigins = new Set([RETAIL, RETAIL.replace("https://", "https://www."), RETAIL_PREVIEW].map(link => new URL(link).origin));
 
 const FOREST = "#103b2c", INK = "#123d2d", TEXT = "#314639", MUTED = "#506254";
 const PAPER = "#fdf8e9", BASE = "#f4f2e7", LINE = "#dcded2";
@@ -71,7 +72,7 @@ function checkedUrl(value: unknown, allow: (url: URL) => boolean): string | unde
 
 const publicPath = (url: URL) => !/^\/(?:api|admin|orders|rota|crm)(?:\/|$)/i.test(decodeURIComponent(url.pathname));
 const retailLink = (value?: string) => checkedUrl(value, url => retailOrigins.has(url.origin) && publicPath(url));
-const wholesaleLink = (value?: string) => checkedUrl(value, url => url.origin === WHOLESALE && publicPath(url));
+const wholesaleLink = (value?: string) => checkedUrl(value, url => url.origin === siteOrigins.wholesale && publicPath(url));
 const trackingLink = (value?: string) => checkedUrl(value, url =>
   (url.origin === "https://www.royalmail.com" && /^\/track-your-item\/?$/.test(url.pathname)) ||
   (url.origin === "https://www.parcelforce.com" && /^\/track-trace\/?$/.test(url.pathname)));

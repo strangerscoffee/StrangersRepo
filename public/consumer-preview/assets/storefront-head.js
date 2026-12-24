@@ -15,6 +15,26 @@
   const deviceScheme = matchMedia('(prefers-color-scheme: dark)');
   const deviceMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const connection = navigator.connection;
+  // Staging keeps the shop's pages under /shop (product-paths.js has the same). Links made by the page's scripts,
+  // or saved in the shop editor, get the base here.
+  const shopBase = root.dataset.shopBase || '';
+  const shopPath = path => path.startsWith(shopBase + '/') ? path.slice(shopBase.length) : path;
+  if (shopBase) {
+    const baseLink = link => {
+      const href = link.getAttribute('href');
+      if (/^\/(?!\/|api\/|consumer-)/.test(href) && shopPath(href) === href) link.setAttribute('href', shopBase + href);
+    };
+    new MutationObserver(records => {
+      for (const { target, type, addedNodes } of records) {
+        if (type === 'attributes') { if (target.matches('a')) baseLink(target); }
+        else for (const node of addedNodes) {
+          if (node.nodeType !== Node.ELEMENT_NODE) continue;
+          if (node.matches('a')) baseLink(node);
+          node.querySelectorAll('a').forEach(baseLink);
+        }
+      }
+    }).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
+  }
   const privatePage = path => /^\/(?:account|checkout)(?:\/|$)/.test(path);
   const editorialRoutes = new Set(['/brewguides/', '/location/', '/about/']);
   const productPage = path => path.startsWith('/coffee/p/');
@@ -55,7 +75,7 @@
     const paused = deviceMotion.matches || connection?.saveData || root.hasAttribute('data-consumer-canvas');
     root.dataset.scheme = dark ? 'dark' : 'light';
     root.dataset.motion = paused ? 'paused' : 'running';
-    const animateNavigation = !paused && !privatePage(location.pathname);
+    const animateNavigation = !paused && !privatePage(shopPath(location.pathname));
     if (transitionSheet && transitionsEnabled !== animateNavigation) {
       transitionsEnabled = animateNavigation;
       transitionSheet.replaceSync(animateNavigation ? '@view-transition { navigation: auto; }' : '@view-transition { navigation: none; }');
@@ -250,7 +270,8 @@
   }
 
   function preparePrefetch() {
-    if (!HTMLScriptElement.supports?.('speculationrules') || root.hasAttribute('data-consumer-canvas') ||
+    // Not on staging: the rule below is fixed, and names the live paths.
+    if (shopBase || !HTMLScriptElement.supports?.('speculationrules') || root.hasAttribute('data-consumer-canvas') ||
         /^\/(?:account|checkout)\//.test(location.pathname) ||
         document.body.hasAttribute('data-retail-signed-in')) return;
     const publicPaths = new Set(['/coffee/', '/brewguides/', '/location/', '/about/']);
@@ -321,7 +342,9 @@
     if (!from?.url || !to?.url) return null;
     const previous = new URL(from.url);
     const next = new URL(to.url);
-    return { previous, next, from, to, history: activation.navigationType === 'traverse' };
+    const leavingShop = !next.pathname.startsWith(shopBase + '/'); // for the diary or another part of staging
+    for (const url of [previous, next]) url.pathname = shopPath(url.pathname);
+    return { previous, next, leavingShop, from, to, history: activation.navigationType === 'traverse' };
   }
 
   // Skipping a transition, or the browser reaching its own time limit on a slow device,
@@ -334,8 +357,8 @@
 
   function prepareTransition(transition, activation) {
     const context = transitionContext(activation);
-    if (root.dataset.motion === 'paused' || privatePage(location.pathname) || (context &&
-        (privatePage(context.previous.pathname) || privatePage(context.next.pathname)))) {
+    if (root.dataset.motion === 'paused' || privatePage(shopPath(location.pathname)) || (context &&
+        (context.leavingShop || privatePage(context.previous.pathname) || privatePage(context.next.pathname)))) {
       transition.skipTransition();
       return false;
     }
@@ -358,7 +381,7 @@
   }
 
   function revealLateProduct(transition) {
-    if (!productPage(location.pathname) || location.hash) return;
+    if (!productPage(shopPath(location.pathname)) || location.hash) return;
     const selector = '.retail-product-intro';
     let observer;
     let leaving = false;

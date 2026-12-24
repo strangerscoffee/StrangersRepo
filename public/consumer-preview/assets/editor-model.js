@@ -8,7 +8,14 @@ import { finderOptionName, finderOptions } from './finder.js';
 import { currentName, firstName, isRetired, placeSelector } from './editor-names.js';
 
 // This storefront's own address. The staging site has another: src/staging.ts sets it for the Worker, and on the page.
-export const shopOrigin = globalThis.strangersShopOrigin || globalThis.document?.documentElement?.dataset?.shopOrigin || 'https://preview.staffstrangerscoffee.com';
+// That one can end in /shop, which is no part of the shop's own paths.
+const shopAddress = new URL(globalThis.strangersShopOrigin || globalThis.document?.documentElement?.dataset?.shopOrigin || 'https://preview.staffstrangerscoffee.com');
+export const shopOrigin = shopAddress.origin;
+function shopUrl(value) {
+  const url = new URL(value, shopOrigin), base = shopAddress.pathname.replace(/\/$/, '');
+  if (url.origin === shopOrigin && url.pathname.startsWith(base + '/')) url.pathname = url.pathname.slice(base.length);
+  return url;
+}
 
 export const THEMES = Object.freeze({ heritage: 'Strangers green', espresso: 'Espresso', oat: 'Oat', sage: 'Sage' });
 export const LAYOUTS = Object.freeze({ standard: 'Standard', wide: 'Wide', compact: 'Compact' });
@@ -389,7 +396,7 @@ export function safeLink(value, pages) {
   if (/^#[A-Za-z][\w.:-]*$/.test(value) || /^mailto:[^?@\s]+@[^/@\s]+\.[^/?@\s]+$/.test(value) || /^tel:\+?[\d()-]+$/.test(value)) return value;
   const base = shopOrigin;
   let url;
-  try { url = new URL(value,base); } catch { invalid('Choose a valid link.'); }
+  try { url = shopUrl(value); } catch { invalid('Choose a valid link.'); }
   if (url.protocol !== 'https:' || url.username || url.password || value.startsWith('//')) invalid('Choose an HTTPS or storefront link.');
   if (value.startsWith('/') || url.origin === base) {
     const productSlug = /^\/coffee\/p\/([a-z0-9-]{1,100})\/?$/.exec(url.pathname)?.[1];
@@ -410,7 +417,7 @@ export function canonicalPath(value, pages = {}) {
   if (typeof value !== 'string' || value.length > 2048 || /[\s\\?#%]/.test(value) ||
       !/^(?:\/(?!\/)|https:\/\/)/.test(value) || /(?:^|\/)\.{1,2}(?:\/|$)/.test(value)) problem();
   let url;
-  try { url = new URL(value, origin); } catch { problem(); }
+  try { url = shopUrl(value); } catch { problem(); }
   if (url.origin !== origin || url.username || url.password) problem();
   const key = pageForPath(url.pathname);
   if (!key || ['checkout','account'].includes(key) || key.startsWith('custom:') && !Object.hasOwn(pages,key)) problem();

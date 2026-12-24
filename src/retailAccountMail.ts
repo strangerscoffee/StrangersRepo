@@ -4,11 +4,11 @@ import { cleanEmail } from "./email/address";
 type MailKind = "verify" | "reset";
 
 export async function sendRetailAccountMail(
-  env: Env, origin: string, kind: MailKind, email: string, token: string,
+  env: Env, shop: string, kind: MailKind, email: string, token: string,
 ): Promise<boolean> {
   if (!env.RESEND_API_KEY) return false;
   const verification = kind === "verify";
-  const link = new URL("/account/", origin);
+  const link = new URL(shop + "/account/");
   link.searchParams.set("mode", verification ? "setup" : "reset");
   // A fragment keeps the one-time token out of the storefront's server request and access logs.
   link.hash = "token=" + token;

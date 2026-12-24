@@ -1,3 +1,5 @@
+import { anonymous, shopBase } from './product-paths.js';
+
 const attemptKey = 'strangers-coffee-retail.order-attempt.v2';
 const maxAttemptAge = 24 * 60 * 60 * 1000;
 
@@ -63,7 +65,7 @@ export function clearOrderAttempt() {
 async function orderRequest(path, body, expectedSession) {
   const response = await fetch('/api/retail/orders' + path, {
     method: 'POST',
-    credentials: expectedSession === 'guest' ? 'omit' : 'same-origin',
+    credentials: expectedSession === 'guest' ? anonymous : 'same-origin',
     cache: 'no-store',
     headers: {
       Accept: 'application/json', 'Content-Type': 'application/json',
@@ -98,18 +100,18 @@ export async function loadRetailOrder(reference, token, expectedSession) {
 
 export function trackingPath(reference, token) {
   const hash = token && orderTokenPattern.test(token) ? '#' + token : '';
-  return '/checkout/?' + new URLSearchParams({ order: reference }) + hash;
+  return shopBase + '/checkout/?' + new URLSearchParams({ order: reference }) + hash;
 }
 
 export function guestReceiptPath(reference, token) {
   if (!orderReferencePattern.test(reference) || !orderTokenPattern.test(token)) return '';
-  return '/checkout/?' + new URLSearchParams({ order: reference, receipt: '1' }) + '#' + token;
+  return shopBase + '/checkout/?' + new URLSearchParams({ order: reference, receipt: '1' }) + '#' + token;
 }
 
 export async function downloadGuestReceipt(reference, token) {
   const response = await fetch('/api/retail/orders/' + encodeURIComponent(reference) + '/pdf', {
     method: 'POST',
-    credentials: 'omit',
+    credentials: anonymous,
     cache: 'no-store',
     redirect: 'error',
     headers: { Accept: 'application/pdf', 'Content-Type': 'application/json' },

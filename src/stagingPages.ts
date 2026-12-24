@@ -65,8 +65,12 @@ export const doorScript = `(() => {
     show.setAttribute("aria-label", on ? "Hide password" : "Show password");
     show.setAttribute("aria-pressed", String(on));
   });
-  // Always sent as a password, so the browser offers to save it.
-  password.form.addEventListener("submit", () => { password.type = "password"; });
+  password.form.addEventListener("submit", () => {
+    // Always sent as a password, so the browser offers to save it.
+    password.type = "password";
+    // The part of the page asked for (#orders): only the browser knows it, and it keeps it through the redirect.
+    password.form.action = "/staging/door" + location.hash;
+  });
 })();
 `;
 
@@ -136,7 +140,7 @@ export const dataScript = `// Sample data on staging: one small step after anoth
         try {
           const state = await post(first || { action: "step" });
           first = null; missed = 0;
-          if (state.phase === "done") return location.replace($("working").dataset.next);
+          if (state.phase === "done") return location.replace($("working").dataset.next + location.hash);
           $("now").textContent = state.phase === "clearing" ? "Clearing" : state.label;
           $("bar").value = state.phase === "clearing" ? 0 : state.unit / state.total;
         } catch (error) {
@@ -162,15 +166,16 @@ export const dataScript = `// Sample data on staging: one small step after anoth
 /* The marker at the top of every page. The page starts below it (space is kept above <body>, whatever the body's own
    padding or layout), so it scrolls away with the page and covers nothing. */
 
-export const stripHtml = (o: { staff: string; rota: string; admin: string; wholesale: string; shop: string }) =>
+/** `site` is staging's address: whole links, so nothing that moves a page's own links changes them. */
+export const stripHtml = (site: string) =>
   `<div id="sc-staging" role="navigation" aria-label="Staging site"><strong>Staging: made-up data, nothing is sent</strong><span>${[
-    ["Diary", o.staff + "/"], ["Orders", o.staff + "/orders"], ["Rota", o.rota + "/"], ["Admin", o.admin + "/"],
-    ["Wholesale", o.wholesale + "/"], ["Shop", o.shop + "/"], ["Emails", o.staff + "/staging/outbox"], ["Logins", o.staff + "/staging/data"],
-  ].map(([label, href]) => `<a href="${esc(href)}">${label}</a>`).join("")}</span></div>`;
+    ["Diary", "/"], ["Orders", "/orders"], ["Rota", "/rota/"], ["Admin", "/admin"],
+    ["Wholesale", "/wholesale/"], ["Shop", "/shop/"], ["Emails", "/staging/outbox"], ["Logins", "/staging/data"],
+  ].map(([label, path]) => `<a href="${esc(site + path)}">${label}</a>`).join("")}</span></div>`;
 
 /** On the ordering site's sign-in, where staging's own username doesn't work. */
-export const tradeHint = (staff: string) =>
-  `<p class="sc-staging-hint">On staging, sign in as <strong>larkspur.hotel</strong> with staging’s password. <a href="${esc(staff)}/staging/data">More businesses</a></p>`;
+export const tradeHint = (site: string) =>
+  `<p class="sc-staging-hint">On staging, sign in as <strong>larkspur.hotel</strong> with staging’s password. <a href="${esc(site)}/staging/data">More businesses</a></p>`;
 
 // Bars the site pins to the top of the screen. They start below the marker and move up as it scrolls away, as they
 // would if it were part of the page. A bar pinned with position:sticky does this by itself. Add a new pinned bar here

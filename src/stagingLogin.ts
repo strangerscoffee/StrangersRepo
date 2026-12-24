@@ -1,5 +1,5 @@
 // Staging's one built-in login: the username "strangers" and the password whose salt and hash are in staging-login.json
-// (npm run staging:login makes a new one). It opens every staging address, and signs in to staging as its admin.
+// (npm run staging:login makes a new one). It opens staging, and signs in to it as its admin.
 // src/staging.ts loads this with a dynamic import, only on staging.
 import { hashPassword, newId } from "./auth";
 import { safeEqual, SQL_NOW_MS, type Env } from "./http";

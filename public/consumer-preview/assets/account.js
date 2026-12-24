@@ -2,6 +2,7 @@ import { authChangeKey, orderImagePath, receiptPath, receiptRoute } from './acco
 import { lineOptions } from './checkout.js';
 import { escapeHtml as html } from './html.js';
 import { availability, products } from './products.js';
+import { shopBase } from './product-paths.js';
 import { money } from './store.js';
 
 const dateFormat = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'Europe/London' });
@@ -583,7 +584,7 @@ export function setupAccount(root, reorder) {
       if (animateLogin) authForm.dataset.loginPhase = 'success';
       if (mode === 'login') authStatus.textContent = 'Signed in';
       announceAuthChange();
-      window.location.replace(returnPath);
+      window.location.replace(shopBase + returnPath);
       navigating = true;
     } catch (error) {
       authStatus.textContent = error.message;
@@ -882,7 +883,7 @@ export function setupAccount(root, reorder) {
       await authRequest('logout', {}, profileSession);
       announceAuthChange();
       showAuth('login');
-      window.location.replace('/account/');
+      window.location.replace(shopBase + '/account/');
     } catch (error) {
       // Keep automatic refresh paused until the person explicitly asks
       // to check the account. Never repeat a logout against a new session.

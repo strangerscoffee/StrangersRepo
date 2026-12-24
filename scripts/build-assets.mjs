@@ -13,7 +13,7 @@ if (workersBuild && process.env.WORKERS_CI) {
   if (branch !== 'main') {
     // The native preview command compiles these assets before invoking Wrangler with verified review bindings.
     throw new Error('Set the Workers Builds Preview command to npm run preview:worker. This branch build has not verified its storage or review URL.\n' +
-      'In Cloudflare, open strangersrepo, Settings, Builds, and set the Preview command to npm run preview:worker.');
+      'In Cloudflare, open strangersrepo, Settings, Build, and set the Preview command to npm run preview:worker.');
   }
 }
 const root = resolve(process.env.STRANGERS_ASSETS_DIRECTORY || 'public');

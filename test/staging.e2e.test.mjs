@@ -1,17 +1,17 @@
-// The private staging site in a browser, on its real addresses (all of them answered by this machine): one
+// The private staging site in a browser, on its real address (answered by this machine): one
 // login across the diary, orders, rota and Admin, and the marker at every size. Run with `npm run test:e2e`; set
 // STAGING_SHOTS to a folder to keep pictures.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { SETUP_CODE, startServer } from "./harness.mjs";
-import { makeLogin, origins, PASSWORD, startStaging } from "./staging-fixture.mjs";
+import { makeLogin, ORIGIN, PASSWORD, places, startStaging, watch } from "./staging-fixture.mjs";
 
 const require = createRequire(import.meta.url);
 let chromium;
 try { ({ chromium } = require("playwright")); } catch { ({ chromium } = await import("playwright")); }
 
-const PAGES = { Diary: origins.diary + "/", Orders: origins.diary + "/orders", Rota: origins.rota + "/", Admin: origins.admin + "/", Wholesale: origins.wholesale + "/", Shop: origins.shop + "/", Emails: origins.diary + "/staging/outbox", Logins: origins.diary + "/staging/data" };
+const PAGES = { Diary: ORIGIN + "/", Orders: ORIGIN + "/orders", Rota: places.rota, Admin: places.admin, Wholesale: places.wholesale, Shop: places.shop, Emails: ORIGIN + "/staging/outbox", Logins: ORIGIN + "/staging/data" };
 const SIZES = { phone: { width: 390, height: 844 }, "small phone": { width: 320, height: 640 }, iPad: { width: 820, height: 1180 }, desktop: { width: 1366, height: 900 } };
 let site, browser;
 
@@ -36,11 +36,8 @@ after(async () => {
 
 async function open(options = {}) {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: SIZES.desktop, ...options });
-  const page = await context.newPage();
+  const page = await context.newPage(), faults = watch(context);
   page.setDefaultTimeout(20_000);
-  const faults = [];
-  page.on("pageerror", (error) => faults.push(error.message));
-  page.on("console", (message) => { if (/Content Security Policy/i.test(message.text())) faults.push(message.text()); });
   return { context, page, faults };
 }
 async function enter(page, password = PASSWORD) {
@@ -49,7 +46,7 @@ async function enter(page, password = PASSWORD) {
   await page.getByRole("button", { name: "Sign in" }).click();
 }
 async function signIn(page) {
-  await page.goto(origins.diary + "/");
+  await page.goto(ORIGIN + "/");
   await enter(page);
   await marker(page).waitFor();
 }
@@ -59,26 +56,28 @@ test("the login opens the page asked for and covers every address, beside a live
   const { context, page, faults } = await open();
   // A live sign-in on the same device: browsers send its cookie to staging too.
   await context.addCookies([{ name: "sfbb_session", value: "live-session", domain: ".staffstrangerscoffee.com", path: "/", secure: true, httpOnly: true }]);
-  await page.goto(origins.shop + "/");
+  await page.goto(places.shop);
   await enter(page, makeLogin().password);
   await page.getByRole("alert").filter({ hasText: "That username or password isn't right." }).waitFor();
   await enter(page);
-  await page.waitForURL(origins.shop + "/"); await marker(page).waitFor();
+  await page.waitForURL(places.shop); await marker(page).waitFor();
 
-  await page.goto(origins.wholesale + "/"); await page.waitForURL(origins.wholesale + "/signin"); await marker(page).waitFor();
-  await page.goto(origins.rota + "/");
+  await page.goto(places.wholesale); await page.getByText("Fazenda Bom Jesus").first().waitFor(); await marker(page).waitFor();
+  assert.equal(page.url(), places.wholesale, "staff get their preview of ordering");
+  await page.goto(places.rota);
   await page.locator("#avatarBtn").getByText("SA").waitFor();
-  for (const [link, url] of [["Diary", PAGES.Diary], ["Orders", PAGES.Orders], ["Admin", PAGES.Admin], ["Emails", PAGES.Emails], ["Logins", PAGES.Logins]]) {
+  for (const [link, url] of [["Diary", PAGES.Diary], ["Orders", PAGES.Orders], ["Admin", PAGES.Admin], ["Wholesale", PAGES.Wholesale], ["Shop", PAGES.Shop], ["Emails", PAGES.Emails], ["Logins", PAGES.Logins]]) {
     await marker(page).getByRole("link", { name: link, exact: true }).click();
     await page.waitForURL((address) => address.href.startsWith(url));
-    assert.equal(new URL(page.url()).pathname.startsWith("/signin"), false, link);
+    assert.doesNotMatch(new URL(page.url()).pathname, /signin/, link);
     await marker(page).waitFor();
   }
 
   // Signing out ends staging's session and leaves the live one alone.
-  await page.goto(origins.diary + "/");
+  await page.addInitScript(() => { window.WebSocket = class extends WebSocket { constructor(...a) { super(...a); this.addEventListener("open", () => { window.connected = true; }); } }; });
+  await page.goto(ORIGIN + "/"); await page.waitForFunction(() => window.connected); // its live updates, so none is refused half-way through signing out
   await page.evaluate(() => { void window.SC.signOut(); }); // goes to the sign-in page by itself
-  await page.waitForURL(origins.diary + "/signin**");
+  await page.waitForURL(ORIGIN + "/signin**");
   const cookies = await context.cookies();
   assert.equal(cookies.find((c) => c.name === "sfbb_session")?.value, "live-session");
   assert.deepEqual(cookies.filter((c) => c.name !== "sfbb_session" && !/^(?:__Host-)?dev_/.test(c.name)).map((c) => c.name), [], "only staging names");
@@ -88,26 +87,33 @@ test("the login opens the page asked for and covers every address, beside a live
 });
 
 test("nothing on the shop or ordering pages leads to a live address, once their scripts have run", async () => {
-  const { context, page } = await open();
-  await page.goto(origins.shop + "/");
+  const { context, page, faults } = await open();
+  await page.goto(places.shop);
   await enter(page); await marker(page).waitFor();
-  const live = /^https?:\/\/(?:[\w-]+\.)*(?:staff)?strangerscoffee\.(?:com|trade)(?:[:/?#]|$)/, ours = /^https:\/\/(?:\w+\.)?dev\.staffstrangerscoffee\.com(?:[/?#]|$)/;
-  const seen = new Set(), queue = [origins.shop + "/", origins.shop + "/coffee/p/online-gift-card/", origins.shop + "/coffee/p/in-store-gift-card/", origins.shop + "/coffee/p/house-blend/", origins.shop + "/contact/", origins.wholesale + "/signin", origins.wholesale + "/terms", origins.wholesale + "/privacy"];
+  const live = /^https?:\/\/(?:[\w-]+\.)*(?:staff)?strangerscoffee\.(?:com|trade)(?:[:/?#]|$)/, ours = /^https:\/\/dev\.staffstrangerscoffee\.com(?:[/?#]|$)/;
+  const seen = new Set(), queue = [places.shop, places.shop + "coffee/p/online-gift-card/", places.shop + "coffee/p/in-store-gift-card/", places.shop + "coffee/p/house-blend/", places.shop + "contact/", ORIGIN + "/wholesale/signin", ORIGIN + "/wholesale/terms", ORIGIN + "/wholesale/privacy"];
   while (queue.length) {
     const url = queue.shift();
     if (seen.has(url)) continue;
     seen.add(url);
-    await page.goto(url, { waitUntil: "load" });
+    assert.equal((await page.goto(url, { waitUntil: "load" })).status(), 200, url);
     // The product pages say when they are drawn.
     await page.waitForFunction(() => !document.querySelector("[data-retail-product][aria-busy=true]"));
     const links = await page.evaluate(() => [...document.querySelectorAll("a[href], area[href], form[action]")].map((el) => el.href || el.action));
     assert.deepEqual(links.filter((link) => live.test(link) && !ours.test(link)), [], url);
-    for (const link of links) { const { origin, pathname } = new URL(link, url); if (origin === origins.shop && !pathname.startsWith("/consumer-auth/")) queue.push(origin + pathname); }
+    for (const link of links) {
+      const { origin, pathname } = new URL(link, url);
+      if (origin !== ORIGIN) continue;
+      // A shop page's own links stay under /shop: only the yellow bar, and the way to ordering, lead elsewhere.
+      assert.match(pathname, /^\/(?:|orders|rota\/|admin|wholesale\/.*|shop\/.*|staging\/\w+|consumer-auth\/.*)$/, `${link} on ${url}`);
+      if (pathname.startsWith("/shop/")) queue.push(origin + pathname);
+    }
   }
-  assert.ok(seen.size > 14, `${seen.size} pages`);
-  await page.goto(origins.shop + "/coffee/p/online-gift-card/");
+  assert.ok(seen.size > 28, `${seen.size} pages, each coffee's among them`);
+  await page.goto(places.shop + "coffee/p/online-gift-card/");
   await page.locator(".retail-voucher-actions").getByRole("button", { name: "Gift cards aren’t sold on staging", disabled: true }).waitFor();
   assert.equal(await page.locator(".retail-voucher-actions a").count(), 1, "only the terms");
+  assert.deepEqual(faults, []);
   await context.close();
 });
 
@@ -119,22 +125,21 @@ function requests(context) {
     // A request cut off by the page moving on never gets the rest of its headers.
     headers: JSON.stringify(await Promise.race([request.allHeaders().catch(() => request.headers()), new Promise((done) => setTimeout(() => done(request.headers()), 2000))])), body: request.postData() })));
 }
-const ADDRESSES = { diary: "/", rota: "/", admin: "/", wholesale: "/signin", shop: "/" }; // where each opens, signed in as staging's admin
 for (const [size, options] of Object.entries({ phone: { viewport: SIZES.phone, isMobile: true, hasTouch: true }, desktop: { viewport: SIZES.desktop } })) {
-  for (const [name, path] of Object.entries(ADDRESSES)) test(`signing in at the ${name} address lands signed in: ${size}`, async () => {
-    const { context, page, faults } = await open(options), sent = requests(context), origin = origins[name];
-    await page.goto(origin + "/");
+  for (const [name, url] of Object.entries(places)) test(`signing in at the ${name} address lands signed in: ${size}`, async () => {
+    const { context, page, faults } = await open(options), sent = requests(context);
+    await page.goto(url);
     await enter(page);
-    await page.waitForURL(origin + path); await marker(page).waitFor();
+    await page.waitForURL(url); await marker(page).waitFor();
     // Signed in to the diary, rota and Admin from any of them.
-    for (const at of [origins.diary, origins.rota, origins.admin]) {
-      await page.goto(at + "/"); await page.locator("#sc-session-shield[open]").waitFor({ state: "detached" }).catch(() => {});
-      assert.equal(new URL(page.url()).pathname, "/", at);
+    for (const at of [places.diary, places.rota, places.admin]) {
+      await page.goto(at); await page.locator("#sc-session-shield[open]").waitFor({ state: "detached" }).catch(() => {});
+      assert.equal(page.url().split("#")[0], at);
       const me = await page.evaluate(async () => (await fetch("/api/auth/me")).json());
       assert.deepEqual([me.user.name, me.user.role], ["Staging admin", "admin"]);
     }
     // The password went once, in the form, and stayed nowhere.
-    const all = await sent(), post = all.filter((r) => r.url === origin + "/staging/door" && r.method === "POST");
+    const all = await sent(), post = all.filter((r) => r.url === ORIGIN + "/staging/door" && r.method === "POST");
     assert.equal(post.length, 1); assert.equal(new URLSearchParams(post[0].body).get("password"), PASSWORD);
     assert.ok(!JSON.stringify(all.filter((r) => r !== post[0])).includes(PASSWORD)); assert.ok(!JSON.stringify(await context.cookies()).includes(PASSWORD));
     assert.ok(!(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, history.state, document.referrer]))).includes(PASSWORD));
@@ -143,28 +148,40 @@ for (const [size, options] of Object.entries({ phone: { viewport: SIZES.phone, i
   });
 }
 
+test("a link to one part of a page opens that part after the sign-in, a wrong password included", async () => {
+  for (const [link, shown] of [[places.admin + "#payment-hub/invoices", "#payment-hub/invoices"], [places.wholesale + "?from=email#orders", "#orders"]]) {
+    const { context, page, faults } = await open();
+    await page.goto(link);
+    await enter(page, makeLogin().password); await page.getByRole("alert").waitFor();
+    await enter(page); await marker(page).waitFor();
+    assert.equal(page.url(), link, shown);
+    assert.deepEqual(faults, []);
+    await context.close();
+  }
+});
+
 test("without JavaScript the form still works, and a wrong password says so", async () => {
   const { context, page } = await open({ javaScriptEnabled: false });
-  await page.goto(origins.diary + "/orders");
+  await page.goto(ORIGIN + "/orders");
   assert.equal(await page.getByRole("button", { name: "Show password" }).count(), 0);
   await enter(page, makeLogin().password);
   await page.getByRole("alert").getByText("That username or password isn't right.").waitFor();
   assert.equal(await page.getByLabel("Username").inputValue(), "strangers"); assert.equal(await page.getByLabel("Password", { exact: true }).inputValue(), "");
   await enter(page);
-  await page.waitForURL(origins.diary + "/orders");
+  await page.waitForURL(ORIGIN + "/orders");
   await context.close();
 });
 
 test("the password can be shown, and typed in capitals without its dashes", async () => {
   const { context, page, faults } = await open({ viewport: SIZES.phone, isMobile: true, hasTouch: true });
-  await page.goto(origins.rota + "/");
+  await page.goto(places.rota);
   const box = page.getByLabel("Password", { exact: true });
   await page.getByLabel("Username").fill("Strangers"); await box.fill(PASSWORD.replaceAll("-", "").toUpperCase());
   await page.getByRole("button", { name: "Show password" }).click(); assert.equal(await box.getAttribute("type"), "text");
   await page.getByRole("button", { name: "Hide password" }).click(); assert.equal(await box.getAttribute("type"), "password");
   await page.getByRole("button", { name: "Show password" }).click();
   await box.press("Enter");
-  await page.waitForURL(origins.rota + "/"); await marker(page).waitFor();
+  await page.waitForURL(places.rota); await marker(page).waitFor();
   assert.deepEqual(faults, []);
   await context.close();
 });
@@ -174,13 +191,13 @@ test("a device with only the door open signs in on the usual page, and is offere
   await signIn(page);
   await page.goto("about:blank"); // an open page would notice and move by itself
   await page.context().clearCookies({ name: "dev_sfbb_session" });
-  await page.goto(origins.diary + "/"); await page.waitForURL(origins.diary + "/signin**");
+  await page.goto(ORIGIN + "/"); await page.waitForURL(ORIGIN + "/signin**");
   await marker(page).waitFor(); await page.locator("#username").waitFor();
   assert.equal(await page.getByRole("button", { name: "Reset admin password" }).isVisible(), false);
   assert.equal(await page.getByText(/setup code/i).locator("visible=true").count(), 0);
   if (process.env.STAGING_SHOTS) await page.screenshot({ path: process.env.STAGING_SHOTS + "/staff-login-phone.png", fullPage: true });
   await page.locator("#username").fill("strangers"); await page.locator("#password").fill(PASSWORD.toUpperCase()); await page.locator("#password").press("Enter");
-  await page.waitForURL(origins.diary + "/");
+  await page.waitForURL(ORIGIN + "/");
   assert.deepEqual(faults, []);
   await context.close();
 });
@@ -193,7 +210,7 @@ test("the closed page fits every screen, with every message it can show", async 
       assert.ok(await page.evaluate(() => [...document.querySelectorAll("input:not([type=hidden]), button")].every((el) => el.getBoundingClientRect().height >= 44)), "easy to tap");
       if (process.env.STAGING_SHOTS) await page.screenshot({ path: `${process.env.STAGING_SHOTS}/${name}-${size.replace(" ", "-")}-${colorScheme}.png`, fullPage: true });
     };
-    await page.goto(origins.diary + "/"); await page.getByLabel("Username").waitFor(); await look("closed");
+    await page.goto(ORIGIN + "/"); await page.getByLabel("Username").waitFor(); await look("closed");
     await enter(page, "not-the-password"); await page.getByRole("alert").waitFor(); await look("wrong");
     assert.deepEqual(faults, []);
     await context.close();
@@ -280,10 +297,11 @@ for (const [size, viewport] of Object.entries(SIZES)) for (const colorScheme of 
 test("Admin links to staging's shop, and a shop account that can't be reached says so politely", async () => {
   const { context, page } = await open();
   await signIn(page);
-  await page.goto(origins.admin + "/");
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.shopOrigin), origins.shop);
-  assert.equal(await page.evaluate(async () => (await import("/api/admin/consumer/editor/assets/editor-model.js")).shopOrigin), origins.shop);
-  await page.goto(origins.shop + "/");
+  await page.goto(places.admin);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.shopOrigin), ORIGIN + "/shop");
+  assert.equal(await page.evaluate(async () => (await import("/api/admin/consumer/editor/assets/editor-model.js")).shopOrigin), ORIGIN);
+  await page.goto(places.shop);
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.shopBase), "/shop");
   const reply = await page.evaluate(async () => {
     const r = await fetch("/consumer-auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "sam@example.com", password: "made-up-password" }) });
     return { status: r.status, body: await r.json() };

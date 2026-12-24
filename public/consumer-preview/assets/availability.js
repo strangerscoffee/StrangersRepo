@@ -1,4 +1,5 @@
 import { orderImagePath } from './account-store.js';
+import { anonymous } from './product-paths.js';
 
 export function storefrontProducts(rows) {
   return rows.map(product => ({
@@ -53,7 +54,7 @@ export function createAvailability(products) {
         let data = seed && !force ? JSON.parse(seed.textContent) : undefined;
         if (!data || (data.display && !allowDisplay)) {
           const response = await fetch('/api/retail/products' + (allowDisplay ? '?display=1' : ''), {
-            headers: { accept: 'application/json' }, cache: 'no-store', credentials: allowDisplay ? 'same-origin' : 'omit',
+            headers: { accept: 'application/json' }, cache: 'no-store', credentials: allowDisplay ? 'same-origin' : anonymous,
             redirect: 'error', signal: AbortSignal.timeout(8000),
           });
           if (!response.ok) {

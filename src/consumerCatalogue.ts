@@ -1,6 +1,7 @@
 import { ApiError, type Env, json, readBytes } from "./http";
 import { readEditorPhoto } from "./consumerEditorPhoto";
 import { retailServiceRequest } from "./retailService";
+import { STAGING } from "./staging";
 
 const OPTIONAL_TEXT_FIELDS = ["category", "shortCopy", "story", "country", "region", "process", "profile", "image", "url"] as const;
 const PRODUCT_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -13,6 +14,10 @@ const MAX_IMAGE_BYTES = 220 * 1024;
 export type RetailProduct = Record<string, unknown> & { id: string; name: string };
 
 export async function readConsumerCatalogue(env: Env, signal?: AbortSignal): Promise<RetailProduct[] | null> {
+  if (STAGING) { // staging can't contact the service, so it shows the range the shop's pages are built with
+    const { products } = await import("../public/consumer-preview/assets/products.js");
+    return displayProducts(products.map(({ url, ...product }) => ({ ...product, available: true })));
+  }
   try {
     const response = await retailServiceRequest(env, "/consumer-bridge/catalogue", {method: "GET", signal});
     if (response.status !== 200 || !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") || "")) {

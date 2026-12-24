@@ -2,13 +2,16 @@
 
 Staging is a second, private copy of the whole site. Changes go there first, so you can use them on your phone before staff or customers see anything. This guide is for the owner. The technical notes are in [README-deploy.md](../README-deploy.md#staging-devstaffstrangerscoffeecom).
 
-| Staging address | What it is |
+| What it is | Staging address |
 |---|---|
-| https://dev.staffstrangerscoffee.com | Diary, and staff orders at `/orders` |
-| https://rota.dev.staffstrangerscoffee.com | Rota |
-| https://admin.dev.staffstrangerscoffee.com | Admin |
-| https://trade.dev.staffstrangerscoffee.com | Wholesale ordering |
-| https://shop.dev.staffstrangerscoffee.com | Online shop |
+| Diary | https://dev.staffstrangerscoffee.com |
+| Staff orders | https://dev.staffstrangerscoffee.com/orders |
+| Rota | https://dev.staffstrangerscoffee.com/rota/ |
+| Admin | https://dev.staffstrangerscoffee.com/admin |
+| Wholesale | https://dev.staffstrangerscoffee.com/wholesale/ |
+| Shop | https://dev.staffstrangerscoffee.com/shop/ |
+
+**The live site keeps its separate addresses.** Only staging has everything at one. So looking at staging can't show how the live site's addresses work together, such as a link from Admin to the shop, or one sign-in covering the diary and the rota. The automatic tests check that instead.
 
 - It has its own database and its own login. It can't see or change anything on the live site.
 - Nothing leaves it. No emails, Slack or WhatsApp messages, payments, postage, QuickBooks or Zettle. Emails it would have sent are kept for you to read.
@@ -17,20 +20,20 @@ Staging is a second, private copy of the whole site. Changes go there first, so 
 
 ## Set it up
 
-**Nothing to do.** No second project, no secrets and no settings. When Claude pushes a change to staging's branch, the live project in Cloudflare (**strangersrepo**) builds it and puts it on staging. The first time takes longer, because it makes staging's own database, file store and web addresses. A new address can take up to 15 minutes to answer.
+**Nothing to do.** No second project, no secrets and no settings. When Claude pushes a change to staging's branch, the live project in Cloudflare (**strangersrepo**) builds it and puts it on staging. The first time takes longer, because it makes staging's own database, file store and web address. A new address can take up to 15 minutes to answer.
 
 **If it fails**, send Claude a screenshot of the last lines. They say what went wrong. The live site isn't touched. Two things may need you, once ("(check)" marks wording nobody has seen on Cloudflare's screen yet):
 
-- **It says to set the Preview command.** In Cloudflare, open **strangersrepo → Settings → Builds**, set the **Preview command** (check) to `npm run preview:worker` and save.
+- **It says to set the Preview command.** In Cloudflare, open **strangersrepo → Settings → Build**, set the **Preview command** box to `npm run preview:worker` and save.
 - **It says to add "Account, D1, Edit".** The key Cloudflare builds with can't make databases yet. Open **My Profile → API Tokens** (check), edit the one **strangersrepo** already uses, add **Account**, **D1**, **Edit**, and save. Don't make a new key.
 
 Then ask Claude to update staging again.
 
 ## Signing in
 
-1. Open any staging address. Each one asks for a username and password.
+1. Open any address in the table. Each one asks for a username and password.
 2. The username is `strangers`. Claude gives you the password: three groups of five letters and numbers. Capitals, spaces and dashes don't matter. Let your phone save it.
-3. That's all. You're signed in to the diary, rota and Admin as staging's admin, and that device can open all five addresses for 30 days.
+3. That's all. You're signed in to the diary, rota and Admin as staging's admin, and that device can open all six for 30 days.
 
 The first time, staging fills itself with made-up data. It usually takes less than a minute. Keep the page open, and the site opens when it's done. If you close it early, open staging again and it carries on.
 
@@ -38,13 +41,13 @@ The first time, staging fills itself with made-up data. It usually takes less th
 
 If you sign out, sign in again with the same username and password. "Staging is closed" means it has no login. Ask Claude to put that right.
 
-Signing in to an online shop account doesn't work on staging, because an outside service handles it, and nor does buying a gift card, because the current online shop sells them. Links to the live shop open staging's shop instead.
+In the shop you can look at every coffee, fill a basket and go through the checkout. The last step, placing the order, doesn't work on staging, and nor do shop accounts and the contact form, because an outside service handles them. The page says so. The coffees and prices are the ones built into the shop's pages, so they can differ from the live ones. Gift cards can't be bought either, because the current online shop sells them. Links to the live shop open staging's shop instead.
 
 ## Sample data
 
 Tap **Logins** in the yellow bar for a list of every made-up person and wholesale business. To see staging as one of them, sign out, then use their username with staging's own password.
 
-The ordering site has its own sign-ins, as on the live site, so `strangers` doesn't work there. Use a made-up business such as `larkspur.hotel`.
+The ordering site has its own sign-ins, as on the live site. Signed in as `strangers`, `/wholesale/` shows the staff preview. To order as a customer, open https://dev.staffstrangerscoffee.com/wholesale/signin and sign in as a made-up business such as `larkspur.hotel`. `/wholesale/` then shows that business until you sign it out.
 
 **Start again** on that page, signed in as `strangers`, clears staging and fills it afresh. Do it when the dates feel old. The `strangers` login and any accounts you made stay. It can't touch the live site.
 
@@ -104,7 +107,7 @@ If the version hasn't changed after about 15 minutes, look at the live project's
 
 Going back changes the site's code only. The database stays as it is.
 
-- **Nothing is taken away.** Every database change so far (all 128, checked on 22 December 2026) adds something. None removes or renames a table or column that an older version uses. An older version also accepts a newer database. So an older version should keep working, and the going-live check refuses a change that removes or renames anything unless it's been agreed.
+- **Nothing is taken away.** Every database change up to number 132 (checked on 24 December 2026) adds something. None removes or renames a table or column that an older version uses. An older version also accepts a newer database. So an older version should keep working, and the going-live check refuses a change that removes or renames anything unless it's been agreed.
 - **That isn't a promise for every case.** An older version may not show or understand things saved by the newer one, and a few changes altered existing records or added stricter rules. If the list in step 2 above mentions a database change, ask "what happens if we go back?" before saying yes.
 - **Going back doesn't undo what people saved,** or anything already sent: emails, invoices, postage and messages. Records saved wrongly need correcting separately. There are nightly backups in Admin.
 

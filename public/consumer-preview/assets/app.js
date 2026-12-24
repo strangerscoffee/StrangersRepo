@@ -1,7 +1,7 @@
 import './norwich-shop.js';
 import { cartView, coffeeComparison, quantityMarkup, shelfProducts, giftProducts } from './storefront-views.js';
 import { products, cafes, availability } from './products.js';
-import { productPath } from './product-paths.js';
+import { productPath, shopBase, shopPath } from './product-paths.js';
 import { escapeHtml as html } from './html.js';
 import { availableTastingFlight, finderActions, finderMarkup, finderMatches, finderOptions, finderVariant, tastingFlightId, updateFinderAnswers } from './finder.js';
 import { createStore, money, CART_KEY } from './store.js';
@@ -144,7 +144,7 @@ function refreshComparison() {
   const focused = document.activeElement;
   const restoreFocus = body.contains(focused);
   const offset = body.scrollTop;
-  const href = focused.getAttribute('href');
+  const href = shopPath(focused.getAttribute('href'));
   body.innerHTML = comparisonView(currentComparison);
   body.scrollTop = offset;
   if (restoreFocus) {
@@ -574,7 +574,7 @@ function refreshFinderMatch() {
   const offset = body.scrollTop;
   const add = focused.dataset.finderAdd;
   const product = focused.dataset.finderProduct;
-  const href = focused.getAttribute('href');
+  const href = shopPath(focused.getAttribute('href'));
   const target = add ? `[data-finder-add="${CSS.escape(add)}"]`
     : product ? `[data-finder-product="${CSS.escape(product)}"]`
     : href ? `a[href="${CSS.escape(href)}"]`
@@ -799,12 +799,12 @@ document.addEventListener('click', event => {
   else if (action.finderBack !== undefined) moveFinder(action.finderBack);
   else if (action.finderAdd) addFinderCoffee(action.finderAdd, control);
   else if (action.finderProduct || action.comparisonProduct) saveFinderReturn(event, control);
-  else if (action.finderGuide !== undefined && location.pathname === '/brewguides/') closePanel();
+  else if (action.finderGuide !== undefined && shopPath(location.pathname) === '/brewguides/') closePanel();
   else if (action.match) showProduct(action.match, control, { grind: finder.brew, fromFinder: true });
   else if (action.returnCheckout !== undefined) closePanel();
   else if (action.keepShopping !== undefined) {
     if (!shelf) {
-      window.location.assign('/coffee/#shelf-title');
+      window.location.assign(shopBase + '/coffee/#shelf-title');
       return;
     }
     returnFocus = document.querySelector('#shelf-title');

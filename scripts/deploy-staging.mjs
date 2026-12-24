@@ -23,12 +23,11 @@ import { accountReader, cloudflareAccount, liveWorkerForStaff, storageId } from 
 const NAME = 'strangers-staging';
 /** Pushes to this branch update staging. No other branch does. */
 export const STAGING_BRANCH = 'claude/dazzling-gauss-7jzj6o';
+/** Its only address. With no ROTA_HOST, ADMIN_HOST or PREVIEW_HOST the site serves everything here (src/staging.ts). */
 export const DOMAIN = 'dev.staffstrangerscoffee.com';
-// The diary first: local dev uses the first route's hostname.
-const HOSTS = { COOKIE_DOMAIN: DOMAIN, ROTA_HOST: 'rota.' + DOMAIN, ADMIN_HOST: 'admin.' + DOMAIN, PREVIEW_HOST: 'trade.' + DOMAIN, LEGACY_PREVIEW_HOST: 'shop.' + DOMAIN };
 // Everything taken from wrangler.jsonc. Anything else there (providers, queues, services, schedules) stays out.
 const CARRIED = ['main', 'compatibility_date', 'compatibility_flags', 'version_metadata', 'assets', 'durable_objects', 'migrations', 'observability'];
-const VARS = { WRITE_LIMIT_PER_15_MIN: '600', ...HOSTS, RESEND_API_KEY: 'staging-outbox' };
+const VARS = { WRITE_LIMIT_PER_15_MIN: '600', COOKIE_DOMAIN: DOMAIN, RESEND_API_KEY: 'staging-outbox' };
 
 function refuse(condition, message) {
   if (condition) throw new Error('Staging was not deployed. ' + message);
@@ -46,7 +45,7 @@ export function stagingConfig(production, login, files) {
     d1_databases: [{ binding: 'DB', database_name: NAME }],
     kv_namespaces: [{ binding: 'FILES', ...(files ? { id: files } : {}) }], // Cloudflare makes one for this Worker on its first deploy
     vars: { ...VARS, STAGING_LOGIN_SALT: login?.salt, STAGING_LOGIN_HASH: login?.hash },
-    routes: Object.values(HOSTS).map(pattern => ({ pattern, custom_domain: true })),
+    routes: [{ pattern: DOMAIN, custom_domain: true }],
     triggers: { crons: [] },
   };
 }
@@ -68,11 +67,11 @@ export function checkStaging(config, production, env = {}, uncommitted = '') {
   }
 
   const liveHosts = new Set((production.routes ?? []).map(route => (route.pattern ?? route).toLowerCase()));
-  refuse(!config.routes?.length, 'It has no addresses.');
+  refuse(config.routes?.length !== 1, 'It must have one address.');
   for (const route of config.routes) {
     const host = String(route.pattern ?? route).toLowerCase();
     refuse(liveHosts.has(host), `${host} is a live address.`);
-    refuse(!/^[a-z0-9.-]+$/.test(host) || (host !== DOMAIN && !host.endsWith('.' + DOMAIN)), `${host} is not ${DOMAIN} or an address under it.`);
+    refuse(host !== DOMAIN, `${host} is not ${DOMAIN}.`);
     refuse(route.custom_domain !== true || Object.keys(route).length !== 2, `${host} must be a plain custom domain.`);
   }
 
@@ -132,12 +131,10 @@ export async function readLogin() {
 export async function checkAccount(read) {
   const live = liveWorkerForStaff(await read('workers/domains?enabled=true&hostname=staffstrangerscoffee.com', 'the live site\'s address'));
   refuse(live === NAME, `${NAME} has the live site's address.`);
-  for (const host of Object.values(HOSTS)) {
-    const domains = await read('workers/domains?hostname=' + host, `which Worker has ${host}`);
-    refuse(!Array.isArray(domains), `Cloudflare didn't say which Worker has ${host}.`);
-    const other = domains.find(domain => String(domain?.hostname).toLowerCase() === host && domain.service !== NAME);
-    refuse(other, `${host} belongs to another Worker (${other?.service}).`);
-  }
+  const domains = await read('workers/domains?hostname=' + DOMAIN, `which Worker has ${DOMAIN}`);
+  refuse(!Array.isArray(domains), `Cloudflare didn't say which Worker has ${DOMAIN}.`);
+  const other = domains.find(domain => String(domain?.hostname).toLowerCase() === DOMAIN && domain.service !== NAME);
+  refuse(other, `${DOMAIN} belongs to another Worker (${other?.service}).`);
 
   const stores = worker => (worker?.bindings ?? []).flatMap(binding => [storageId(binding, 'd1'), storageId(binding, 'kv_namespace')]).filter(Boolean);
   const site = await read(`workers/scripts/${encodeURIComponent(live)}/settings`, 'the live site\'s database and files');
@@ -190,24 +187,22 @@ export function whyItFailed(output) {
 }
 const tokenHelp = permission => `Cloudflare didn't allow it. Open My Profile, API Tokens, edit the token strangersrepo builds with, and add: ${permission}. Then ask Claude to update staging again.`;
 
-/** Waits for all five addresses to show the sign-in form of this version. Gives back the ones that don't, and why. */
+/** Waits for the address to show the sign-in form of this version. Null once it does, or what it did last: `waiting` if
+ *  it isn't there yet, else `why` it isn't right. */
 export async function waitForStaging(sha, { request = fetch, pause = delay, tries = 20 } = {}) {
-  const look = async host => {
+  const look = async () => {
     let response, html;
     try {
-      response = await request(`https://${host}/`, { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { accept: 'text/html' } });
+      response = await request(`https://${DOMAIN}/`, { redirect: 'manual', signal: AbortSignal.timeout(10_000), headers: { accept: 'text/html' } });
       html = await response.text();
-    } catch { return { host, waiting: true }; }
-    if (response.status >= 520) return { host, waiting: true }; // Cloudflare itself, before the address is ready
-    if (response.status !== 401 || !html.includes('action="/staging/door"') || !html.includes('name="password"')) return { host, why: `it answered ${response.status} without the sign-in form` };
-    return html.includes(`<meta name="sc-release" content="${sha}">`) ? null : { host, why: 'it shows another version' };
+    } catch { return { waiting: true }; }
+    if (response.status >= 520) return { waiting: true }; // Cloudflare itself, before the address is ready
+    if (response.status !== 401 || !html.includes('action="/staging/door"') || !html.includes('name="password"')) return { why: `it answered ${response.status} without the sign-in form` };
+    return html.includes(`<meta name="sc-release" content="${sha}">`) ? null : { why: 'it shows another version' };
   };
-  let left = Object.values(HOSTS).map(host => ({ host }));
-  for (let i = 0; i < tries && left.length; i++) {
-    if (i) await pause(10_000);
-    left = (await Promise.all(left.map(({ host }) => look(host)))).filter(Boolean);
-  }
-  return left;
+  let wrong = await look();
+  for (let i = 1; i < tries && wrong; i++) { await pause(10_000); wrong = await look(); }
+  return wrong;
 }
 
 async function build(config, production, login, { env, args = [], account } = {}) {
@@ -227,7 +222,7 @@ async function build(config, production, login, { env, args = [], account } = {}
     const output = [token, env.CLOUDFLARE_ACCOUNT_ID, login.salt, login.hash].filter(Boolean).reduce((text, secret) => text.replaceAll(secret, '…'), `${stdout ?? ''}${stderr ?? ''}`)
       .replace(/p10000:[\w.]+/g, '…'); // Wrangler shortens the hash when it lists the variables
     console.log(output.trim());
-    // Wrangler puts the new version on staging first, and sets its addresses after.
+    // Wrangler puts the new version on staging first, and sets its address after.
     if (error || status !== 0) throw new Error((new RegExp(`^Uploaded ${NAME}\\b`, 'm').test(output) ? 'The new version is on staging, but setting it up didn\'t finish. ' : 'Staging was not deployed. ') + whyItFailed(output));
   } finally {
     await rm(file, { force: true });
@@ -246,12 +241,12 @@ async function deploy(sha, production, login, checking) {
     refuse(true, error.message);
   });
   await checkAccount(read);
-  if (checking) return console.log('Staging\'s settings and addresses are its own. Nothing was deployed.');
+  if (checking) return console.log('Staging\'s settings and address are its own. Nothing was deployed.');
   await build(config, production, login, { env, account: read });
-  console.log('\nCloudflare has the new version. Waiting for staging\'s addresses to show it (a few minutes at most).');
-  const left = await waitForStaging(sha), wrong = left.filter(({ why }) => why);
-  if (wrong.length) throw new Error(`Staging was deployed, but isn't right yet.\n${wrong.map(({ host, why }) => `${host}: ${why}.`).join('\n')}\nShow this to Claude.`);
-  if (left.length) return console.log(`\nSTAGING IS UPDATED (${sha.slice(0, 8)}), but not every address answers yet:\n${left.map(({ host }) => host).join('\n')}\nNew addresses can take a while the first time. Try https://${DOMAIN} in 15 minutes.`);
+  console.log('\nCloudflare has the new version. Waiting for staging to show it (a few minutes at most).');
+  const wrong = await waitForStaging(sha);
+  if (wrong?.why) throw new Error(`Staging was deployed, but isn't right yet: ${wrong.why}.\nShow this to Claude.`);
+  if (wrong) return console.log(`\nSTAGING IS UPDATED (${sha.slice(0, 8)}), but https://${DOMAIN} doesn't answer yet.\nA new address can take a while the first time. Try it in 15 minutes.`);
   console.log(`\nSTAGING IS READY (${sha.slice(0, 8)})\nhttps://${DOMAIN}`);
 }
 
@@ -267,7 +262,7 @@ export async function deployBranch(sha, checking) {
 }
 
 async function main(args) {
-  // Wrangler's own options could change the name, addresses or variables, so none are passed on.
+  // Wrangler's own options could change the name, address or variables, so none are passed on.
   const unknown = args.filter(arg => !['--dry-run', '--print'].includes(arg));
   refuse(unknown.length, `Use only --dry-run or --print, not ${unknown.join(' ')}.`);
   const production = await readProduction(), login = await readLogin();

@@ -1,7 +1,7 @@
 import { checkoutDiagnosticsReport } from "./checkoutDiagnostics";
 import { ApiError, Env, json, readJson, readBytes } from "./http";
 import { crmFeatureSQL } from "./crmFeatures";
-import { BRANDED_RETAIL_ORIGIN } from "./brandedRetail";
+import { siteLinks } from "./staging";
 import { PRODUCT_UPLOAD_LIMIT, retailServiceRequest } from "./retailService";
 import { productPhotoUpload, retailProductPhoto } from "./consumerCatalogue";
 
@@ -61,7 +61,7 @@ async function savedPhones(req: Request, env: Env) {
 function offline(detail: string) {
   return json({
     connected: false,
-    previewUrl: BRANDED_RETAIL_ORIGIN + "/",
+    previewUrl: siteLinks.shop + "/",
     readiness: [{ label: "Consumer preview connection", state: "blocked", detail }],
     orders: [],
     customers: [],
@@ -215,7 +215,7 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
         return json({ connected: true, settings: { acceptOrders: result.settings.acceptOrders } });
       }
       if (response.ok && route === "") {
-        result.previewUrl = BRANDED_RETAIL_ORIGIN + "/";
+        result.previewUrl = siteLinks.shop + "/";
         result.customerDirectory = await hasCustomerDirectory(env);
       }
       if (response.ok && route === "support") result.supportGateway = 1;

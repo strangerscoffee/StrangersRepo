@@ -1,3 +1,5 @@
+import { anonymous } from './product-paths.js';
+
 const key = 'strangers-coffee-retail.checkout-diagnostics.v1';
 const endpoint = '/api/retail/checkout-diagnostics';
 const expiry = 24 * 60 * 60 * 1000;
@@ -113,7 +115,7 @@ export function setupCheckoutDiagnostics(root, checkoutStage) {
 
   function send(attempt, stage, timing) {
     if (!attempt || !state.share || !allowsSharing()) return;
-    void fetch(endpoint, { method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer',
+    void fetch(endpoint, { method: 'POST', credentials: anonymous, referrerPolicy: 'no-referrer',
       keepalive: true, redirect: 'error', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ attempt, stage, timing, optIn: true }),
     }).catch(() => {});
@@ -200,7 +202,7 @@ export function setupCheckoutDiagnostics(root, checkoutStage) {
     if (checked || !allowsSharing()) return;
     checked = true;
     try {
-      const response = await fetch(endpoint, { credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
+      const response = await fetch(endpoint, { credentials: anonymous, cache: 'no-store', referrerPolicy: 'no-referrer',
         redirect: 'error', signal: AbortSignal.timeout(3000) });
       if (response.ok && (await response.json()).enabled === true) shareRow.hidden = false;
     } catch {}

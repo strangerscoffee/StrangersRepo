@@ -1,7 +1,7 @@
 import { escapeHtml as html } from './html.js';
 import { grindLabel, sizeNames } from './checkout.js';
 import { finderMatches, finderOptions, finderVariant } from './finder.js';
-import { productPath } from './product-paths.js';
+import { productPath, shopPath } from './product-paths.js';
 import { money } from './store.js';
 import { readCoffeeSelections, readFinderAnswers } from './shop-preferences.js';
 
@@ -57,7 +57,7 @@ export function renderRecommendations(root, products) {
     answers: readFinderAnswers(), selections: readCoffeeSelections(),
   });
   const content = root.querySelector('[data-coffee-picks]');
-  const focused = content.contains(document.activeElement) && document.activeElement.getAttribute('href');
+  const focused = content.contains(document.activeElement) && shopPath(document.activeElement.getAttribute('href'));
   root.hidden = !personal && !seasonal;
   const markup = [personal, seasonal].filter(Boolean).map(card).join('');
   if (content.innerHTML !== markup) content.innerHTML = markup;
