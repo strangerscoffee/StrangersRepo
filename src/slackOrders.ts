@@ -9,7 +9,7 @@
 import { audit } from "./audit";
 import { ApiError, Env } from "./http";
 import { runOrderNotifications, wakeOrderNotifications } from "./workers/notificationClient";
-import { buildSlackChange, buildSlackCourierReply, buildSlackOrder, SlackChange, SlackOrder, slackPostTime } from "./slackOrderText";
+import { buildSlackChange, buildSlackCourierReply, buildSlackOrder, SlackChange, SlackOrder, slackPostTime, slackPostTimeOpen, ukDateOf } from "./slackOrderText";
 
 export const slackReady = (env: Env) => /^https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+$/.test(env.SLACK_ORDERS_WEBHOOK_URL || "")
   || (env.SLACK_TEST_HOOKS === "1" && /^http:\/\/127\.0\.0\.1:\d+\//.test(env.SLACK_ORDERS_WEBHOOK_URL || ""));
@@ -127,10 +127,28 @@ export async function notifySlackCourierReply(env: Env, reply: { messageId: stri
   await runOrderNotifications(env, "slack", key);
 }
 
+/** UK dates in the next five weeks that the Roastery's diary marks closed (its days live at `days/<date>`). */
+async function roasteryClosures(env: Env, now: number) {
+  const from = ukDateOf(now), to = ukDateOf(now + 35 * 864e5);
+  const rows = await env.DB.prepare("SELECT substr(path,6) AS day FROM docs WHERE path>=? AND path<=? AND json_extract(data,'$.closed.reason') IS NOT NULL")
+    .bind(`days/${from}`, `days/${to}`).all<{ day: string }>();
+  return new Set(rows.results.map(r => r.day));
+}
+
+/** While the Roastery is closed (a diary closure, such as Christmas), order posts wait for the day it reopens
+ *  (the owner's request, 24 Dec 2026). Courier replies still go straight away. */
+async function holdWhileClosed(env: Env) {
+  const now = Date.now(), closed = await roasteryClosures(env, now);
+  if (!closed.has(ukDateOf(now))) return;
+  await env.DB.prepare("UPDATE slack_order_posts SET send_after=? WHERE sent_at IS NULL AND send_after<=? AND order_id NOT LIKE 'courier-reply:%'")
+    .bind(slackPostTimeOpen(now, closed), now).run();
+}
+
 /** The 5-minute cron: posts held for the morning, and retries of any Slack refused. */
 export async function deliverSlackPosts(env: Env, key?: string) {
   if (!slackReady(env)) return;
   await reviewExpiredSlackClaims(env);
+  await holdWhileClosed(env).catch(error => console.error("Slack closure check", error));
   const due = await env.DB.prepare("SELECT p.order_id,p.payload,p.attempts FROM slack_order_posts p LEFT JOIN slack_order_delivery d ON d.order_id=p.order_id WHERE p.sent_at IS NULL AND p.send_after<=? AND p.attempts<? AND COALESCE(d.state,'queued')='queued' AND (? IS NULL OR p.order_id=?) ORDER BY p.send_after,p.order_id LIMIT 25")
     .bind(Date.now(), MAX_ATTEMPTS, key ?? null, key ?? null).all<{ order_id: string; payload: string; attempts: number }>();
   for (const row of due.results) await deliver(env, row);
