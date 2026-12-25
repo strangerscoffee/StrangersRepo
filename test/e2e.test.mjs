@@ -246,19 +246,22 @@ test("staff journey on the real page", async t => {
   assert.match(await page.locator(`#strip .cd[aria-label="${yLabel}"]`).getAttribute("class"), /\bclosed\b/, "shown as closed, not incomplete");
   await page.locator("#excList .lrow", { hasText: "Closed: Boiler broken" }).waitFor();
   // Setup → Closures & holidays: Christmas at all four sites, then remove Boxing Day here.
+  // The next one that isn't about to happen: on the day itself the list says "Today", not the date.
+  const soon = new Date(), year = soon.getUTCFullYear() + (soon.getUTCMonth() === 11 && soon.getUTCDate() >= 23 ? 1 : 0), xmas = `${year}-12-25`, boxingDay = `${year}-12-26`;
+  const listed = d => new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).replace(",", "") + " " + year;
   await openSection(page, "setup");
-  await page.fill("#clFrom", "2026-12-25"); await page.fill("#clTo", "2026-12-26");
+  await page.fill("#clFrom", xmas); await page.fill("#clTo", boxingDay);
   await page.locator("#clChips .fchip", { hasText: "Christmas" }).click();
   await page.locator('label[for="clAll"]').click();
   await page.click("#clAdd");
   await page.locator("#toast", { hasText: "at all four sites" }).waitFor();
-  await page.locator("#clList .lrow", { hasText: "Fri 25 Dec 2026" }).waitFor();
+  await page.locator("#clList .lrow", { hasText: listed(xmas) }).waitFor();
   for (const base of ["days", "sites/cafe/days", "sites/asg/days", "sites/factory/days"])
-    for (const d of ["2026-12-25", "2026-12-26"]) assert.equal((await api("get", { path: `${base}/${d}` })).data?.closed?.reason, "Christmas", `${base}/${d}`);
-  const boxing = page.locator("#clList .lrow", { hasText: "Sat 26 Dec 2026" }).locator(".btn.danger");
+    for (const d of [xmas, boxingDay]) assert.equal((await api("get", { path: `${base}/${d}` })).data?.closed?.reason, "Christmas", `${base}/${d}`);
+  const boxing = page.locator("#clList .lrow", { hasText: listed(boxingDay) }).locator(".btn.danger");
   await boxing.click(); await boxing.click();
-  await assert.doesNotReject(waitFor(async () => (await api("get", { path: "sites/cafe/days/2026-12-26" })).data.closed === null), "closure removed");
-  assert.equal((await api("get", { path: "sites/asg/days/2026-12-26" })).data.closed.reason, "Christmas", "other sites keep theirs");
+  await assert.doesNotReject(waitFor(async () => (await api("get", { path: "sites/cafe/days/" + boxingDay })).data.closed === null), "closure removed");
+  assert.equal((await api("get", { path: "sites/asg/days/" + boxingDay })).data.closed.reason, "Christmas", "other sites keep theirs");
 
   // Sign off the week.
   await openSection(page, "week");
