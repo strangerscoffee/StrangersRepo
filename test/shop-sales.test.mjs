@@ -2,6 +2,7 @@
 // as demand, view only or are left out; only checked coffee products count; demand shops join Insights.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { addDays, mondayOf } from "../src/insightsMath.ts";
 import { createServer } from "node:http";
 import { startServer, SETUP_CODE } from "./harness.mjs";
 
@@ -173,10 +174,6 @@ test("about how much espresso went into drinks: on each shop and in the roast pl
   assert.deepEqual(d.espresso, { grams: 2 * 19, compare: 3 * 19, gramsPerDrink: 19 });
   const insights = await ok("GET", "/api/admin/wholesale/insights");
   assert.deepEqual(insights.roast.espresso, { gramsPerWeek: Math.round(6 * 19 / 4), shops: ["Roastery"], gramsPerDrink: 19 }, "the last 28 full days, over 4");
-  // Sales reports with our shops: the same coffee day by day, apart from the sales; never when only billed customers count.
-  assert.deepEqual(insights.drinks.shops, ["Roastery"]);
-  assert.ok(insights.drinks.days.length >= 6 && insights.drinks.days.every(([day, grams]) => /^\d{4}-\d\d-\d\d$/.test(day) && grams === 19), JSON.stringify(insights.drinks.days));
-  assert.equal((await ok("GET", "/api/admin/wholesale/insights?billed=1")).drinks, null);
 });
 
 
@@ -194,4 +191,43 @@ test("card payments, cash and Zettle's fees per shop: what's paid into the bank"
   assert.match(refused.feeStatus.error, /Finance \(read\)/);
   assert.equal(site(refused, "site-dove").total.pence > 0, true, "sales are still read");
   financeRefused = false;
+});
+
+test("everything sold: our shops from their tills, not their trade orders, and orders that were never put through", async () => {
+  const at = Date.now(), week = addDays(mondayOf(today), -21);
+  const sql = [], put = (kind, id, data) => sql.push(`INSERT INTO wholesale_preview(id,kind,data,version,updated_at) VALUES('${id}','${kind}','${JSON.stringify(data).replaceAll("'", "''")}',1,${at})`);
+  const line = (quantity) => [{ productId: "brazil", title: "Brazil", pack: "kilo", quantity, grams: 1000, price: 2000 }];
+  const order = (id, customer, business, day, kg, more = {}) => put("order", id, { business, customerId: customer, customerSnapshot: { id: customer, name: business }, preview: false, status: "Dispatched", date: day, createdAt: at, lines: line(kg), ...more });
+  put("customer", "c-cafe", { business: "Strangers Cafe", status: "Active", hidePrices: true });
+  put("customer", "c-swap", { business: "Norfolk Spirit Company", status: "Active", hidePrices: true });
+  put("customer", "c-trade", { business: "The Bean Room", status: "Active" });
+  order("WS-cafe-old", "c-cafe", "Strangers Cafe", addDays(week, -3), 1);
+  order("WS-cafe", "c-cafe", "Strangers Cafe", addDays(week, 1), 20);
+  order("WS-cafe-off", "c-cafe", "Strangers Cafe", addDays(week, 1), 50, { status: "Cancelled" });
+  order("WS-swap", "c-swap", "Norfolk Spirit Company", addDays(week, 1), 5);
+  order("WS-trade", "c-trade", "The Bean Room", addDays(week, 1), 10);
+  sql.push(`UPDATE shop_sales_sites SET role=CASE uuid WHEN 'site-dove' THEN 'demand' WHEN 'site-pot' THEN 'view' ELSE 'off' END`);
+  // That week the Cafe's till sold 100 bags of 250 g, 1,000 espresso drinks and 100 small filters: 45.2 kg.
+  const till = (product, qty) => sql.push(`INSERT INTO shop_sales_days(day,site,product,qty,pence) VALUES('${addDays(week, 1)}','site-pot','${product}',${qty},${qty * 100})`);
+  till("Bom Jesus – 250g", 100); till("Flat White", 1000); till("Filter – Small", 100);
+  sql.push(`UPDATE shop_sales_products SET reviewed=1, data='{"coffee":"brazil","title":"Brazil","pack":"quarter","grams":250}' WHERE product='Bom Jesus – 250g'`);
+  srv.sql(sql.join(";"));
+  const get = q => ok("GET", "/api/admin/wholesale/insights" + q);
+  const [sold, all, billed] = [await get("?sold=1"), await get(""), await get("?billed=1")];
+  const on = (r, day) => r.daily.find(d => d.week === day), day = addDays(week, 1);
+  // Everyone else's orders plus the till: 10 + 5 + 25 + 19 + 1.2 kg. The Cafe's own 20 kg order isn't added on top.
+  assert.equal(on(sold, day).grams, 15000 + 25000 + 1000 * 19 + 100 * 12);
+  assert.equal(on(sold, day).byCoffee["drinks:cafe"][0], 20200);
+  assert.ok(on(sold, day).byCoffee["drinks:cafe"][1] > 0, "valued at the average wholesale price");
+  assert.equal(on(sold, day).orders, 2, "a day at the till isn't an order");
+  const names = r => r.customers.map(c => c.name);
+  assert.ok(names(sold).includes("Cafe shop") && names(sold).includes("Norfolk Spirit Company") && !names(sold).includes("Strangers Cafe"), names(sold).join());
+  assert.equal(sold.customers.some(c => c.name === "Factory shop"), false, "a shop left out isn't counted");
+  assert.equal(on(all, day).grams, 35000, "the plan's own report is still what was ordered");
+  assert.equal(on(billed, day).grams, 10000);
+  assert.deepEqual(sold.forecast, all.forecast); assert.deepEqual(sold.roast.rows, all.roast.rows);
+  assert.equal(sold.wholesaleFrom, day, "wholesale customers' first sale, not the shops'");
+  const { ordering } = await shops();
+  assert.deepEqual(ordering.map(o => o.name), ["Cafe"]);
+  assert.deepEqual(ordering[0].weeks[0], { week, used: 45200, ordered: 20000 });
 });

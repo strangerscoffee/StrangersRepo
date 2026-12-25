@@ -111,7 +111,7 @@ for (const [name, viewport, scheme] of [["phone, dark", { width: 390, height: 84
     await p.getByRole("button", { name: "Show dates", exact: true }).click();
     await p.getByText(/compared with/).waitFor();
     await p.locator(".shop-all").getByRole("heading", { name: "All shops" }).waitFor();
-    await p.locator(".shop-all").getByText("Espresso in drinks").waitFor();
+    await p.locator(".shop-all").getByText("Coffee in drinks").waitFor();
     await p.locator(".shop-all").getByText("10% off full price").waitFor();
     await p.locator(".shop-all").locator("div", { hasText: /^Paid into the bank£[\d.,]+card less fees$/ }).waitFor();
     // Hide figures blurs every shop's figures, not only All shops; shop names stay readable.
@@ -205,24 +205,20 @@ for (const [name, viewport, scheme] of [["phone, light", { width: 390, height: 8
     const ctx = await b.newContext({ viewport, colorScheme: scheme });
     const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
     const p = await ctx.newPage(), errors = []; p.on("pageerror", e => errors.push(String(e)));
-    // Our own shops that started ordering on the trade site today (made up here; the server's own test is in insights-planning).
-    await p.route(/\/wholesale\/insights$/, async route => { const r = await route.fetch(); await route.fulfill({ response: r, json: { ...await r.json(), ownFrom: { names: ["Strangers ASG", "Strangers Cafe"], from: today } } }); });
     await p.goto(srv.base + "/admin#payment-hub/reconciliation?tool=sales");
     await p.locator(".ins-viewbar").waitFor();
     await p.getByText(/Billed customers only\. Left out:.*the Roastery shop/).waitFor();
     await p.locator("#insWhose").selectOption("all");
-    await p.getByText(/our own shops at wholesale prices as if billed/).waitFor();
-    // The drinks coffee is its own "about" line beside the sales, and under the total by coffee.
-    await p.locator(".ins-drinks").getByText(/\+ about 0\.2 kg in Roastery drinks/).waitFor();
+    await p.getByText(/sold in our own shops, from the tills/).waitFor();
+    // Every shop's bags and drinks are in the total, the drinks on a line of their own that says it's an estimate.
+    await p.locator(".ins-drinks").getByText(/including about 0\.2 kg in shop drinks/).waitFor();
     if (await p.locator("#insView").isVisible()) await p.locator("#insView").selectOption("coffee");
     else await p.locator('[data-act="wh-ins-sales-view"][data-id="coffee"]').click();
-    assert.match(await p.locator(".ins-about").first().innerText(), /Roastery drinks \(about\)[\s\S]*0\.2 kg/);
-    assert.match(await p.locator(".ins-about").nth(1).innerText(), /All coffee and drinks \(about\)/);
-    if (process.env.SHOP_SHOTS) { await p.screenshot({ path: `${process.env.SHOP_SHOTS}/coffee-${name.replace(/\W+/g, "-")}.png`, fullPage: true }); }
-    await p.getByText(/Strangers ASG and Strangers Cafe aren't in the figures before/).waitFor();
-    await p.locator("#insWhose").selectOption("billed"); await p.locator(".ins-about").first().waitFor({ state: "detached" });
-    assert.equal(await p.getByText(/aren't in the figures before/).count(), 0, "billed customers don't need the note");
-    await p.locator("#insWhose").selectOption("all"); await p.locator(".ins-about").first().waitFor();
+    const drinks = p.locator('[data-find="roastery drinks (about)"]');
+    assert.match(await drinks.innerText(), /Roastery drinks \(about\)[\s\S]*0\.2 kg/);
+    if (process.env.SHOP_SHOTS) await p.screenshot({ path: `${process.env.SHOP_SHOTS}/sold-${name.replace(/\W+/g, "-")}.png`, fullPage: true });
+    await p.locator("#insWhose").selectOption("billed"); await drinks.waitFor({ state: "detached" });
+    await p.locator("#insWhose").selectOption("all"); await drinks.waitFor();
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "the switch fits");
     if (await p.locator("#insView").isVisible()) await p.locator("#insView").selectOption("retail");
     else await p.locator('[data-act="wh-ins-sales-view"][data-id="retail"]').click();
@@ -252,3 +248,28 @@ test("the weekly roast plan has its own line for espresso in the Roastery shop's
   assert.deepEqual(errors, []);
   await ctx.close();
 });
+
+for (const [name, viewport, scheme] of [["phone, light", { width: 390, height: 844 }, "light"], ["desktop, dark", { width: 1280, height: 900 }, "dark"]]) {
+  test(`Ordered or used? shows a shop whose orders weren't all put through (${name})`, async () => {
+    const at = Date.now(), monday = Date.parse(today + "T12:00:00Z") - (((new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7) * 86400000), week = n => ukDay(monday - n * 7 * 86400000), sql = [];
+    const put = (id, kind, data) => sql.push(`INSERT OR REPLACE INTO wholesale_preview(id,kind,data,version,updated_at) VALUES('${id}','${kind}','${JSON.stringify(data)}',1,${at})`);
+    put("c-cafe", "customer", { business: "Strangers Cafe", status: "Active", hidePrices: true });
+    for (const n of [1, 2, 3]) {
+      put("WS-cafe-" + n, "order", { business: "Strangers Cafe", customerId: "c-cafe", preview: false, status: "Dispatched", date: week(n), createdAt: at, lines: [{ productId: "brazil", title: "Brazil", pack: "kilo", quantity: n === 2 ? 5 : 20, grams: 1000, price: 2000 }] });
+      sql.push(`INSERT OR REPLACE INTO shop_sales_days(day,site,product,qty,pence) VALUES('${week(n)}','pot','Latte',1100,400000)`);
+    }
+    sql.push("UPDATE shop_sales_sites SET role='view' WHERE uuid='pot'");
+    srv.sql(sql.join(";"));
+    const { ctx, p, errors } = await openShops(viewport, scheme), box = p.locator("#shopOrdering");
+    await box.getByRole("heading", { name: "Ordered or used?" }).waitFor();
+    await box.getByText("Check orders").waitFor();
+    assert.match(await box.innerText(), /Cafe[\s\S]*more than it ordered \(\d+%\)/);
+    await noOverflow(p);
+    if (process.env.SHOP_SHOTS) await box.screenshot({ path: `${process.env.SHOP_SHOTS}/ordering-${name.split(",")[0]}.png` });
+    await p.evaluate(() => document.documentElement.setAttribute("data-hide-figures", ""));
+    const seen = await box.evaluate(e => [...e.querySelectorAll(".shop-ordering > p, td, tfoot td")].filter(x => { for (let n = x; n && n !== e.parentElement; n = n.parentElement) if (/blur/.test(getComputedStyle(n).filter)) return false; return true; }).map(x => x.textContent));
+    assert.deepEqual(seen, [], "Hide figures blurs what each shop used and ordered");
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  });
+}

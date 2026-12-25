@@ -300,7 +300,8 @@ export function buildInsights(input: { today: string; lines: SaleLine[]; open: O
     const w = mondayOf(l.day);
     const row = weeks.get(w) || { week: w, pence: 0, grams: 0, bags: 0, quarter: 0, half: 0, kilo: 0, other: 0, orders: 0, byCoffee: {}, orderSet: new Set<string>() };
     row.pence += l.pence; row.grams += l.grams; row.bags += l.bags;
-    if (!l.adjustment) row.orderSet.add(l.order);
+    // A day at a shop's till isn't an order.
+    if (!l.adjustment && l.source !== "shop") row.orderSet.add(l.order);
     if (l.pack === "quarter") row.quarter += l.bags; else if (l.pack === "kilo") row.kilo += l.bags; else if (l.pack === "half") row.half += l.bags; else row.other += l.bags;
     const c = row.byCoffee[l.coffee] || (row.byCoffee[l.coffee] = [0, 0, 0, 0, 0]);
     c[0] += l.grams; c[1] += l.pence; if (l.pack === "quarter") c[2] += l.bags; else if (l.pack === "kilo") c[3] += l.bags; else if (l.pack === "half") c[4] += l.bags;
@@ -308,7 +309,7 @@ export function buildInsights(input: { today: string; lines: SaleLine[]; open: O
     if (l.day >= daysFrom) {
       const d = dayRows.get(l.day) || { week: l.day, pence: 0, grams: 0, bags: 0, quarter: 0, half: 0, kilo: 0, other: 0, orders: 0, byCoffee: {}, orderSet: new Set<string>() };
       d.pence += l.pence; d.grams += l.grams; d.bags += l.bags;
-      if (!l.adjustment) d.orderSet.add(l.order);
+      if (!l.adjustment && l.source !== "shop") d.orderSet.add(l.order);
       if (l.pack === "quarter") d.quarter += l.bags; else if (l.pack === "kilo") d.kilo += l.bags; else if (l.pack === "half") d.half += l.bags; else d.other += l.bags;
       const dc = d.byCoffee[l.coffee] || (d.byCoffee[l.coffee] = [0, 0, 0, 0, 0]);
       dc[0] += l.grams; dc[1] += l.pence; if (l.pack === "quarter") dc[2] += l.bags; else if (l.pack === "kilo") dc[3] += l.bags; else if (l.pack === "half") dc[4] += l.bags;

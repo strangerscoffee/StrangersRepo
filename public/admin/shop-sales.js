@@ -132,7 +132,7 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
     return html`<p class="shop-money">${pounds(t.pence)}</p>${change(t, then)}
       ${all ? html`<p class="shop-share"><span class="shop-share-bar" aria-hidden="true"><span style="width:${share}%"></span></span><span class="shop-pct">${share}% of all shops</span></p>` : ""}
       <dl class="shop-facts">${row("Coffee bags", t.bags ? kg(t.grams) : "None", t.bags ? `${n(t.bags)} ${t.bags === 1 ? "bag" : "bags"}` : "")}
-      ${row("Espresso in drinks", espresso ? `about ${kg(espresso)}` : "None")}
+      ${row("Coffee in drinks", espresso ? `about ${kg(espresso)}` : "None")}
       ${row("Discounts given", money(t.discount || 0), t.discount ? `${Math.round(t.discount / (t.pence + t.discount) * 1000) / 10}% off full price` : "")}
       ${paid ? html`${row("Card", pounds(m.card))}${row("Cash", pounds(m.cash))}${m.other ? row("Gift cards and other", pounds(m.other)) : ""}
         ${m.card ? m.feesRead ? html`${row("Zettle fees", pounds(m.fees), `${Math.round(m.fees / m.card * 1000) / 10}% of card`)}${row("Paid into the bank", pounds(m.bank), "card less fees")}` : row("Zettle fees", m.feeCount ? "not read for every day yet" : "not read yet") : ""}` : ""}</dl>`;
@@ -174,6 +174,17 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
       <div class="shop-axis hint"><span>${buckets[0].label}</span><span>${buckets[buckets.length - 1].label}</span></div></figure>`;
   }
 
+  // Used (from the till) beside ordered (on the trade site), so orders that were never put through stand out.
+  function ordering(d) {
+    if (!d.ordering?.length) return "";
+    return html`<section class="ins-section glass" id="shopOrdering" aria-labelledby="shopOrderingTitle"><header class="ins-head"><h3 id="shopOrderingTitle">Ordered or used?</h3></header>
+      <p class="hint">What each shop used, from its till (bags sold and about how much went into drinks), beside what it ordered on the trade site. Full weeks only, whichever dates you choose.</p>
+      ${d.ordering.map(s => { const gap = s.used - s.ordered, missed = gap >= 10000 && gap / s.used >= 0.1;
+        return html`<div class="shop-ordering"><h4>${s.name}</h4><p>${missed ? html`<span class="pill warn">Check orders</span> Used about ${kg(gap)} more than it ordered (${Math.round(gap / s.used * 100)}%), so some orders may not have been put through.` : html`<span class="pill ok">Looks right</span> Ordered about as much as it used, or more.`}</p>
+        <div class="ins-table-wrap" tabindex="0" role="region" aria-label="${s.name}: used and ordered by week"><table class="ins-table"><thead><tr><th scope="col">Week from</th><th scope="col" class="num">Used</th><th scope="col" class="num">Ordered</th></tr></thead>
+        <tbody>${s.weeks.map(w => html`<tr><th scope="row">${short(w.week)}</th><td class="num">${kg(w.used)}</td><td class="num">${kg(w.ordered)}</td></tr>`)}</tbody><tfoot><tr><th scope="row">Total</th><td class="num">${kg(s.used)}</td><td class="num">${kg(s.ordered)}</td></tr></tfoot></table></div></div>`; })}</section>`;
+  }
+
   function settings(d) {
     return html`<div class="shop-settings" id="shopSettings">
       <section class="shop-set"><h4>Reading from Zettle</h4><p class="hint">The website only reads from Zettle. It never changes anything there, and nothing from it goes to QuickBooks.</p>
@@ -210,13 +221,14 @@ export function createShopSales({ api, html, raw, svg, put, openSheet, closeShee
       ${categorySwitches(d)}
       <p class="shop-period"><span class="pill warn">Retail</span> <b>${spanText(r.from, r.to)}${r.compare ? `, compared with ${spanText(...r.compare)}` : ""}</b></p>
       ${pick.only || pick.hidden.length || pick.period === "today" || early ? html`<p class="hint shop-period">${pick.only ? `${pick.only} only. ` : pick.hidden.length ? `Not counted: ${pick.hidden.join(", ")}. ` : ""}${pick.period === "today" ? "Today so far, read every 15 minutes; the comparison is that whole day. " : ""}${early ? `Sales before ${day(d.from)} aren't loaded, so the comparison may be incomplete.` : ""}</p>` : ""}
-      <details class="shop-what"><summary>What's included</summary><p class="hint">Takings at the tills including VAT, after discounts. Card, cash and fees are for every category, whichever you choose.</p></details>
+      <details class="shop-what"><summary>What's included</summary><p class="hint">Takings at the tills including VAT, after discounts. Card, cash and fees are for every category, whichever you choose. Coffee in drinks is an estimate: 19 g an espresso drink or a large or iced filter, and 12 g a small filter.</p></details>
       ${d.total.pence || d.sites.some(s => s.role !== "off" && s.categories.length) ? "" : html`<p class="ins-note">No sales in these dates${pick.only ? ` for ${pick.only}` : ""}. Choose other dates${pick.only ? " or All categories" : ""}.</p>`}
       <div class="shop-cards">${shown.map(site => html`<details class="shop-card" data-shop="${site.uuid}"><summary><h4>${site.name}</h4>${figures(site.total, site.compare, site.espressoGrams, site.money, d.total.pence)}<span class="hint shop-more">Show coffees and categories</span></summary>${categoryTable(site)}${coffeeTable(site)}</details>`)}</div>
         <div class="shop-card shop-all"><h4>All shops</h4>${figures(d.total, d.compareTotal, d.espresso?.grams, d.money)}</div>
         ${chart(d)}
       ${off.length && !settingsOpen ? html`<p class="hint">Left out: ${off.map(s => s.name).join(", ")}. Change this in Settings.</p>` : ""}</section>`
         : d.configured ? html`<section class="ins-section glass"><h3>No shops yet</h3><p class="hint">${off.length ? "Every shop is left out. Open Settings to choose which to show." : "They appear by themselves once the first sales are read, usually within a few minutes."}</p></section>` : ""}
+      ${ordering(d)}
     </div>`;
   }
 

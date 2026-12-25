@@ -165,3 +165,12 @@ export function espressoGrams(product: string) {
   return /latte|flat white|cappuc|capuc|cortado|cortardo|mocha|espresso|macchiato|long black|americano|piccolo|affogato|dirty chai|\bbam\b|\bwam\b|iced coffee/.test(p) ? ESPRESSO_GRAMS : 0;
 }
 
+/** Filter coffee, from the owner's recipe (25 Dec 2026): 115 g to 2.2 litres is about 52 g a litre, so about 12 g for
+ *  a small (8oz) and 19 g for a large (12oz) or iced one. Only the drink itself ("Filter – Small"), never filter papers. */
+export const FILTER_GRAMS = { small: 12, large: 19 };
+export function filterGrams(product: string) {
+  const size = /^filter\s*[–-]\s*(small|large|iced)\b/i.exec(product.trim())?.[1].toLowerCase();
+  return !size ? 0 : size === "small" ? FILTER_GRAMS.small : FILTER_GRAMS.large;
+}
+/** About how much coffee goes into a drink, espresso or filter. */
+export const drinkGrams = (product: string) => espressoGrams(product) || filterGrams(product);

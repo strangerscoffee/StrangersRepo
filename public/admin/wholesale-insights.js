@@ -84,9 +84,9 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   const roastExpanded = new Set();
   // Cache period and unit changes only while the report remains open. Roastery can change its inputs elsewhere.
   async function load(read) {
-    const scope = billedView() ? "billed" : "all", key = (customer || "") + "|" + scope, query = p => p.length ? "?" + p.join("&") : "";
+    const scope = billedView() ? "billed" : workspace === "sales" ? "sold" : "all", key = (customer || "") + "|" + scope, query = p => p.length ? "?" + p.join("&") : "";
     if (!$(".ins-workspace") || !data || loadedFor !== key || Date.now() - loadedAt > 60000) {
-      const running = ++generation, requested = customer, billed = scope === "billed" ? ["billed=1"] : [];
+      const running = ++generation, requested = customer, billed = scope === "all" ? [] : [scope + "=1"];
       try {
         const result = await read(root + query([...(requested ? ["customer=" + encodeURIComponent(requested)] : []), ...billed]));
         if (running !== generation) return null;
@@ -171,34 +171,29 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const p = Math.round(((now - before) / before) * 100);
     return html`<span class="s ins-change ${p > 0 ? "up" : p < 0 ? "down" : ""}">${p > 0 ? "▲ " : p < 0 ? "▼ " : ""}${Math.abs(p)}% on ${words().cmp}</span>`;
   }
-  // About how much coffee went into our shop's drinks in these dates (19 g a drink), when our shops are included. Its own
-  // line beside the sales, never part of them, the forecast or the money.
+  // Coffee in our shops' drinks is an estimate, so it has lines of its own ("Cafe drinks (about)") among the coffees.
   const aboutKg = (g) => g < 10000 ? kg(g) : kg(g, 0);
-  function drinksIn(cut) {
-    if (workspace !== "sales" || !includeShops || data.customer || salesCoffee || !data.drinks) return null;
-    const { from, to } = spans(cut), grams = data.drinks.days.reduce((t, [d, g]) => d >= from && d <= to ? t + g : t, 0);
-    return grams > 0 ? { grams, name: `${data.drinks.shops.join(" and ")} drinks` } : null;
-  }
-  // Our own shops' trade orders start when the trade site opened, so earlier dates have less in them than was really sold.
-  function ownShopsNote(cut) {
-    const own = data.ownFrom;
-    if (!own || !includeShops || data.customer || !["overview", "coffee", "customer"].includes(salesSelection)) return "";
-    const { from, bFrom } = spans(cut), one = own.names.length === 1, start = longDay(own.from);
-    const lead = html`<b>${own.names.join(" and ")} ${one ? "isn't" : "aren't"} in the figures before ${start}</b>, when ${one ? "it" : "they"} started ordering on the trade site`;
-    if (cut.comparable && bFrom < own.from) return html`<div class="ins-note" role="note"><p>${lead}, so growth looks bigger than it really was. Billed only is a fairer comparison.</p></div>`;
-    return from < own.from ? html`<div class="ins-note" role="note"><p>${lead}, so more coffee was sold before then than shows here.</p></div>` : "";
+  const isDrinks = (key) => key.startsWith("drinks:");
+  const drinksIn = (rows) => rows.reduce((t, w) => t + Object.entries(w.byCoffee).reduce((g, [k, v]) => isDrinks(k) ? g + v[0] : g, 0), 0);
+  // The tills go back further than the wholesale history, so earlier dates have the shops but not wholesale customers.
+  function wholesaleNote(cut) {
+    const start = data.wholesaleFrom;
+    if (!data.sold || !start || data.customer || !["overview", "coffee", "customer"].includes(salesSelection)) return "";
+    const { from, bFrom } = spans(cut), lead = html`<b>Wholesale customers aren't in the figures before ${longDay(start)}</b>, when your sales history starts`;
+    if (cut.comparable && bFrom < start) return html`<div class="ins-note" role="note"><p>${lead}, so growth looks bigger than it really was. Our shops are in both.</p></div>`;
+    return period !== "all" && from < start ? html`<div class="ins-note" role="note"><p>${lead}, so more coffee was sold before then than shows here.</p></div>` : "";
   }
   function tiles(cut) {
-    const { now, before, comparable, daily } = cut, drinks = drinksIn(cut);
+    const { now, before, comparable, daily } = cut, drinks = data.sold && !data.customer && !salesCoffee ? drinksIn(now) : 0;
     const customers = new Set(); // customers ordering in the period
     if (now.length) {
       const from = now[0].week, to = daily ? now[now.length - 1].week : data.today;
-      for (const c of data.customers) if (period === "all" ? c.last : c.days.some(([d, , , orders]) => orders && d >= from && d <= to)) customers.add(c.name);
+      for (const c of data.customers) if (!c.key.startsWith("shop:")) if (period === "all" ? c.last : c.days.some(([d, , , orders]) => orders && d >= from && d <= to)) customers.add(c.name);
     }
     const t = (label, value, sub) => html`<div class="stat glass"><span class="k">${label}</span><span class="v">${value}</span>${sub}</div>`;
     return html`<div class="stats ins-tiles" role="group" aria-label="This period at a glance">
       ${t("Sales", money(sum(now, "pence")), change(sum(now, "pence"), sum(before, "pence"), comparable))}
-      ${t("Coffee", kg(sum(now, "grams"), 0), html`${change(sum(now, "grams"), sum(before, "grams"), comparable)}${drinks ? html`<span class="s ins-drinks">+ about ${aboutKg(drinks.grams)} in ${drinks.name}<br>= about ${aboutKg(sum(now, "grams") + drinks.grams)} in all</span>` : ""}`)}
+      ${t("Coffee", kg(sum(now, "grams"), 0), html`${change(sum(now, "grams"), sum(before, "grams"), comparable)}${drinks ? html`<span class="s ins-drinks">including about ${aboutKg(drinks)} in shop drinks</span>` : ""}`)}
       ${t("Bags", n(sum(now, "bags")), html`<span class="s">${n(sum(now, "quarter"))} × 250 g · ${n(sum(now, "half"))} × 500 g · ${n(sum(now, "kilo"))} × 1 kg${sum(now, "other") ? ` · ${n(sum(now, "other"))} other` : ""}</span>`)}
       ${t("Orders", n(sum(now, "orders")), html`<span class="s">${data.customer || salesCoffee ? "in the period" : `${customers.size} ${customers.size === 1 ? "customer" : "customers"} ordered`}</span>`)}</div>`;
   }
@@ -284,13 +279,13 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const cards = [];
     const card = (k, kind, headline, a, b) => cards.push(html`<article class="ins-move ${kind}" style="--w-coffee:${fillOf(k, titleOf(k))}"><span class="ins-move-edge" aria-hidden="true"></span><div><p class="ins-move-k">${kind === "up" ? "Rising" : kind === "down" ? "Falling" : "Top seller"}</p><h4>${titleOf(k)}</h4><p class="ins-move-v ${kind}">${headline}</p><p class="ins-move-s">${a}${b ? html`<br>${b}` : ""}</p></div>${spark(k, 12)}</article>`);
     if (comparable) {
-      const changes = [...new Set([...cur.keys(), ...prev.keys()])].map((k) => { const a = cur.get(k)?.[0] || 0, b = prev.get(k)?.[0] || 0; return { k, a, b, d: a - b }; }).filter((x) => (x.b >= 2000 || x.a >= 2000) && (!x.b || Math.abs(x.d / x.b) >= 0.05)); // ignore changes under 5%
+      const changes = [...new Set([...cur.keys(), ...prev.keys()])].map((k) => { const a = cur.get(k)?.[0] || 0, b = prev.get(k)?.[0] || 0; return { k, a, b, d: a - b }; }).filter((x) => !isDrinks(x.k) && (x.b >= 2000 || x.a >= 2000) && (!x.b || Math.abs(x.d / x.b) >= 0.05)); // ignore changes under 5%
       const up = changes.filter((x) => x.d > 0).sort((x, y) => y.d - x.d)[0], down = changes.filter((x) => x.d < 0).sort((x, y) => x.d - y.d)[0];
       const w = words();
       if (up) card(up.k, "up", `▲ ${up.b ? `${Math.round((up.d / up.b) * 100)}%` : "new"}`, `${kg(up.a, 0)} ${w.now}`, `${kg(up.b, 0)} ${w.before}`);
       if (down) card(down.k, "down", `▼ ${Math.round((-down.d / down.b) * 100)}%`, `${kg(down.a, 0)} ${w.now}`, `${kg(down.b, 0)} ${w.before}`);
     }
-    const best = [...cur.entries()].sort((a, b) => b[1][0] - a[1][0])[0];
+    const best = [...cur.entries()].filter(([k]) => !isDrinks(k)).sort((a, b) => b[1][0] - a[1][0])[0];
     if (best && best[1][0] > 0 && cards.length < 2) {
       const share = [...cur.values()].every(([grams]) => grams >= 0) ? `${Math.round((best[1][0] / sum(now, "grams")) * 100)}% of all coffee` : "";
       const sales = money(best[1][1]);
@@ -580,9 +575,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
   const noMatch = html`<p class="hint" id="insNoMatch" role="status" hidden>Nothing matches that search. Clear it to see everything.</p>`;
   function byCoffee(report) {
-    const { now, before, comparable } = report, drinks = drinksIn(report);
-    // The drinks coffee under the total: a weight only, as it has no wholesale price or bags.
-    const about = (name, grams) => html`<tr class="ins-about"><th scope="row">${name} (about)</th><td class="num ins-wide"></td><td class="num" data-label="Weight">${aboutKg(grams)}</td><td class="ins-wide"></td><td class="ins-wide"></td><td class="ins-wide"></td>${showShare ? html`<td class="ins-wide"></td>` : ""}<td class="ins-wide"></td>${comparable ? html`<td class="ins-wide"></td>` : ""}</tr>`;
+    const { now, before, comparable } = report;
     const cur = coffeeTotals(now), prev = coffeeTotals(before), total = sum(now, "grams");
     const showShare = total > 0 && [...cur.values()].every(([grams]) => grams >= 0);
     const rows = sorted([...cur.entries()].map(([k, v]) => ({ k, v, name: titleOf(k), pence: v[1], grams: v[0], before: prev.get(k)?.[1] || 0 })), "coffee");
@@ -590,7 +583,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       ${rows.length ? html`${listTools("coffee", rows.length, "coffees")}<div class="ins-table-wrap" tabindex="0" role="region" aria-label="Sales by coffee"><table class="ins-table ins-cards"><thead><tr>${sortHead("name", "Coffee", "coffee", false)}${sortHead("pence", "Sales", "coffee")}${sortHead("grams", "Weight", "coffee")}<th scope="col" class="num">250 g bags</th><th scope="col" class="num">500 g bags</th><th scope="col" class="num">1 kg bags</th>${showShare ? html`<th scope="col" class="num">Share of kg</th>` : ""}<th scope="col" class="ins-trend-h">Last 12 weeks</th>${comparable ? sortHead("change", "Change", "coffee") : ""}</tr></thead>
         <tbody>${rows.map(({ k, v, name, pence, before }) => html`<tr data-find="${plain(name)}"><th scope="row"><button class="link ins-cust-link" type="button" data-act="wh-ins-sales-coffee" data-id="${k}">${swatch(k, name)}<span>${name}</span></button></th><td class="num" data-label="Sales">${money(pence)}</td><td class="num" data-label="Weight">${kg(v[0])}</td><td class="num ins-wide" data-label="250 g bags">${n(v[2])}</td><td class="num ins-wide" data-label="500 g bags">${n(v[4])}</td><td class="num ins-wide" data-label="1 kg bags">${n(v[3])}</td>
             ${showShare ? html`<td class="num ins-wide" data-label="Share of kg"><span class="ins-share"><span style="width:${(v[0] / total) * 100}%;--w-coffee:${fillOf(k, name)}"></span></span>${Math.round((v[0] / total) * 100)}%</td>` : ""}<td class="ins-trend ins-wide">${spark(k, 12)}</td>${comparable ? changeCell(pence, before) : ""}</tr>`)}</tbody>
-        <tfoot><tr><th scope="row">All coffee</th><td class="num" data-label="Sales">${money(sum(now, "pence"))}</td><td class="num" data-label="Weight">${kg(total)}</td><td class="num ins-wide">${n(sum(now, "quarter"))}</td><td class="num ins-wide">${n(sum(now, "half"))}</td><td class="num ins-wide">${n(sum(now, "kilo"))}</td>${showShare ? html`<td class="ins-wide"></td>` : ""}<td class="ins-wide"></td>${comparable ? changeCell(sum(now, "pence"), sum(before, "pence")) : ""}</tr>${drinks ? html`${about(drinks.name, drinks.grams)}${about("All coffee and drinks", total + drinks.grams)}` : ""}</tfoot></table></div>${noMatch}`
+        <tfoot><tr><th scope="row">All coffee</th><td class="num" data-label="Sales">${money(sum(now, "pence"))}</td><td class="num" data-label="Weight">${kg(total)}</td><td class="num ins-wide">${n(sum(now, "quarter"))}</td><td class="num ins-wide">${n(sum(now, "half"))}</td><td class="num ins-wide">${n(sum(now, "kilo"))}</td>${showShare ? html`<td class="ins-wide"></td>` : ""}<td class="ins-wide"></td>${comparable ? changeCell(sum(now, "pence"), sum(before, "pence")) : ""}</tr></tfoot></table></div>${noMatch}`
         : html`<p class="hint">No coffee sold in these dates. Choose other dates above${data.customer ? ", or show all customers" : ""}.</p>`}</section>`;
   }
   // One coffee on its own: the same report with only that coffee's bags.
@@ -866,7 +859,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const kind = salesSelection === "retail" ? "Retail" : "Wholesale";
     const what = salesSelection === "retail" ? "Bagged coffee sold in the shops, at till prices."
       : salesSelection === "drivers" ? "Choose whose sales with the filters below."
-      : data.customer ? html`${privateName(data.customer.name)} only.` : includeShops ? "Billed customers, plus our own shops at wholesale prices as if billed." : "Billed customers only.";
+      : data.customer ? html`${privateName(data.customer.name)} only.` : includeShops ? "Billed customers, plus every bag and coffee drink sold in our own shops, from the tills: all valued at wholesale prices, as if billed. Drinks are estimated at 19 g an espresso drink or large filter and 12 g a small filter." : "Billed customers only.";
     const dates = salesSelection === "drivers" ? "The last 4 full weeks against the 4 before. Your dates aren't used here."
       : `${range(from, to)}${cut.comparable ? `, compared with ${range(bFrom, bTo)}` : ""}`;
     return html`<p><span class="pill ${salesSelection === "retail" ? "warn" : "ok"}">${kind}</span> <b>${dates}</b></p>
@@ -887,7 +880,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     if (salesSelection === "retail") return retailView(extras);
     if (salesSelection === "drivers") return salesDriversView();
     if (empty) return html`<section class="ins-section glass"><h3>No sales to show yet</h3><p class="hint">Sales appear here from the first trade order. To see earlier sales, import your QuickBooks history below.</p></section>`;
-    return html`${ownShopsNote(cut)}${salesBody(cut)}`;
+    return html`${wholesaleNote(cut)}${salesBody(cut)}`;
   }
   function salesBody(cut) {
     if (salesSelection === "coffee") return salesCoffee ? oneCoffee(cut) : byCoffee(cut);

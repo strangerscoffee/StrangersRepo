@@ -474,6 +474,7 @@ html[data-hide-figures] .ins-sales :is(.ins-section[aria-labelledby=insFc],.ins-
 @media (min-width:900px){.shop-all .shop-facts{grid-template-columns:repeat(4,minmax(0,1fr));gap:0 24px}}
 /* Hide figures on Shop sales (the owner's request, 23 Dec 2026): every shop card's takings, bags, discounts, card,
    cash, fees and change, inside the tap-to-open summary too, not only All shops. Shop names stay readable. */
+html[data-hide-figures] .w-sensitive .shop-ordering>p{filter:blur(7px);user-select:none;-webkit-user-select:none}
 html[data-hide-figures] .w-sensitive .shop-sales .shop-card :is(.shop-money, .shop-change, .shop-pct, .shop-share-bar, .shop-facts dd){filter:blur(7px);user-select:none;-webkit-user-select:none}
 
 /* Sales reports comparisons (the owner's request, 23 Dec 2026): Compare with, custom dates and the dashed line. */
@@ -519,7 +520,6 @@ html[data-hide-figures] .w-sensitive .shop-sales .shop-card :is(.shop-money, .sh
 .ins-list-tools .search{flex:1 1 220px;margin:0}
 .ins-cards .ins-cust-link{display:inline-flex;align-items:center;min-height:32px}
 .ins-cards tfoot :is(th,td){font-weight:700}
-.ins-cards tfoot .ins-about :is(th,td){font-weight:500;color:var(--muted)}
 .ins-tiles .ins-drinks{display:block;margin-top:4px}
 .ins-cards tr[hidden]{display:none!important}
 .ins-one{display:grid;gap:8px;justify-items:start}
@@ -563,3 +563,7 @@ html[data-hide-figures] .w-sensitive .shop-sales .shop-card :is(.shop-money, .sh
   .ins-cards-2 tr{grid-template-columns:repeat(2,minmax(0,1fr))}
   .ins-cards tfoot tr{border-bottom:0}
 }
+
+.shop-ordering+.shop-ordering{margin-top:20px}
+.shop-ordering h4{margin:0 0 4px}
+.shop-ordering p{margin:0 0 8px}
