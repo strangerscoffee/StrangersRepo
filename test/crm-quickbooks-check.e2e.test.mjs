@@ -45,7 +45,7 @@ for (const [label, viewport, scheme] of runs) test(`CRM sends a paired invoice t
   await page.route("**/account/quickbooks/confirm", route => {
     confirmed = route.request().postDataJSON();
     srv.sql(`UPDATE wholesale_invoiced_elsewhere SET remote_customer_id='276'`);
-    srv.sql(`UPDATE quickbooks_matched_observations SET status='unpaid',outstanding_pence=25200,due_date='2026-12-24',ownership_issue=''`);
+    srv.sql(`UPDATE quickbooks_matched_observations SET status='unpaid',outstanding_pence=25200,due_date='2999-01-01',ownership_issue=''`);
     return route.fulfill({ json: { saved: true, linked: true } });
   });
   try {

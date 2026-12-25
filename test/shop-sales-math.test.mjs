@@ -1,7 +1,7 @@
 // Shop sales from Zettle: the pure sums (src/shopSalesMath.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { aggregateDay, defaultRole, productName, ukMidnight, addDays, packOf, wholesaleBagPrice, espressoGrams, paymentsOfDay, feesOfDay, looksLikeCoffee, shopName } from "../src/shopSalesMath.ts";
+import { aggregateDay, defaultRole, productName, ukMidnight, addDays, packOf, wholesaleBagPrice, espressoGrams, drinkGrams, paymentsOfDay, feesOfDay, looksLikeCoffee, shopName } from "../src/shopSalesMath.ts";
 
 test("UK midnight is 00:00 GMT in winter and 23:00 UTC the day before in summer", () => {
   assert.equal(new Date(ukMidnight("2025-01-15")).toISOString(), "2025-01-15T00:00:00.000Z");
@@ -95,4 +95,8 @@ test("a coffee nobody has matched is asked about, even when the website doesn't 
   assert.equal(looksLikeCoffee("Flat White", "Hot and Iced Drinks", { coffee: null }), false);
   assert.equal(looksLikeCoffee("Reusable Cup 12oz", "Equipment", { coffee: null }), false);
   assert.deepEqual(["Dove Street", "Pottergate", "All Saints Green", "Ber Street", "Jarrolds"].map(shopName), ["Roastery", "Cafe", "ASG", "Factory", "Jarrolds"]);
+});
+
+test("coffee in drinks: filter by cup size beside espresso, never filter papers", () => {
+  assert.deepEqual(["Flat White", "Filter – Small", "Filter – Large", "Filter – Iced", "Filter papers – Large", "Tea"].map(drinkGrams), [19, 12, 19, 19, 0, 0]);
 });
