@@ -101,7 +101,7 @@ test("invoice PDF: full supplier/buyer VAT fields, net unit prices, captured ter
   }
   const xref = Number(raw.match(/startxref\n(\d+)\n%%EOF/)[1]);
   assert.equal(raw.slice(xref, xref + 4), "xref", "PDF offsets refer to a valid cross-reference table");
-  for (const expected of ["VAT INVOICE", invoice.number, invoice.seller.legalName, invoice.seller.vatNumber, invoice.seller.companyNumber, invoice.billTo.name, invoice.billTo.vatNumber, invoice.orderReference, "9 Nov 2026", "8 Nov 2026", "23 Nov 2026", "Riverside café", "Brazil Natural", "1 kg bag", "Beans", "20%", "0%", "14 days from invoice", "Account number: 00000000"]) assert.ok(text.includes(expected), `PDF includes ${expected}`);
+  for (const expected of ["VAT invoice", invoice.number, invoice.seller.legalName, invoice.seller.vatNumber, invoice.seller.companyNumber, invoice.billTo.name, invoice.billTo.vatNumber, invoice.orderReference, "9 Nov 2026", "8 Nov 2026", "23 Nov 2026", "Riverside café", "Brazil Natural", "1 kg bag", "Beans", "20%", "0%", "14 days from invoice", "Account number: 00000000"]) assert.ok(text.includes(expected), `PDF includes ${expected}`);
   assert.ok(strings.includes("£30.8333"), "VAT-inclusive £37 unit is displayed exclusive of20% VAT to four decimal places");
   for (const amount of ["£61.67", "£12.33", "£67.67", "£80.00"]) assert.ok(strings.includes(amount), `server-calculated amount ${amount} is retained`);
   assert.doesNotMatch(text, /Internal Admin Name|Outstanding|Payment received/);
@@ -138,7 +138,7 @@ test("invoice PDF: long addresses, 150 lines and long instructions paginate with
 test("invoice PDF: draft has no allocated number, and issued bytes ignore later payment metadata", () => {
   const invoice = fixture();
   const { text: draft } = pdfText(renderWholesaleInvoicePdf(invoice, { draft: true }));
-  assert.match(draft, /DRAFT - VAT INVOICE/);
+  assert.match(draft, /Draft VAT invoice/);
   assert.match(draft, /not been issued/);
   assert.match(draft, /Not allocated - draft/);
   assert.doesNotMatch(draft, new RegExp(invoice.number));
@@ -149,7 +149,7 @@ test("invoice PDF: draft has no allocated number, and issued bytes ignore later 
   assert.match(Buffer.from(paid).toString("latin1"), /CreationDate \(D:20261109142517Z\)/);
   assert.doesNotMatch(pdfText(paid).text, /PRIVATE BANK RECORD/);
   invoice.id = null; invoice.number = null; invoice.issuedAt = null;
-  assert.match(pdfText(renderWholesaleInvoicePdf(invoice)).text, /DRAFT - VAT INVOICE/);
+  assert.match(pdfText(renderWholesaleInvoicePdf(invoice)).text, /Draft VAT invoice/);
 });
 
 test("invoice PDF: part payment, review and reversing a payment never void the invoice", () => {
@@ -201,7 +201,7 @@ test("invoice PDF: grouped and voided invoices keep the source and remove paymen
   invoice.payment.status = "voided";
   const { bytes, boxes } = capture(invoice);
   const { text } = pdfText(bytes);
-  assert.match(text, /VOIDED - VAT INVOICE/);
+  assert.match(text, /Voided VAT invoice/);
   assert.match(text, /Original total\n£80\.00\nAmount due\n£0\.00/);
   assert.match(text, /Amount due £0\.00/);
   assert.match(text, /ORIGINAL INVOICE TOTAL\n£80\.00/);
