@@ -89,10 +89,10 @@ export function financeFlow({ title, reference, referenceLabel, author, createdA
     header(page, m, first) {
       const center = page.W / 2, right = page.W - m, logoWidth = first ? 46 : 24;
       page.svg(wholesaleInvoiceLogo.path, center - logoWidth / 2, m, logoWidth / wholesaleInvoiceLogo.width, { fill: colours.ink });
-      const label = title === "ACCOUNT STATEMENT" ? "Account statement" : title;
+      const label = title === "ACCOUNT STATEMENT" ? "Account statement" : title.replace("VAT INVOICE", "VAT invoice").replace("DRAFT - ", "Draft ").replace("VOIDED - ", "Voided ");
       let y = m + logoWidth;
       if (first) {
-        page.text(label, center, y + 36, { size: 32, headline: true, color: colours.ink, align: "center" });
+        page.text(label, center, y + 36, { size: 24, bold: true, color: colours.ink, align: "center" });
         y += 57;
         const prefix = referenceLabel ? referenceLabel + "  " : "";
         const prefixWidth = pdf.width(prefix, 10);

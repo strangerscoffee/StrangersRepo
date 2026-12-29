@@ -975,7 +975,7 @@ test('Zeroed invoice totals require review until QuickBooks confirms a void',asy
  assert.ok(!overdue.invoices.some(invoice=>invoice.id===first.id));
  const pdf=await ok('GET',`/api/wholesale/orders/${first.orderId}/invoice/pdf`,undefined,BUYER);
  const strings=[...pdf.text.matchAll(/<([0-9a-f]+)>\s*Tj/g)].map(match=>Buffer.from(match[1],'hex').toString('latin1'));
- assert.ok(strings.includes('VOIDED - VAT INVOICE'));
+ assert.ok(strings.includes('Voided VAT invoice'));
  assert.ok(strings.includes('Amount due £0.00'));
  assert.ok(!strings.includes('Test bank instructions'));
 });
